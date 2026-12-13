@@ -11,7 +11,7 @@ hit box's procedure does, which flag gates a door, which event a procedure plays
 
 The script commands (`COMM n`) are the entries of the retail command table (`gScrCmdTable`, 502 entries at 0x007b92b0 of the executable: function address and parameter count); names
 come from the decomp (`decomp/config/name_sources.txt` and the `// FUN_xxxxxxxx` comments of `decomp/src`), the rest print as `cmdN`. Known meanings (read from the bodies): `cmd7` =
-GET_FLAG (the decomp's name `scrCommand_RESOURCE_LOADED` is wrong: it is `datIsFlagSet`), `cmd8` = SET_FLAG (`scrCommand_LOAD_RESOURCE`), `cmd9` = CLEAR_FLAG (`scrCommand_UNLOAD_RESOURCE`): the
+GET_FLAG (`scrCommand_IS_FLAG_SET`: the decomp named it `scrCommand_RESOURCE_LOADED` until gate 601 and it is `datIsFlagSet`), `cmd8` = SET_FLAG (`scrCommand_SET_FLAG_ON`, once `scrCommand_LOAD_RESOURCE`), `cmd9` = CLEAR_FLAG (`scrCommand_CLEAR_FLAG`, once `scrCommand_UNLOAD_RESOURCE`): the
 flag number is written `(n + (2048 + (1024 + 0)))` for the flags 3072 and up (the script adds the page); `cmd118(0, 1, N)` plays event N; `cmd33(...)` changes the field; `cmd120(N)` enters
 the dungeon floor N; `cmd0(N)` shows message N of the script's own BMD; `cmd122` skips the calendar. A call's result is `$ret` and prints inline where the stack machine pops it.
 """

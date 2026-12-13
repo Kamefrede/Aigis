@@ -14,7 +14,7 @@ are bugs there that the decomp's matching C does not see:
                   (tools/p3/data/retail_sigs.tsv `ni`): the callee reads stack that nobody wrote. Every site the audits (audit_arity: the retail call site's own verdict) reviewed
                   is in config/abi_ledger.tsv.
   indirect-call   a call with NO arguments through a function pointer whose type has no parameter list (`s32 (*cb)();`, `typedef int (*NmCallback)();` and the fields and
-                  variables declared with them): retail's `jalr` leaves the manager's own a0/a1 live and the callee reads them (nmContextManager(ctx)->exitCallback(): the callback
+                  variables declared with them): retail's `jalr` leaves the manager's own a0/a1 live and the callee reads them (nmContextManager(ctx)->itemExitCallback(): the callback
                   read a NULL node), and on the host a K&R `()` pushes nothing. Pointers whose declaration says `(void)` are not matched.
 
 The facts are the text of the generated mirror (`<build>/gen/decomp/{src,include}`), so the check sees what the compiler sees after every mirror pass, on every target. The deep
@@ -531,8 +531,8 @@ SELFTEST_FILES = {
     # the fusion's float-first RwMatrixRotate (class 10, 2026-12-08): the angle first in the unit's extern, matrix first in the callee's row
     "src/fusion.c": "extern void FUN_004c31b0(f32, void *, void *, s32);\nvoid fx(void *m, void *t)\n{\n    FUN_004c31b0(180.0f, m, t, 0);\n}\n",
     # the sequence manager's exit hook and the node callbacks: a K&R pointer called with nothing
-    "include/nm.h": "typedef int (*NmCallback)();\ntypedef struct NmMgr { NmCallback exitCallback; int (*other)(void); } NmMgr;\nNmMgr *nmContextManager(void *ctx);\n",
-    "src/nmcmd.c": "#include \"nm.h\"\nvoid hook(void *ctx, void *node)\n{\n    nmContextManager(ctx)->exitCallback();\n    nmContextManager(ctx)->other();\n}\n",
+    "include/nm.h": "typedef int (*NmCallback)();\ntypedef struct NmMgr { NmCallback itemExitCallback; int (*other)(void); } NmMgr;\nNmMgr *nmContextManager(void *ctx);\n",
+    "src/nmcmd.c": "#include \"nm.h\"\nvoid hook(void *ctx, void *node)\n{\n    nmContextManager(ctx)->itemExitCallback();\n    nmContextManager(ctx)->other();\n}\n",
     "src/nmseq.c": "#include \"nm.h\"\nint seq(void *ctx, void **params)\n{\n    return ((NmCallback)params[0])();\n}\n",
     # a K&R call with fewer arguments than the definition and the retail registers
     "src/knr.c": "void func_00540ea8();\nvoid vint(void)\n{\n    func_00540ea8();\n}\n",
@@ -556,7 +556,7 @@ def selftest(quiet=False):
         (td / "decomp" / "config").mkdir(parents=True)
         got = findings(td / "mirror", td)
     keys = {(c, k) for c, k, _ in got}
-    want = {("call-order", "src/fusion.c:FUN_004c31b0"), ("indirect-call", "src/nmcmd.c:nmContextManager(ctx)->exitCallback"),
+    want = {("call-order", "src/fusion.c:FUN_004c31b0"), ("indirect-call", "src/nmcmd.c:nmContextManager(ctx)->itemExitCallback"),
             ("indirect-call", "src/nmseq.c:((NmCallback)params[0])"), ("call-count", "src/knr.c:func_00540ea8")}
     bad = keys ^ want
     if bad:

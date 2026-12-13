@@ -1,7 +1,7 @@
 001d44a0	002b96f0	conflicting types for 'btlFormationVuTransform'
 001e1530	002c98d0	use of undeclared identifier 'iGpffffb6fc'
 001e1800	002c9ba0	use of undeclared identifier 'iGpffffb6fc'
-00484b30	00324b50	conflicting types for 'mdlEffectInitParticleState'
+00484b30	00324b50	conflicting types for 'mdlEffectInitState'
 00486840	00326280	conflicting types for 'mdlEffectResolveChildOffset'
 0048a150	003296a0	conflicting types for 'mdlEffectBuildBasisRows'
 0048a2b0	00329800	conflicting types for 'mdlEffectAimDirection'

@@ -1182,7 +1182,11 @@ def align_prototype_returns(mirror):
                     and (p.group("lead").strip() or (" " in p.group("ret") or "*" in p.group("ret")))
                     and (p.group("lead").strip() or _starts_statement(prev))):
                 want = defs[p.group("name")]
-                if _norm_type(p.group("ret")) != _norm_type(want):
+                # `struct Tag *f(..);` before `typedef struct Tag {..} Tag;` and `Tag *f(..) {` at the definition spell one type: the typedef name is not
+                # visible at the prototype (gate 612: mdlEffectCreateGridForRecord returns a MdlEffectBeamWork declared 560 lines below), so the tag form stays
+                declared = line[p.start("ret"):p.start("name")]
+                tag_form = re.search(r"\b(?:struct|union|enum)\b", declared) is not None and _norm_type(re.sub(r"\b(?:struct|union|enum)\b", "", declared)) == _norm_type(want)
+                if _norm_type(p.group("ret")) != _norm_type(want) and not tag_form:
                     keep = " ".join(re.findall(r"\b(?:static|inline)\b", p.group("ret")))
                     fmt = (keep + " " if keep else "") + (want if want.endswith("*") else want + " ")
                     line = line[:p.start("ret")] + fmt + line[p.start("name"):]
@@ -2458,7 +2462,7 @@ def pass_soft_double_types(mirror):
 # ---------------------------------------------------------------- effect kind dispatch
 # The flash and wind effect kinds' Stop/Advance/UpdateIfActive stubs (mdlEffect.c) pick a function from a per-kind table
 # and call it with the effect pointer still in $a0: the retail asm moves the argument to s0 and does not touch a0 before
-# the jalr. The decomp wrote the calls with an empty argument list, so on the host the kind function (FlashRadialEmitQuads,
+# the jalr. The decomp wrote the calls with an empty argument list, so on the host the kind function (FlashRadialEmitFans,
 # ...) received a stack word as its effect and read junk (a state block full of file data, frame 0x2900000f).
 EFFECT_KIND_CALL_RE = re.compile(r"\(\*\(void \(\*\*\)\(void\)\)(\(D_00714[0-9a-f]{3} \+ \(\(\(MdlEffectVectorInstance \*\)(\w+)\)->kind\.value \* 0x1C\)\))\)\(\);")
 
@@ -2477,7 +2481,7 @@ def pass_effect_kind_dispatch(mirror):
 # ---------------------------------------------------------------- bool returns
 # A MIPS function returns a full register; a function typed bool leaves its result in %al on x86 with the rest of the register undefined, and a
 # caller that reads it as an int (through a function pointer typed `s32 (*)(u8 *)`, which no declaration pass can retype) tests the stale upper
-# bytes: btlFormationHasEntry, the wait condition of a battle packet, returned false in AL with a pointer above it on i386, the packet read that
+# bytes: btlFormationIsDurationElapsed, the wait condition of a battle packet, returned false in AL with a pointer above it on i386, the packet read that
 # as true and the battle's first action started 31 frames early (the x86_64 build, whose RAX was clean there, waited as retail does). Every bool
 # definition returns u32 on the host (its `return expr;` becomes `return (bool)(expr);`, the truncation the type did) and every declaration of
 # the name takes the wider type. (The s8/s16/u8/u16 results of direct calls are align_narrow_returns', below: it gives the declarations the

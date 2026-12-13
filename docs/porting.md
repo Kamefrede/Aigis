@@ -94,7 +94,7 @@ The tables also require the exact reviewed addressless SDK-call set in
 private helper can no longer become a new zero-returning trap at address 0.
 Adding a trap or losing a reviewed trap is a build error, not an automatic refresh.
 
-The readability pin once spelled `btlFormationHasEntry` and `btlCond_ANALYZE` as `u8`
+The readability pin once spelled `btlFormationHasEntry` (now `btlFormationIsDurationElapsed`) and `btlCond_ANALYZE` as `u8`
 instead of `bool`, and `widen_narrow_returns` required one such definition each (that pass
 is the P4 port's and does not run on P3). The P3 decomp now declares them `u32` / `s32` itself
 (gates 541-542), so the requirement is gone; the mirror's `tools/p3_narrow.py` widens the narrow
@@ -365,11 +365,11 @@ Port decisions in the generated tables (`tools/gen_port.py`):
   thunk to that function, native or trap. A `.set` alias would leave the name
   undefined when the target lives in another object.
 - A name that an object calls is code. The decomp's symbol lists type some code as
-  data (`btlPacketFindFirstByActionUID`, 0x00193bf0 in `symbols_recovered.txt`), so
+  data (`btlPacketFindFirstWaitTargetByActionUID`, 0x00193bf0 in `symbols_recovered.txt`), so
   a call relocation overrides a `data` tag and the name becomes a trap.
 - RenderWare freelist and module globals are port-owned storage listed in `config/port_owned.txt` and defined in their unit. No retail address is known for them and only RenderWare code uses them; the file records the evidence.
 - The RenderWare globals block (`ourGlobals`, which `RwEngineInstance` names) is retail data at its retail address `0x008872E0`. The decomp's symbol lists already place it, and `config/port_symbols.txt` must not repeat it (configure's clash check). `include/p4pc/compat.h` defines `RWGLOBALSIZE` for every unit: `baresour.h` includes `balibtyp.h` before `batypes.h` defines it, so some units otherwise saw the pointer form of `RwEngineInstance` and referenced an undefined symbol. `port_source` (`tools/gen_port.py`) turns the `RWGLOBALSIZE` definition in `plcore/baplcore.c` and `badevice.c` into an extern, so RenderWare and the game share one copy; the allocator slots at `0x008873E8` are fields of this block.
-- `_rwBuildDateTime` is port-owned with the text `"Persona4-PC"`, not the retail
+- `_rwBuildDateTime` is port-owned with the text `"Izanagi"`, not the retail
   banner.
 
 ### CPU-only SRD/CVFS adapters

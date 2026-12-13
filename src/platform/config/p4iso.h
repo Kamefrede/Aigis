@@ -1,13 +1,14 @@
 /* The player's disc: where the game finds its files when started with no arguments (docs/platform/playing.md).
  *
  * The disc image is the player's own, named by P4PC_ISO, else by `iso` in the `[game]` section of orpheus.ini, else asked for with the system's file dialog
- * (the answer is checked: it must be a disc with SLUS_217.82 in its root, and is saved to orpheus.ini). The game's executable is read from that disc
+ * (the answer is checked by the disc check, src/platform/files/disc_check.h: a plain .iso of the US disc with SLUS_216.21 in its root, and is saved to orpheus.ini; what is wrong with a file that fails is said in a box). The game's executable is read from that disc
  * (SLUS_217.82, the PS2 boot file) and kept beside orpheus.ini (p4elf_cache.h: a copy is the disc's only when its SHA-256 is), so the player never handles it. Started with an executable path (every test and gate does),
  * nothing here runs. */
 #ifndef P4PC_PLATFORM_CONFIG_P4ISO_H
 #define P4PC_PLATFORM_CONFIG_P4ISO_H
 
 #include <stddef.h>
+#include "../files/disc_check.h"
 #include "p4cfg.h"
 
 /* Makes P4PC_ISO point at the player's disc (asking when it is not known) and writes the executable's path into elf (cap bytes). Returns 0, or -1 when there
@@ -27,8 +28,11 @@ void p4iso_player_log(void);
  * be moved (the caller then truncates it as before). */
 int p4iso_rotate_log(const char *path);
 
-/* The pure part, for the test: the executable's place on the disc image at `iso` (an ISO 9660 volume with SLUS_217.82 in its root). Returns 0 with its byte
- * offset and size in the image, or -1. */
+/* The disc check (disc_check.h) of the file at `iso`: 0 when it is usable, else -1 with `report->message` saying what is wrong, in words for the player. */
+int p4iso_check(const char *iso, P4DiscReport *report);
+
+/* The executable's place on the disc image at `iso` (an ISO 9660 volume with SLUS_216.21 in its root): 0 with its byte offset and size in the image, or -1 when the image does not
+ * pass the disc check. */
 int p4iso_locate_elf(const char *iso, long long *offset, long long *size);
 
 

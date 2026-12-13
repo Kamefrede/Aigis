@@ -1450,6 +1450,7 @@ static int sTargetPixelH;
 void p4gl_target_override(int width, int height, int pixelWidth, int pixelHeight)
 {
     p4gl_im2d_flush(); /* the quads the batcher holds were made for the old target */
+    p4gl_date_stencil_tag = 0;
     sTargetOverrideW = width;
     sTargetOverrideH = height;
     sTargetPixelW = pixelWidth;
@@ -2221,6 +2222,48 @@ static const P4Sky2Vertex *party_warp_vertices(const P4Sky2Vertex *vertices, int
     return copy;
 }
 
+/* Each shadow projects several meshes onto the opaque part of the scene.
+ * One initial alpha texture seeds the mask. A successful shadow fragment has
+ * alpha below the DATE threshold, so the next mesh must not cover it again.
+ * With descending stencil references and GEQUAL, all triangles in this mesh
+ * still see its entry mask (equal passes), unlike a stencil bit flipped at the
+ * first fragment. The optional RGB_ONLY pass tests but never stamps. Only this
+ * code uses stencil: write mask 0xff, clear value 0, no scissor. */
+int p4gl_date_stencil_available(void)
+{
+    return p4gl_date_stencil_enabled() && !sTargetOverrideW &&
+           (p4gl_readback_framebuffer() || p4gl_date_window_stencil());
+}
+
+unsigned p4gl_date_stencil_begin(int width, int height)
+{
+    p4gl_im2d_flush();
+    extern uint32_t p4pc_flip_count(void);
+    static uint32_t lastFlip;
+    const uint32_t flip = p4pc_flip_count();
+    unsigned tag = lastFlip == flip ? p4gl_date_stencil_tag : 0;
+    lastFlip = flip;
+    if (tag <= 1) {
+        p4gl_dest_alpha_snapshot(width, height);
+        p4gl_glClear(GL_STENCIL_BUFFER_BIT);
+        tag = 255;
+    } else {
+        /* Rebind unit 1 if touched in between, with no new copy. */
+        p4gl_dest_alpha_snapshot_rect(width, height, 0, 0, 0, 0);
+        --tag;
+    }
+    p4gl_glEnable(GL_STENCIL_TEST);
+    p4gl_glStencilFunc(GL_GEQUAL, (GLint)tag, 255);
+    p4gl_glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    return tag;
+}
+
+void p4gl_date_stencil_end(unsigned tag)
+{
+    p4gl_glDisable(GL_STENCIL_TEST);
+    p4gl_date_stencil_tag = tag;
+}
+
 /* Prepares a draw with the destination alpha test: the frame buffer as it is, a copy of the current target on texture unit 1. */
 void p4gl_dest_alpha_snapshot(int width, int height)
 {
@@ -2609,7 +2652,10 @@ static int32_t im2d_draw(GLenum mode, const P4Sky2Vertex *vertices, int32_t numV
     }
     if (!prepared && !im2d_prepare_texture(&texture)) return 0;
     im2d_gs_blend(line, numVertices);
-    if (p4gl_sky_date()) p4gl_dest_alpha_snapshot(pw, ph);
+    if (p4gl_sky_date()) {
+        p4gl_date_trace("im2d", 0, 0, 0);
+        p4gl_dest_alpha_snapshot(pw, ph);
+    }
     p4gl_sky_apply_blend();
     if (sGsZf) {
         p4gl_glEnable(GL_BLEND);

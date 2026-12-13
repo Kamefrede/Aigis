@@ -254,8 +254,29 @@ def test_btl_state():
           (F.field("BtlUnit", "charId")["off"], F.field("BtlUnit", "datUnit")["off"], F.field("BtlUnit", "next")["off"], F.field("DatUnit", "hp")["off"], F.field("DatUnit", "bad")["off"]) == (0xa4, 0xa2c, 0xa34, 8, 0xc))
 
 
+def test_state_diff_expected():
+    """gate 612: DatPc.unused1d0 became part of altEquipments[20]; the hero-name expectation is an exact address range of gPcs[0], not a generalised `gPcs[*].altEquipments`"""
+    import state_diff
+    from oraclefields import Fields
+    F = Fields()
+    gp = F.sym("gPcs")
+    alt = F.field("DatPc", "altEquipments")
+    check("DatPc.altEquipments is 20 elements at 0x180", alt["count"] == 20 and alt["off"] == 0x180, alt)
+    check("the old unused1d0 is gone", all(f["name"] != "unused1d0" for f in F.rec("DatPc")["fields"]))
+    lo, hi = gp + alt["off"], gp + alt["off"] + alt["size"]
+    check("the three name ranges lie inside gPcs[0].altEquipments", all(lo <= a and b <= hi for a, b in state_diff.EXPECTED_ADDR[0][1]), (hex(lo), hex(hi)))
+    name_leaf = "  gPcs[0].altEquipments[11].accuracy (0x00833bb0): retail=1 port=2"
+    check("the hero name's first byte is expected", state_diff.expected_reason(name_leaf) is not None)
+    check("the byte after firstName is not", state_diff.expected_reason("  gPcs[0].altEquipments[11].defense (0x00833bc2): retail=1 port=2") is None)
+    check("a pcId 0 equipment outside the name bytes is a DIFF", state_diff.expected_reason("  gPcs[0].altEquipments[4].id (0x00833b18): retail=1 port=2") is None)
+    check("a real pcId 2 equipment mismatch at the same offset is a DIFF", state_diff.expected_reason("  gPcs[2].altEquipments[11].accuracy (0x%08x): retail=1 port=2" % (gp + 2 * 0x364 + alt["off"] + 11 * 20 + 12)) is None)
+    check("a pcId 2 equipment mismatch is a DIFF at the pcId 0 name address too", state_diff.expected_reason("  gPcs[2].altEquipments[11].accuracy (0x00833bb0): retail=1 port=2") is None)
+    check("a blob inside the second name range is expected", state_diff.expected_reason("  gPcs[0].altEquipments[16].x (0x00833bd0+0x12): 3 bytes differ, first at +0x0: retail=00 port=01") is not None)
+    check("a blob running past the range is not", state_diff.expected_reason("  gPcs[0].altEquipments[16].x (0x00833bd0+0x14): 3 bytes differ, first at +0x0: retail=00 port=01") is None)
+
+
 if __name__ == "__main__":
-    for t in (test_fields, test_gen_fields_check, test_superblock, test_ttycmp, test_pfdecode, test_dayloop, test_state_diff, test_rngstate, test_rngload_c, test_btl_state):
+    for t in (test_fields, test_gen_fields_check, test_superblock, test_ttycmp, test_pfdecode, test_dayloop, test_state_diff, test_state_diff_expected, test_rngstate, test_rngload_c, test_btl_state):
         t()
     print("%d failed" % len(FAILS))
     sys.exit(1 if FAILS else 0)

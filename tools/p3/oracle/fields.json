@@ -1,6 +1,6 @@
 {
  "generator": "tools/p3/oracle/gen_fields.py",
- "decomp": "e6dde2540094dd480e82a90b163c1f6db53f8ef4 Sync with the working branch (gate 584)",
+ "decomp": "59794350472030a30e0334c4a1e9a31242a88961 Sync with the working branch (gate 612)",
  "headers": [
   "Main/g_data.h",
   "Kernel/Kwln/kwlnTask.h",
@@ -53,7 +53,10 @@
  },
  "flagNames": {
   "7": "FLG_OPT_COUNT",
+  "21": "FLG_SEES_INVITATION_TRIGGERED",
+  "26": "FLG_CAMP_COMU_INCLUDE_AKIHIKO_BUSTUP",
   "36": "FLG_EVENT_APR_21_STARTED",
+  "82": "FLG_SHOP_MITSURU_AVAILABLE",
   "168": "FLG_SHINJIRO_DEAD",
   "266": "FLG_EVENT_APR_27_STARTED",
   "320": "FLG_NAVI_FUUKA",
@@ -67,6 +70,7 @@
   "328": "FLG_PARTY_CHECK_SHINJIRO_OR_METIS",
   "329": "FLG_PARTY_CHECK_KOROMARU",
   "330": "FLG_PARTY_CHECK_FUUKA",
+  "335": "FLG_EARLY_END_DAYPART_TRANSITION",
   "336": "FLG_MENU_MEMBER_YUKARI",
   "337": "FLG_MENU_MEMBER_AIGIS",
   "338": "FLG_MENU_MEMBER_MITSURU",
@@ -76,29 +80,37 @@
   "342": "FLG_MENU_MEMBER_KEN",
   "343": "FLG_MENU_MEMBER_SHINJIRO_OR_METIS",
   "344": "FLG_MENU_MEMBER_KOROMARU",
+  "368": "FLG_ANTIQUE_SHOP_WEAPON_FUSION_AVAILABLE",
   "369": "FLG_CAMP_MENU_DISABLED",
+  "370": "FLG_SKIP_BATTLE_CONDITION_CHECK",
   "387": "FLG_OPT_FIRST",
   "388": "FLG_OPT_VOICE",
+  "389": "FLG_OPT_VOICE_AUTO_ADVANCE",
   "390": "FLG_OPT_BATTLE_COMMAND_MEMORY",
   "391": "FLG_OPT_TACTICS_MEMORY",
+  "392": "FLG_OPT_BATTLE_WHEEL_RIGHT_FORWARD",
   "393": "FLG_OPT_CAMERA_INVERT",
+  "728": "FLG_ANSWER_DNG07_DORM_VARIANT",
+  "752": "FLG_USE_AGS_ASSETS",
   "1024": "FLG_COMU_RANK_READY_BASE",
   "1040": "FLG_COMU_RANK_DONE_BASE",
   "2304": "FLG_COMU_REVERSED_BASE",
-  "2336": "FLG_COMU_PENDING_BASE",
+  "2336": "FLG_COMU_UWAKI_REVERSED_BASE",
   "2368": "FLG_COMU_BROKEN_BASE",
   "2400": "FLG_COMU_INVITED_BASE",
   "2432": "FLG_COMU_EVENT_SET",
   "2435": "FLG_COMU_EVENT_248_SET",
-  "2439": "FLG_COMU_ANY_LINK_REVERSED",
-  "2440": "FLG_COMU_ANY_LINK_BROKEN",
+  "2439": "FLG_COMU_LINK_REVERSAL_LATCH",
+  "2440": "FLG_COMU_LINK_BREAK_LATCH",
   "2441": "FLG_COMU_UNK_0989",
+  "2443": "FLG_PARAM_UD_STAT_GAIN_REQUESTED",
   "2444": "FLG_COMU_MORNING_CLASS_DONE",
   "2512": "FLG_COMU_CALLED_BASE",
   "2560": "FLG_CLND_SKIP_SOUCHOU_ACTION",
   "2561": "FLG_CLND_SKIP_EVENING_SEQ",
   "2562": "FLG_CLND_SKIP_LATE_NIGHT_SEQ",
   "2563": "FLG_CLND_DARK_HOUR_SEQ_ENABLED",
+  "2564": "FLG_DORM_SLEEP_SELECTED",
   "2565": "FLG_PENDING_DUNGEON",
   "2568": "FLG_DAY_IS_MONDAY",
   "2569": "FLG_DAY_IS_TUESDAY",
@@ -108,10 +120,12 @@
   "2573": "FLG_DAY_IS_SATURDAY",
   "2574": "FLG_DAY_IS_SUNDAY",
   "2575": "FLG_DAY_IS_DAYOFF",
+  "2576": "FLG_EXAM_SCORE_CREDIT",
   "2580": "FLG_COMU_REQ_REVERSE_LINK",
   "2581": "FLG_COMU_REQ_REPAIR_LINK",
   "2582": "FLG_COMU_REQ_BREAK_LINK",
   "2583": "FLG_COMU_REQ_MEND_LINK",
+  "2584": "FLG_COMU_REVERSAL_SIGNALED",
   "2605": "FLG_COMU_NEGLECTED",
   "2606": "FLG_SICK_RECOVERY_30_BASE",
   "2624": "FLG_SICK_RECOVERY_60_BASE",
@@ -129,52 +143,82 @@
   "2697": "FLG_CLND_DAY_OFF",
   "2702": "FLG_HERO_SICK_RECOVERY_30",
   "2703": "FLG_HERO_SICK_RECOVERY_60",
-  "2709": "FLG_COND_HELP_SICK_TO_GOOD",
+  "2709": "FLG_COND_HELP_SICK_TO_NORMAL",
   "2710": "FLG_COND_HELP_STAY_SICK",
   "2711": "FLG_COND_HELP_TIRED_TO_SICK",
   "2712": "FLG_COND_HELP_SCHEDULED_SICK",
   "2713": "FLG_COND_HELP_SCHEDULED_TIRED",
-  "2714": "FLG_COND_HELP_TIRED_TO_GOOD",
-  "2715": "FLG_COND_HELP_GOOD_TO_GREAT",
-  "2716": "FLG_COND_HELP_GREAT_TO_GOOD",
+  "2714": "FLG_COND_HELP_TIRED_TO_NORMAL",
+  "2715": "FLG_COND_HELP_GREAT",
+  "2716": "FLG_COND_HELP_GREAT_TO_NORMAL",
   "2717": "FLG_COND_HELP_STAY_TIRED",
   "2718": "FLG_HERO_CURED",
   "2719": "FLG_COND_HELP_SICK_CURED",
   "2765": "FLG_COND_HELP_TIRED_CURED",
   "2766": "FLG_COND_HELP_SICK_RECOVERY_BONUS",
+  "2958": "FLG_STAFF_ROLL_A",
   "3024": "FLG_ENEMY_EXP_X1_3",
   "3025": "FLG_SHUFFLE_MONEY_DOUBLE",
   "3026": "FLG_FATIGUE_DOUBLE",
   "3028": "FLG_CLND_EVENING_IN_ROOM",
+  "3032": "FLG_HARVEST_SPOILS_ROLL",
+  "3037": "FLG_HARVEST_FUSION_ACCIDENT_ROLL",
   "3038": "FLG_CLND_MORNING_EVENT_321_DUE",
+  "3039": "FLG_MORNING_DATE_MESSAGE_ENABLED",
   "3086": "FLG_ROOM_HELP_SEEN",
   "3105": "FLG_FIELD_REVIVE_DEAD_PC",
+  "3106": "FLG_SKIP_FIELD_BATTLE_FATIGUE_ROLL",
+  "3111": "FLG_FORCE_FIELD_PARTY_PANEL_ELIGIBLE",
+  "3119": "FLG_SANADA_EVENT_MODEL_VARIANT",
   "3125": "FLG_HERO_HANDS_IN_POCKET",
+  "3168": "FLG_SHUFFLE_SKIP_CHANCE_C",
   "3173": "FLG_FIELD_ENEMY_ENGAGE_ANY_LEVEL",
   "3574": "FLG_TARTARUS_TUTORIAL_SHADOW_1",
   "3575": "FLG_TARTARUS_TUTORIAL_SHADOW_2",
   "3576": "FLG_TARTARUS_TUTORIAL_SHADOW_3",
   "3577": "FLG_TARTARUS_TUTORIAL_SHADOW_4",
+  "3584": "FLG_DORM_EVENT_VARIANT",
+  "3641": "FLG_MONORAIL_EVE147_CUE",
+  "3680": "FLG_SCHOOL_EVENT_VARIANT",
+  "3823": "FLG_F033_DEEP_BREATH_BGM",
+  "4097": "FLG_BTL_KILLED_REAPER",
+  "4098": "FLG_BTL_KILLED_0C2",
+  "4099": "FLG_BTL_KILLED_0C3",
+  "4100": "FLG_BTL_KILLED_0C4",
   "4101": "FLG_SCENARIO_ANSWER",
   "4102": "FLG_SCENARIO_JOURNEY",
   "4608": "FLG_PERSONA_STOCK_9",
   "4609": "FLG_PERSONA_STOCK_10",
   "4610": "FLG_PERSONA_STOCK_12",
+  "4612": "FLG_VELVET_REQUESTS_INTRO_SEEN",
+  "4614": "FLG_VELVET_COMPENDIUM_INTRO_SEEN",
   "4617": "FLG_FUSION_MULTI_UNLOCKED",
   "4620": "FLG_PERSONA_STOCK_6",
   "4621": "FLG_PERSONA_STOCK_8",
   "4622": "FLG_FUSION_HEART_ITEM_EXPLAINED",
+  "4625": "FLG_BRF_EQUIPMENT_CHANGED_YUKARI",
+  "4626": "FLG_BRF_EQUIPMENT_CHANGED_AIGIS",
+  "4627": "FLG_BRF_EQUIPMENT_CHANGED_MITSURU",
+  "4628": "FLG_BRF_EQUIPMENT_CHANGED_JUNPEI",
+  "4630": "FLG_BRF_EQUIPMENT_CHANGED_AKIHIKO",
+  "4631": "FLG_BRF_EQUIPMENT_CHANGED_KEN",
+  "4632": "FLG_BRF_EQUIPMENT_CHANGED_SHINJIRO_OR_METIS",
+  "4633": "FLG_BRF_EQUIPMENT_CHANGED_KOROMARU",
   "4634": "FLG_TACTIC_CONSERVE_SP",
   "4635": "FLG_TACTIC_KNOCK_DOWN",
   "4636": "FLG_TACTIC_ATTACK_FALLEN",
   "4637": "FLG_TACTIC_FULL_ASSAULT",
   "4638": "FLG_TACTIC_SAME_TARGET",
+  "4639": "FLG_COMPANY_SHOP_HIDE_DATE",
+  "4834": "FLG_FUSION_MESSIAH_UNLOCKED",
   "4864": "FLG_ORACLE_USED",
-  "4870": "FLG_BATTLE_TUTORIAL_BASIC_SEEN",
+  "4865": "FLG_BTL_FUSION_SPELL_MESSAGE_SEEN",
+  "4870": "FLG_BATTLE_TUTORIAL_ORGIA_SEEN",
   "4871": "FLG_BATTLE_TUTORIAL_1_SEEN",
   "4872": "FLG_BATTLE_TUTORIAL_2_SEEN",
   "4873": "FLG_BATTLE_TUTORIAL_3_SEEN",
   "4874": "FLG_BATTLE_TUTORIAL_4_SEEN",
+  "4880": "FLG_NEW_CYCLE_INITIALIZED",
   "4881": "FLG_DIFFICULTY_EASY",
   "4887": "FLG_NAVI_DISABLED",
   "4888": "FLG_SHUFFLE_DOUBLE_DRAW",
@@ -187,27 +231,40 @@
   "4956": "FLG_BTL_FIRST_VOICE_KEN",
   "4957": "FLG_BTL_FIRST_VOICE_SHINJIRO_OR_METIS",
   "4958": "FLG_BTL_FIRST_VOICE_KOROMARU",
+  "4960": "FLG_MONORAIL_WIN_EVE149",
+  "4961": "FLG_MONORAIL_WIN_EVE151",
+  "4962": "FLG_MONORAIL_WIN_OVERRIDE",
   "5072": "FLG_FUSION_SPELL_FIRST",
+  "5120": "FLG_BLOCK_AF_PACK_CREATE",
   "5122": "FLG_CLND_MORNING_ROLL_DONE",
   "5123": "FLG_CLND_SKIP_TARGET_SET",
   "5125": "FLG_CLND_SCHEDULED_CONDITION_DONE",
   "5126": "FLG_CLND_CONDITION_UPDATE_DONE",
   "5127": "FLG_HIDE_DATE_HUD",
+  "5129": "FLG_BTL_LIST_MENU_OPEN_1409",
+  "5132": "FLG_BTL_LIST_MENU_OPEN_140C",
   "5136": "FLG_CLND_ACTION_RUNNING",
   "5137": "FLG_FIELD_SHORTEN_REAPER_LIMIT",
+  "5138": "FLG_TIME25_FADE_PENDING",
   "5139": "FLG_EVENT_GAMEOVER_CHOICE",
+  "5140": "FLG_KEEP_SMAP_MARKED_CELLS",
   "5141": "FLG_FIELD_ENEMY_SPAWN_OFF",
+  "5142": "FLG_BR_SHUFFLE_TUTORIAL_SEEN",
   "5143": "FLG_CAMP_PORTAL_ITEM_USED",
+  "5144": "FLG_INHIBIT_PLAY_TIME_INCREMENT",
   "5145": "FLG_EVENT_PLAYING",
   "5146": "FLG_SFD_ALLOC_MAY_FAIL",
   "5147": "FLG_BATTLE_MC",
   "5148": "FLG_CLND_CONDITION_UPDATED",
-  "5149": "FLG_HERO_DIED",
+  "5149": "FLG_SUPPRESS_DATE_HUD",
+  "5150": "FLG_SKIP_BGM_CHANNEL_START",
   "5152": "FLG_CLND_HIDE_MOON_COUNTDOWN",
   "5153": "FLG_NOW_LOADING_HIDDEN",
   "5154": "FLG_MC_ALT_SAVE_ID",
-  "5155": "FLG_REAPER_SPAWNED",
+  "5155": "FLG_REAPER_TIMED_SPAWN_ATTEMPTED",
   "5156": "FLG_MES_RW_ALLOC",
+  "5616": "FLG_BOSS_1A4_CHAR115_SCENE_STARTED",
+  "5631": "FLG_EREBUS_VOICE_SCENE_SEEN",
   "5632": "FLG_MAX"
  },
  "records": {
@@ -574,7 +631,7 @@
      "size": 2
     },
     {
-     "name": "preloadTarget",
+     "name": "analyzeTargetUnitId",
      "off": 2568,
      "ctype": "u32",
      "count": 1,
@@ -584,7 +641,7 @@
      "size": 4
     },
     {
-     "name": "preloadCharId",
+     "name": "analyzeTargetCharId",
      "off": 2572,
      "ctype": "u16",
      "count": 1,
@@ -614,7 +671,7 @@
      "size": 4
     },
     {
-     "name": "soundBank",
+     "name": "supportMessageSlotIndex",
      "off": 2580,
      "ctype": "u16",
      "count": 1,
@@ -664,7 +721,7 @@
      "size": 4
     },
     {
-     "name": "preloadSlots",
+     "name": "supportRecordSlots",
      "off": 2592,
      "ctype": "BtlPreloadSlot[3]",
      "count": 3,
@@ -684,7 +741,7 @@
      "size": 2
     },
     {
-     "name": "formResult",
+     "name": "aliveEnemyCountAtPlacement",
      "off": 2618,
      "ctype": "s16",
      "count": 1,
@@ -814,7 +871,7 @@
      "size": 4
     },
     {
-     "name": "bossVoiceActionId",
+     "name": "bossEventActionId",
      "off": 2860,
      "ctype": "u32[3]",
      "count": 3,
@@ -824,7 +881,7 @@
      "size": 12
     },
     {
-     "name": "bossVoiceActionTarget",
+     "name": "bossEventActionTurnCount",
      "off": 2872,
      "ctype": "u32[3]",
      "count": 3,
@@ -844,7 +901,7 @@
      "size": 16
     },
     {
-     "name": "bossFlag",
+     "name": "bossStateValue",
      "off": 2900,
      "ctype": "u32",
      "count": 1,
@@ -856,20 +913,30 @@
     {
      "name": "",
      "off": 2900,
-     "ctype": "struct Battle::(anonymous at include/Battle/battle.h:274:9)",
+     "ctype": "struct Battle::(anonymous at include/Battle/battle.h:355:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "Battle::(anonymous at include/Battle/battle.h:274:9)",
+     "elem": "Battle::(anonymous at include/Battle/battle.h:355:9)",
+     "esize": 4,
+     "size": 4
+    },
+    {
+     "name": "",
+     "off": 2900,
+     "ctype": "struct Battle::(anonymous at include/Battle/battle.h:360:9)",
+     "count": 1,
+     "kind": "ptr",
+     "elem": "Battle::(anonymous at include/Battle/battle.h:360:9)",
      "esize": 4,
      "size": 4
     },
     {
      "name": "",
      "off": 2904,
-     "ctype": "struct Battle::(anonymous at include/Battle/battle.h:282:9)",
+     "ctype": "struct Battle::(anonymous at include/Battle/battle.h:368:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "Battle::(anonymous at include/Battle/battle.h:282:9)",
+     "elem": "Battle::(anonymous at include/Battle/battle.h:368:9)",
      "esize": 4,
      "size": 4
     },
@@ -894,7 +961,7 @@
      "size": 4
     },
     {
-     "name": "bossCameraFallback",
+     "name": "useRegularAttackShortCamera",
      "off": 2936,
      "ctype": "u16",
      "count": 1,
@@ -984,7 +1051,7 @@
      "size": 2
     },
     {
-     "name": "weaknessKillCount",
+     "name": "allOutKillCount",
      "off": 2972,
      "ctype": "u16",
      "count": 1,
@@ -1104,7 +1171,7 @@
      "size": 4
     },
     {
-     "name": "voiceMovie",
+     "name": "battleEffectDrawTask",
      "off": 3360,
      "ctype": "KwlnTask *",
      "count": 1,
@@ -1114,7 +1181,7 @@
      "size": 4
     },
     {
-     "name": "voiceMovie2",
+     "name": "perEfect2DrawTask",
      "off": 3364,
      "ctype": "KwlnTask *",
      "count": 1,
@@ -1301,7 +1368,7 @@
      "size": 1
     },
     {
-     "name": "rageTurnsLeft",
+     "name": "rageActionsLeft",
      "off": 41,
      "ctype": "u8",
      "count": 1,
@@ -1341,7 +1408,7 @@
      "size": 2
     },
     {
-     "name": "rand",
+     "name": "idleMoveDelay",
      "off": 54,
      "ctype": "u16",
      "count": 1,
@@ -1371,114 +1438,14 @@
      "size": 64
     },
     {
-     "name": "resultCount",
+     "name": "resolution",
      "off": 200,
-     "ctype": "u8",
+     "ctype": "struct BtlActionResolution",
      "count": 1,
-     "kind": "scalar",
-     "elem": "u8",
-     "esize": 1,
-     "size": 1
-    },
-    {
-     "name": "hitClass",
-     "off": 201,
-     "ctype": "u8",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u8",
-     "esize": 1,
-     "size": 1
-    },
-    {
-     "name": "resultFlags",
-     "off": 202,
-     "ctype": "u8",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u8",
-     "esize": 1,
-     "size": 1
-    },
-    {
-     "name": "unkData3b",
-     "off": 203,
-     "ctype": "u8[1]",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u8",
-     "esize": 1,
-     "size": 1
-    },
-    {
-     "name": "hitOutcome",
-     "off": 204,
-     "ctype": "u16",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u16",
-     "esize": 2,
-     "size": 2
-    },
-    {
-     "name": "hitKind",
-     "off": 206,
-     "ctype": "u16",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u16",
-     "esize": 2,
-     "size": 2
-    },
-    {
-     "name": "targetSurvived",
-     "off": 208,
-     "ctype": "u32",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u32",
-     "esize": 4,
-     "size": 4
-    },
-    {
-     "name": "repelled",
-     "off": 212,
-     "ctype": "s32",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "s32",
-     "esize": 4,
-     "size": 4
-    },
-    {
-     "name": "unusableReason",
-     "off": 216,
-     "ctype": "u32",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "u32",
-     "esize": 4,
-     "size": 4
-    },
-    {
-     "name": "messageId",
-     "off": 220,
-     "ctype": "s16",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "s16",
-     "esize": 2,
-     "size": 2
-    },
-    {
-     "name": "voiceEventId",
-     "off": 222,
-     "ctype": "s16",
-     "count": 1,
-     "kind": "scalar",
-     "elem": "s16",
-     "esize": 2,
-     "size": 2
+     "kind": "record",
+     "elem": "BtlActionResolution",
+     "esize": 24,
+     "size": 24
     },
     {
      "name": "results",
@@ -1491,7 +1458,7 @@
      "size": 896
     },
     {
-     "name": "skillId",
+     "name": "endureSkillId",
      "off": 1120,
      "ctype": "u16",
      "count": 1,
@@ -1531,7 +1498,7 @@
      "size": 4
     },
     {
-     "name": "movedAwayFromHome",
+     "name": "stateLatch",
      "off": 1156,
      "ctype": "u32",
      "count": 1,
@@ -1551,7 +1518,7 @@
      "size": 4
     },
     {
-     "name": "passiveSkillsFlags",
+     "name": "pendingRecoveryPassiveFlags",
      "off": 1156,
      "ctype": "u32",
      "count": 1,
@@ -1561,7 +1528,7 @@
      "size": 4
     },
     {
-     "name": "commandTimer",
+     "name": "commandErrorDelay",
      "off": 1156,
      "ctype": "u16",
      "count": 1,
@@ -1621,7 +1588,7 @@
      "size": 2
     },
     {
-     "name": "roundUpTarget",
+     "name": "roundUpVoiceLead",
      "off": 1172,
      "ctype": "BtlAction *",
      "count": 1,
@@ -1631,7 +1598,7 @@
      "size": 4
     },
     {
-     "name": "roundUpNoSurvivors",
+     "name": "roundUpNoLethalResults",
      "off": 1176,
      "ctype": "u32",
      "count": 1,
@@ -1653,10 +1620,10 @@
     {
      "name": "evtFunc",
      "off": 1184,
-     "ctype": "u32 (*)()",
+     "ctype": "u32 (*)(void)",
      "count": 1,
      "kind": "ptr",
-     "elem": "u32 (*)()",
+     "elem": "u32 (*)(void)",
      "esize": 4,
      "size": 4
     },
@@ -1716,6 +1683,123 @@
      "elem": "BtlAction *",
      "esize": 4,
      "size": 4
+    }
+   ]
+  },
+  "BtlActionResolution": {
+   "kind": "struct",
+   "size": 24,
+   "align": 4,
+   "fields": [
+    {
+     "name": "resultCount",
+     "off": 0,
+     "ctype": "u8",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u8",
+     "esize": 1,
+     "size": 1
+    },
+    {
+     "name": "strikeCount",
+     "off": 1,
+     "ctype": "u8",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u8",
+     "esize": 1,
+     "size": 1
+    },
+    {
+     "name": "resultFlags",
+     "off": 2,
+     "ctype": "u8",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u8",
+     "esize": 1,
+     "size": 1
+    },
+    {
+     "name": "unkData3b",
+     "off": 3,
+     "ctype": "u8[1]",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u8",
+     "esize": 1,
+     "size": 1
+    },
+    {
+     "name": "hitOutcome",
+     "off": 4,
+     "ctype": "u16",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u16",
+     "esize": 2,
+     "size": 2
+    },
+    {
+     "name": "hitKind",
+     "off": 6,
+     "ctype": "u16",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u16",
+     "esize": 2,
+     "size": 2
+    },
+    {
+     "name": "lethalResult",
+     "off": 8,
+     "ctype": "u32",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u32",
+     "esize": 4,
+     "size": 4
+    },
+    {
+     "name": "repelled",
+     "off": 12,
+     "ctype": "s32",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "s32",
+     "esize": 4,
+     "size": 4
+    },
+    {
+     "name": "skillUnusable",
+     "off": 16,
+     "ctype": "u32",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "u32",
+     "esize": 4,
+     "size": 4
+    },
+    {
+     "name": "messageId",
+     "off": 20,
+     "ctype": "s16",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "s16",
+     "esize": 2,
+     "size": 2
+    },
+    {
+     "name": "voiceEventId",
+     "off": 22,
+     "ctype": "s16",
+     "count": 1,
+     "kind": "scalar",
+     "elem": "s16",
+     "esize": 2,
+     "size": 2
     }
    ]
   },
@@ -1954,20 +2038,20 @@
     {
      "name": "",
      "off": 256,
-     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:182:9)",
+     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:194:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:182:9)",
+     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:194:9)",
      "esize": 4,
      "size": 4
     },
     {
      "name": "",
      "off": 256,
-     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:190:9)",
+     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:202:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:190:9)",
+     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:202:9)",
      "esize": 4,
      "size": 4
     },
@@ -1984,10 +2068,10 @@
     {
      "name": "",
      "off": 272,
-     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:200:9)",
+     "ctype": "struct BtlCamera::(anonymous at include/Battle/btlCamera.h:212:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:200:9)",
+     "elem": "BtlCamera::(anonymous at include/Battle/btlCamera.h:212:9)",
      "esize": 4,
      "size": 4
     },
@@ -2149,7 +2233,7 @@
      "size": 4
     },
     {
-     "name": "speed",
+     "name": "timeDivisor",
      "off": 132,
      "ctype": "f32",
      "count": 1,
@@ -2411,7 +2495,7 @@
      "size": 48
     },
     {
-     "name": "actions2",
+     "name": "queuedActions",
      "off": 60,
      "ctype": "BtlAction *[12]",
      "count": 12,
@@ -2465,7 +2549,7 @@
      "size": 4
     },
     {
-     "name": "slot",
+     "name": "eventIdOrEnemyCount",
      "off": 4,
      "ctype": "s16",
      "count": 1,
@@ -2609,7 +2693,7 @@
    "align": 4,
    "fields": [
     {
-     "name": "personaId",
+     "name": "dropItemId",
      "off": 0,
      "ctype": "u16",
      "count": 1,
@@ -2693,7 +2777,7 @@
    "align": 2,
    "fields": [
     {
-     "name": "bank",
+     "name": "nextHitCueSlot",
      "off": 0,
      "ctype": "u16",
      "count": 1,
@@ -2703,7 +2787,7 @@
      "size": 2
     },
     {
-     "name": "age",
+     "name": "hitCueAge",
      "off": 2,
      "ctype": "s8",
      "count": 1,
@@ -2884,7 +2968,7 @@
      "size": 2
     },
     {
-     "name": "winWaitFrames",
+     "name": "winInputDelayFrames",
      "off": 14,
      "ctype": "u16",
      "count": 1,
@@ -2894,7 +2978,7 @@
      "size": 2
     },
     {
-     "name": "winAnimFrame",
+     "name": "winAnimFrameCount",
      "off": 16,
      "ctype": "u16",
      "count": 1,
@@ -3051,7 +3135,7 @@
      "size": 2
     },
     {
-     "name": "rewardPersonaId",
+     "name": "dropOverrideItemId",
      "off": 72,
      "ctype": "u16",
      "count": 1,
@@ -3061,7 +3145,7 @@
      "size": 2
     },
     {
-     "name": "rewardPersonaChance",
+     "name": "dropOverrideChance",
      "off": 74,
      "ctype": "u8",
      "count": 1,
@@ -3322,7 +3406,7 @@
      "size": 4
     },
     {
-     "name": "otherStatusFlags",
+     "name": "clearStatusFlags",
      "off": 12,
      "ctype": "u32",
      "count": 1,
@@ -3332,7 +3416,7 @@
      "size": 4
     },
     {
-     "name": "baseValue",
+     "name": "buffMask",
      "off": 16,
      "ctype": "u32",
      "count": 1,
@@ -3372,7 +3456,7 @@
      "size": 1
     },
     {
-     "name": "damageType",
+     "name": "skillElement",
      "off": 25,
      "ctype": "s8",
      "count": 1,
@@ -3600,7 +3684,7 @@
      "size": 20
     },
     {
-     "name": "fadeTarget",
+     "name": "statusFadeFrom",
      "off": 68,
      "ctype": "struct RwRGBA",
      "count": 1,
@@ -3610,7 +3694,7 @@
      "size": 4
     },
     {
-     "name": "fadeStart",
+     "name": "statusFadeTo",
      "off": 72,
      "ctype": "struct RwRGBA",
      "count": 1,
@@ -3890,7 +3974,7 @@
      "size": 4
     },
     {
-     "name": "targetRot",
+     "name": "turnTargetPos",
      "off": 208,
      "ctype": "struct RwV3d",
      "count": 1,
@@ -4192,10 +4276,10 @@
     {
      "name": "",
      "off": 2564,
-     "ctype": "struct BtlUnit::(anonymous at include/Battle/btlUnit.h:170:9)",
+     "ctype": "struct BtlUnit::(anonymous at include/Battle/btlUnit.h:187:9)",
      "count": 1,
      "kind": "ptr",
-     "elem": "BtlUnit::(anonymous at include/Battle/btlUnit.h:170:9)",
+     "elem": "BtlUnit::(anonymous at include/Battle/btlUnit.h:187:9)",
      "esize": 4,
      "size": 4
     },
@@ -4418,7 +4502,7 @@
      "size": 4
     },
     {
-     "name": "idFlags",
+     "name": "navigatorLoadFlags",
      "off": 12,
      "ctype": "u16",
      "count": 1,
@@ -4428,7 +4512,7 @@
      "size": 2
     },
     {
-     "name": "idBank",
+     "name": "navigatorBank",
      "off": 14,
      "ctype": "u16",
      "count": 1,
@@ -4438,7 +4522,7 @@
      "size": 2
     },
     {
-     "name": "idBuffer",
+     "name": "navigatorBuffer",
      "off": 16,
      "ctype": "void *",
      "count": 1,
@@ -5033,7 +5117,7 @@
      "size": 44
     },
     {
-     "name": "personaSlotBits",
+     "name": "knownAffinityBits",
      "off": 18160,
      "ctype": "u32[106]",
      "count": 106,
@@ -5441,22 +5525,12 @@
     {
      "name": "altEquipments",
      "off": 384,
-     "ctype": "DatEquipment[4]",
-     "count": 4,
+     "ctype": "DatEquipment[20]",
+     "count": 20,
      "kind": "record",
      "elem": "DatEquipment",
      "esize": 20,
-     "size": 80
-    },
-    {
-     "name": "unused1d0",
-     "off": 464,
-     "ctype": "u8[320]",
-     "count": 320,
-     "kind": "scalar",
-     "elem": "u8",
-     "esize": 1,
-     "size": 320
+     "size": 400
     },
     {
      "name": "equipPairs",
@@ -5543,7 +5617,7 @@
      "size": 1
     },
     {
-     "name": "unk_05",
+     "name": "unused0005",
      "off": 5,
      "ctype": "u8",
      "count": 1,
@@ -5613,7 +5687,7 @@
      "size": 1
     },
     {
-     "name": "unk_2c",
+     "name": "unused002c",
      "off": 44,
      "ctype": "u32",
      "count": 1,
@@ -5623,7 +5697,7 @@
      "size": 4
     },
     {
-     "name": "unk_30",
+     "name": "unused0030",
      "off": 48,
      "ctype": "u32",
      "count": 1,
@@ -5931,7 +6005,7 @@
      "size": 512
     },
     {
-     "name": "eventProgress",
+     "name": "dayEventPriceIndex",
      "off": 1152,
      "ctype": "u8[64]",
      "count": 64,
@@ -5941,7 +6015,7 @@
      "size": 64
     },
     {
-     "name": "meetMonth",
+     "name": "cancellationMonth",
      "off": 1216,
      "ctype": "s8[30]",
      "count": 30,
@@ -5951,7 +6025,7 @@
      "size": 30
     },
     {
-     "name": "meetDay",
+     "name": "cancellationDay",
      "off": 1246,
      "ctype": "s8[30]",
      "count": 30,
@@ -6269,7 +6343,7 @@
      "size": 4
     },
     {
-     "name": "ownsModel",
+     "name": "freeModelOnDestroy",
      "off": 68,
      "ctype": "s32",
      "count": 1,
@@ -6479,7 +6553,7 @@
      "size": 1
     },
     {
-     "name": "wpnAnimId",
+     "name": "savedWpnEffectLayer",
      "off": 414,
      "ctype": "u16[5]",
      "count": 5,
@@ -6509,7 +6583,7 @@
      "size": 2
     },
     {
-     "name": "heldItemAmount",
+     "name": "heldItemFlags",
      "off": 428,
      "ctype": "u16",
      "count": 1,
@@ -6623,7 +6697,7 @@
      "size": 1
     },
     {
-     "name": "packedSpawnParams",
+     "name": "packedRouteCell",
      "off": 1,
      "ctype": "u8",
      "count": 1,
@@ -7148,7 +7222,7 @@
      "size": 4
     },
     {
-     "name": "slot",
+     "name": "lastCueAnimId",
      "off": 4,
      "ctype": "s16",
      "count": 1,
@@ -7168,7 +7242,7 @@
      "size": 2
     },
     {
-     "name": "startType",
+     "name": "streamChannel",
      "off": 8,
      "ctype": "s16",
      "count": 1,
@@ -7218,7 +7292,7 @@
      "size": 4
     },
     {
-     "name": "rampFrom",
+     "name": "seBankSlot",
      "off": 20,
      "ctype": "s16",
      "count": 1,
@@ -7228,7 +7302,7 @@
      "size": 2
     },
     {
-     "name": "rampTo",
+     "name": "seCueSlot",
      "off": 22,
      "ctype": "s16",
      "count": 1,
@@ -7238,7 +7312,7 @@
      "size": 2
     },
     {
-     "name": "rampTime",
+     "name": "seSetNumber",
      "off": 24,
      "ctype": "s16",
      "count": 1,
@@ -7248,7 +7322,7 @@
      "size": 2
     },
     {
-     "name": "rampFlags",
+     "name": "seSequenceNumber",
      "off": 26,
      "ctype": "s16",
      "count": 1,
@@ -7258,7 +7332,7 @@
      "size": 2
     },
     {
-     "name": "rampDelay",
+     "name": "seCueDelay",
      "off": 28,
      "ctype": "s16",
      "count": 1,
@@ -7268,7 +7342,7 @@
      "size": 2
     },
     {
-     "name": "rampActive",
+     "name": "lastSeBankSlot",
      "off": 30,
      "ctype": "s16",
      "count": 1,
@@ -7355,7 +7429,7 @@
      "size": 12
     },
     {
-     "name": "targetPos",
+     "name": "targetInput",
      "off": 60,
      "ctype": "struct RwV3d",
      "count": 1,
@@ -7402,7 +7476,7 @@
      "size": 4
     },
     {
-     "name": "motionData",
+     "name": "modelEffects",
      "off": 4,
      "ctype": "void *",
      "count": 1,
@@ -7422,7 +7496,7 @@
      "size": 32
     },
     {
-     "name": "mode",
+     "name": "effectLayer",
      "off": 40,
      "ctype": "u16",
      "count": 1,
@@ -7529,7 +7603,7 @@
      "size": 4
     },
     {
-     "name": "timeCopy",
+     "name": "secondaryTime",
      "off": 16,
      "ctype": "f32",
      "count": 1,
@@ -7549,7 +7623,7 @@
      "size": 4
     },
     {
-     "name": "blendTrack",
+     "name": "uvResources",
      "off": 24,
      "ctype": "MdlBlendTrack *",
      "count": 1,
@@ -7616,7 +7690,7 @@
      "size": 64
     },
     {
-     "name": "identityMat",
+     "name": "clipMatrix",
      "off": 64,
      "ctype": "struct RwMatrixTag",
      "count": 1,
@@ -7776,7 +7850,7 @@
      "size": 4
     },
     {
-     "name": "trackAnim",
+     "name": "uvAnim",
      "off": 868,
      "ctype": "struct MdlTrackAnim",
      "count": 1,
@@ -7886,7 +7960,7 @@
      "size": 1
     },
     {
-     "name": "shadowLightBlend",
+     "name": "shadowLightBaseBlend",
      "off": 940,
      "ctype": "f32",
      "count": 1,
@@ -7896,7 +7970,7 @@
      "size": 4
     },
     {
-     "name": "shadowLightMaxAngle",
+     "name": "shadowLightAngleThreshold",
      "off": 944,
      "ctype": "f32",
      "count": 1,

@@ -6574,3 +6574,21 @@ config/port64l_census.txt	orpheus	a	neither	0		written for Orpheus (the Linux x8
 docs/platform/linux.md	orpheus	a	neither	3	email=3	written for Orpheus (the three hits are glibc symbol versions)	keep; scrub email=3
 tools/p3/census_compare.py	orpheus	a	neither	0		written for Orpheus	keep
 tools/p3/release/test_linux64.sh	orpheus	a	neither	0		written for Orpheus (release packaging)	keep
+.github/actions/build/action.yml	orpheus	a	neither	0		written for Orpheus (the public CI: the build action of the checks)	keep
+.github/actions/build/build.sh	orpheus	a	neither	0		written for Orpheus (the public CI: the build in the project's container)	keep
+.github/actions/build/run.sh	orpheus	a	neither	0		written for Orpheus (the public CI)	keep
+.github/actions/build/test.sh	orpheus	a	neither	0		written for Orpheus (the public CI: --version, the synthetic disc tests, the update and EE arithmetic tests)	keep
+.github/workflows/ci.yml	orpheus	a	neither	0		written for Orpheus (the public CI: Build checks on main and pull requests, Linux x64 and Windows x64)	keep
+docs/p3/GL-TRACE.md	orpheus	a	neither	0		written for Orpheus (the GL submission trace, the upload caches and the shadow stencil)	keep
+docs/platform/disc_check.md	orpheus	a	neither	0		written for Orpheus (the disc image check)	keep
+src/platform/android/disc_check_jni.c	orpheus	a	neither	0		written for Orpheus (the launcher's disc image check)	keep
+src/platform/files/disc_check.c	orpheus	a	neither	0		written for Orpheus (the disc image check)	keep
+src/platform/files/disc_check.h	orpheus	a	neither	0		written for Orpheus (the disc image check)	keep
+src/render/p4gl_trace.h	orpheus	a	neither	0		written for Orpheus (the GL submission trace, compiled out by default)	keep
+tools/p3/routes/fps-dorm.route	orpheus	a	neither	0		written for Orpheus (an input script of the 60 Hz field mode)	keep
+tools/p3/routes/fps-npc.route	orpheus	a	neither	0		written for Orpheus (an input script of the 60 Hz field mode)	keep
+tools/p3/routes/fps-tart.route	orpheus	a	neither	0		written for Orpheus (an input script of the 60 Hz field mode)	keep
+tools/p3/tests/disc_check.sh	orpheus	a	neither	0		written for Orpheus (the disc image check's unit test runner; synthetic images only)	keep
+tools/p3/tests/disc_check_test.c	orpheus	a	neither	0		written for Orpheus (the disc image check's unit test; synthetic images only)	keep
+tools/p3/tests/disc_start.sh	orpheus	a	neither	0		written for Orpheus (the desktop start with refused disc images; synthetic images)	keep
+tools/p3/tests/skin_dirty_test.c	orpheus	a	neither	0		written for Orpheus (a test of the palette dirty tracking)	keep

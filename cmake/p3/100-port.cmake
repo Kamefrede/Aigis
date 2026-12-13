@@ -41,6 +41,7 @@ add_library(p3port OBJECT
   # files: the disc, its CVM containers and the CRI file systems
   src/platform/files/vfs.c
   src/platform/files/iso9660.c
+  src/platform/files/disc_check.c
   src/platform/files/io_worker.c
   src/platform/files/sce_file.c
   src/platform/files/sce_cdvd.c
@@ -124,6 +125,11 @@ target_include_directories(p3port PRIVATE src/movie src/render src/platform/file
 
 # Dev measurement only (docs/p3/OVERHEAD.md, tools/p3/perf/): -DP4_EE_COUNT=ON counts the calls of the EE adder/divider/square root and how often their result differs
 # from the host's plain round-toward-zero unit (a `p4pc ee_count:` line every 1000 flips). Off in every shipping build; the results of the game are the same either way.
+option(P3_GL_TRACE "Enable P4PC_GL_TRACE, the per-frame render-thread GL call trace" OFF)
+if(P3_GL_TRACE)
+  target_compile_definitions(p3port PRIVATE P3_GL_TRACE=1)
+endif()
+
 option(P4_EE_COUNT "count the EE float rules' triggers (dev measurement)" OFF)
 if(P4_EE_COUNT)
   set_source_files_properties(src/platform/ee_float.c PROPERTIES COMPILE_DEFINITIONS P4PC_EE_COUNT=1)

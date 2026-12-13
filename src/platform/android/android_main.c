@@ -22,10 +22,14 @@
 #include <unistd.h>
 
 #include <android/log.h>
+#include <SDL3/SDL_error.h>
 #include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_main.h>
+#include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_system.h>
 
+#include "disc_check.h"
 #include "iso9660.h"
 #include "p4pc/guest.h"
 #include "p4pc/os.h"
@@ -400,6 +404,33 @@ static void perf_game_priority(void) {
         perror("orpheus android: cannot raise the game thread's priority");
 }
 
+/* The game cannot start: say why in the log and, for a player, in a box (a scripted run only logs: nobody is there to tap it). The caller then ends the run; image.c is never reached with a file that is not there. */
+static void stop_with_message(const char *why, const char *text) {
+    fprintf(stderr, "orpheus: cannot start (%s): %s\n", why, text);
+    if (!p4cfg_player_run()) return;
+    /* the box is Android's (SDL's video driver shows it): the video system is not up yet this early, and the game is not going to need it */
+    if (!SDL_Init(SDL_INIT_VIDEO)) fprintf(stderr, "orpheus: SDL video could not start for the message box: %s\n", SDL_GetError());
+    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Orpheus", text, NULL))
+        fprintf(stderr, "orpheus: the message box could not be shown: %s\n", SDL_GetError());
+}
+
+/* The launcher checked the disc image when it was picked (OrpheusLauncher); this is the same check again at the start, for a file that changed since, a start from an old
+ * grant or an `am start`. 0: go on (a note for the log is written); -1: the reason was shown. */
+static int disc_image_ready(const char *iso) {
+    P4DiscReport report;
+    FILE *in = p4_os_fopen_rb(iso);
+    const int rc = p4_disc_check(in, &report);
+
+    if (in != NULL) fclose(in);
+    if (rc != 0) {
+        stop_with_message(p4_disc_status_name(report.status), report.message);
+        return -1;
+    }
+    fprintf(stderr, "orpheus: disc image check passed: %lld bytes, %s %lld bytes at %lld\n", report.file_size, P4_GAME_ELF, report.exe_size, report.exe_offset);
+    if (report.warning[0] != '\0') fprintf(stderr, "orpheus: disc image note: %s\n", report.warning);
+    return 0;
+}
+
 static void *game_thread(void *arg) {
     char *argv[2] = {(char *)"orpheus", NULL};
     int argc = 1;
@@ -416,18 +447,33 @@ static void *game_thread(void *arg) {
      * "Check failed: FindStackTop() > stack_end" and an abort). An attached thread is found by its TLS slot, whatever stack it runs on. */
     (void)SDL_GetAndroidJNIEnv();
     reserve_native_stack();
-    if ((elf == NULL || elf[0] == '\0') && iso != NULL && log != NULL) {
+    if (elf == NULL || elf[0] == '\0') {
         char *slash;
 
-        snprintf(dest, sizeof dest, "%s", log);
+        if (iso == NULL || iso[0] == '\0') {
+            stop_with_message("no disc image", "No disc image was chosen. Open Orpheus and choose the .iso of your Persona 3 FES (USA) disc first.");
+            *rc = 2;
+            return NULL;
+        }
+        if (disc_image_ready(iso) != 0) {
+            *rc = 2;
+            return NULL;
+        }
+        snprintf(dest, sizeof dest, "%s", log != NULL ? log : "");
         slash = strrchr(dest, '/');
         if (slash != NULL && (size_t)(slash - dest) + 14 < sizeof dest) {
             strcpy(slash + 1, P4_GAME_ELF);
             if (extract_elf(iso, dest) == 0) {
                 elf = dest;
             } else {
-                fprintf(stderr, "orpheus: cannot read %s from the disc image\n", P4_GAME_ELF);
+                stop_with_message("executable copy", "Orpheus could not copy the game's executable from the disc image into its own storage. Check that the device has free space, then try again.");
+                *rc = 2;
+                return NULL;
             }
+        } else {
+            stop_with_message("no storage folder", "Orpheus could not find its own storage folder, so it cannot start.");
+            *rc = 2;
+            return NULL;
         }
     }
     if (elf != NULL && elf[0] != '\0') {

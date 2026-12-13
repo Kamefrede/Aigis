@@ -20,7 +20,7 @@ void frFontRasterUploadGlyph(FrFontRasterEntry* entry, u8* glyphData, int palett
     if (decoded == NULL) {
         K_Assert("frFontRaster.c", 0x1ac);
     }
-    FUN_00521250(decoded, DAT_006a2130 + paletteIndex * 0x40, 0x40);
+    FUN_00521250(decoded, sFrFontRasterPalettes + paletteIndex * 0x40, 0x40);
     func_004cde40(entry->texture);
     entry->palette = (short)paletteIndex;
 }

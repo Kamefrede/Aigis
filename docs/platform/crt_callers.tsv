@@ -323,7 +323,7 @@ Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040b7b0	config/host_symbols_allow.txt:__stack_chk_fail
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040bac0	config/host_symbols_allow.txt:__stack_chk_fail
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040bde0	config/host_symbols_allow.txt:__stack_chk_fail
-Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040c170	config/host_symbols_allow.txt:__stack_chk_fail
+Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	fclShopGetDeadlineReminderMessageId	config/host_symbols_allow.txt:__stack_chk_fail
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040c420	config/host_symbols_allow.txt:__stack_chk_fail
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040c6d0	config/host_symbols_allow.txt:__stack_chk_fail
 Android-arm64	__stack_chk_fail	__stack_chk_fail	reviewed host	gen/p4pc_tables64.c	func_0040ca00	config/host_symbols_allow.txt:__stack_chk_fail
@@ -782,15 +782,15 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlCamera_inferred_001bd7d0.c	btlCameraInitSystem	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplAllocColor	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplAllocColorPair	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplAllocColorValueTarget	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewIdHandle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewIdHandleFromUnit	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplAllocFieldLightPair	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplCreateUnitLightModelWork	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplCloneUnitLightModelWork	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewPatternWork	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewPatternWorkFromUnit	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewWideIdHandle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewWideIdHandleFromUnit	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewZeroedIdHandle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplNewZeroedIdHandleFromUnit	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplCreateLightModelWork	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplCloneLightModelWork	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplCreatePlacementModelWork	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEPL.c	btlEplClonePlacementModelWork	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEffect.c	btlEffectLoadFilesSync	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEffect_inferred_001d6a60.c	btlEffectAllocNodePool	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Battle/btlEffect_inferred_001d6f20.c	btlEffectCreatePlacementEntry	docs/platform/crt_boundary.md#binding-inventory
@@ -855,10 +855,10 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Event/y_fclCmbBall.c	fclCmbBallTaskCreateSlots	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBattleOnly.c	EffBattleAllocWork	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterAllocSlots	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterAllocSlotsSmall	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterAllocRingSlots	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterAllocSpawnSlots	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCopiedCreate	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCreateRefObj	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCreateTextureRef	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterDirectCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effCrossfade.c	CrossfadeCreateTask	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effDistortParticle.c	DistortParticleAlloc	docs/platform/crt_boundary.md#binding-inventory
@@ -881,8 +881,8 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleCreateBlock	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleCreateFromParent	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleCreateFromSource	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleRebuildSubtypeChain	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleRebuildSubtypeChainAlt	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleRebuildChildRecords	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effParticle.c	ParticleRebuildChildTrees	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashAgedBoxAllocBlock	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashAgedBoxAllocFromParent	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashBoxAllocBlock	docs/platform/crt_boundary.md#binding-inventory
@@ -928,12 +928,12 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/effModel.c	EffModelCreateDrawable	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListAppendBlock	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListAppendNode	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListCopy	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListCopyReversedShared	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListWrapCopy	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListWrapShared	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00481d80.c	mdlEffectCreateTrackInstance	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00481d80.c	mdlEffectShareTrackInstance	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00481d80.c	mdlEffectCreateSharedResourceTrackInstance	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00481f30.c	mdlEffectLoadTrackResource	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00484570.c	mdlEffectCreatePrimitiveRecord	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	chkmemAllocSiteTag	chkmemAllocSiteTag	retail binding	src/Graphics/Model/mdlEffect_inferred_00484830.c	mdlEffectCreateChildRecord	docs/platform/crt_boundary.md#binding-inventory
@@ -1286,12 +1286,12 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashBoxEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashCenteredStripEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitDirectionalQuads	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitQuads	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRadialEmitQuads	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitFans	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRadialEmitFans	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRotatingEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashTexturedEmitDirectionalQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircleScaled	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCenterAnchoredCircle	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonThunder.c	ThunderBoltUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonThunder.c	ThunderOrbitBoltUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	cosf	func_0044b610	retail binding	src/Graphics/Effect/effPolygonWind.c	FallingFunnelWindUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
@@ -1411,14 +1411,14 @@ Android-arm64,Win64,x64	exit	exit	reviewed host adapter	src/viewer/p4pc_viewer.c
 Win32,i386	fabsf	func_0044b6c0	retail binding	gen/p4pc_tables.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,x64	fabsf	func_0044b6c0	retail binding	gen/p4pc_tables64.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory
 Win64	fabsf	func_0044b6c0	retail binding	gen/p4pc_tables64w.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlCamera.c	btlCameraClampOffsetToLimit	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlCamera.c	btlCameraTryShiftForXZLimit	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlCamera_inferred_001be900.c	btlAct_SKILL_RECITE_E	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlCamera_inferred_001c79e0.c	btlCameraBuildPosePair	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlCamera_inferred_001ca590.c	btlCameraFrameSweep	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlTarget.c	btlTargetAngleBetween	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Battle/btlTarget.c	btlTargetNearSegment	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircleScaled	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCenterAnchoredCircle	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Model/mdlEffect_inferred_0048a980.c	EffWaveUpdate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Model/mdlEffect_inferred_0048c4e0.c	EffMotionEmitterUpdate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	fabsf	func_0044b6c0	retail binding	src/Graphics/Model/mdlEffect_inferred_0048cdf0.c	mdlEffectUpdateHelixEmitter	docs/platform/crt_boundary.md#binding-inventory
@@ -1799,8 +1799,8 @@ Win32,i386	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonTra
 Win32,i386	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonTrack.c	TrackCreateFromSourceCopy	docs/platform/crt_boundary.md#binding-inventory
 Win32,i386	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonTrack.c	TrackCreateWithMode	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonTrack.c	TrackLoadRecord	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonWind.c	FallingFunnelWindInitEntries	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonWind.c	SpiralWindInitEntries	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonWind.c	FallingFunnelWindInitStripColorsAndUCoords	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonWind.c	SpiralWindInitStripColorsAndUCoords	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effPolygonWind.c	WindAllocKindEntry	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/effTLP.c	TlpCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Effect/eff_afpack.c	AfPackBindResource	docs/platform/crt_boundary.md#binding-inventory
@@ -1808,9 +1808,9 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	s
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/effModel.c	EffModelCloneDrawable	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/effModel.c	EffModelCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/effModel.c	EffModelCreateDrawable	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectCloneHelperInstance	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectCloneScreenSprite	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectCloneInstance	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectCopyRecord	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectCopyNodePrefix	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListAppendBlock	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListWrapCopy	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/Graphics/Model/mdlEffect_inferred_00481f30.c	mdlEffectLoadTrackResource	docs/platform/crt_boundary.md#binding-inventory
@@ -2007,7 +2007,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	s
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_00110850.c	calCaptureStateImage	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_0018f7b0.c	K_MapEditTask	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_0020e010.c	btlSelectionPushEntry	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeLimitUpdateInput	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeNameUpdateInput	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memcpy	func_0043f810	retail binding	src/unplaced/unplaced_inferred_0034a630.c	fclCmbBallSlotsUpdate	docs/platform/crt_boundary.md#binding-inventory
 Android-arm64,Win64	memcpy	memcpy	reviewed host	src/Battle/btlEPL.c	btlEplStepLightFadeInOut	config/host_symbols_allow.txt:memcpy
 Android-arm64,Win64	memcpy	memcpy	reviewed host	src/Battle/btlMain_inferred.c	btlQuatMatrixPacketUpdate	config/host_symbols_allow.txt:memcpy
@@ -2114,7 +2114,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	memmove	memmove	reviewed host	src/mov
 AArch64,Android-arm64,Win32,Win64,i386,x64	memmove	memmove	reviewed host	src/movie/adx_dec.c	p4adx_pull	config/host_symbols_allow.txt:memmove
 AArch64,Android-arm64,Win32,Win64,i386,x64	memmove	memmove	reviewed host	src/movie/mpeg2_dec.c	p4mpeg2_receive	config/host_symbols_allow.txt:memmove
 AArch64,Android-arm64,Win32,Win64,i386,x64	memmove	memmove	reviewed host	src/movie/sfd_demux.c	ensure	config/host_symbols_allow.txt:memmove
-AArch64,Android-arm64,Win32,Win64,i386,x64	memset	FUN_0043f9c8	retail binding	src/Battle/btlCamera.c	btlCameraResetWork	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memset	FUN_0043f9c8	retail binding	src/Battle/btlCamera.c	btlCameraB64ResetWork	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	FUN_0043f9c8	retail binding	src/comuData.c	comuDataClearList	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	FUN_0043f9c8	retail binding	src/comuData.c	comuDataRemoveAndReleaseNode	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	FUN_0043f9c8	retail binding	src/g_data/g_data.c	datBuildPersonaDisplayName	docs/platform/crt_boundary.md#binding-inventory
@@ -2207,7 +2207,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	s
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Event/mt_evtCustomEvent_inferred.c	evtModelQueueMotionAt	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Event/mt_misc_inferred_00291530.c	mtMiscCollectType2Records	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCopiedCreate	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCreateRefObj	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterCreateTextureRef	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effBlurFilter.c	effBlurFilterDirectCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effCrossfade.c	CrossfadeCreateTask	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Effect/effDistortParticle.c	DistortParticleAlloc	docs/platform/crt_boundary.md#binding-inventory
@@ -2247,10 +2247,10 @@ Win32,i386	memset	func_0043f9c8	retail binding	src/Graphics/Model/effModel.c	Eff
 AArch64,Win32,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/effModel.c	EffModelCloneDrawable	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/effModel.c	EffModelCreate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/effModel.c	EffModelCreateDrawable	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectInitParticleState	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectInitState	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListAppendBlock	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListAppendNode	docs/platform/crt_boundary.md#binding-inventory
-Win32,i386	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListCopy	docs/platform/crt_boundary.md#binding-inventory
+Win32,i386	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListCopyReversedShared	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListWrapCopy	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect.c	mdlEffectListWrapShared	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Graphics/Model/mdlEffect_inferred_00484570.c	mdlEffectCreatePrimitiveRecord	docs/platform/crt_boundary.md#binding-inventory
@@ -2355,7 +2355,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	s
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Yajima/y_list.c	yListSlotSortWeighted	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Yajima/y_misc_inferred_00182310.c	FldAmbientFlagClear	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Yajima/y_smap.c	smapUpdateItems	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Yajima/y_timeLimit.c	yTimeLimitReset	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/Yajima/y_timeLimit.c	yTimeNameReset	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/cldScheduler.c	cldSchedulerInit	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/cldScheduler.c	cldSchedulerStart	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	memset	func_0043f9c8	retail binding	src/cldScheduler.c	cldSchedulerTaskUpdate	docs/platform/crt_boundary.md#binding-inventory
@@ -2674,9 +2674,9 @@ Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonFlash.c	p4_vu0_w
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonRing.c	p4_vu0_pack_vf10_255	config/host_symbols_allow.txt:memset
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonRing.c	p4_vu0_set_x	config/host_symbols_allow.txt:memset
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonRing.c	p4_vu0_word_bytes_to_lanes	config/host_symbols_allow.txt:memset
-Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderBoltWriteRows	config/host_symbols_allow.txt:memset
-Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderOrbitBoltWriteRows	config/host_symbols_allow.txt:memset
-Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderPairedWriteRows	config/host_symbols_allow.txt:memset
+Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderBoltTintAndQueue	config/host_symbols_allow.txt:memset
+Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderOrbitBoltTintAndQueue	config/host_symbols_allow.txt:memset
+Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	ThunderPairedTintAndQueue	config/host_symbols_allow.txt:memset
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	p4_vu0_set_x	config/host_symbols_allow.txt:memset
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonThunder.c	p4_vu0_word_bytes_to_lanes	config/host_symbols_allow.txt:memset
 Win64	memset	memset	reviewed host	src/Graphics/Effect/effPolygonTrack.c	p4_vu0_pack_vf10_255	config/host_symbols_allow.txt:memset
@@ -3311,12 +3311,12 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashBoxEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashCenteredStripEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitDirectionalQuads	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitQuads	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRadialEmitQuads	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashEvolvingRadialEmitFans	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRadialEmitFans	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashRotatingEmitQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonFlash.c	FlashTexturedEmitDirectionalQuads	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircle	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCircleScaled	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonRing.c	RingRebuildCenterAnchoredCircle	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonThunder.c	ThunderBoltUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonThunder.c	ThunderOrbitBoltUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	sinf	func_0044b7b0	retail binding	src/Graphics/Effect/effPolygonThunder.c	ThunderPairedUpdateStrip	docs/platform/crt_boundary.md#binding-inventory
@@ -3729,7 +3729,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Kosak
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Kosaka/k_texStrip.c	K_TexStripBuildUpdate	config/host_symbols_allow.txt:strcat
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Kosaka/k_texStrip.c	K_TexStripLoadUpdate	config/host_symbols_allow.txt:strcat
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Yajima/y_misc_inferred.c	fclExpandNameTags	config/host_symbols_allow.txt:strcat
-AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Yajima/y_timeLimit.c	yTimeLimitReset	config/host_symbols_allow.txt:strcat
+AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/Yajima/y_timeLimit.c	yTimeNameReset	config/host_symbols_allow.txt:strcat
 Win32,i386	strcat	strcat	reviewed host	src/cri/adx_init.c	func_004d32f8	config/host_symbols_allow.txt:strcat
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/cri/adx_init.c	func_004e72a0	config/host_symbols_allow.txt:strcat
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcat	strcat	reviewed host	src/cri/ci_dv.c	func_004e6640	config/host_symbols_allow.txt:strcat
@@ -3750,7 +3750,7 @@ AArch64,Android-arm64,x64	strcmp	func_004426e8	retail binding	gen/p4pc_tables64.
 Win64	strcmp	func_004426e8	retail binding	gen/p4pc_tables64w.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Graphics/Model/mdlManager.c	mdlGetFrameNameUserData	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Graphics/Model/mdlMatAnim.c	mdlMatAnimCollectMaterial	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Graphics/Model/mdlMatAnim.c	mdlMatAnimCountAtomicMatch	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Graphics/Model/mdlMatAnim.c	mdlMatAnimCountNameArrayMatchesInAtomic	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Kernel/h_memcard_inferred.c	sdkFilerTaskUpdate	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Kernel/h_memcard_inferred_004673c0.c	sdkFilerScanDirectory	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strcmp	func_004426e8	retail binding	src/Kernel/sdkCdvd.c	H_Cdvd_AcquireDirectory	docs/platform/crt_boundary.md#binding-inventory
@@ -3954,7 +3954,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	s
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	src/renderware/plcore/rwstring.c	_rwStringOpen	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	src/unplaced/unplaced_inferred_00111bc0.c	datEntryDrawCount	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	src/unplaced/unplaced_inferred_0020e010.c	btlSelectionDrawValue	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeLimitUpdateInput	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	func_00442948	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeNameUpdateInput	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	strlen	reviewed host	src/cri/adxt_start.c	ADXB_SetExtString	config/host_symbols_allow.txt:strlen
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	strlen	reviewed host	src/cri/adxt_start.c	func_004c3dd8	config/host_symbols_allow.txt:strlen
 AArch64,Android-arm64,Win32,Win64,i386,x64	strlen	strlen	reviewed host	src/cri/ci_dv.c	func_004e5c68	config/host_symbols_allow.txt:strlen
@@ -4023,7 +4023,7 @@ AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	src/cri/re4/sud_lib.c	SUD_AnalyTypeDivField	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	src/render/p4gl_im2d.c	p4gl_layout_model_material	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	src/renderware/plcore/rwstring.c	_rwStringOpen	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeLimitUpdateInput	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	func_00442c30	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeNameUpdateInput	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	strncmp	reviewed host adapter	src/render/p4gl_context.c	p4gl_context_present	config/crt_host_adapters.json:src/render/p4gl_context.c
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncmp	strncmp	reviewed host adapter	src/render/p4gl_gl.c	p4gl_gl_load	config/crt_host_adapters.json:src/render/p4gl_gl.c
 Win32,i386	strncmp	strncmp	reviewed host adapter	src/viewer/p4pc_viewer.c	main	config/crt_host_adapters.json:src/viewer/p4pc_viewer.c
@@ -4054,7 +4054,7 @@ i386	strncpy	func_00442de8	retail binding	src/promoted/code1_003d.c	func_003dddf
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncpy	func_00442de8	retail binding	src/promoted/code1_003d.c	func_003de110	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncpy	func_00442de8	retail binding	src/renderware/plcore/rwstring.c	_rwStringOpen	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,Win32,Win64,i386,x64	strncpy	func_00442de8	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeLimitRecordInput	docs/platform/crt_boundary.md#binding-inventory
-AArch64,Android-arm64,Win32,Win64,i386,x64	strncpy	func_00442de8	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeLimitUpdateInput	docs/platform/crt_boundary.md#binding-inventory
+AArch64,Android-arm64,Win32,Win64,i386,x64	strncpy	func_00442de8	retail binding	src/unplaced/unplaced_inferred_0029e9b0.c	yTimeNameUpdateInput	docs/platform/crt_boundary.md#binding-inventory
 Win32,i386	strrchr	strrchr	reviewed host adapter	src/movie/p4pc_sfdview.c	list_dir	config/crt_host_adapters.json:src/movie/p4pc_sfdview.c
 Win32,i386	strstr	func_00443010	retail binding	gen/p4pc_tables.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory
 AArch64,Android-arm64,x64	strstr	func_00443010	retail binding	gen/p4pc_tables64.c	<data/address relocation>	docs/platform/crt_boundary.md#binding-inventory

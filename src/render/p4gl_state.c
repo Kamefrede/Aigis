@@ -115,6 +115,40 @@ int32_t RpSkySelectDeepZBuffer(int32_t arg0)
 static uint32_t sSkyDither;
 static uint32_t sSkyAlpha1 = 0x44u;
 static uint32_t sSkyTest1;
+
+/* Diagnostic only. Return PCs relative to the PE image, for the symbol table of
+ * this exact binary. A trace is for attribution, never for timings. */
+#if defined(P3_GL_TRACE) && defined(_WIN64)
+static void date_stack(const char *pass, unsigned count, unsigned mesh, unsigned variant)
+{
+    extern unsigned short __stdcall RtlCaptureStackBackTrace(unsigned long, unsigned long, void **, unsigned long *);
+    extern const char __ImageBase;
+    extern uint32_t p4pc_flip_count(void);
+    static FILE *f;
+    static int init;
+    if (!init) {
+        init = 1;
+        const char *path = getenv("P4PC_DATE_TRACE");
+        if (path && path[0]) f = fopen(path, "w");
+        if (f) fprintf(f, "flip,pass,test,alpha,mask,count,mesh,variant,rvas\n");
+    }
+    if (!f) return;
+    void *pc[40];
+    unsigned n = RtlCaptureStackBackTrace(1, 40, pc, NULL);
+    fprintf(f, "%u,%s,%04x,%08x,%08x,%u,%u,%u,", (unsigned)p4pc_flip_count(), pass, (unsigned)sSkyTest1,
+            (unsigned)sSkyAlpha1, (unsigned)p4gl_frame_mask_get(), count, mesh, variant);
+    for (unsigned i = 0; i < n; ++i) {
+        const uintptr_t rva = (uintptr_t)pc[i] - (uintptr_t)&__ImageBase;
+        if (rva < UINT32_MAX) fprintf(f, "%x ", (unsigned)rva);
+    }
+    fputc('\n', f);
+}
+
+void p4gl_date_trace(const char *pass, unsigned count, unsigned mesh, unsigned variant)
+{
+    date_stack(pass, count, mesh, variant);
+}
+#endif
 static const float *sSkyFarFog;   /* the game's float, read per draw (sky2hook device.cpp) */
 static int32_t sSkyMaxMip;
 static int sSkyBlendWarned;
@@ -134,6 +168,9 @@ int32_t RpSkyRenderStateSet(int32_t state, uint32_t value)
         return 1;
     case P4GL_SKY_ATEST_1:
         sSkyTest1 = value & 0xffffu;
+#if defined(P3_GL_TRACE) && defined(_WIN64)
+        if (sSkyTest1 & 0x4000u) date_stack("setup", 0, 0, 0);
+#endif
         return 1;
     case P4GL_SKY_FARFOGPLANE:
         if (value == 0) {

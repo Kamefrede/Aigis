@@ -7,6 +7,7 @@
 
 #include "p4gl_fence.h"
 #include "p4gl_gl.h"
+#include "p4gl_trace.h"
 #include "p4gl_win.h"
 
 typedef struct P4GlSyncObject *P4GlSync;
@@ -65,7 +66,7 @@ void p4gl_fence_reset(void)
 
 void p4gl_fence_finish(void)
 {
-    if (F.finish != NULL) F.finish();
+    if (F.finish != NULL) P4GL_SYNC(P4GL_FINISH, F.finish());
 }
 
 /* 1 when the GPU got past the fence. *stalled is set when it had not yet when asked (a poll with no timeout first: the common answer costs one call, and the count is this
@@ -73,14 +74,14 @@ void p4gl_fence_finish(void)
 static int waitFor(P4GlSync sync, int *stalled)
 {
     unsigned waitedMs = 0;
-    GLenum r = F.clientWait(sync, P4GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+    GLenum r = P4GL_SYNC(P4GL_WAIT, F.clientWait(sync, P4GL_SYNC_FLUSH_COMMANDS_BIT, 0));
 
     *stalled = 0;
     if (r == P4GL_ALREADY_SIGNALED || r == P4GL_CONDITION_SATISFIED) return 1;
     if (r != P4GL_TIMEOUT_EXPIRED) return 0; /* P4GL_WAIT_FAILED */
     *stalled = 1;
     for (;;) {
-        r = F.clientWait(sync, P4GL_SYNC_FLUSH_COMMANDS_BIT, 100ull * 1000000ull);
+        r = P4GL_SYNC(P4GL_WAIT, F.clientWait(sync, P4GL_SYNC_FLUSH_COMMANDS_BIT, 100ull * 1000000ull));
         if (r == P4GL_ALREADY_SIGNALED || r == P4GL_CONDITION_SATISFIED) return 1;
         if (r != P4GL_TIMEOUT_EXPIRED) return 0;
         waitedMs += 100;
@@ -96,7 +97,7 @@ void p4gl_fence_frame_end(void)
     if (F.want != F.depth) {
         /* the ring is indexed by the depth: start it over, deleting the fences left in it (this thread owns the context) */
         for (int i = 0; i < FENCE_MAX_DEPTH; i++) {
-            if (F.ring[i] != NULL && !F.broken) F.deleteSync(F.ring[i]);
+            if (F.ring[i] != NULL && !F.broken) P4GL_SYNC(P4GL_DELETE_SYNC, F.deleteSync(F.ring[i]));
             F.ring[i] = NULL;
         }
         F.frames = 0;
@@ -104,7 +105,7 @@ void p4gl_fence_frame_end(void)
     }
     if (F.depth <= 0 || F.broken) return;
     slot = F.frames % (unsigned)F.depth;
-    fresh = F.fenceSync(P4GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    fresh = P4GL_SYNC(P4GL_FENCE, F.fenceSync(P4GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
     if (fresh == NULL) {
         F.broken = 1;
         fprintf(stderr, "p4gl: glFenceSync failed: the GPU frames in flight are not bounded\n");
@@ -122,7 +123,7 @@ void p4gl_fence_frame_end(void)
             F.broken = 1;
             fprintf(stderr, "p4gl: the GPU did not finish a frame within %u s (or the wait failed): the frames in flight are no longer bounded\n", FENCE_GIVE_UP_MS / 1000u);
         }
-        F.deleteSync(oldest);
+        P4GL_SYNC(P4GL_DELETE_SYNC, F.deleteSync(oldest));
         {
             const uint64_t ns = SDL_GetTicksNS() - t0;
 

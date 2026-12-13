@@ -17,6 +17,8 @@
 #define ISO_PVD_SECTOR 16LL
 #define ISO_MAX_DEPTH 16
 #define ISO_PATH_MAX 512
+/* The root directory of a volume that is checked before it is trusted (iso_walk_root): a real one is a few sectors. */
+#define ISO_ROOT_MAX (16LL << 20)
 
 static unsigned le32(const unsigned char *p)
 {
@@ -113,7 +115,7 @@ static size_t clean_name(const unsigned char *name, unsigned len, char *out)
 /* Visits the directory whose data is `length` bytes at absolute offset `extent`.
  * Subdirectories are walked recursively; `prefix` is the path of this directory. */
 static int walk_dir(FILE *fp, long long base, long long extent, unsigned length, const char *prefix,
-                    int depth, iso_visit_fn visit, void *ctx)
+                    int depth, int recurse, iso_visit_fn visit, void *ctx)
 {
     unsigned char *dir;
     unsigned pos = 0;
@@ -178,8 +180,12 @@ static int walk_dir(FILE *fp, long long base, long long extent, unsigned length,
         }
 
         if (rec[25] & 0x02) {
+            if (!recurse) {
+                pos += rec_len;
+                continue;
+            }
             rc = walk_dir(fp, base, base + (long long)le32(rec + 2) * ISO_SECTOR, le32(rec + 10), path,
-                          depth + 1, visit, ctx);
+                          depth + 1, recurse, visit, ctx);
             if (rc != 0) {
                 break;
             }
@@ -193,21 +199,55 @@ static int walk_dir(FILE *fp, long long base, long long extent, unsigned length,
     return rc;
 }
 
-int iso_walk(FILE *fp, long long base, iso_visit_fn visit, void *ctx)
+/* The primary volume descriptor at `base`, or -1: unreadable, or not a type 1 descriptor with the "CD001" identifier. */
+static int read_pvd(FILE *fp, long long base, unsigned char *pvd)
+{
+    if (iso_read_at(fp, base + ISO_PVD_SECTOR * ISO_SECTOR, pvd, 2048) != 0) {
+        return -1;
+    }
+    if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int walk_volume(FILE *fp, long long base, int recurse, iso_visit_fn visit, void *ctx)
 {
     unsigned char pvd[2048];
     const unsigned char *root;
 
-    if (iso_read_at(fp, base + ISO_PVD_SECTOR * ISO_SECTOR, pvd, sizeof pvd) != 0) {
-        return -1;
-    }
-    if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0) {
+    if (read_pvd(fp, base, pvd) != 0) {
         return -1;
     }
     root = pvd + 156;
     if ((root[25] & 0x02) == 0) {
         return -1;
     }
-    return walk_dir(fp, base, base + (long long)le32(root + 2) * ISO_SECTOR, le32(root + 10), "", 0,
+    if (!recurse && le32(root + 10) > ISO_ROOT_MAX) {
+        return -1;
+    }
+    return walk_dir(fp, base, base + (long long)le32(root + 2) * ISO_SECTOR, le32(root + 10), "", 0, recurse,
                     visit, ctx);
+}
+
+int iso_walk(FILE *fp, long long base, iso_visit_fn visit, void *ctx)
+{
+    return walk_volume(fp, base, 1, visit, ctx);
+}
+
+int iso_walk_root(FILE *fp, long long base, iso_visit_fn visit, void *ctx)
+{
+    return walk_volume(fp, base, 0, visit, ctx);
+}
+
+int iso_volume_info(FILE *fp, long long base, IsoVolumeInfo *info)
+{
+    unsigned char pvd[2048];
+
+    if (read_pvd(fp, base, pvd) != 0) {
+        return -1;
+    }
+    info->block_size = (unsigned)pvd[128] | ((unsigned)pvd[129] << 8);
+    info->volume_bytes = (long long)le32(pvd + 80) * (long long)info->block_size;
+    return info->block_size == ISO_SECTOR ? 0 : -1;
 }

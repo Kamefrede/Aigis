@@ -22,13 +22,33 @@ import java.io.File;
  * and the game executable is read from the disc image. A launch with an `iso` extra (tests) skips this screen and forwards its extras to the game.
  *
  * After a native crash a banner (never a dialog) offers the crash report, the same zip as "Export logs".
+ *
+ * The picked file is checked at once (libdisccheck.so, the same rules and sentences as the game's own start: src/platform/files/disc_check.c): the setup screen says in plain words
+ * what is wrong with a copy that is cut short, a file that is not an .iso, or another game's disc, and Start stays disabled until the file passes.
  */
 public class OrpheusLauncher extends Activity {
     private static final int REQ_ISO = 1;
     private static final int REQ_LOGS = 3;
     private static final String PREFS = "orpheus";
+    private static final String UNREADABLE = "Orpheus can't read this file. Check that it is still there, then pick it again.";
+
+    /** String[3]{status, message, warning} for the disc image behind the descriptor (taken over; -1 for a file that could not be opened); status "ok" = usable. */
+    private static native String[] nativeCheckDisc(int fd);
+
+    private static boolean checkLoaded;
+
+    static {
+        try {
+            System.loadLibrary("disccheck");
+            checkLoaded = true;
+        } catch (UnsatisfiedLinkError e) {
+            android.util.Log.w("orpheus", "the disc image check is not available; the game checks the file when it starts", e);
+        }
+    }
 
     private SharedPreferences prefs;
+    private int checkSeq;
+    private TextView note;
     private TextView status;
     private Button start;
     private LinearLayout crashBanner;
@@ -62,6 +82,10 @@ public class OrpheusLauncher extends Activity {
         status = new TextView(this);
         status.setPadding(0, 32, 0, 32);
         col.addView(status);
+        note = new TextView(this);
+        note.setPadding(0, 0, 0, 32);
+        note.setVisibility(View.GONE);
+        col.addView(note);
         col.addView(button("Choose disc image (.iso)", REQ_ISO));
         start = new Button(this);
         start.setText("Start");
@@ -202,10 +226,47 @@ public class OrpheusLauncher extends Activity {
         }
     }
 
+    /** The disc check of the picked document: {status, message, warning}. Runs off the UI thread (a descriptor behind an SD card or a cloud provider can be slow to answer). */
+    private String[] checkDisc(String uri) {
+        if (!checkLoaded) {
+            // no native check: what the setup screen did before it existed (the game checks the file when it starts)
+            return readable(uri) ? new String[] {"ok", "", ""} : new String[] {"unreadable", UNREADABLE, ""};
+        }
+        ParcelFileDescriptor pfd = null;
+        try {
+            pfd = getContentResolver().openFileDescriptor(Uri.parse(uri), "r");
+        } catch (Exception e) {
+            android.util.Log.w("orpheus", "cannot open the disc image: " + e);
+        }
+        final String[] result = nativeCheckDisc(pfd != null ? pfd.detachFd() : -1);
+        android.util.Log.i("orpheus", "disc image check: " + (result != null ? result[0] + " " + result[1] + result[2] : "no answer"));
+        return result != null ? result : new String[] {"ok", "", ""};
+    }
+
     private void refresh() {
-        final boolean iso = readable(prefs.getString("iso", null));
-        status.setText("Disc image: " + (iso ? "ready" : "not chosen") + "\nSaves: " + getFilesDir() + "/saves");
-        start.setEnabled(iso);
+        final String uri = prefs.getString("iso", null);
+        final String saves = "\nSaves: " + getFilesDir() + "/saves";
+        final int seq = ++checkSeq;
+        start.setEnabled(false);
+        note.setVisibility(View.GONE);
+        if (uri == null) {
+            status.setText("Disc image: not chosen" + saves);
+            return;
+        }
+        status.setText("Disc image: checking..." + saves);
+        new Thread(() -> {
+            final String[] result = checkDisc(uri);
+            runOnUiThread(() -> {
+                if (seq != checkSeq) return; // a newer pick or refresh has its own answer coming
+                final boolean usable = "ok".equals(result[0]);
+                status.setText("Disc image: " + (usable ? "ready" : "can't be used") + saves);
+                start.setEnabled(usable);
+                final String text = usable ? result[2] : result[1];
+                note.setText(text);
+                note.setTextColor(usable ? 0xFFFFC107 : 0xFFFF6B6B);
+                note.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            });
+        }, "disc-check").start();
     }
 
     private void launch(String iso, String elf, Intent from) {

@@ -1,0 +1,25 @@
+# the school's 2F hallway on 9/12 After School (fixture gf-p3v-15536-Save5-9-11): stand and watch the NPCs that walk, then walk the hero (stick half and full), stop, turn.
+include lib/load_slot1_any.route
+include lib/w3_to_school.route
+log FPSN classroom
+hold up 12
+sleep 40
+wait field=f006_003 control timeout=600
+teleport 597 3 581 nudge=up post=2
+hold down 7
+spam cross every=40 until field=f006_004 control timeout=3000
+hold up 12
+log FPSN hall
+sleep 240
+log FPSN walk
+hold left 60
+sleep 20
+hold right 60
+hold up 30
+hold down 30
+log FPSN end
+sleep 60
+exit 0
+label freeday
+log FPSN freeday
+exit 3

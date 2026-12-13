@@ -1,0 +1,35 @@
+# a Tartarus floor (fixture gf-23592-Save2-1-31: 1/31 Dark Hour, the Entrance, Mitsuru, Koromaru and Aigis follow): the Terminal Point to the 2nd listed floor, then
+# walk with the followers (holds, stops, turns) while the Shadows wander. Exit 0.
+include lib/load_slot1_any.route
+wait field=f032_002 control timeout=600
+hold up 6
+sleep 30
+include lib/w3_npc.route X=685 Z=938 D=70
+goto go
+label nonpc
+goto stuck
+label go
+sleep 100
+wait task=y_StratumParts_proc timeout=300 else=stuck
+press up
+sleep 40
+press cross
+sleep 60
+talk idle=60 until control or battle timeout=6000 else=stuck
+hold up 6
+sleep 60
+log FPST floor
+hold up 40
+sleep 20
+hold left 40
+hold right 30
+hold down 40
+sleep 20
+hold up+right 40
+hold left 20
+sleep 40
+log FPST end
+exit 0
+label stuck
+log FPST stuck
+exit 3

@@ -6,13 +6,16 @@
 # `name local`   host storage, exactly as at the control (the decomp named them before gate 569; no row ever placed them): reviewed so far only as "unchanged".
 # Rows are sorted by name inside each section.
 gSkyDmaPacketCursor placed  # 0x007ce9f4 mdlEffect.c (was `static u8 *puGpffffbd04;`, extern in the mirror; rwcore.c reads the same word by name)
+sBtlUnitShakeDecay placed  # 0x007cae10 btlUnit.c (was sBtlUnitNullifyScale, an address-comment static in port_symbols_statics.txt, until gate 612)
 sContinueEventSeqStarted placed  # 0x007ce5b0 scrComuCommand.c (was sDat007ce5b0 in port_symbols_statics.txt)
-sDatScriptCurrent placed  # 0x007ce514 datScript.c (was sUnk_007ce514 in port_symbols_manual.txt)
+sDatScriptReleaseCheckPtr placed  # 0x007ce514 datScript.c (was sDatScriptCurrent since gate 584, sUnk_007ce514 in port_symbols_manual.txt before)
+sRushTexture placed  # 0x007ce3a8 bp_persona.c (was sRushRaster, an address-comment static in port_symbols_statics.txt, until gate 612)
 sScrComuHanDenwaTask placed  # 0x007ce5c4 scrComuCommand.c (was sDat007ce5c4)
 sScrComuRevMailSeqTask placed  # 0x007ce5c0 scrComuCommand.c (was sDat007ce5c0)
 sScrComuTodayDayEvent placed  # 0x007ce5b8 scrComuCommand.c (was sDat007ce5b8)
 sScrComuTodayDayEventId placed  # 0x007ce5b4 scrComuCommand.c (was sDat007ce5b4)
 sStartLinkEventSeqStarted placed  # 0x007ce5ac scrComuCommand.c (was sDat007ce5ac)
+sTartarusHeroDeathHandled placed  # 0x007ce3f0 battle.c (was sIsDead, an address-comment static in port_symbols_statics.txt, until gate 612)
 sCampHpNameFormat local  # 0x007cb66c h_camp / _h_camp_status.c, static at the control too
 sCampKaniControlTask local  # 0x007cdf58 h_camp.c, static at the control too
 sCampPanelTransitionTask local  # 0x007cdf54 h_camp.c, static at the control too

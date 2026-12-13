@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "p4gl_gl.h"
+#include "p4gl_trace.h"
 #include "../platform/config/p4cfg.h"
 #include "p4gl_readback.h"
 #include "p4gl.h"
@@ -51,6 +52,7 @@ enum { P4_SLOT_EMPTY = 0, P4_SLOT_USED = 1, P4_SLOT_DEAD = 2 };
 typedef struct RasterSlot {
     P4RwRaster *key;
     GLuint texture; /* 0 until the first upload */
+    uint64_t uploadStamp; /* which cached conversion, if any, is still resident in texture */
     uint8_t *pixels; /* linear CPU shadow, stride * height bytes, in guest memory (the game locks it); NULL for non-allocated */
     uint8_t state;
     uint8_t borrowed; /* pixels point into a parent's shadow (SUBRASTER); destroy must not free */
@@ -110,6 +112,7 @@ static RasterSlot *slotClaim(P4RwRaster *key)
         freeSlot->state = P4_SLOT_USED;
         freeSlot->key = key;
         freeSlot->texture = 0;
+        freeSlot->uploadStamp = 0;
         freeSlot->pixels = NULL;
         freeSlot->borrowed = 0;
         freeSlot->frame = 0;
@@ -412,6 +415,7 @@ static void uploadRgba8(RasterSlot *s, int32_t w, int32_t h, const uint8_t *rgba
     if (s->texture != 0) {
         p4gl_im2d_flush(); /* quads the Im2D batcher still holds sample this texture as it was when they were drawn */
     }
+    s->uploadStamp = 0;
     s->aKnown = 0; /* whoever knows the pixels sets it after this call */
     if (p4_battle_sim_renderless) {
         if (!s->texture) p4gl_glGenTextures(1, &s->texture);
@@ -470,6 +474,62 @@ int p4gl_raster_alpha_range(const P4RwRaster *r, unsigned *lo, unsigned *hi)
     return 1;
 }
 
+/* A native texture load unlocks the palette, then the pixels. Both unlocks
+ * must see the latest bytes, but frequently the first already uploaded the
+ * final image. Keep the RGBA8 result on the GPU (and its alpha range in the
+ * slot). A stamp identifies the upload, NOT the mutable guest memory: verify
+ * the raw sources including the CLUT before reusing it. Even a read lock can
+ * overlap a write through another pointer. No digest collisions or extra
+ * RGBA copy. Bound the raw snapshots to four recent uploads, 2 MiB total. */
+enum { RECENT_UPLOADS = 4, MAX_SOURCE = 512 * 1024 };
+typedef struct RecentUpload {
+    uint64_t stamp;
+    int32_t width, height;
+    uint32_t format;
+    size_t cap;
+    uint8_t *source;
+} RecentUpload;
+static RecentUpload sRecent[RECENT_UPLOADS];
+static uint64_t sUploadClock;
+
+static int cachedUpload(const P4RwRaster *r, RasterSlot *s, size_t *bytes, size_t *pal)
+{
+    static int enabled = -1;
+    const uint32_t base = formatBase(r);
+    const uint32_t type = r->cType & P4_RASTER_TYPE_MASK;
+    const RecentUpload *last = &sRecent[s->uploadStamp % RECENT_UPLOADS];
+
+    if (enabled < 0) enabled = p4gl_gl_opt_in("P4PC_RASTER_CACHE");
+    if (!enabled || s->frame || s->borrowed || s->texW || p4_texture_dump_active() ||
+        (type != P4_RASTER_TYPE_TEXTURE && type != P4_RASTER_TYPE_NORMAL) ||
+        r->width <= 0 || r->width > MAX_SOURCE || r->height <= 0 || r->stride <= 0 ||
+        r->stride != strideFor(base, r->width)) return 0;
+    *pal = base == 0x2000u ? 1024u : base == 0x4000u ? 64u : 0u;
+    if ((*pal && !r->palette) || (size_t)r->height > (MAX_SOURCE - *pal) / (size_t)r->stride) return 0;
+    *bytes = (size_t)r->height * (size_t)r->stride;
+    return s->texture && s->uploadStamp && last->stamp == s->uploadStamp &&
+           last->format == base && last->width == r->width && last->height == r->height &&
+           (!*pal || memcmp(last->source + *bytes, P4_G2H(r->palette), *pal) == 0) &&
+           memcmp(last->source, s->pixels, *bytes) == 0;
+}
+
+static void rememberUpload(const P4RwRaster *r, RasterSlot *s, size_t bytes, size_t pal)
+{
+    RecentUpload *u = &sRecent[++sUploadClock % RECENT_UPLOADS];
+    if (u->cap < bytes + pal) {
+        uint8_t *grown = realloc(u->source, bytes + pal);
+        if (!grown) return; /* the real upload already succeeded */
+        u->cap = bytes + pal;
+        u->source = grown;
+    }
+    memcpy(u->source, s->pixels, bytes);
+    if (pal) memcpy(u->source + bytes, P4_G2H(r->palette), pal);
+    u->format = formatBase(r);
+    u->width = r->width;
+    u->height = r->height;
+    s->uploadStamp = u->stamp = sUploadClock;
+}
+
 /* Converts and uploads the whole level 0 shadow. Returns 0 on success. */
 static int uploadRaster(P4RwRaster *r, RasterSlot *s)
 {
@@ -477,6 +537,17 @@ static int uploadRaster(P4RwRaster *r, RasterSlot *s)
         /* CPU shadows/lock semantics remain real; converting pixels for a
          * nonexistent device would allocate and copy without a consumer. */
         uploadRgba8(s, r->width, r->height, NULL);
+        return 0;
+    }
+    size_t bytes = 0, pal = 0;
+    P4GL_COUNT(rasters, 1);
+    if (cachedUpload(r, s, &bytes, &pal)) {
+        P4GL_COUNT(reused, 1);
+        P4GL_COUNT(avoidedBytes, (size_t)r->width * (size_t)r->height * 4u);
+        /* Preserve the ordering and binding side effects of uploadRgba8. */
+        p4gl_im2d_flush();
+        p4gl_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        p4gl_glBindTexture(GL_TEXTURE_2D, s->texture);
         return 0;
     }
     const size_t count = (size_t)r->width * (size_t)r->height * 4u;
@@ -490,6 +561,7 @@ static int uploadRaster(P4RwRaster *r, RasterSlot *s)
     if (p4_texture_dump_active()) captureRaster(r,s,rgba);
     uploadRgba8(s, r->width, r->height, rgba);
     noteAlphaRange(r, s, alphaLo, alphaHi);
+    if (bytes && s->texture) rememberUpload(r, s, bytes, pal);
     free(rgba);
     return 0;
 }
@@ -631,6 +703,7 @@ uint32_t p4gl_raster_image_texture(P4RwRaster *r)
         return 0;
     }
     p4gl_raster_content_exclude(r,P4_TEXTURE_MOVIE);
+    s->uploadStamp = 0; /* the movie pass can write this texture directly */
     if (s->texture == 0) {
         if (p4_battle_sim_renderless) {
             uploadRgba8(s, r->width, r->height, NULL);
@@ -911,6 +984,7 @@ static RenderTarget *targetPrepare(P4RwRaster *r)
     s = slotClaim(r);
     t = targetFind(r, 1);
     if (s == NULL || t == NULL) return NULL;
+    s->uploadStamp = 0; /* a camera may now write to the texture */
     p4gl_readback_virtual_size(&baseW, &baseH);
     if (baseW == 0 || baseH == 0) { baseW = 640; baseH = 448; }
     if (baseW == 640 && baseH == 448) {
@@ -1146,6 +1220,7 @@ void p4gl_frame_rasters_open(void)
         if (s == NULL) {
             return; /* the guest storage is never freed */
         }
+        s->uploadStamp = 0;
         s->frame = (uint8_t)(k + 1);
         sFrameRaster[k] = r;
     }
@@ -1347,6 +1422,7 @@ void p4gl_raster_context_lost(void)
     for (unsigned i = 0; i < P4GL_RASTER_SLOTS; i++) {
         RasterSlot *s = &sSlots[i];
         const int had = s->texture != 0;
+        s->uploadStamp = 0;
 
         if (s->state != P4_SLOT_USED) {
             continue;

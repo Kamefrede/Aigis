@@ -2,7 +2,7 @@
 """Calls that pass fewer arguments than the retail callee reads, with what retail does at the call site (the classes: calls without the instance argument in a0, pass-through
 parameters dropped).
 
-The decomp spells `callee();` where retail leaves the caller's own `a0` in place (`evtMessageWindowClose(window)` calls `FUN_0039f350()` with the window still in `a0`): on MIPS the
+The decomp spells `callee();` where retail leaves the caller's own `a0` in place (`evtMessageWindowClose(window)` called `FUN_0039f350()` = `evtMessageWindowResetTyped` with the window still in `a0`, until the decomp spelled the argument at gate 601): on MIPS the
 callee finds its argument, on the host it reads a stack word that nothing wrote. tools/p3/call_arity_audit.py lists the calls with fewer arguments than the *definition*
 takes; this one compares with the *retail callee* (tools/p3/data/retail_sigs.tsv: the argument registers its instructions read) and then reads the retail call site of the
 retail caller (`--elf`): for every register the call leaves out, does the retail caller hand on its own incoming value (PASS: the decomp dropped a pass-through: fix the call),

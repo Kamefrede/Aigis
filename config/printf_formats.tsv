@@ -1,9 +1,5 @@
 # Written by tools/p3/audit_nofmt.py --tsv (docs/p3/bug-classes.md class 27): the number of conversions of each printf-family format that a call names instead of spelling
 # as a literal (`sprintf(text, sSflPselNumberFormat)`), from the decomp's own strings and the retail executable. Numbers only. tools/p3/check_abi.py (varargs-count) compares them with the calls.
-DAT_006a3e30	0
-DAT_007bb740	0
-DAT_007bb760	0
-DAT_007bb790	2
 D_007c2e38	0
 D_007c2e68	0
 D_007c2e98	0
@@ -14,8 +10,11 @@ D_007c6638	0
 D_007c6660	0
 D_007c6798	0
 gFclBankAssertFormat	2
+gFclFieldVisibleFormat	2
+gFclFieldVisibleLog	0
+gFclFieldVisibleText	0
 gSpecialStatusMessage	0
-gp0xffffaa08	2
+gTraceLineFormat	2
 sBankNoFmt	1
 sCampHpNameFormat	1
 sClaimError	0
@@ -46,7 +45,7 @@ sFclFusionLevelFormat	1
 sFclFusionNameFormat	1
 sFclShopBackdropNumber	1
 sFclShopBgNumberFormat	1
-sFclShopDateNumber	1
+sFclShopDecimalFormat	1
 sFclSlotEmptyFormat	0
 sFclSlotNameFormat	1
 sFclStatusBonusFormat	1

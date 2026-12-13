@@ -22,6 +22,7 @@
 #include "p4gl_ring.h"
 #include "p4gl_rt.h"
 #include "p4gl_surface.h"
+#include "p4gl_trace.h"
 #include "p4gl_win.h"
 
 #define GL_RED_ 0x1903u
@@ -81,6 +82,9 @@ typedef struct Chunk {
     uint8_t *data;
     size_t used, cap;
     int oversize, frameEnd;
+#ifdef P3_GL_TRACE
+    P4GlUploadCounts uploads;
+#endif
 } Chunk;
 
 /* The driver's entry points, kept when the recorders replace them in the table. */
@@ -90,7 +94,7 @@ typedef struct Chunk {
     X(GenVertexArrays) X(BindVertexArray) X(GenBuffers) X(BindBuffer) X(BufferData) X(BindBufferBase) X(BindBufferRange) X(EnableVertexAttribArray) X(VertexAttribPointer) \
     X(VertexAttribDivisor) X(CreateShader) X(DeleteShader) X(ShaderSource) X(CompileShader) X(GetShaderiv) X(GetShaderInfoLog) X(CreateProgram) \
     X(DeleteProgram) X(AttachShader) X(LinkProgram) X(GetProgramiv) X(UseProgram) X(GetUniformLocation) X(Uniform2f) X(Uniform1i) X(Uniform1f) \
-    X(DrawArrays) X(DrawArraysInstanced) X(DrawElements) X(DeleteBuffers) X(DepthFunc) X(DepthMask) X(CullFace) X(BlitFramebuffer) X(FrontFace) \
+    X(DrawArrays) X(DrawArraysInstanced) X(DrawElements) X(DeleteBuffers) X(DepthFunc) X(DepthMask) X(StencilFunc) X(StencilOp) X(CullFace) X(BlitFramebuffer) X(FrontFace) \
     X(ColorMask) X(BlendEquation) X(BlendFuncSeparate) X(BlendColor) X(Uniform3f) X(Uniform3fv) X(Uniform4f) X(Uniform4fv) X(UniformMatrix3fv) \
     X(UniformMatrix4fv) X(GenFramebuffers) X(BindFramebuffer) X(FramebufferTexture2D) X(CheckFramebufferStatus) X(ReadPixels) X(GenRenderbuffers) \
     X(DeleteFramebuffers) X(DeleteRenderbuffers) X(BindRenderbuffer) X(RenderbufferStorage) X(FramebufferRenderbuffer) X(ProgramParameteri) X(GetProgramBinary) \
@@ -159,6 +163,8 @@ static inline float fw(uint64_t w) { uint32_t b = (uint32_t)w; float v; memcpy(&
       ((GLenum)w[0], (GLenum)w[1], (GLsizei)w[2], (GLsizei)w[3])) \
     X(FramebufferRenderbuffer, (GLenum a0, GLenum a1, GLenum a2, GLuint a3), (a0, a1, a2, a3), (W(a0), W(a1), W(a2), W(a3)), \
       ((GLenum)w[0], (GLenum)w[1], (GLenum)w[2], (GLuint)w[3])) \
+    X(StencilFunc, (GLenum f, GLint r, GLuint m), (f, r, m), (W(f), W(r), W(m)), ((GLenum)w[0], (GLint)w[1], (GLuint)w[2])) \
+    X(StencilOp, (GLenum s, GLenum z, GLenum p), (s, z, p), (W(s), W(z), W(p)), ((GLenum)w[0], (GLenum)w[1], (GLenum)w[2])) \
     X(DepthFunc, (GLenum a0), (a0), (W(a0)), ((GLenum)w[0])) \
     X(DepthMask, (GLboolean a0), (a0), (W(a0)), ((GLboolean)w[0])) \
     X(CullFace, (GLenum a0), (a0), (W(a0)), ((GLenum)w[0])) \
@@ -249,6 +255,63 @@ static const char *const kOpName[] = {
     "TexImage", "TexSubImage", "BufferData", "UniformV", "Delete", "Refill", "Swap", "SwapInt", "Rpc", "PixelStore", "BindFramebuffer", "Rebind", "TargetCheck", "RingPut"
 };
 
+#ifdef P3_GL_TRACE
+/* Only the thread owning the GL context writes these. Count after merging, including
+ * mapped writes separately (RingPut isn't a driver upload). Times are wall ns around
+ * dispatch, including stalls, not GPU timings. One row per completed RT frame. */
+unsigned p4gl_trace_sync[P4GL_SYNC_COUNT];
+P4GlUploadCounts p4gl_upload_counts;
+static FILE *sTrace;
+static int sTraceFinish;
+static struct {
+    unsigned calls[OP_RINGPUT + 1];
+    uint64_t ns[OP_RINGPUT + 1];
+    uint64_t bufBytes, texBytes, ringBytes, syncNs;
+} T;
+
+static void trace_open(void)
+{
+    const char *path = SDL_getenv("P4PC_GL_TRACE");
+    sTraceFinish = p4gl_gl_opt_in("P4PC_GLFINISH");
+    if (!path || !*path) return;
+    sTrace = fopen(path, "w");
+    if (sTrace == NULL) {
+        fprintf(stderr, "p4gl: cannot open GL trace %s\n", path);
+        return;
+    }
+    memset(&T, 0, sizeof T);
+    memset(p4gl_trace_sync, 0, sizeof p4gl_trace_sync);
+    fprintf(sTrace, "frame,bufBytes,texBytes,ringBytes,Finish,FenceSync,ClientWaitSync,DeleteSync,syncNs,skinned,clean,paletteWrites,paletteBytes,rasters,reused,avoidedBytes");
+    for (unsigned i = 1; i <= OP_RINGPUT; ++i) fprintf(sTrace, ",%s,%sNs", kOpName[i], kOpName[i]);
+    fputc('\n', sTrace);
+}
+
+static void trace_frame(const P4GlUploadCounts *u)
+{
+    fprintf(sTrace, "%llu,%llu,%llu,%llu", (unsigned long long)S.framesDone + 1, (unsigned long long)T.bufBytes,
+            (unsigned long long)T.texBytes, (unsigned long long)T.ringBytes);
+    for (unsigned i = 0; i < P4GL_SYNC_COUNT; ++i) fprintf(sTrace, ",%u", p4gl_trace_sync[i]);
+    fprintf(sTrace, ",%llu,%u,%u,%u,%u,%u,%u,%u", (unsigned long long)T.syncNs, u->skinned, u->clean,
+            u->paletteWrites, u->paletteBytes, u->rasters, u->reused, u->avoidedBytes);
+    for (unsigned i = 1; i <= OP_RINGPUT; ++i) fprintf(sTrace, ",%u,%llu", T.calls[i], (unsigned long long)T.ns[i]);
+    fputc('\n', sTrace);
+    memset(&T, 0, sizeof T);
+    memset(p4gl_trace_sync, 0, sizeof p4gl_trace_sync);
+}
+
+/* TexImage(NULL) is an allocation: count the call, not any payload. Count logical
+ * texels, not row padding. The renderer submits RGBA8 and one-byte YUV planes. */
+static void trace_upload(unsigned op, const uint64_t *w)
+{
+    if (op == OP_BUFFERDATA && w[3]) T.bufBytes += w[1];
+    if (op == OP_RINGPUT) T.ringBytes += w[1];
+    if ((op == OP_TEXIMAGE || op == OP_TEXSUBIMAGE) && w[8]) {
+        unsigned i = op == OP_TEXIMAGE ? 3 : 4;
+        T.texBytes += w[i] * w[i + 1] * (w[6] == GL_RGBA ? 4u : 1u);
+    }
+}
+#endif
+
 void p4gl_rt_set_default(int on) { S.defaultOn = on != 0; }
 int p4gl_rt_active(void) { return S.on; }
 unsigned long long p4gl_rt_frames_done(void) { return S.framesDone; }
@@ -290,6 +353,9 @@ RT_NOINLINE int p4gl_rt_wanted(void)
         }
     }
     for (i = 0; i < sizeof kBlockers / sizeof kBlockers[0]; i++) {
+#ifdef P3_GL_TRACE
+        if (env_set("P4PC_GL_TRACE") && env_is("P4PC_GLFINISH", '1') && strcmp(kBlockers[i], "P4PC_GLFINISH") == 0) continue;
+#endif
         if (env_set(kBlockers[i]) && !(env_is(kBlockers[i], '0') && strcmp(kBlockers[i], "P4PC_GLFINISH") == 0)) { /* P4PC_GLFINISH=0 is off, as in p4gl_context.c */
             fprintf(stderr, "p4gl: render thread off: %s calls the driver from the game thread\n", kBlockers[i]);
             return 0;
@@ -371,6 +437,12 @@ static RT_NOINLINE void submit_cur(int frameEnd)
     }
     S.cur = NULL;
     c->frameEnd = frameEnd;
+#ifdef P3_GL_TRACE
+    if (frameEnd) {
+        c->uploads = p4gl_upload_counts;
+        memset(&p4gl_upload_counts, 0, sizeof p4gl_upload_counts);
+    }
+#endif
     SDL_LockMutex(S.mu);
     c->next = NULL;
     if (S.qTail != NULL) {
@@ -1085,14 +1157,24 @@ static RT_NOINLINE void rpc_exec(RpcCall *c)
             break;
         }
         case RPC_TEXIMAGE:
+#ifdef P3_GL_TRACE
+            if (sTrace) { T.calls[OP_TEXIMAGE]++; trace_upload(OP_TEXIMAGE, a); }
+#endif
             R.TexImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLsizei)a[3], (GLsizei)a[4], (GLint)a[5], (GLenum)a[6], (GLenum)a[7],
                          (const void *)(uintptr_t)a[8]);
             break;
         case RPC_TEXSUBIMAGE:
+#ifdef P3_GL_TRACE
+            if (sTrace) { T.calls[OP_TEXSUBIMAGE]++; trace_upload(OP_TEXSUBIMAGE, a); }
+#endif
             R.TexSubImage2D((GLenum)a[0], (GLint)a[1], (GLint)a[2], (GLint)a[3], (GLsizei)a[4], (GLsizei)a[5], (GLenum)a[6], (GLenum)a[7],
                             (const void *)(uintptr_t)a[8]);
             break;
-        case RPC_BUFFERDATA: R.BufferData((GLenum)a[0], (GLsizeiptr)(int64_t)a[1], (const void *)(uintptr_t)a[2], (GLenum)a[3]); break;
+        case RPC_BUFFERDATA:
+#ifdef P3_GL_TRACE
+            if (sTrace) { T.calls[OP_BUFFERDATA]++; if (a[2]) T.bufBytes += a[1]; }
+#endif
+            R.BufferData((GLenum)a[0], (GLsizeiptr)(int64_t)a[1], (const void *)(uintptr_t)a[2], (GLenum)a[3]); break;
         case RPC_RINGINIT: c->ret = (uint64_t)(unsigned)p4gl_ring_exec_init((GLuint)a[0], (size_t)a[1]); break;
         default: break;
         }
@@ -1499,12 +1581,30 @@ static RT_NOINLINE const uint8_t *merge_draw_run(const uint8_t *p, const uint8_t
     if (S.dumpAt != 0 && S.framesDone == S.dumpAt) {
         fprintf(stderr, "rtdump Merged %u %x %zx %zx%c", count, mode, vertices, stride, 10);
     }
+#ifdef P3_GL_TRACE
+    uint64_t start = sTrace ? SDL_GetTicksNS() : 0;
+#endif
     R.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, sMergeBuf, (GLenum)usage);
+#ifdef P3_GL_TRACE
+    if (sTrace) {
+        T.ns[OP_BUFFERDATA] += SDL_GetTicksNS() - start;
+        T.calls[OP_BUFFERDATA]++;
+        T.bufBytes += bytes;
+        start = SDL_GetTicksNS();
+    }
+#endif
     if (instanced) {
         R.DrawArraysInstanced((GLenum)mode, 0, 4, (GLsizei)vertices);
     } else {
         R.DrawArrays((GLenum)mode, 0, (GLsizei)vertices);
     }
+#ifdef P3_GL_TRACE
+    if (sTrace) {
+        const unsigned op = instanced ? OP_DrawArraysInstanced : OP_DrawArrays;
+        T.ns[op] += SDL_GetTicksNS() - start;
+        T.calls[op]++;
+    }
+#endif
     S.mergedCalls += 2u * (count + 1u) - 4u; /* the 2*count calls of the merged pairs became two (the last pair still runs its own two) */
     S.mergedRuns++;
     return sMergePairs[count].start;
@@ -1548,7 +1648,7 @@ static RT_NOINLINE void exec_chunk(Chunk *c)
         if (S.stats) {
             switch (op) {
             case OP_UseProgram: case OP_BindTexture: case OP_TexParameteri: case OP_Enable: case OP_Disable: case OP_BlendFunc:
-            case OP_BlendFuncSeparate: case OP_BlendEquation: case OP_BlendColor: case OP_DepthFunc: case OP_DepthMask: case OP_CullFace:
+            case OP_BlendFuncSeparate: case OP_BlendEquation: case OP_BlendColor: case OP_StencilFunc: case OP_StencilOp: case OP_DepthFunc: case OP_DepthMask: case OP_CullFace:
             case OP_FrontFace: case OP_ColorMask: case OP_BINDFRAMEBUFFER: case OP_Clear: case OP_CopyTexSubImage2D: case OP_BlitFramebuffer:
             case OP_BindVertexArray: case OP_FramebufferTexture2D: case OP_Viewport: case OP_TEXIMAGE: case OP_TEXSUBIMAGE:
                 if (!S.runDirty) { S.runDirty = 1; S.runCause = (int)op; }
@@ -1560,6 +1660,14 @@ static RT_NOINLINE void exec_chunk(Chunk *c)
             default: break;
             }
         }
+#ifdef P3_GL_TRACE
+        if (op == OP_SWAP && sTraceFinish && !S.headless) {
+            const uint64_t start = SDL_GetTicksNS();
+            p4gl_fence_finish();
+            T.syncNs += SDL_GetTicksNS() - start;
+        }
+        const uint64_t traceStart = sTrace ? SDL_GetTicksNS() : 0;
+#endif
         switch (op) {
 #define X(n, params, call, wl, unp) case OP_##n: R.n unp; break;
         RT_SCALAR(X)
@@ -1623,6 +1731,13 @@ static RT_NOINLINE void exec_chunk(Chunk *c)
             break;
         default: break;
         }
+#ifdef P3_GL_TRACE
+        if (sTrace && op <= OP_RINGPUT) {
+            T.ns[op] += SDL_GetTicksNS() - traceStart;
+            T.calls[op]++;
+            trace_upload(op, w);
+        }
+#endif
         if (S.stats && op < sizeof S.opNs / sizeof S.opNs[0]) {
             S.opNs[op] += SDL_GetTicksNS() - opT0;
             S.opCount[op]++;
@@ -1654,6 +1769,9 @@ static RT_NOINLINE int SDLCALL render_main(void *unused)
     if (!S.startOk) {
         return 1;
     }
+#ifdef P3_GL_TRACE
+    trace_open();
+#endif
     for (;;) {
         Chunk *c;
         uint64_t t0;
@@ -1684,9 +1802,18 @@ static RT_NOINLINE int SDLCALL render_main(void *unused)
             sFrameCheck("the render thread's frame");
         }
         if (c->frameEnd && !S.headless && !S.lost) {
+#ifdef P3_GL_TRACE
+            const uint64_t start = sTrace ? SDL_GetTicksNS() : 0;
+#endif
             p4gl_fence_frame_end(); /* the GPU holds at most the configured frames (p4gl_fence.h): a queue that deep is what leaks kernel pool if the process dies */
             p4gl_ring_exec_frame_end(); /* the streaming ring's regions of this frame are free again when the GPU has run it (p4gl_ring.h) */
+#ifdef P3_GL_TRACE
+            if (sTrace) T.syncNs += SDL_GetTicksNS() - start;
+#endif
         }
+#ifdef P3_GL_TRACE
+        if (c->frameEnd && sTrace) trace_frame(&c->uploads);
+#endif
         if (c->frameEnd && p4gl_rt_stage_hook != NULL) {
             p4gl_rt_stage_hook(P4GL_RT_STAGE_END, p4_os_now_ns(), 0);
         }
@@ -1711,6 +1838,9 @@ static RT_NOINLINE int SDLCALL render_main(void *unused)
         SDL_BroadcastCondition(S.cv);
         SDL_UnlockMutex(S.mu);
     }
+#ifdef P3_GL_TRACE
+    if (sTrace) { fclose(sTrace); sTrace = NULL; }
+#endif
     ft_close();
     if (!S.headless) {
         if (!S.lost) {

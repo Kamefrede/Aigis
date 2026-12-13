@@ -1,6 +1,6 @@
 /* Carried from Izanagi overrides/003d6230.c (func_003d6230): P3 004b78b0 is its identical twin (norm-exact); retargeted by
  * tools/p3/carry_overrides.py. */
-/* Retail 003d6230 (rtanim.c, called by mdlReleaseBlendTrack): releases a track object. `object` word
+/* Retail 003d6230 (rtanim.c, called by mdlReleaseUvAnimResources): releases a track object. `object` word
  * [0] is its owner and word [1] a list of entries (RwSLists). If the object is the owner's current
  * track (owner word [5]) that reference is cleared; the object is removed from the owner's track
  * list (owner word [4]) by overwriting its slot with the last entry and shortening the list; the

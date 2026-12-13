@@ -3,7 +3,7 @@
 
 On MIPS a call with fewer arguments than the callee reads finds the caller's registers in place, and a callback's caller usually hands on the a0/a1 it was entered with
 (`lw v0,0x14(a1); lw v0,0x18(v0); jalr v0` after the manager's own (context, node)). The decomp spells such a call from the registers it saw DEFINED before the `jalr`, so an argument that
-is only passed on, never written, is missing from the C call: `nmContextManager(ctx)->exitCallback();` (the Velvet Room's first fusion crashed on it) and four `NmCallback` casts.
+is only passed on, never written, is missing from the C call: `nmContextManager(ctx)->itemExitCallback();` (the Velvet Room's first fusion crashed on it) and four `NmCallback` casts.
 On i386 a K&R `()` pointer pushes exactly the arguments written and the target reads stack that nobody set. `audit_callview` and `audit_arity` look at calls with a NAME (a definition to compare
 with); this looks at the calls without one, from the retail side: for every function of the mirror that has indirect calls, each retail `jalr` of that function and which of a0..a3 it leaves
 (def = written in the function, ent = the function's own incoming value, both, none), against the C calls of the same function.

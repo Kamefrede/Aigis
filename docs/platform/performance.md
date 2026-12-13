@@ -266,6 +266,7 @@ fight at the command wheel; an earlier batch's scenes, 3000 flips between `BENCH
 | GPU skinning (`P4PC_GPU_SKIN`; `=0` restores the CPU blend) | `dfc8a5635e`, `50b9a0f63c`, `2660e34294`, `f407736b76` | **on since an earlier batch (12/8)** (it was off here: Izanagi's default) | differs by a level or two in a few pixels (below); as close to retail frames as the CPU blend (below) |
 | near-plane vertex reuse cache (`P4PC_NEAR_CACHE`, an Orpheus-only switch) and its follow-up fix 001307 | `a338b1d0c4` (taken with the clipping in an earlier batch), `947b030dc8` | on | identical (below) |
 | exact Im2D ADD/SUB without a frame buffer read (`P4PC_GS_BLEND_IM2D_ZF`; 001309) | `871eafa7bd`, `27613fb0cb` | **on** | **changes pixels, closer to retail** (below) |
+| native stencil for the projected model shadows (`P4PC_DATE_STENCIL`, an Orpheus-only switch; `docs/p3/GL-TRACE.md`) | (none) | **on on Windows and Linux since v0.3.3, off on Android** (not measured on a device; `=1` turns it on there) | identical (68 routes x 4 desktop targets on and off, every state line, flip and audio hash, 28 A/B captures exact) |
 
 ### Pictures and audio (one binary, the change on against off)
 
@@ -436,7 +437,7 @@ the lounge, 1.06 in the fight, 1.01 in the camp menu; the final binary, off / on
 of 1.3 ms: two more blend-state calls and a uniform per ADD/SUB draw), about nothing in the fight and the menu**; Izanagi measured +0.7 to +2.7% of the GPU frame on a phone.
 
 **Not taken from this stretch of Izanagi's history.** 001310 (the 60 frames a second default of the delta-time mode, `5437f39b19` reverted by `f5c4f515a2`, `2a786bcb2e`): **not taken (60 fps is a proposed enhancement
-awaiting the maintainer)**; the output of Orpheus is the game's own and retail runs at 30. 001308 (`0d87761b2f`, `P4PC_GATE_LIMITS` on every hardware-gated test): irrelevant, it is the CMake environment of Izanagi's
+awaiting a decision)**; the output of Orpheus is the game's own and retail runs at 30. 001308 (`0d87761b2f`, `P4PC_GATE_LIMITS` on every hardware-gated test): irrelevant, it is the CMake environment of Izanagi's
 `tests/` (Orpheus builds no such tests; `parked/p4/tests` are the Persona 4 ones). 001082 (`4b6a0c1787`, `9ce05cbf7e`, `c40060d84e`, `92c38e5e23`: the Linux AArch64 lane and its census baseline retired): irrelevant, Orpheus has
 no AArch64 Linux lane and only `config/port64w_census.txt` (an Android build would be a new lane anyway).
 

@@ -19,6 +19,7 @@ Repository-relative source paths in the pages identify the implementation owners
 - [Video and presentation](platform/video_presentation.md): resolution, aspect and pacing.
 - [Saves and memory cards](platform/saves_memcard.md): libmc2, imports and save integrity.
 - [Playing and packages](platform/playing.md): disc selection, user paths and release contents.
+- [The disc image check](platform/disc_check.md): what is told to a player whose disc image is cut short, not an .iso or another game's disc, on desktop and Android.
 - [Release packaging](platform/packaging.md): Linux AppImages, signed Android APK/AAB,
   library licences, private signing identity, migration and native crash logs.
 - [Movies](platform/movies.md): Sofdec seams, decoding and audio/video scheduling.

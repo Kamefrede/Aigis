@@ -333,6 +333,11 @@ int p4gl_drawlog_wanted(void); /* 1 when p4gl_drawlog would log or count this dr
 int32_t p4gl_sky_alpha_func(void);
 int p4gl_sky_alpha_uses_source(void);
 int p4gl_sky_date(void);
+#if defined(P3_GL_TRACE) && defined(_WIN64)
+void p4gl_date_trace(const char *pass, unsigned count, unsigned mesh, unsigned variant);
+#else
+#define p4gl_date_trace(pass, count, mesh, variant) ((void)0)
+#endif
 /* Copy the current physical target to texture unit 1 for a GS destination-alpha test. */
 void p4gl_dest_alpha_snapshot(int width, int height);
 void p4gl_dest_alpha_snapshot_rect(int width, int height, int x, int y, int w, int h);

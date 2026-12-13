@@ -17,7 +17,7 @@ extern "C" {
 enum { P3CFG_VIEW_ROOT = 0, P3CFG_VIEW_CONTROLS = 1, P3CFG_VIEW_SUPPORT = 2 };
 enum { P3CFG_ROW_INFO = 0, P3CFG_ROW_TOGGLE = 1, P3CFG_ROW_VALUE = 2, P3CFG_ROW_ACTION = 3, P3CFG_ROW_LINK = 4 };
 enum { P3CFG_ROW_DISABLED = 1, P3CFG_ROW_RESTART = 2, P3CFG_ROW_NEW = 4 };
-/* The retail sound effect (sdkSndStartStream(0, 0, 0, id)) a result asks for: -1 none. */
+/* The retail sound effect (H_Snd_PlaySeCue(0, 0, 0, id)) a result asks for: -1 none. */
 enum { P3CFG_SOUND_NONE = -1, P3CFG_SOUND_MOVE = 0, P3CFG_SOUND_OK = 1, P3CFG_SOUND_BACK = 2, P3CFG_SOUND_TOGGLE = 5 };
 /* The result of p3cfg_activate. */
 enum { P3CFG_NOTHING = 0, P3CFG_CHANGED = 1, P3CFG_ENTERED = 2 };

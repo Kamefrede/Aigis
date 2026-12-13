@@ -97,7 +97,7 @@ const char *p4cfg_template(void)
            "# Enhanced resolutions only: native keeps the previous-frame copy that the afterimage and haze effects blend in at the original 640x448 sample grid (as the PS2 drew it, and cheaper); full copies it at the render resolution.\n"
            "feedback = native\n"
            "# EXPERIMENTAL, off by default (30 is the game's own update rate): 60 runs the update loop at 60 Hz while the hero is free in the field and keeps the game at 30 everywhere else (menus, events, battles);\n"
-           "# lower input latency, but NPCs and enemies still move in 30 Hz steps and some HUD may be wrong (docs/p3/FRAMERATE.md). Needs a swap that waits for the display (vsync auto/on).\n"
+           "# lower input latency; NPCs, Shadows and the party walk at 60 too, but their decisions, hit boxes and particle effects stay at 30 and some HUD may be wrong (docs/p3/FRAMERATE.md). Needs a swap that waits for the display (vsync auto/on).\n"
            "# framerate = 30\n"
            "# How the picture fills the window: 4:3 (bars), integer (4:3 at a whole multiple of 640x480 that fits, bars), stretch (the whole window).\n"
            "fit = 4:3\n"

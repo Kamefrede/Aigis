@@ -26,7 +26,7 @@ sNpcComuScriptSize 0x007CE238 data  # K_Data_LoadNpcComuScript
 sjrbf_init_cnt 0x007ACC98 data  # libadxe/sj_rbf.c SJRBF_Init/SJRBF_Finish (0x005622b8, 0x00562338 read it; the object table follows at 0x007ACCA0). It was placed at 0x007ACCA0, the first word of the table, until the exhaustive scan (audit_statics_xunit.py) read the asm again
 sjrmt_init_cnt 0x007B1AB4 data  # libadxe/sjr_clt.c func_00564320; the translated 0x005642d0 reads the same word
 # audit_statics.py NEVER: a static that C reads and nothing in the mirror writes, named by the retail word it is: the writer reaches the word under its address. The one row of this kind,
-# sUnk_007ce514 (0x007CE514, datScript.c datScriptIsCurrent), is sDatScriptCurrent since gate 584: the decomp's symbol lists name it, so config/port_symbols_named_statics.txt places it.
+# sUnk_007ce514 (0x007CE514, datScript.c datScriptIsCurrent), is sDatScriptReleaseCheckPtr since gate 612 (sDatScriptCurrent from gate 584): the decomp's symbol lists name it, so config/port_symbols_named_statics.txt places it.
 # The ADXSJD object table (16 x 0xA8 bytes): the retail ADXSJD_Create (0x00541e28, translated) takes its objects from 0x0078FF98 and the decomp C of ADXSJD_ExecServer (0x00542f00) walks adxsjd_obj: one array, as for the SVM and CVFS tables above (M3 audio: the decoder step never ran).
 adxsjd_obj 0x0078FF98 data  # ADXSJD_Create 0x00541e28, ADXSJD_ExecServer 0x00542f00
 # the Camp sprite setup task / its owner pool / its 14 resource pointers: h_camp.c keeps them in file-local statics (sCampSpriteSetupTask, sCampSpriteSetupOwner, sCampSpriteResources) while h_perefect2.c, _h_camp_fr_status.c and _h_camp_system.c use the decomp's global names for the same retail words (gp-4DA8 = 0x007CDF48, 0x007CDF4C, 0x00833B70); two objects left the status screen (h_campFrStatusUpdateFrStatusDispTask) seeing a NULL setup task and crash at once after the first Persona-changing menu (M3 Tartarus)
@@ -35,7 +35,7 @@ sCampSpriteSetupOwner 0x007CDF4C data  # Camp/h_camp.c / gCampTransitions
 sCampSpriteResources 0x00833B70 data  # Camp/h_camp.c / gCampResources
 # tools/p3/audit_statics_xunit.py (docs/p3/bug-classes.md class 14, the exhaustive scan of the file-local statics against the retail words other units or translated code reach).
 # The save-import destination buffers: h_fileSetup.c allocates the four chunk buffers into file-local statics (hmallocUpdateHikitugiDataProcTask: 0x50 stats, 0x100 x DatPersonaWork, 0x2c0 flags, 0x2c char-id bits)
-# and g_data_2.c's save-chunk loader (datApplySaveChunkToExternal) copies each chunk into the pointer it reads as gDatChunkDestUnit / Compendium / Flags / CharIdBits (0x007CE050..5C, the same sizes): two objects, no chunk was ever copied.
+# and g_data_2.c's save-chunk loader (datApplyOtherGameSaveChunk) copies each chunk into the pointer it reads as gDatChunkDestUnit / Compendium / Flags / CharIdBits (0x007CE050..5C, the same sizes): two objects, no chunk was ever copied.
 sHmallocResourceA 0x007CE050 data  # Kernel/h_fileSetup.c / gDatChunkDestUnit (0x50-byte hero unit chunk)
 sHmallocResourceB 0x007CE054 data  # Kernel/h_fileSetup.c / gDatChunkDestCompendium (0x3400 = 0x100 personas)
 sHmallocResourceC 0x007CE058 data  # Kernel/h_fileSetup.c / gDatChunkDestFlags (0x2c0)
@@ -53,16 +53,15 @@ pl2resetfunc 0x007838E0 data  # re4/adx_bsc.c (0x00538360); written by the trans
 sfadxt_para 0x009A6ED0 data  # re4/sfd_adxt.c (28 bytes); the translated 0x00587CB8 fills it
 utytmr_unit 0x007B5060 data  # re4/uty_tmr.c (0x005A1B80); the translated 0x005A1B58/90/D0 use it
 mpvlib_libwork 0x0099B2C0 data  # re4/mpv_lib.c (92 bytes, 0x0057B760); the translated 0x0057B230.. take its address
-# the sound-bank decode slots (6 x 0x44 bytes) and the cue table: h_sfdply.c's func_0010cac0 (init: states, indexes, the 0x96000/0xAF000/0x19000 intermediate buffers)
+# the sound-bank decode slots (6 x 0x44 bytes) and the cue table: H_SndCom_Init (0x0010cac0: init: states, indexes, the 0x96000/0xAF000/0x19000 intermediate buffers; h_sfdply.c until gate 584, h_sndcom.c since gate 601; H_SndCom_Init since gate 612, the decomp's name of 0x0010cac0)
 # and h_sndcom.c's state machine (H_SndCom_UpdateBankSlots ...) each declared their own file-local copy, so the machine ran on slots whose buffers were never allocated (audit_statics_xunit.py class SS)
-sSfdDecodeSlots 0x00833710 data  # h_sfdply.c func_0010cac0 / h_sndcom.c H_SndCom_UpdateBankSlots
+sSndBankSlots 0x00833710 data  # h_sndcom.c H_SndCom_Init / H_SndCom_UpdateBankSlots (sSfdDecodeSlots until gate 612)
 # The cue table is h_sndcom.c's: 16 cues of 12 bytes at 0x00833650 (retail's H_SndCom_StopCue / H_SndCom_PlayCue read it at 0x0010dae0 and 0x0010dbf4: `lui 0x83; addiu 0x3650`), 0xC0 bytes before the decode slots.
-# h_sfdply.c's static of the same name was another object: its one use is `FUN_0051d5b0((u32)sSfdCueTable, 0x20, 0)` (a work area handed to a library; 0x008338B0 is read by that one instruction pair, at 0x0010cae8).
+# h_sfdply.c's static of the same name was another object: its one use is `FUN_0051d5b0((u32)sSfdCueTable, 0x20, 0)` (sSndAllocatorRecords since gate 612: 33 records of 12 bytes = 0x18c bytes, the library's allocator work; it is a commented static now, placed by config/port_symbols_statics.txt) (a work area handed to a library; 0x008338B0 is read by that one instruction pair, at 0x0010cae8).
 # Both were placed at 0x008338B0 (one name = one address), so cue indices 8..15 wrote 0x00833910..0x00833970 and the library's work area was the first 8 cues (decomp a work branch note; docs/p3/bug-classes.md class 24).
 # Until gate 568 the mirror renamed h_sfdply.c's static to `sSfdLibWork` (two rows of config/mirror_fixes_late.txt) and `sSfdCueTable` was h_sndcom.c's table; the decomp names h_sndcom.c's table `sSndCueTable` now,
-# so each name is one object and each is placed here: nothing is renamed by the mirror any more.
-sSndCueTable 0x00833650 data  # h_sndcom.c (16 x 12 bytes, ends at sSfdDecodeSlots)
-sSfdCueTable 0x008338B0 data  # h_sfdply.c (8 x 12 bytes: the work area FUN_0051d5b0 registers), see above
+# so each name is one object and each is placed (the cue table here, the allocator records by config/port_symbols_statics.txt): nothing is renamed by the mirror any more.
+sSndCueTable 0x00833650 data  # h_sndcom.c (16 x 12 bytes, ends at sSndBankSlots)
 # The SJ object tables and counters that libadxe's SJ{MEM,UNI,RBF}_Init/Finish (C) and the translated Create functions share (0x005618a0/0x005619b8, 0x00562ec0/0x00562fe8, 0x005622b8/0x005623e0): the decomp declares them extern and the port defined
 # them as zero storage (config/port_owned.txt), so the C counters and the memsets never saw the retail tables
 sjrbf_obj 0x007ACCA0 data  # 256 x 0x40 (SJRBF_Init memset 0x4000, translated SJRBF_Create 0x005623e0)
@@ -76,11 +75,11 @@ dvg_ci_cdrmode 0x007A2A70 data  # dvci_sub.c setmode 0x0055b5f0 (trycount, spind
 dvg_ci_rdmode_ex 0x007A2A74 data  # dvci_sub.c setmode 0x0055b5f0
 # The facility shop's data tables (fclShopMisc.c): retail's .sdata holds {pointer, count} pairs at gp-0x5430.. (0x007CD8C0..0x007CD8F4) that point at static tables in the data segment (0x006ACCE0.., slots at 0x006AD4C0, 100 rows of 0x40).
 # The decomp declares the pointers and counts as zero-initialised definitions with no address in any symbol list, so the port compiled host objects that nothing sets: every reader saw NULL (an Elizabeth request active when a Shadow
-# died: datRequestCountEnemyDefeat -> fclShopRequestWantsEnemyDefeat read gFclShopSlots[55] at 0xdda; bug-classes.md class 28). The words are placed so the C reads what retail's image holds (addresses from fclShopFindFusionResult's gp offsets, -0x5430/-0x542C/-0x5420/-0x541C/-0x5408/-0x5404, and fclShopRequestWantsEnemyDefeat's -0x5400).
-gFclShopItemKeys 0x007CD8C0 data  # 24 rows of {u16 item, u16 key} (fclShopFindFusionResult lw -0x5430($gp); initial 0x006ACCE0)
-gFclShopItemKeyCount 0x007CD8C4 data  # fclShopFindFusionResult lw -0x542C($gp); initial 24
-gFclShopKeyRules 0x007CD8D0 data  # 25 rows of 0x10 (fclShopFindFusionResult lw -0x5420($gp); initial 0x006ACE30)
-gFclShopKeyRuleCount 0x007CD8D4 data  # fclShopFindFusionResult lw -0x541C($gp); initial 25
-gFclShopPersonaSkills 0x007CD8E8 data  # 16 rows of {u16 persona, u16 skill} (fclShopFindFusionResult lw -0x5408($gp); initial 0x006AD1D0)
-gFclShopPersonaSkillCount 0x007CD8EC data  # fclShopFindFusionResult lw -0x5404($gp); initial 16
+# died: datRequestCountEnemyDefeat -> fclShopRequestWantsEnemyDefeat read gFclShopSlots[55] at 0xdda; bug-classes.md class 28). The words are placed so the C reads what retail's image holds (addresses from fclShopFindWeaponFusionResultId's gp offsets, -0x5430/-0x542C/-0x5420/-0x541C/-0x5408/-0x5404, and fclShopRequestWantsEnemyDefeat's -0x5400).
+gFclShopItemKeys 0x007CD8C0 data  # 24 rows of {u16 item, u16 key} (fclShopFindWeaponFusionResultId lw -0x5430($gp); initial 0x006ACCE0)
+gFclShopItemKeyCount 0x007CD8C4 data  # fclShopFindWeaponFusionResultId lw -0x542C($gp); initial 24
+gFclShopKeyRules 0x007CD8D0 data  # 25 rows of 0x10 (fclShopFindWeaponFusionResultId lw -0x5420($gp); initial 0x006ACE30)
+gFclShopKeyRuleCount 0x007CD8D4 data  # fclShopFindWeaponFusionResultId lw -0x541C($gp); initial 25
+gFclShopPersonaWeapons 0x007CD8E8 data  # 16 rows of {u16 persona, u16 skill} (fclShopFindWeaponFusionResultId lw -0x5408($gp); initial 0x006AD1D0)
+gFclShopPersonaWeaponCount 0x007CD8EC data  # fclShopFindWeaponFusionResultId lw -0x5404($gp); initial 16
 gFclShopSlots 0x007CD8F0 data  # 100 rows of 0x40 (fclShopRequestWantsEnemyDefeat lw -0x5400($gp), 40 more readers; initial 0x006AD4C0); the count is gFclShopSlotCount 0x007CD8F4 (placed by the decomp's symbol list)

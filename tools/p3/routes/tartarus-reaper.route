@@ -1,6 +1,6 @@
 # The Reaper of Tartarus (w4routes): fixture rd-u38az6-1102-Save0-11-2 (11/2 Dark Hour at the Entrance, PLv 47, the hero alone). The Clock gate (`start_exploration`), the first floor, then he stays: the floor's enemy-pop
 # scheduler (`K_FldUnit_UpdateEnemyPopSchedulerTask`) counts flips against the floor's time limit (10 seconds per occupied cell of the floor's map: about 10,000 flips here) and creates the Reaper (`K_FldUnit_CreateReaper`, an
-# `enemyKind` 4 unit with the death-sound task `K_FldFrame_CreateDeathSeTask`; the game's own flag 5155 `FLG_REAPER_SPAWNED`): `wait flag=5155`; a Shadow that arrives meanwhile is fought with Cross (lib/fight.route). The Reaper
+# `enemyKind` 4 unit with the death-sound task `K_FldFrame_CreateDeathSeTask`; the game's own flag 5155 `FLG_REAPER_TIMED_SPAWN_ATTEMPTED`): `wait flag=5155`; a Shadow that arrives meanwhile is fought with Cross (lib/fight.route). The Reaper
 # catches the hero ~850 flips after it spawned: the battle (`wait battle`), the Game Over (`talk ... until nobattle or title=8`: the field is f65535 then). Exit 0 after the Game Over; 3 = no Reaper in 60 waits of 1,200 flips;
 # 4 = no battle in 12,000 flips after it; 5 = the battle did not end.
 include lib/load_slot1_any.route

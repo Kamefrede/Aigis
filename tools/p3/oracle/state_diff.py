@@ -44,8 +44,14 @@ EXPECTED = {
     "gPcs[*].physicalState.oldFatigueCounter": "rng: copy of the fatigue counter taken at the day change",
     "gGlobalWork.flags bit 3125": "timing: FLG_HERO_HANDS_IN_POCKET is set after 60 standing frames (k_vpad.c), the checkpoints stand a different time",
     "gGlobalWork.heroName": "inputs: the New Game name entry differs between the retail tape and the port route by design",
-    "gPcs[0].unused1d0": "inputs: the hero's name (second copy)",
 }
+# Exact-address expectations (not generalised: `gPcs[0]` stays `gPcs[0]`). Gate 612 made the old `unused1d0` (gPcs[0] + 0x1d0, 320 bytes) a part of `altEquipments[20]`; a
+# blanket `gPcs[*].altEquipments` entry would hide every party member's real equipment differences (the paths are generalised to `[*]`). What the hero's name does there is
+# the nominal pcId-0 alias of gDatNameWork (datApplySaveImage, g_data_2.c: memset/memcpy of firstName 0x12 bytes at 0x00833bb0, secondName 0x12 at 0x00833bd0, fullName 0x24 at
+# 0x00833bf0; retail 00179118..ac), so only the leaves (and blobs) that lie wholly inside those three byte ranges of gPcs[0].altEquipments are expected.
+EXPECTED_ADDR = (
+    ("gPcs[0].altEquipments[", ((0x00833bb0, 0x00833bc2), (0x00833bd0, 0x00833be2), (0x00833bf0, 0x00833c14)), "inputs: the hero's name (gDatNameWork first/second/full name, the pcId-0 alias of gPcs[0].altEquipments)"),
+)
 IGNORE_NOTES = {
     "every pointer-typed member": "guest heap addresses (allocator order differs between retail and the port)",
     "gFrameCount and the other counters": "host frame counter: the port counts from process start, retail from the savestate/boot",
@@ -191,6 +197,14 @@ def expected_reason(line):
     for k, why in EXPECTED.items():
         if g.startswith(_generic(k)):
             return why
+    import re
+    m = re.search(r"\(0x([0-9a-f]{8})(?:\+(0x[0-9a-f]+))?\)", line)
+    if m:
+        lo = int(m.group(1), 16)
+        hi = lo + (int(m.group(2), 16) if m.group(2) else 1)
+        for prefix, ranges, why in EXPECTED_ADDR:
+            if t.startswith(prefix) and any(a <= lo and hi <= b for a, b in ranges):
+                return why
     return None
 
 

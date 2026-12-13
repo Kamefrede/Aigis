@@ -46,6 +46,24 @@ static inline int p4gl_api_wants_es(void)
     return P4PC_GL_API_ES_DEFAULT || p4gl_api_angle() != NULL;
 }
 
+/* 1 when the projected model shadows use the native stencil (P4PC_DATE_STENCIL; p4gl_gl.c, p4gl_im2d.c p4gl_date_stencil_begin) instead of one
+ * destination-alpha snapshot per mesh. On by default on Windows and Linux (the same pixels, states and audio as the snapshot path in every route of
+ * the proof matrix on the four desktop targets, battle shots exact), off by default on Android (not measured on a device yet). P4PC_DATE_STENCIL=1
+ * or =0 decides either way. A window or render target without an 8-bit stencil keeps the snapshot path (p4gl_date_stencil_available). */
+static inline int p4gl_api_date_stencil_wanted(void)
+{
+    const char *v = getenv("P4PC_DATE_STENCIL");
+
+    if (v != NULL && v[0] != '\0') {
+        return v[0] == '1';
+    }
+#if defined(__ANDROID__)
+    return 0;
+#else
+    return 1;
+#endif
+}
+
 /* 1 when the API was asked for by the run (P4PC_GL_API or P4PC_ANGLE) rather than taken from the build's default. A default that cannot be
  * had (a driver with no ES profile, no ES library) falls back to desktop OpenGL; an explicit request fails instead (p4gl_context_open). */
 static inline int p4gl_api_explicit(void)
@@ -68,6 +86,7 @@ static inline void p4gl_api_set_attributes_desktop(void)
     SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    if (p4gl_api_date_stencil_wanted()) SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 
 #if defined(__APPLE__) && !defined(P4PC_GL_VIA_EGL)
@@ -119,6 +138,7 @@ static inline void p4gl_api_set_attributes(void)
     SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    if (p4gl_api_date_stencil_wanted()) SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 
 /* SDL_CreateWindow for the GL attributes set (p4gl_api_set_attributes). macOS: SDL's Cocoa driver sets up the ES path's EGL display when it

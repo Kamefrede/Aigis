@@ -1,0 +1,15 @@
+# the dorm lounge (fixture gf-p3v-15538-Save7-11-1): stand, walk (full), stop, start, sharp turns.
+include lib/load_slot1_any.route
+wait field=f007_002 control timeout=3000
+hold up 12
+sleep 40
+log FPSD start
+hold up 40
+sleep 15
+hold right 40
+hold left 30
+hold down 40
+hold up+left 30
+sleep 30
+log FPSD end
+exit 0

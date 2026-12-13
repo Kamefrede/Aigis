@@ -228,7 +228,7 @@
       "id": "framerate",
       "label": "Field frame rate",
       "group": "Video",
-      "help": "Experimental. 60 runs the game 60 times a second while you walk the field (less input lag); menus, events and battles stay at the game's own 30. NPCs and enemies still move in 30 Hz steps. Needs V-Sync Auto or On.",
+      "help": "Experimental. 60 runs the game 60 times a second while you walk the field (less input lag); menus, events and battles stay at the game's own 30. NPCs and enemies walk at 60 too; hit boxes, their decisions and particle effects stay at 30. Needs V-Sync Auto or On.",
       "choices": [
         {
           "label": "30 (original)",

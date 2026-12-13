@@ -1,5 +1,5 @@
 # lib/w4_system_title.route (w4routes): from a field scene with control, the COMMAND menu's last page to "BACK TO TITLE": Triangle (the list `H_CampRootDraw`), `down` x6 + Cross (System: Calendar, Quest, Fusion Spells,
-# Dictionary, Config, Back to Title), `down` x5 + Cross ("Return to the title screen?": a window whose cursor starts on No: `up` is Yes), Cross: the screen fades (`CAMP_SYSTEM_FADE`: `datSetFlag(FLG_HERO_DIED, 1)`, `clndReqStop`,
+# Dictionary, Config, Back to Title), `down` x5 + Cross ("Return to the title screen?": a window whose cursor starts on No: `up` is Yes), Cross: the screen fades (`CAMP_SYSTEM_FADE`: `datSetFlag(FLG_SUPPRESS_DATE_HUD, 1)`, `clndReqStop`,
 # `K_Field_RequestShutdown` the field's shutdown: `K_FldDungeon_RequestShutdown` on a Tartarus floor, `shouldShutdown` of the field root elsewhere) and the title comes (`title=8`). `goto ^notitle` (the includer's label) when it did not.
 press triangle
 wait task=H_CampRootDraw timeout=900

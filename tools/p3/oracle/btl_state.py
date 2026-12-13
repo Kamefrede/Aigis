@@ -74,7 +74,7 @@ def header(r):
     if not ok(g):
         return None
     out = {}
-    for n in ("flags", "scriptFlags", "flags2", "openingSide", "endMode", "formSelected", "formResult", "turnTimerMask"):
+    for n in ("flags", "scriptFlags", "flags2", "openingSide", "endMode", "formSelected", "aliveEnemyCountAtPlacement", "turnTimerMask"):
         f = F.field("Battle", n)
         out[n] = r.u32(g + f["off"]) if f["size"] == 4 else r.u16(g + f["off"])
     return out

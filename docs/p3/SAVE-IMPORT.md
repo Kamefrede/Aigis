@@ -4,7 +4,7 @@ The year of the story from 7/7 to 1/31 costs hours of automation per month (a le
 Persona 3 / FES for 15 years; `tools/p3/saveimport.py` turns them into the memory-card fixtures Orpheus already loads (`rrun.sh --save-in`, `<saves>/README.txt`),
 so a smoke test can start from any day of the year: **52 fixtures (50 from the GameFAQs save archive, 2 from a Reddit thread), 7/20 to 3/31, PLv 25 to 99**; all load and walk on Linux and win64 (Wine), 0 TRAP lines; the fight sweep found two crashes.
 
-**Game data stays private.** The downloaded saves are under `<<<<community-saves>>>>/`, the fixtures under `<saves>/` (index: `README.txt` there), never in a repo.
+**Game data stays private.** The downloaded saves are under `<<<<<community-saves>>>>>/`, the fixtures under `<saves>/` (index: `README.txt` there), never in a repo.
 This document names them by GameFAQs id and says what they reach; it contains no save bytes.
 
 ## Where the saves come from
@@ -50,14 +50,14 @@ A save is the card directory `BASLUS-21621Save<N>` (N = slot 0..15: LOAD GAME sh
 | zip / folder / fixture tar | unwrapped by content | |
 
 **The `.VME` key is a console key** (the PS3 PS2-Classics CEX VMC key, `ps2_key_cex_vmc` in `bucanero/apollo-ps3` `include/ps2_data.h`, published by flatz in 2013). It is **not in this repository**:
-`--vme-key HEX`, `P3_VME_KEY` or `P3_VME_KEY_FILE` supply it (`vme-cex.key.hex` in `<<<<community-saves>>>>/`). Without it the zip's other members still convert and the `.VME` one says what is missing.
+`--vme-key HEX`, `P3_VME_KEY` or `P3_VME_KEY_FILE` supply it (`vme-cex.key.hex` in `<<<<<community-saves>>>>>/`). Without it the zip's other members still convert and the `.VME` one says what is missing.
 
 ## Usage
 
 ```sh
 python tools/p3/saveimport.py selftest                                    # encode -> decode round trips of every container (no game data)
-python tools/p3/saveimport.py info  <<<<community-saves>>>>/raw/.../24308.zip   # the saves of a container: date, PLv, field, checks
-P3_VME_KEY_FILE=<<<<community-saves>>>>/vme-cex.key.hex \
+python tools/p3/saveimport.py info  <<<<<community-saves>>>>>/raw/.../24308.zip   # the saves of a container: date, PLv, field, checks
+P3_VME_KEY_FILE=<<<<<community-saves>>>>>/vme-cex.key.hex \
 python tools/p3/saveimport.py convert FILE... -o <saves> --prefix gf- --dedupe [--p3 fes|raw] [--card] [--fix] [--answer yes|no]
 python tools/p3/saveimport_smoke.py [--bin FILE | --win64] [--route tools/p3/routes/smoke-fight.route] FIXTURE.save.tar...    # rrun.sh per fixture, one TSV row each
 ```
@@ -86,7 +86,7 @@ too: the missing floor is the game's behaviour, not a port bug. The game state a
 transplanted 10/3 save (`state_diff-p3v-15537.txt`): `gGlobalWork`'s fields (calendar, items, Personas, compendium, every flag but one), `gPcs[1..10]`, `gMtScene` match; the differences are the RNG, the hero's name copy,
 and the COMMAND menu the smoke route had open at the dump flip (the camp tasks, and the one flag, `FLG_HIDE_DATE_HUD`, the menu sets). **These are not authentic FES saves**: the story flags are the original game's (the FES Journey is the same story with additions, so flags added later in the table are 0).
 They run as the game's own state (PLv 28-92, real party, real calendar) and are what covers the July-January stretch at "played" levels; a TRAP or a wrong scene from one of them is first a candidate
-for "original flags in FES", then for a port bug. `--p3 raw` keeps the file as `BASLUS-21569Save0` instead: the **New Game "Transfer your data?" path** (`gMcOtherGameSaveMode`, `datApplySaveChunkToExternal`) loads it
+for "original flags in FES", then for a port bug. `--p3 raw` keeps the file as `BASLUS-21569Save0` instead: the **New Game "Transfer your data?" path** (`gMcOtherGameSaveMode`, `datApplyOtherGameSaveChunk`) loads it
 in the port (probe `routes/probe-transfer.route` on `gf-p3raw-15541-Save10-12-2`: the slot scan reads `/BASLUS-21569Save0..15`, "Load this file?", then "Select a difficulty level.").
 
 ## The fixtures (52 in `<saves>/`: `gf-*` GameFAQs, `rd-*` Reddit; plus two `gf-p3raw-*` for the transfer probe)

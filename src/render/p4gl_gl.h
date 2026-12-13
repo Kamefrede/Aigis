@@ -98,6 +98,20 @@ typedef void GLvoid;
 #define GL_UNSIGNED_INT 0x1405
 #define GL_DEPTH_COMPONENT 0x1902
 #define GL_DEPTH_COMPONENT24 0x81A6
+#define GL_DEPTH24_STENCIL8 0x88F0
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#define GL_STENCIL_TEST 0x0B90
+#define GL_STENCIL_BUFFER_BIT 0x00000400
+#define GL_GEQUAL 0x0206
+#define GL_KEEP 0x1E00
+#define GL_REPLACE 0x1E01
+
+int p4gl_date_stencil_enabled(void);
+int p4gl_date_window_stencil(void);
+int p4gl_date_stencil_available(void);
+unsigned p4gl_date_stencil_begin(int width, int height);
+void p4gl_date_stencil_end(unsigned tag);
+extern unsigned p4gl_date_stencil_tag;
 #define GL_RENDERBUFFER 0x8D41
 #define GL_DEPTH_ATTACHMENT 0x8D00
 #define GL_VENDOR 0x1F00
@@ -171,6 +185,8 @@ extern void (P4GL_APIENTRY *p4gl_glDrawArraysInstanced)(GLenum mode, GLint first
 extern void (P4GL_APIENTRY *p4gl_glDrawElements)(GLenum mode, GLsizei count, GLenum type, const void *indices);
 extern void (P4GL_APIENTRY *p4gl_glDeleteBuffers)(GLsizei n, const GLuint *buffers);
 extern void (P4GL_APIENTRY *p4gl_glDepthFunc)(GLenum func);
+extern void (P4GL_APIENTRY *p4gl_glStencilFunc)(GLenum func, GLint ref, GLuint mask);
+extern void (P4GL_APIENTRY *p4gl_glStencilOp)(GLenum sfail, GLenum zfail, GLenum zpass);
 extern void (P4GL_APIENTRY *p4gl_glDepthMask)(GLboolean flag);
 extern void (P4GL_APIENTRY *p4gl_glCullFace)(GLenum mode);
 extern void (P4GL_APIENTRY *p4gl_glBlitFramebuffer)(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0,

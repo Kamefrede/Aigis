@@ -51,8 +51,9 @@ int p4gl_readback_target_create(uint32_t w, uint32_t h, uint32_t virtualWidth, u
                                 p4gl_rb_texture, 0);
     p4gl_glGenRenderbuffers(1, &p4gl_rb_depth);
     p4gl_glBindRenderbuffer(GL_RENDERBUFFER, p4gl_rb_depth);
-    p4gl_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, (GLsizei)w, (GLsizei)h);
-    p4gl_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+    const int stencil = p4gl_date_stencil_enabled();
+    p4gl_glRenderbufferStorage(GL_RENDERBUFFER, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24, (GLsizei)w, (GLsizei)h);
+    p4gl_glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
                                    p4gl_rb_depth);
     if (sTargetCheck) {
         status = p4gl_glCheckFramebufferStatus(GL_FRAMEBUFFER);

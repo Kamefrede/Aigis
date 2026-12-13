@@ -14,10 +14,14 @@
 #define P4_GAME_TITLE "Shin Megami Tensei: Persona 3 FES"
 #define P4_GAME_SHORT_TITLE "Persona 3 FES"
 #define P4_GAME_REGION "USA"
+#define P4_GAME_REGION_SHORT "US"
 #define P4_GAME_SERIAL "SLUS-21621"
 #define P4_GAME_ELF "SLUS_216.21"
 /* SHA-1 of the retail executable (the disc's SLUS_216.21): the identity check the loader can make beyond "the file exists" */
 #define P4_GAME_ELF_SHA1 "3929cd7c02be944f25ec6b924e5f1eab9bc5e9cb"
+/* The retail disc image (redump 4125): 2,243,312 sectors of 2048 bytes. The disc check (src/platform/files/disc_check.h) only warns when a disc image has another size
+ * (trimmed dumps exist); it blocks what cannot be the disc. */
+#define P4_GAME_DISC_BYTES 4594302976LL
 
 /* The disc's CVM containers, in the order the kwln mount list names them (retail image 0x578818: data, bgm, btl). */
 #define P4_GAME_CVM_COUNT 3

@@ -682,7 +682,7 @@ static int parseCond1(const char *tok, Cond *c, int line)
         c->kind = C_UIREADY; c->a = 1;
     } else if (IS("wheel_ready")) {
         c->kind = C_UIREADY; c->a = 0;
-    } else if (IS("wheel") && v != NULL) {   /* the command wheel's cursor (commandMessageIndex): 0 Attack, 1 Skill, 2 Item, 3 Tactics, 4 Persona, 5 Escape, 6 Wait */
+    } else if (IS("wheel") && v != NULL) {   /* the command wheel's cursor (wheelIndex): 0 Attack, 1 Skill, 2 Item, 3 Tactics, 4 Persona, 5 Escape, 6 Wait */
         c->kind = C_WHEEL; c->a = atoi(v);
     } else if (IS("bstate") && v != NULL) {   /* the battle command menu's state: 0 the wheel, 1 the skill list, 2 the item list, 3 the persona list, 4 the tactics list */
         c->kind = C_BSTATE; c->a = atoi(v);
@@ -1344,7 +1344,7 @@ typedef struct {
     int town_state, town_sel, town_count, town_slot, town_ready;
     int in_battle, bcm_state, bcm_flags, bcm_ready;
     unsigned bact_states;   /* bit n: an action of the battle is in state n (btlAction.c sActionStateTable: 5 COMMAND takes the player's command, 6 TARGET) */
-    /* the battle command menu (BcmWork, bcm_main.h) found through the battle panel task: the wheel's cursor (commandMessageIndex +0x24: 0 Attack, 1 Skill, 2 Item, 3 Tactics, 4 Persona, 5 Escape, 6 Wait),
+    /* the battle command menu (BcmWork, bcm_main.h) found through the battle panel task: the wheel's cursor (wheelIndex +0x24: 0 Attack, 1 Skill, 2 Item, 3 Tactics, 4 Persona, 5 Escape, 6 Wait),
      * the menu state (+0x10: 0 the wheel, 1 the skill list, 2 the item list, 3 the persona list (+0x14: 0 the list, 1 the details), 4 the tactics list, 9..11 tutorials), the lists' cursors
      * (BpListWork.selected: rowList +0x7664, itemList +0x7698, personaList +0x76cc) and what is under them (rows[].id, itemIds[], personaRows[].id) */
     int bw_tac, bw_ok, bw_root_flags, bw_flags, bw_unk4, bw_state, bw_sub, bw_wheel, bw_row, bw_rowid, bw_rowflags, bw_item, bw_itemid, bw_pers, bw_persid;
@@ -1512,7 +1512,7 @@ static void readState(State *s, unsigned flip)
             s->op_mode = (int)rd32(o + 4);
             s->op_sel = (int)rd32(o + 0x4520);
             s->op_stage = (int)rd32(o + 0x4528);
-            /* mode 8 takes the title's button only when the wait and title parts are done (opRootUpdateMode: opWaitIsIntroRunning, opTitleIsReady, opWaitIsTimerRunning) */
+            /* mode 8 takes the title's button only when the wait and title parts are done (opRootUpdateMode: opWaitIsIntroRunning, opTitleIsTransitionActive, opWaitIsTimerRunning) */
             if (s->op_mode == 8) {
                 const uint32_t w = rd32(A_OPWAIT), t = rd32(A_OPTITLE);
 

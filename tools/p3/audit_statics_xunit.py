@@ -312,7 +312,7 @@ def main():
             for w in sorted(inter or ())[:8]:
                 rows.append(dict(cls="PO", one=len(inter) == 1, static=dict(name=nm, size=vsize.get(nm, 0), file="port_owned.txt", line=0, init=False), word=w, names=names_covering(w), writers=[], formers=[],
                                  own_w=[], others=[], live=us, ncand=len(inter), nonc=sorted(nonc_words[w])))
-    # two units that each spell the word as a file-local static (the decomp copied one declaration into two files: `sSfdCueTable` of h_sfdply.c and h_sndcom.c)
+    # two units that each spell the word as a file-local static (the decomp copied one declaration into two files: `sSndAllocatorRecords` of h_sfdply.c and h_sndcom.c)
     by_word = collections.defaultdict(list)
     for key, (v, ws, live) in all_words.items():
         if 0 < len(ws) <= 8:

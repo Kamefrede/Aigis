@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 
 #include "p4pc/os.h"
+#include "p4gl_api.h"
 #include "p4gl_gl.h"
 #include "p4gl_progcache.h"
 #include "p4gl_win.h"
@@ -89,6 +90,8 @@ void (P4GL_APIENTRY *p4gl_glRenderbufferStorage)(GLenum target, GLenum internalf
 void (P4GL_APIENTRY *p4gl_glFramebufferRenderbuffer)(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer);
 void (P4GL_APIENTRY *p4gl_glDeleteBuffers)(GLsizei n, const GLuint *buffers);
 void (P4GL_APIENTRY *p4gl_glDepthFunc)(GLenum func);
+void (P4GL_APIENTRY *p4gl_glStencilFunc)(GLenum func, GLint ref, GLuint mask);
+void (P4GL_APIENTRY *p4gl_glStencilOp)(GLenum sfail, GLenum zfail, GLenum zpass);
 void (P4GL_APIENTRY *p4gl_glDepthMask)(GLboolean flag);
 void (P4GL_APIENTRY *p4gl_glCullFace)(GLenum mode);
 void (P4GL_APIENTRY *p4gl_glBlitFramebuffer)(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0,
@@ -1389,6 +1392,14 @@ int p4gl_gl_viewport(int v[4])
     return 1;
 }
 
+/* A DATE shadow run is consecutive in the state cache's draw stream, not in
+ * a particular model's material table. A write, target switch or different
+ * snapshot ends the run. An eligible mesh publishes its tag *after* drawing. */
+unsigned p4gl_date_stencil_tag;
+static int sDateStencil, sWindowStencil;
+int p4gl_date_stencil_enabled(void) { return sDateStencil; }
+int p4gl_date_window_stencil(void) { return sWindowStencil; }
+
 /* Draws, clears and copies read the fixed-function state, so they apply the recorded state first. */
 static void (P4GL_APIENTRY *kDrawArrays)(GLenum, GLint, GLsizei);
 static void (P4GL_APIENTRY *kDrawArraysInstanced)(GLenum, GLint, GLsizei, GLsizei);
@@ -1396,15 +1407,15 @@ static void (P4GL_APIENTRY *kDrawElements)(GLenum, GLsizei, GLenum, const void *
 static void (P4GL_APIENTRY *kClear)(GLbitfield);
 static void (P4GL_APIENTRY *kCopyTexSubImage2D)(GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei);
 static void (P4GL_APIENTRY *kBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
-static void P4GL_APIENTRY wDrawArrays(GLenum mode, GLint first, GLsizei count) { sync_state(); kDrawArrays(mode, first, count); }
+static void P4GL_APIENTRY wDrawArrays(GLenum mode, GLint first, GLsizei count) { p4gl_date_stencil_tag = 0; sync_state(); kDrawArrays(mode, first, count); }
 static void P4GL_APIENTRY wDrawArraysInstanced(GLenum m, GLint f, GLsizei n, GLsizei instances)
 {
-    sync_state(); kDrawArraysInstanced(m, f, n, instances);
+    p4gl_date_stencil_tag = 0; sync_state(); kDrawArraysInstanced(m, f, n, instances);
 }
-static void P4GL_APIENTRY wDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { sync_state(); kDrawElements(mode, count, type, indices); }
-static void P4GL_APIENTRY wClear(GLbitfield m) { sync_state(); kClear(m); }
-static void P4GL_APIENTRY wCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h) { sync_state(); kCopyTexSubImage2D(t, l, xo, yo, x, y, w, h); }
-static void P4GL_APIENTRY wBlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum fl) { sync_state(); kBlitFramebuffer(a, b, c, d, e, f, g, h, m, fl); }
+static void P4GL_APIENTRY wDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { p4gl_date_stencil_tag = 0; sync_state(); kDrawElements(mode, count, type, indices); }
+static void P4GL_APIENTRY wClear(GLbitfield m) { p4gl_date_stencil_tag = 0; sync_state(); kClear(m); }
+static void P4GL_APIENTRY wCopyTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint y, GLsizei w, GLsizei h) { p4gl_date_stencil_tag = 0; sync_state(); kCopyTexSubImage2D(t, l, xo, yo, x, y, w, h); }
+static void P4GL_APIENTRY wBlitFramebuffer(GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield m, GLenum fl) { p4gl_date_stencil_tag = 0; sync_state(); kBlitFramebuffer(a, b, c, d, e, f, g, h, m, fl); }
 
 /* Always inlined into p4gl_gl_load, where the guard's reviewed memset caller is listed (a compiler that kept it apart made a new caller). */
 static inline __attribute__((always_inline)) void cache_install(void)
@@ -1536,6 +1547,7 @@ void p4gl_gl_clear_black(void)
     p4gl_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     if (kClear != NULL && kColorMask != NULL) {
         kColorMask(1, 1, 1, 1);
+        p4gl_date_stencil_tag = 0;
         kClear(GL_COLOR_BUFFER_BIT);
         memset(sColorMaskA, 0xFF, sizeof sColorMaskA);
         sStateDirty = 1;
@@ -2084,6 +2096,8 @@ int p4gl_gl_load(void)
     missing |= p4gl_resolve((void **)&p4gl_glFramebufferRenderbuffer, "glFramebufferRenderbuffer");
     missing |= p4gl_resolve((void **)&p4gl_glDeleteBuffers, "glDeleteBuffers");
     missing |= p4gl_resolve((void **)&p4gl_glDepthFunc, "glDepthFunc");
+    missing |= p4gl_resolve((void **)&p4gl_glStencilFunc, "glStencilFunc");
+    missing |= p4gl_resolve((void **)&p4gl_glStencilOp, "glStencilOp");
     missing |= p4gl_resolve((void **)&p4gl_glDepthMask, "glDepthMask");
     missing |= p4gl_resolve((void **)&p4gl_glCullFace, "glCullFace");
     missing |= p4gl_resolve((void **)&p4gl_glBlitFramebuffer, "glBlitFramebuffer");
@@ -2163,6 +2177,8 @@ int p4gl_gl_load(void)
                                   "GL_FRAMEBUFFER_SRGB is off now (25/255 stored as it is)");
         }
     }
+    sDateStencil = sWindowStencil = 0;
+    p4gl_date_stencil_tag = 0;
     if (!missing) p4gl_profile_init(sIsEs);
     if (!missing) {
         p4gl_rt_install(); /* the render thread's recorders go under the state cache (p4gl_rt.h); pass-through until it starts */
@@ -2172,6 +2188,13 @@ int p4gl_gl_load(void)
     }
     if (!missing && (getenv("P4PC_GLCACHE") == NULL || getenv("P4PC_GLCACHE")[0] != '0')) {
         cache_install();
+        if (p4gl_api_date_stencil_wanted()) { /* on by default but on Android (p4gl_api.h) */
+            int bits = 0, alpha = 0;
+            sDateStencil = 1;
+            sWindowStencil = SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &bits) && bits >= 8 &&
+                             SDL_GL_GetAttribute(SDL_GL_ALPHA_SIZE, &alpha) && alpha == 8;
+            fprintf(stderr, "p4gl: DATE shadow stencil enabled (window S%d A%d)\n", bits, alpha);
+        }
     }
     if (!missing) {
         probe_output_rounding();

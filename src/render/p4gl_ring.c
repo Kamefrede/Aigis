@@ -9,6 +9,7 @@
 #include "p4gl_gl.h"
 #include "p4gl_ring.h"
 #include "p4gl_rt.h"
+#include "p4gl_trace.h"
 #include "p4gl_win.h"
 
 #define GL_COPY_WRITE_BUFFER_ 0x8F37u
@@ -245,7 +246,7 @@ static int ring_wait_oldest(void)
     int ok = 0;
 
     for (;;) {
-        const GLenum r = E.clientWait(s, P4GL_SYNC_FLUSH_COMMANDS_BIT_, 100ull * 1000000ull);
+        const GLenum r = P4GL_SYNC(P4GL_WAIT, E.clientWait(s, P4GL_SYNC_FLUSH_COMMANDS_BIT_, 100ull * 1000000ull));
 
         if (r == P4GL_ALREADY_SIGNALED_ || r == P4GL_CONDITION_SATISFIED_) {
             ok = 1;
@@ -259,7 +260,7 @@ static int ring_wait_oldest(void)
             break;
         }
     }
-    E.deleteSync(s);
+    P4GL_SYNC(P4GL_DELETE_SYNC, E.deleteSync(s));
     E.head = (E.head + 1u) % RING_FENCES;
     E.count--;
     E.waits++;
@@ -295,19 +296,19 @@ void p4gl_ring_exec_frame_end(void)
     }
     /* drop the fences of frames the GPU has finished (it usually has, many frames ago) without waiting */
     while (E.count > 0) {
-        const GLenum r = E.clientWait(E.q[E.head].sync, 0, 0);
+        const GLenum r = P4GL_SYNC(P4GL_WAIT, E.clientWait(E.q[E.head].sync, 0, 0));
 
         if (r != P4GL_ALREADY_SIGNALED_ && r != P4GL_CONDITION_SATISFIED_) {
             break;
         }
-        E.deleteSync(E.q[E.head].sync);
+        P4GL_SYNC(P4GL_DELETE_SYNC, E.deleteSync(E.q[E.head].sync));
         E.head = (E.head + 1u) % RING_FENCES;
         E.count--;
     }
     if (E.count == RING_FENCES) {
         ring_wait_oldest();
     }
-    s = E.fenceSync(P4GL_SYNC_GPU_COMMANDS_COMPLETE_, 0);
+    s = P4GL_SYNC(P4GL_FENCE, E.fenceSync(P4GL_SYNC_GPU_COMMANDS_COMPLETE_, 0));
     if (s == NULL) {
         E.broken = 1;
         fprintf(stderr, "p4gl: streaming ring: glFenceSync failed: the ring no longer protects frames in flight\n");

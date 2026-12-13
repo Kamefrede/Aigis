@@ -1,5 +1,5 @@
 # Probe (docs/p3/SAVE-IMPORT.md): NEW GAME with "Transfer your data?" answered YES on a card that holds an original Persona 3 save (a `saveimport.py convert --p3 raw` fixture:
-# BASLUS-21569Save0), which is FES's other-game load (gMcOtherGameSaveMode, g_data_2.c datApplySaveChunkToExternal): shots of every screen after the question, the log lines of the transfer.
+# BASLUS-21569Save0), which is FES's other-game load (gMcOtherGameSaveMode, g_data_2.c datApplyOtherGameSaveChunk): shots of every screen after the question, the log lines of the transfer.
 wait title=5 timeout=3000
 spam start every=40 until title=8 timeout=4000
 wait title=8 stable=3

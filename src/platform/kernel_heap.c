@@ -623,7 +623,7 @@ void func_0051fbb0(void *reent, uint8_t *p) {
 extern void *__real_H_Malloc(size_t size);
 extern void __real_H_Free(void *memory);
 extern struct HHeapAllocDev { void *memory; uint32_t size; } *gHeapAllocs;
-extern uint32_t gHeapAllocCount;
+extern uint32_t gHeapAllocSlotCount;
 
 static int hmalloc_env(const char *name) {
     const char *e = getenv(name);
@@ -642,7 +642,7 @@ void __wrap_H_Free(void *memory) {
     static int poison = -2;
     if (poison == -2) poison = hmalloc_env("P4PC_HMALLOC_POISON");
     if (poison >= 0 && memory != NULL) {
-        for (uint32_t i = 0; i < gHeapAllocCount; i++) {
+        for (uint32_t i = 0; i < gHeapAllocSlotCount; i++) {
             if (gHeapAllocs[i].memory == memory && gHeapAllocs[i].size != 0) {
                 memset(memory, poison, gHeapAllocs[i].size);
                 break;

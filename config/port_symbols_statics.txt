@@ -15,7 +15,6 @@ sBrpParam 0x007CE3D0 data  # src/Main/Battle/Result/brp_param.c
 sBtlPanelTask 0x007CE2E4 data  # src/Main/Battle/Panel/bp_root.c
 sBtlUnitLookAtBlend 0x007CB080 data  # src/Battle/btlUnit.c
 sBtlUnitLookAtBlendRot 0x007CAD7C data  # src/Battle/btlUnit.c
-sBtlUnitNullifyScale 0x007CAE10 data  # src/Battle/btlUnit.c
 sCampFrStatusFlashTask 0x007CDF88 data  # src/Camp/h_camp.c
 sCampItemDiscardTask 0x007CDF7C data  # src/Camp/h_camp.c
 sCampScriptTask 0x007CDF84 data  # src/Camp/h_camp.c
@@ -63,7 +62,7 @@ sFclFusionExpFormat 0x007CD76C data  # src/Event/Fcl/fclCombine.c
 sFclFusionNameFormat 0x007CD750 data  # src/Event/Fcl/fclCombine.c
 sFclLevelUpShade 0x007CD768 data  # src/Event/Fcl/fclCombine.c
 sFclShopBgNumberFormat 0x007CDA50 data  # src/Event/Fcl/fclShopBGManager.c
-sFclShopDateNumber 0x007CD7C8 data  # src/Event/Fcl/fclShop.c
+sFclShopDecimalFormat 0x007CD7C8 data  # src/Event/Fcl/fclShop.c
 sField 0x00869F60 data  # src/Kosaka/Field/k_field.c
 sFieldBaseClearColor 0x007CE124 data  # src/Kernel/Kwln/kwln.c
 sFieldIconTextures 0x00875A60 data  # src/Kosaka/k_support.c
@@ -83,7 +82,6 @@ sFldrcLoadRequests 0x00867EF8 data  # src/Kosaka/Field/k_fldrc.c
 sFldrcLoadedBytes 0x007CE164 data  # src/Kosaka/Field/k_fldrc.c
 sFootstepCounters 0x00875A50 data  # src/Kosaka/k_support.c
 sImageDumpIndex 0x007CE2C4 data  # src/Kosaka/k_vpad.c
-sIsDead 0x007CE3F0 data  # src/Battle/battle.c
 sItemTblRequest 0x007CDFE8 data  # src/Main/g_data.c
 sKskWindowTint 0x007CC1B4 data  # src/Kosaka/Field/k_sceneDraw.c
 sMaestroInTask 0x007CDEDC data  # src/h_fade.c
@@ -122,9 +120,9 @@ sOpRightType 0x007CE5A4 data  # src/Script/scrTraceCode.c
 sOpRoot 0x007CE388 data  # src/Main/OpEd/op_root.c
 sOpTitle 0x007CE3AC data  # src/Main/Battle/Panel/op_title.c
 sOpWait 0x007CE3B8 data  # src/Main/OpEd/op_wait.c
+sPadReportBuffer 0x007E0700 data  # src/h_pad.c
 sPrevPercentRand 0x007CE510 data  # src/Main/Battle/Data/datCalc.c
 sPrintIndent 0x00847E50 data  # src/Kernel/Kwln/kwlnTask.c
-sRDataPort1 0x007E0700 data  # src/h_pad.c
 sRandState 0x00957BF0 data  # src/Graphics/Effect/effMisc.c
 sRankUpMessageTask 0x007CE5BC data  # src/Script/scrComuCommand.c
 sRasters 0x007CE3A0 data  # src/Main/Battle/Panel/bp_persona.c
@@ -132,7 +130,6 @@ sResult 0x007CE390 data  # src/Main/Game/gm_root.c
 sRootTask 0x007CE0D0 data  # src/Kernel/Kwln/kwln.c
 sRunningTaskHead 0x007CE07C data  # src/Kernel/Kwln/kwlnTask.c
 sRunningTaskTail 0x007CE080 data  # src/Kernel/Kwln/kwlnTask.c
-sRushRaster 0x007CE3A8 data  # src/Main/Battle/Panel/bp_persona.c
 sSavedPartyIds 0x007CDFA8 data  # src/Main/g_data.c
 sScenarioMode 0x007CDFA4 data  # src/Main/g_data.c
 sScrComuDueDayEventSlot 0x007CE5D4 data  # src/Script/scrComuCommand.c
@@ -150,6 +147,7 @@ sSlotScanMode 0x007CE010 data  # src/Kernel/h_memcard.c
 sSlotScanResult 0x007CE014 data  # src/Kernel/h_memcard.c
 sSlotScanTable 0x007CE020 data  # src/Kernel/h_memcard.c
 sSmapMarkedCells 0x0095C110 data  # src/Yajima/y_misc.c
+sSndAllocatorRecords 0x008338B0 data  # src/h_sndcom.c
 sSocketNo 0x007CE024 data  # src/Kernel/h_memcard.c
 sSocketParam 0x00846EB0 data  # src/Kernel/h_memcard.c
 sStagedTaskHead 0x007CE064 data  # src/Kernel/Kwln/kwlnTask.c

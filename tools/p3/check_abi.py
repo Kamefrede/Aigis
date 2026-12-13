@@ -8,7 +8,7 @@ The deep audits (tools/p3/audit_*.py, docs/p3/bug-classes.md) read clang's AST a
                    registers); a hand-written or carried override (Izanagi's P4 twin) can: `FldShadowSetup(f32, ptr)` against a callee that reads (ptr, f32).
   table-call       `table[kind].slot();` with no arguments in the mirror: retail leaves the instance in a0 (row 65 of docs/p3/M3-REPORT.md); on i386 K&R `code` slots push nothing.
   indirect-call    the same class beyond `g<Table>[i].slot()` (tools/p3/callshape.py): a call with NO arguments through any pointer declared with an empty parameter list (`s32 (*cb)();`, `typedef int (*NmCallback)();`
-                   and the members / variables declared with it): `nmContextManager(ctx)->exitCallback();`, the `((NmCallback)node->params[k])()` casts, `callbacks[step]()`. Retail's `jalr` keeps the
+                   and the members / variables declared with it): `nmContextManager(ctx)->itemExitCallback();`, the `((NmCallback)node->params[k])()` casts, `callbacks[step]()`. Retail's `jalr` keeps the
                    manager's a0/a1 and the callee reads them; on the host nothing is pushed. A pointer declared `(void)` is not matched.
   call-order       a retail address declared with a float before an integer where its definition has it after (tools/p3/callshape.py; the compile-free reading of audit_callview ORDER against the committed ABI
                    table tools/p3/data/callee_arity.tsv and the mirror's own definitions): `FUN_004c31b0(180.0f, &matrix, &axis, 0)` for RwMatrixRotate(matrix, axis, angle, combine) gave the angle's bits to

@@ -46,7 +46,7 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 001d5130	btlFormationAttachRotation	game:Battle	002ba0f0	btlFormationGetEntryRotation	near	medium	kind=vu0/mmi-compute; opcode-shape 0.99, masked-word 0.85, size 688->688
 001e1530	btlAICommandSideIdQueryMyHp	game:Battle	002c98d0	btlAICommandSideIdQueryMyHp	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 7 candidates, resolved by name,neighbor; alts 002c99c0,002c9ab0,002c9da0,002c9e90; same name in both decomps
 001e1800	btlAICommandSideIdQueryMyBad	game:Battle	002c9ba0	btlAICommandSideIdQueryMyBad	norm-exact	high	kind=retail-transliteration; bytes identical after address masking; same name in both decomps
-001e6d20	btlEffectScriptPickUnitByKind	game:Battle	002ce440	btlAICommandScriptGetUnitIdBySide	near	medium	kind=retail-transliteration; opcode-shape 0.97, masked-word 0.97, size 160->160
+001e6d20	btlEffectScriptPickUnitByKind	game:Battle	002ce440	btlAICommandScriptGetActionIdBySideAndCharId	near	medium	kind=retail-transliteration; opcode-shape 0.97, masked-word 0.97, size 160->160
 001f3010	btlTargetApplyHpSpChange	game:Battle	002d79a0	btlTargetUpdateResultPacket	edited	low	kind=port-feature-hook; opcode-shape 0.78, masked-word 0.61, size 1696->1104
 001f39d0	btlTargetConsumeActionCost	game:Battle	002d8110	btlTargetUpdateCommandCostPacket	edited	low	kind=port-feature-hook; opcode-shape 0.75, masked-word 0.43, size 304->512
 001f5680	btlActionGetSlotMsgCode	game:Battle			none	none	kind=retail-transliteration; no P3 function with opcode-shape>=0.5 free of an identical twin; best taken candidate 002d8ef0 shape 0.80 word 0.45
@@ -61,7 +61,7 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 00231f80	datCalcMaxHp	game:Main/Battle	002ffdf0	datCalcGetMaxHp	near	medium	kind=port-feature-hook; opcode-shape 1.00, masked-word 0.94, size 784->784
 00232290	datCalcMaxSp	game:Main/Battle	00300100	datCalcGetMaxSp	near	medium	kind=port-feature-hook; opcode-shape 1.00, masked-word 0.94, size 784->784
 00232680	datCalcSetBadStatus	game:Main/Battle	003004f0	datCalcSetBadStatus	norm-exact	high	kind=port-feature-hook; bytes identical after address masking (raw bytes equal); same name in both decomps
-00232aa0	datCalcIsFlaggedPersonaSkill	game:Main/Battle	002055f0	bcmIsSkillUsableInBattle	weak	very-low	kind=port-feature-hook; opcode-shape 0.59, masked-word 0.47, size 160->96
+00232aa0	datCalcIsFlaggedPersonaSkill	game:Main/Battle	002055f0	bcmIsBattleSkillListEntry	weak	very-low	kind=port-feature-hook; opcode-shape 0.59, masked-word 0.47, size 160->96
 00232c70	datCalcGetBattleStat	game:Main/Battle	00300c90	datCalcGetTotalStat	near	medium	kind=port-feature-hook; opcode-shape 0.94, masked-word 0.91, size 272->240
 00233bc0	datCalcBuffMultiplier	game:Main/Battle	00301880	datCalcGetBuffMultiplier	edited	low	kind=port-feature-hook; opcode-shape 0.89, masked-word 0.42, size 1280->1056
 00235520	datCalcSkillAmount	game:Main/Battle	00303130	datCalcCalcDamage	weak	very-low	kind=port-feature-hook; opcode-shape 0.63, masked-word 0.40, size 12176->10304
@@ -78,7 +78,7 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 002449c0	datCalcFormulaScaledRatio	game:Main/Battle	0030cdb0	datCalcFormulaCriticalRate	norm-exact-ambig-resolved	medium	kind=port-feature-hook; identical after masking; 2 candidates, resolved by calls+1,neighbor~; alts 0030f290
 00244ad0	datCalcFormulaPassCalc15	game:Main/Battle	0030cec0	datCalcFormulaTerm21	norm-exact-ambig-resolved	medium	kind=port-feature-hook; identical after masking; 3 candidates, resolved by calls+1,neighbor~; alts 0030e140,0030f3a0
 00244b10	datCalcFormulaWeightedRatio	game:Main/Battle	0030cf00	datCalcFormulaEscapeChance	norm-exact-ambig-resolved	medium	kind=port-feature-hook; identical after masking; 3 candidates, resolved by calls+1,neighbor~; alts 0030e180,0030f3e0
-00244c10	datCalcFormulaInverseRatio	game:Main/Battle	0030d1c0	datCalcFormulaDizzyRecovery	norm-exact-ambig-resolved	medium	kind=port-feature-hook; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0030d000,0030d0e0,0030d2a0,0030d380
+00244c10	datCalcFormulaInverseRatio	game:Main/Battle	0030d1c0	datCalcFormulaPanicRecovery	norm-exact-ambig-resolved	medium	kind=port-feature-hook; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0030d000,0030d0e0,0030d2a0,0030d380
 00244cf0	datScriptCalcPhysicalDamageScaled	game:Main/Battle	0030f9c0	datCalcFormulaAllOutDamageHard	near	medium	kind=port-feature-hook; opcode-shape 0.95, masked-word 0.93, size 304->304
 00244e20	datCalcFormulaRatioOfProducts	game:Main/Battle	0030d610	datCalcFormulaAilmentRate	norm-exact	high	kind=port-feature-hook; bytes identical after address masking; same name in both decomps until gate 549 renamed the P3 function
 00244f60	datScriptRunCalc	game:Main/Battle	0030fc40	datScriptRunFormula	edited	low	kind=port-feature-hook; opcode-shape 0.68, masked-word 0.64, size 208->384
@@ -111,8 +111,8 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 00311ea0	fclFuseTripleArcana	game:Event	003d5e60	fclCombineGetTriangleArcana	near	medium	kind=port-feature-hook; opcode-shape 0.98, masked-word 0.91, size 896->928
 00312220	fclFuseRecipeLookup	game:Event	003d6200	fclCombineFuseSpecial	near	medium	kind=port-feature-hook; opcode-shape 0.96, masked-word 0.76, size 640->672
 00312c60	fclFuseRollPersona	game:Event	003d74f0	fclCombineInheritSkills	weak	very-low	kind=port-feature-hook; opcode-shape 0.66, masked-word 0.42, size 1152->1344
-003130e0	fclFuseLowestCandidateAtLeast	game:Event	003d7ac0	fclCombinePickResultAbove	near	medium	kind=port-feature-hook; opcode-shape 0.97, masked-word 0.93, size 720->736
-003133b0	fclFuseLowestCandidateAtMost	game:Event	003d7da0	fclCombinePickResultBelow	near	medium	kind=port-feature-hook; opcode-shape 1.00, masked-word 0.99, size 736->736
+003130e0	fclFuseLowestCandidateAtLeast	game:Event	003d7ac0	fclCombinePickAtOrAboveWithTopFallback	near	medium	kind=port-feature-hook; opcode-shape 0.97, masked-word 0.93, size 720->736
+003133b0	fclFuseLowestCandidateAtMost	game:Event	003d7da0	fclCombinePickAtOrBelowWithTopFallback	near	medium	kind=port-feature-hook; opcode-shape 1.00, masked-word 0.99, size 736->736
 00313690	datGetSelectorByte	game:Main/g_data.c	0016dba0	datGetSocialLinkLevel	norm-exact-ambiguous	low	kind=port-feature-hook; identical after masking but 2 P3 candidates (no disambiguator); first 0016dba0; alts 0016dd20
 00313800	fclCombineMaterialListBuild	game:Main(unplaced)			none	none	kind=port-feature-hook; no P3 function with opcode-shape>=0.5 free of an identical twin; best taken candidate 002bea80 shape 0.58 word 0.31
 003139d0	fclCombineMaterialsHeld	game:Main(unplaced)	00424880	Y_Misc_ScrCmd_GET_MEMBER_COLLECTED_ITEM_RANK	weak	very-low	kind=port-feature-hook; opcode-shape 0.62, masked-word 0.40, size 176->304
@@ -522,7 +522,7 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 00464650	H_Memcard_BeginLoad	kernel:h_memcard	0018f170	H_Memcard_BeginSave	norm-exact	high	kind=port-feature-hook; bytes identical after address masking
 00465570	H_Memcard_BeginSave	kernel:h_memcard	0018f170	H_Memcard_BeginSave	norm-exact	high	kind=port-feature-hook; bytes identical after address masking
 0047b0c0	mdlReadAuxChunks	game:Graphics	00319970	mdlStreamParseChunks	edited	low	kind=retail-transliteration; opcode-shape 0.86, masked-word 0.68, size 5536->4448
-00484b30	write	game:Graphics	00324b50	mdlEffectInitParticleState	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
+00484b30	write	game:Graphics	00324b50	mdlEffectInitState	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
 00484bb0	mdlEffectBuildFromResource	game:Graphics	00324bd0	mdlEffectBuildFromResource	edited	low	kind=vu0/mmi-compute; opcode-shape 0.75, masked-word 0.64, size 2688->1744
 00485630	mdlEffectCommitTreeFrame	game:Graphics	003252a0	mdlEffectCommitTreeFrame	near	medium	kind=vu0/mmi-compute; opcode-shape 0.95, masked-word 0.86, size 576->608
 00485870	mdlEffectFlushTreeFrame	game:Graphics	00325500	mdlEffectFlushTreeFrame	near	medium	kind=vu0/mmi-compute; opcode-shape 0.96, masked-word 0.88, size 624->672
@@ -564,24 +564,24 @@ p4addr	p4name	subsystem	p3addr	p3name	method	confidence	note
 004941f0	mdlEffectInterpolateRibbonColors	game:Graphics	00333420	mdlEffectInterpolateRibbonColors	near	medium	kind=retail-transliteration; opcode-shape 1.00, masked-word 1.00, size 1168->1168; same name in both decomps
 00494740	mdlEffectAdvanceRibbon	game:Graphics	00333970	mdlEffectAdvanceRibbon	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
 004956b0	ThunderBoltUpdateStrip	game:Graphics	003348b0	ThunderBoltUpdateStrip	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
-00495f80	ThunderBoltWriteRows	game:Graphics	00335180	ThunderBoltWriteRows	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
+00495f80	ThunderBoltWriteRows	game:Graphics	00335180	ThunderBoltTintAndQueue	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
 004968a0	ThunderOrbitBoltUpdateStrip	game:Graphics	00335a70	ThunderOrbitBoltUpdateStrip	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
-00497460	ThunderOrbitBoltWriteRows	game:Graphics	00336630	ThunderOrbitBoltWriteRows	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
+00497460	ThunderOrbitBoltWriteRows	game:Graphics	00336630	ThunderOrbitBoltTintAndQueue	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
 00497ce0	ThunderPairedUpdateStrip	game:Graphics	00336e80	ThunderPairedUpdateStrip	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
-00498650	ThunderPairedWriteRows	game:Graphics	003377f0	ThunderPairedWriteRows	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
+00498650	ThunderPairedWriteRows	game:Graphics	003377f0	ThunderPairedTintAndQueue	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
 004988c0	ThunderTextureForIndex	game:Graphics	00337a60	ThunderInstanceCreate	edited	low	kind=vu0/mmi-compute; opcode-shape 0.84, masked-word 0.72, size 368->272
 00498f10	RingRebuildCircle	game:Graphics	00337fd0	RingRebuildCircle	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
 004992a0	RingUpdateRowColour	game:Graphics	00338360	RingCircleUpdateColor	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 2 candidates, resolved by calls+1,neighbor; alts 00339200
 00499730	RingRebuildStrip	game:Graphics	003387c0	RingLineAdvance	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
-00499a30	RingUpdateLineSegment	game:Graphics	00338ac0	RingUpdateLineSegment	norm-exact	high	kind=retail-transliteration; bytes identical after address masking; same name in both decomps
-00499e40	RingRebuildCircleScaled	game:Graphics	00338ea0	RingRebuildCircleScaled	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
-0049a1a0	RingUpdateRowColourAlt	game:Graphics	00339200	RingScaledCircleUpdateColor	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 2 candidates, resolved by calls+1,neighbor; alts 00338360
+00499a30	RingUpdateLineSegment	game:Graphics	00338ac0	RingUpdateLineTintAndQueue	norm-exact	high	kind=retail-transliteration; bytes identical after address masking; same name in both decomps
+00499e40	RingRebuildCircleScaled	game:Graphics	00338ea0	RingRebuildCenterAnchoredCircle	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking; same name in both decomps
+0049a1a0	RingUpdateRowColourAlt	game:Graphics	00339200	RingCenterAnchoredCircleUpdateColor	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 2 candidates, resolved by calls+1,neighbor; alts 00338360
 0049a370	RingCreateKindInstance	game:Graphics	003393d0	RingCreateInstance	edited	low	kind=vu0/mmi-compute; opcode-shape 0.85, masked-word 0.78, size 368->288
 0049aa30	FlashRotatingEmitQuads	game:Graphics	003399a0	FlashRotatingEmitQuads	norm-exact	high	kind=retail-transliteration; bytes identical after address masking; same name in both decomps
 0049b2b0	FlashRotatingPackColors	game:Graphics	0033a220	FlashRotatingQueueDraw	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0033af10,0033bbe0,0033c960,0033d6d0
-0049b690	FlashRadialEmitQuads	game:Graphics	0033a5b0	FlashRadialEmitQuads	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
+0049b690	FlashRadialEmitQuads	game:Graphics	0033a5b0	FlashRadialEmitFans	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
 0049bff0	FlashRadialPackColors	game:Graphics	0033af10	FlashRadialQueueDraw	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0033a220,0033bbe0,0033c960,0033d6d0
-0049c3d0	FlashEvolvingRadialEmitQuads	game:Graphics	0033b2a0	FlashEvolvingRadialEmitQuads	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
+0049c3d0	FlashEvolvingRadialEmitQuads	game:Graphics	0033b2a0	FlashEvolvingRadialEmitFans	norm-exact	high	kind=vu0/mmi-compute; bytes identical after address masking
 0049cd10	FlashEvolvingRadialPackColors	game:Graphics	0033bbe0	FlashEvolvingRadialQueueDraw	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0033a220,0033af10,0033c960,0033d6d0
 0049d360	FlashEvolvingRadialEmitDirectionalQuads	game:Graphics	0033c1a0	FlashDirectionalEmitQuads	norm-exact	high	kind=retail-transliteration; bytes identical after address masking; same name in both decomps
 0049db20	FlashTexturedPackColors	game:Graphics	0033c960	FlashDirectionalQueueDraw	norm-exact-ambig-resolved	medium	kind=retail-transliteration; identical after masking; 7 candidates, resolved by calls+1,neighbor; alts 0033a220,0033af10,0033bbe0,0033d6d0

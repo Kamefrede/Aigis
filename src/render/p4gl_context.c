@@ -1267,7 +1267,11 @@ void p4gl_context_present(void)
         if (capture) {
             captureFrame(window, frame);
         }
-        if (glFinishWanted()) {
+        if (glFinishWanted()
+#ifdef P3_GL_TRACE
+            && !p4gl_rt_active() /* a traced render thread finishes on the owning thread instead */
+#endif
+        ) {
             /* Experiment: how much of the swap is the GPU still drawing (the time moves into this call). */
             static void (P4GL_APIENTRY *finish)(void);
             static uint64_t finishNs;

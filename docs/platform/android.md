@@ -48,6 +48,13 @@ the log `files/boot.log` (and logcat tag `orpheus`; the run before is `boot.prev
 on that arena with `pthread_attr_setstack` and attaches it to ART first (the reason is in Izanagi's `docs/private/android_history.md` 4b: ART judges Java calls by the stack bounds a thread
 attached with).
 
+**Checking the disc image.** The picked file is checked before the game is asked to use it ([the disc image check](disc_check.md), `src/platform/files/disc_check.c`): `OrpheusLauncher` hands the descriptor to
+`libdisccheck.so` (the check and one JNI function, `nativeCheckDisc`; the setup screen does not load the game) when the picker returns and whenever the screen opens, shows the answer under
+"Disc image:" in plain words (*This file is incomplete: 3.1 GB of 4.6 GB. Copy it again.*, *This isn't the US Persona 3 FES disc (SLUS_216.21 not found).*, a compressed CSO/CHD/ZIP named as such, ...) and keeps
+**Start** disabled until the file passes; a file that passes but is not the retail length shows an amber note and Start works. `android_main.c` runs the same check at the start, for a file that changed since,
+an old grant or an `am start`: a failure is a message box (a scripted run only logs it) and the app ends with status 2, and `image.c` is never reached with a missing file. Raikaru/Orpheus#1 (a Retroid Pocket 6
+with an `.iso` of 3,142,743,584 bytes that held no `SLUS_216.21`) was an app that closed with nothing said.
+
 **Display, input, audio.** SDL's EGL gives an ES 3.0 context; the game draws into its native 640x448 target and blits it 4:3-fitted with black bars (the Android defaults of `p4cfg.c` and
 `p4gl_context.c`). A GL context lost on pause is re-created and the textures uploaded again (`p4gl_context.c`, `context_recover`). Audio is SDL3's (AAudio behind it). Controllers arrive
 through SDL's gamepad support; the touch pad (`PadOverlay`: d-pad or analog stick, the four face buttons, L1/R1/L2/R2, Start, Select, LAYOUT) injects the keys the keyboard binding of each PS2
@@ -70,7 +77,7 @@ nothing else), `threads:` (every tid and name), `exit:` when `exit()` was in pro
 
 ```sh
 tools/p3/remote/rbuild.sh --android            # libmain.so -> <remote>/out/<home>/libmain-android.so (build host: <build-host>, the p4pc-android image)
-tools/p3/remote/rbuild.sh --apk                # ... and the debug APK: orpheus-debug.apk (+ libmain-arm64-v8a.so unstripped, symbols-arm64-v8a.tar.gz)
+tools/p3/remote/rbuild.sh --apk                # ... and the debug APK: orpheus-debug.apk (+ libmain-arm64-v8a.so unstripped, symbols-arm64-v8a.tar.gz; libdisccheck.so, the launcher's disc image check, rides in the APK beside libmain.so)
 tools/p3/remote/rbuild.sh --apk --release      # the unsigned release APK (R8-shrunk), to be signed with the release key ("Releasing" below)
 ```
 
@@ -82,7 +89,8 @@ The debug APK is `io.github.raikaru.orpheus.debug` ("Orpheus Debug"), signed wit
 1. Copy `Orpheus-<version>-android-arm64.apk` to the phone (USB, cloud, a download link), or `adb install Orpheus-<version>-android-arm64.apk` from a PC. A phone that refuses an APK from the file manager or
    the browser asks once to allow "install unknown apps" for that app: allow it, then open the APK again. It needs Android 7.0 (API 24) or newer and a 64-bit ARM phone (arm64-v8a).
 2. Put your own disc image on the phone (the `.iso` of your Persona 3 FES USA disc: nothing of the game is in the APK) anywhere the file picker can reach: internal storage, an SD card, a USB drive.
-3. Start **Orpheus**. The first run asks for the disc image: pick the `.iso`. Orpheus reads it where it is (the picker's grant is kept; nothing is copied) and starts the game; the executable is read from the
+3. Start **Orpheus**. The first run asks for the disc image: pick the `.iso`. Orpheus checks the file at once and says under "Disc image" if it is cut short, is not an `.iso` or is not the US disc (copy it again, or pick
+   the right one: **Start** stays off until it passes), reads it where it is (the picker's grant is kept; nothing is copied) and starts the game; the executable is read from the
    disc once and cached in the app's own folder. Later runs go straight to the game.
 4. Play with the touch pad (d-pad or stick, the four face buttons, L1 R1 L2 R2, START, SELECT; **LAYOUT** moves and resizes them) or a controller. Saves are the memory card folder in the app's private
    storage (`files/saves`), settings `orpheus.ini` beside it: neither is reachable from a file manager, and uninstalling the app removes them. Updating with a later APK signed by the same key keeps them.
@@ -139,6 +147,21 @@ On the debug APK built from the tree of the landed commit (`orpheus-debug.apk`, 
   With it the picture is back at once (`phone-live4/c-resumed.png`); with `P4PC_RENDER_THREAD=0` it always was. The scripted routes leave the render thread off (it is the player's default,
   `p4cfg_player_run`), so `ng` and `visit` were also run with `P4PC_RENDER_THREAD=1` (`android_matrix.py --set smoke --env P4PC_RENDER_THREAD=1`, `phone-smoke-rt/`): identical to the desktop again.
   The disc image is read in place through the picker's descriptor (`file://` URI, `P4PC_ISO=fd:N`), 4.6 GB, never copied.
+* **The disc image check** ([disc_check.md](disc_check.md)), 2026-12-12, the debug APK of `fix/disc-check`, Galaxy S20+ (Android 13), under the phone lock, files pushed to the app's media directory and removed again, the original
+  debug APK and settings put back (`<evidence>/phone/`). **Setup screen** (the launcher's `iso` setting pointed at each file, the screen read with `uiautomator dump`, Start's state from the dump): the real
+  disc's first 315 MB cut inside a sector -> *Disc image: can't be used* and, in red, *This file is incomplete: 315 MB of 4.6 GB. Copy it again.*, Start disabled (the same for the copy cut at a sector: the retail
+  disc ends with `SLUS_216.21`, so a copy cut anywhere is cut inside it); a synthetic disc with Persona 4's executable -> *This isn't the US Persona 3 FES disc (SLUS_216.21 not found). Pick the .iso of your own USA disc
+  (SLUS-21621).*; random bytes -> *This file isn't a disc image Orpheus can read. ...*; a CSO header -> *This is a compressed CSO file, not a plain .iso. ...*; an empty file -> *This file is empty. Copy it again.*; a file that is
+  gone -> *Orpheus can't read this file. ...*; all with Start disabled. A well-formed image of the wrong length (655 KB) -> *Disc image: ready*, Start enabled, and an amber *This disc image is 655 KB; the US disc is 4.6 GB.
+  Orpheus will try to start it, ...*. **Game start** (`am start` of the launcher with an `iso` extra, which forwards it to the game): the incomplete copy, the other disc and the random file each put an SDL message box with
+  the sentence and an OK button on the screen within 3 seconds (`game-odd.png`), `boot.log` says `orpheus: cannot start (incomplete): This file is incomplete: 315 MB of 4.6 GB. Copy it again.`, and tapping OK ends the app;
+  `image.c` is not reached (no `open image` line). **The real disc** (4,594,302,976 bytes, streamed from a build host into the media directory): *Disc image: ready*, no note, Start enabled; the game starts
+  (`orpheus: disc image check passed: 4594302976 bytes, SLUS_216.21 9096860 bytes at 4564203520`, `SLUS_216.21 copied from the disc image`, the diagnostic header, the opening, and the attract demo's battle 45 seconds in:
+  `game-real-45s.png`), with no message box.
+  **The real picker**: from "Disc image: not chosen", **Choose disc image** -> the system document picker -> Galaxy S20+ -> Android > media > the app > files -> the 315 MB copy (a `content://com.android.externalstorage.documents/...`
+  document, the persisted grant) -> back on the setup screen at once with *Disc image: can't be used* / *This file is incomplete: 315 MB of 4.6 GB. Copy it again.* and Start disabled (`saf-pick.out`, `pick-5-after.png`).
+  The phone was left as found: the original debug APK (sha256 `a1a0071e...`) and settings, the media directory empty again, the lock released (the real-disc start wrote the app's own `orpheus.ini` and `boot.log`: the
+  `orpheus.ini`, which the debug app did not have, was removed again).
 * The first run on the phone before the fixes below differed from the desktop in 7 of the 32 routes (and crashed in the first fight): the fixes are in the rewriter and every route was re-run
   on the rebuilt APK, after each rebase.
 

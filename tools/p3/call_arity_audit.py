@@ -2,7 +2,7 @@
 """Calls in the decomp that pass fewer arguments than the callee's definition takes (docs/p3/M3-REPORT.md, "calls that rely on caller registers").
 
 The decomp is Ghidra output tidied by hand; a call it spells `callee();` often leaves the argument in the register the *caller* already holds it in
-(`evtMessageWindowClose(window)` calls `FUN_0039f350()` with `a0` still the window). On the PS2 that works; on the host the callee reads a stack slot that nothing wrote.
+(`evtMessageWindowClose(window)` called `FUN_0039f350()` = `evtMessageWindowResetTyped` with `a0` still the window, until the decomp spelled the argument at gate 601). On the PS2 that works; on the host the callee reads a stack slot that nothing wrote.
 This tool pairs each function definition (by name, and by the `// FUN_<addr>` marker, so `FUN_`/`func_` aliases reach the definition under its real name) with every call
 in the decomp and lists the calls with fewer arguments than parameters. Each is a case for a `config/mirror_fixes_late.txt` row (pass the caller's own argument), or
 a callee whose extra parameters the code never reads (the audit cannot tell: it lists, a person decides).

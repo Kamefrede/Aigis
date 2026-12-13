@@ -22,13 +22,13 @@ export GRADLE_USER_HOME=$cache/gradle ANDROID_USER_HOME=$cache/android-user
 ndkbin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 mkdir -p "$out"
 
-# the libraries of the ABI, stripped for the APK, with their symbols kept outside it (paired to this build)
+# the libraries of the ABI, stripped for the APK, with their symbols kept outside it (paired to this build): libmain.so (the game), libdisccheck.so (the launcher's disc image check, JNI), SDL3 and FFmpeg
 libs=$build/android-libs
 symbols=$build/android-symbols
 rm -rf "$libs" "$symbols"
 mkdir -p "$libs/$abi" "$symbols/$abi"
 cp "$build/libmain.so" "$out/libmain-$abi.so"
-for so in "$build/libmain.so" "$cache/deps/$abi/lib/"*.so; do
+for so in "$build/libmain.so" "$build/libdisccheck.so" "$cache/deps/$abi/lib/"*.so; do
   name=$(basename "$so")
   "$ndkbin/llvm-objcopy" --only-keep-debug "$so" "$symbols/$abi/$name.debug"
   "$ndkbin/llvm-strip" --strip-unneeded -o "$libs/$abi/$name" "$so"

@@ -16,7 +16,7 @@
 #include <unistd.h>
 #endif
 
-#include "../files/iso9660.h"
+#include "../files/disc_check.h"
 #include "p4cfg.h"
 #include "p4elf_cache.h"
 #include "p4pc/hostpath.h"
@@ -24,38 +24,35 @@
 
 #define ELF_NAME P4_GAME_ELF
 
-typedef struct {
-    long long offset, size;
-    int found;
-} ElfFind;
-
-static void visit(void *ctx, const char *path, long long offset, long long size)
+int p4iso_check(const char *iso, P4DiscReport *report)
 {
-    ElfFind *f = ctx;
+    FILE *fp = p4_host_fopen(iso, "rb");
+    int rc = p4_disc_check(fp, report);
 
-    if (strcmp(path, ELF_NAME) == 0) {
-        f->offset = offset;
-        f->size = size;
-        f->found = 1;
+    if (fp != NULL) {
+        fclose(fp);
     }
+    return rc;
 }
 
 int p4iso_locate_elf(const char *iso, long long *offset, long long *size)
 {
-    FILE *fp = p4_host_fopen(iso, "rb");
-    ElfFind f = {0, 0, 0};
+    P4DiscReport report;
 
-    if (fp == NULL) {
+    if (p4iso_check(iso, &report) != 0) {
         return -1;
     }
-    if (iso_walk(fp, 0, visit, &f) != 0 || !f.found || f.size <= 0) {
-        fclose(fp);
-        return -1;
-    }
-    fclose(fp);
-    *offset = f.offset;
-    *size = f.size;
+    *offset = report.exe_offset;
+    *size = report.exe_size;
     return 0;
+}
+
+/* A disc image that passes with a note (it is not the retail size): in the log, not in a box: the game is tried. */
+static void log_warning(const char *iso, const P4DiscReport *report)
+{
+    if (report->warning[0] != '\0') {
+        fprintf(stderr, "p4pc: disc image %s: %s\n", iso, report->warning);
+    }
 }
 
 /* ---- the settings file ---------------------------------------------------------------------- */
@@ -114,7 +111,7 @@ static int ask(char *out, size_t cap)
     }
     for (;;) {
         Pick pick;
-        long long off, size;
+        P4DiscReport report;
 
         memset(&pick, 0, sizeof pick);
         SDL_ShowOpenFileDialog(picked, &pick, NULL, filters, 2, NULL, false);
@@ -126,27 +123,32 @@ static int ask(char *out, size_t cap)
             show_problem("No disc image was chosen. Start the game again and pick the .iso of your own " P4_GAME_TITLE " (" P4_GAME_REGION ") disc (" P4_GAME_SERIAL ").");
             return -1;
         }
-        if (p4iso_locate_elf(pick.path, &off, &size) == 0) {
+        if (p4iso_check(pick.path, &report) == 0) {
+            log_warning(pick.path, &report);
             snprintf(out, cap, "%s", pick.path);
             return 0;
         }
-        show_problem("That file is not a " P4_GAME_SHORT_TITLE " (" P4_GAME_REGION ") disc image: it has no " P4_GAME_ELF " in its root. Pick the .iso of " P4_GAME_TITLE " (" P4_GAME_REGION ", " P4_GAME_SERIAL ").");
+        show_problem(report.message); /* the player picks again */
     }
 }
 
 static int extract_elf(const char *iso, char *elf, size_t cap)
 {
     char dir[1024], digest[P4_CONTENT_DIGEST_HEX + 1], *slash;
+    P4DiscReport report;
     long long off, size;
     int rewrote, rc;
 
-    if (p4iso_locate_elf(iso, &off, &size) != 0) {
+    if (p4iso_check(iso, &report) != 0) {
         char msg[1200];
 
-        snprintf(msg, sizeof msg, "The disc image %s has no " P4_GAME_ELF " in its root: it is not a " P4_GAME_SHORT_TITLE " (" P4_GAME_REGION ", " P4_GAME_SERIAL ") disc image.", iso);
+        snprintf(msg, sizeof msg, "%s\n\nThe file: %s", report.message, iso);
         show_problem(msg);
         return -1;
     }
+    log_warning(iso, &report);
+    off = report.exe_offset;
+    size = report.exe_size;
     settings_path(dir, sizeof dir);
     slash = strrchr(dir, '/');
     if (slash == NULL) {
@@ -324,10 +326,13 @@ int p4iso_prepare(char *elf, size_t cap)
     if (iso == NULL || iso[0] == '\0') {
         iso = p4cfg_str("game.iso", NULL);
         if (iso != NULL) {
-            long long off, size;
+            P4DiscReport report;
 
-            if (p4iso_locate_elf(iso, &off, &size) != 0) {
-                fprintf(stderr, "p4pc: the disc image %s from the settings file is gone or is not a Persona 3 FES disc image\n", iso);
+            if (p4iso_check(iso, &report) != 0) {
+                char msg[1200];
+
+                snprintf(msg, sizeof msg, "The disc image in the settings can't be used. %s\n\nThe file: %s", report.message, iso);
+                show_problem(msg);
                 iso = NULL;
             }
         }

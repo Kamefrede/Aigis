@@ -106,8 +106,13 @@ static inline void p4gl_skin_verts_scalar(uint8_t *out, size_t stride, const uin
 
 #if P4GL_SKIN_SIMD
 
-static inline void p4gl_skin_bones_simd(const float *skinToBone, const float *nodes, int32_t usable, float (*bones)[16])
+/* Accumulate a dirty bit while the rows are still in registers. The guest can
+ * mutate a matrix without calling RenderWare: compare the exact bits we will
+ * upload, including signed zeros, rather than trusting a guest pointer. */
+static inline int p4gl_skin_write_bones(const float *skinToBone, const float *nodes, int32_t usable, float (*bones)[16], const uint8_t *previous)
 {
+    typedef uint32_t Bits __attribute__((vector_size(16)));
+    Bits dirty = {0, 0, 0, 0};
     const P4SkinV4 zero = {0.0f, 0.0f, 0.0f, 0.0f};
     int32_t i;
 
@@ -128,9 +133,20 @@ static inline void p4gl_skin_bones_simd(const float *skinToBone, const float *no
             t = t + (P4SkinV4){a[r * 4 + 2], a[r * 4 + 2], a[r * 4 + 2], a[r * 4 + 2]} * b2;
             t = t + (r == 3 ? b3 : zero);
             t[3] = 0.0f;
+            if (previous != NULL) {
+                Bits old;
+                memcpy(&old, previous + 64 * i + 16 * r, sizeof old);
+                dirty |= old ^ (Bits)t;
+            }
             *(P4SkinV4 *)(bones[i] + r * 4) = t;
         }
     }
+    return (dirty[0] | dirty[1] | dirty[2] | dirty[3]) != 0;
+}
+
+static inline void p4gl_skin_bones_simd(const float *skinToBone, const float *nodes, int32_t usable, float (*bones)[16])
+{
+    p4gl_skin_write_bones(skinToBone, nodes, usable, bones, NULL);
 }
 
 static inline void p4gl_skin_verts_simd(uint8_t *out, size_t stride, const uint8_t *verts, const uint8_t *normals, const float *weights, const uint32_t *indices,

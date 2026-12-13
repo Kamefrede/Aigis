@@ -96,7 +96,7 @@ static void p3cfgSound(void)
     s32 sound = p3cfg_take_sound();
 
     if (sound >= 0) {
-        sdkSndStartStream(0, 0, 0, sound);
+        H_Snd_PlaySeCue(0, 0, 0, sound);
     }
 }
 
@@ -135,29 +135,29 @@ static s32 p3cfgInput(CampSystemMenuWork* work)
             }
         }
     } else if (back) {
-        sdkSndStartStream(0, 0, 0, 2);
+        H_Snd_PlaySeCue(0, 0, 0, 2);
         work->state = CAMP_SYSTEM_LEAVE_CONFIG;
         return 1;
     } else if (klass == 1 && (gPads[HPAD_PORT_1].btn.justPressed & HPAD_BTN_CIRCLE) != 0) {
-        sdkSndStartStream(0, 0, 0, 2);
+        H_Snd_PlaySeCue(0, 0, 0, 2);
         work->state = CAMP_SYSTEM_LEAVE_CONFIG;
         return 1;
     }
     if (campDirectionRepeat(HPAD_BTN_UP)) {
         if (sP3Cfg.cursor != 0) {
-            sdkSndStartStream(0, 0, 0, 0);
+            H_Snd_PlaySeCue(0, 0, 0, 0);
             sP3Cfg.cursor--;
         } else if (campDirectionFirstPress(HPAD_BTN_UP)) {
-            sdkSndStartStream(0, 0, 0, 0);
+            H_Snd_PlaySeCue(0, 0, 0, 0);
             sP3Cfg.cursor = total - 1;
         }
         result = 1;
     } else if (campDirectionRepeat(HPAD_BTN_DOWN)) {
         if (sP3Cfg.cursor != total - 1) {
-            sdkSndStartStream(0, 0, 0, 0);
+            H_Snd_PlaySeCue(0, 0, 0, 0);
             sP3Cfg.cursor++;
         } else if (campDirectionFirstPress(HPAD_BTN_DOWN)) {
-            sdkSndStartStream(0, 0, 0, 0);
+            H_Snd_PlaySeCue(0, 0, 0, 0);
             sP3Cfg.cursor = 0;
         }
         result = 1;
@@ -214,9 +214,9 @@ static s32 p3cfgInput(CampSystemMenuWork* work)
  * screen with an alignment bit set, which makes frFontDrawTextWidthScaled return its width without moving it), then drawn. */
 #define P3CFG_WORDS 6
 
-static void p3cfgBoldText(const char* text, f32 x, f32 y, CampMenuDrawItem* item, u32 tint, u32 align, s32 widthScale, s32 fit)
+static void p3cfgBoldText(const char* text, f32 x, f32 y, GsTransition* item, u32 tint, u32 align, s32 widthScale, s32 fit)
 {
-    u32 color = (0xff - item->alpha) | tint;
+    u32 color = (0xff - item->fadeAmount) | tint;
     char buffer[64];
     s32 starts[P3CFG_WORDS];
     s32 widths[P3CFG_WORDS];
@@ -228,7 +228,7 @@ static void p3cfgBoldText(const char* text, f32 x, f32 y, CampMenuDrawItem* item
     s32 gap;
     s32 i;
     s32 drawX;
-    u32 vertical = align & FRFONT_ALIGN_MIDDLE;
+    u32 vertical = align & FRFONT_ALIGN_UP_30_PERCENT_HEIGHT;
 
     while (text[length] != '\0') {
         length++;
@@ -256,7 +256,7 @@ static void p3cfgBoldText(const char* text, f32 x, f32 y, CampMenuDrawItem* item
     }
     buffer[used] = '\0';
     for (i = 0; i < count; i++) {
-        widths[i] = frFontDrawTextWidthScaled(-3000, (s32)y, item->scale, color, 6, 0, &buffer[starts[i]], vertical | 1, widthScale);
+        widths[i] = frFontDrawTextWidthScaled(-3000, (s32)y, item->depth, color, 6, 0, &buffer[starts[i]], vertical | 1, widthScale);
         total += widths[i] + (i > 0 ? gap : 0);
     }
     drawX = (s32)x;
@@ -264,34 +264,34 @@ static void p3cfgBoldText(const char* text, f32 x, f32 y, CampMenuDrawItem* item
         drawX -= total >> 1;
     }
     for (i = 0; i < count; i++) {
-        frFontDrawTextWidthScaled(drawX, (s32)y, item->scale, color, 6, 0, &buffer[starts[i]], vertical, widthScale);
+        frFontDrawTextWidthScaled(drawX, (s32)y, item->depth, color, 6, 0, &buffer[starts[i]], vertical, widthScale);
         drawX += widths[i] + gap;
     }
 }
 
 /* The same a little smaller, for the text on a value plate. */
-static void p3cfgValueText(const char* text, f32 x, f32 y, CampMenuDrawItem* item, s32 fit)
+static void p3cfgValueText(const char* text, f32 x, f32 y, GsTransition* item, s32 fit)
 {
     gFrFontHeightScale = 108;
-    p3cfgBoldText(text, x, y, item, P3CFG_TINT_LIT, FRFONT_ALIGN_CENTER_X | FRFONT_ALIGN_MIDDLE, 112, fit);
+    p3cfgBoldText(text, x, y, item, P3CFG_TINT_LIT, FRFONT_ALIGN_CENTER_X | FRFONT_ALIGN_UP_30_PERCENT_HEIGHT, 112, fit);
     gFrFontHeightScale = 0;
 }
 
 /* A line of help in the game's small font (slot 4, the command lists' font; palette 8 is its white), at its own width: about 9.5 pixels a character, as near as a font gets to
  * the retail help sprites (7.7). */
-static void p3cfgPlainText(const char* text, f32 x, f32 y, CampMenuDrawItem* item)
+static void p3cfgPlainText(const char* text, f32 x, f32 y, GsTransition* item)
 {
-    frFontDrawText((s32)x, (s32)y, item->scale, (0xff - item->alpha) | 0xffffff00u, 8, 4, text, 0, 0);
+    frFontDrawText((s32)x, (s32)y, item->depth, (0xff - item->fadeAmount) | 0xffffff00u, 8, 4, text, 0, 0);
 }
 
 /* A blank value plate (retail's own plate sprite has ON and OFF drawn in it): the plate's colour, 117 x 30 pixels at the row. */
-static void p3cfgPlate(CampMenuDrawItem* item, f32 y)
+static void p3cfgPlate(GsTransition* item, f32 y)
 {
-    H_Maestro_DrawFilledRect(item->scale, (0xff - item->alpha) | 0x0e8aea00u, item->x + 1.0f, y + 1.0f, 117, 30);
+    H_Maestro_DrawFilledRect(item->depth, (0xff - item->fadeAmount) | 0x0e8aea00u, item->position.x + 1.0f, y + 1.0f, 117, 30);
 }
 
 /* Help line: up to three lines of 35 characters, broken at a space (the bar left of "Change which setting?" is about 335 pixels). */
-static void p3cfgHelpText(const char* help, f32 x, f32 y, CampMenuDrawItem* item)
+static void p3cfgHelpText(const char* help, f32 x, f32 y, GsTransition* item)
 {
     char line[40];
     s32 length = 0;
@@ -305,7 +305,7 @@ static void p3cfgHelpText(const char* help, f32 x, f32 y, CampMenuDrawItem* item
     lines = length > 70 ? 3 : length > 35 ? 2 : 1;
     if (length > 0) {
         /* the plate under the text, in the retail help plate's colour */
-        H_Maestro_DrawFilledRect(item->scale, (0xff - item->alpha) | 0x3a9bf600u, x - 7.0f, y + 3.0f, 342, 5 + lines * 16);
+        H_Maestro_DrawFilledRect(item->depth, (0xff - item->fadeAmount) | 0x3a9bf600u, x - 7.0f, y + 3.0f, 342, 5 + lines * 16);
     }
     for (row = 0; row < 3 && length > 0; row++) {
         cut = length;
@@ -337,7 +337,7 @@ static void p3cfgHelpText(const char* help, f32 x, f32 y, CampMenuDrawItem* item
 
 /* The Config page's records in a player run (the retail draw covers records 0 to 2 as they are): 3 the cursor bar, 4 the value plates, 5 the values and the OK pills, 6 the labels,
  * 99 the footer. Returns 1 when the record was drawn here. */
-static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, s32 recordIndex, const s32* optionValues)
+static s32 p3cfgDrawRecord(GsTransition* item, MaestroBlobNode** resources, s32 recordIndex, const s32* optionValues)
 {
     s32 slot;
     s32 row;
@@ -354,7 +354,7 @@ static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, 
     case 3:
         slot = sP3Cfg.cursor - sP3Cfg.top;
         if (slot >= 0 && slot < P3CFG_SLOTS && p3cfgRowClass(sP3Cfg.cursor, &pcIndex) >= 0) {
-            campD8DrawSprite(NULL, resources[0], 0x99, item->x, item->y + (f32)(slot * P3CFG_PITCH), item->alpha, item->scale);
+            campD8DrawSprite(NULL, resources[0], 0x99, item->position.x, item->position.y + (f32)(slot * P3CFG_PITCH), item->fadeAmount, item->depth);
         }
         return 1;
     case 4:
@@ -362,19 +362,19 @@ static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, 
             row = sP3Cfg.top + slot;
             klass = p3cfgRowClass(row, &pcIndex);
             if (klass == 0) {
-                campD8DrawSprite(NULL, resources[0], row == 2 && optionValues[1] == 0 ? 0x9b : 0x9a, item->x, item->y + (f32)(slot * P3CFG_PITCH), item->alpha, item->scale);
+                campD8DrawSprite(NULL, resources[0], row == 2 && optionValues[1] == 0 ? 0x9b : 0x9a, item->position.x, item->position.y + (f32)(slot * P3CFG_PITCH), item->fadeAmount, item->depth);
             } else if (klass == 1 && p3cfg_row(pcIndex, &pc) == 0) {
                 if (pc.kind == P3CFG_ROW_TOGGLE) {
-                    campD8DrawSprite(NULL, resources[0], 0x9a, item->x, item->y + (f32)(slot * P3CFG_PITCH), item->alpha, item->scale);
+                    campD8DrawSprite(NULL, resources[0], 0x9a, item->position.x, item->position.y + (f32)(slot * P3CFG_PITCH), item->fadeAmount, item->depth);
                 } else if (pc.value[0] != '\0') {
-                    p3cfgPlate(item, item->y + (f32)(slot * P3CFG_PITCH));
+                    p3cfgPlate(item, item->position.y + (f32)(slot * P3CFG_PITCH));
                 }
             }
         }
         return 1;
     case 5:
         for (slot = 0; slot < P3CFG_SLOTS; slot++) {
-            f32 y = item->y + (f32)(slot * P3CFG_PITCH);
+            f32 y = item->position.y + (f32)(slot * P3CFG_PITCH);
 
             row = sP3Cfg.top + slot;
             selected = row == sP3Cfg.cursor;
@@ -382,31 +382,31 @@ static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, 
             if (klass == 0) {
                 if (row != 2 || optionValues[1] != 0) {
                     if (optionValues[row] == 1) {
-                        campD8DrawSprite(NULL, resources[0], 0x9c, item->x, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], 0x9c, item->position.x, y, item->fadeAmount, item->depth);
                     } else {
-                        campD8DrawSprite(NULL, resources[0], 0x9d, 432.0f + item->x - 388.0f, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], 0x9d, 432.0f + item->position.x - 388.0f, y, item->fadeAmount, item->depth);
                     }
                 }
             } else if (klass == 2) {
-                campD8DrawSprite(NULL, resources[0], selected ? 0xa6 : 0xa5, item->x, y, item->alpha, item->scale);
+                campD8DrawSprite(NULL, resources[0], selected ? 0xa6 : 0xa5, item->position.x, y, item->fadeAmount, item->depth);
             } else if (klass == 1 && p3cfg_row(pcIndex, &pc) == 0) {
                 if (pc.kind == P3CFG_ROW_TOGGLE) {
                     if (pc.on != 0) {
-                        campD8DrawSprite(NULL, resources[0], 0x9c, item->x, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], 0x9c, item->position.x, y, item->fadeAmount, item->depth);
                     } else {
-                        campD8DrawSprite(NULL, resources[0], 0x9d, 432.0f + item->x - 388.0f, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], 0x9d, 432.0f + item->position.x - 388.0f, y, item->fadeAmount, item->depth);
                     }
                 } else if (pc.value[0] != '\0') {
-                    p3cfgValueText(pc.value, item->x + 62.0f, y + 9.0f, item, 8);
+                    p3cfgValueText(pc.value, item->position.x + 62.0f, y + 9.0f, item, 8);
                 } else if (pc.kind == P3CFG_ROW_ACTION || pc.kind == P3CFG_ROW_LINK) {
-                    campD8DrawSprite(NULL, resources[0], selected ? 0xa6 : 0xa5, item->x, y, item->alpha, item->scale);
+                    campD8DrawSprite(NULL, resources[0], selected ? 0xa6 : 0xa5, item->position.x, y, item->fadeAmount, item->depth);
                 }
             }
         }
         return 1;
     case 6:
         for (slot = 0; slot < P3CFG_SLOTS; slot++) {
-            f32 y = item->y + (f32)(slot * P3CFG_PITCH);
+            f32 y = item->position.y + (f32)(slot * P3CFG_PITCH);
 
             row = sP3Cfg.top + slot;
             selected = row == sP3Cfg.cursor;
@@ -417,23 +417,23 @@ static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, 
             if (klass == 0 || klass == 2) {
                 if (selected) {
                     if (row == 5) {
-                        campD8DrawSprite(NULL, resources[0], 0x95, item->x, y, item->alpha, item->scale);
-                        campD8DrawSprite(NULL, resources[0], 0x96, 230.0f + item->x - 95.0f, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], 0x95, item->position.x, y, item->fadeAmount, item->depth);
+                        campD8DrawSprite(NULL, resources[0], 0x96, 230.0f + item->position.x - 95.0f, y, item->fadeAmount, item->depth);
                     } else if (row > 5) {
-                        campD8DrawSprite(NULL, resources[0], row + 0x91, item->x, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], row + 0x91, item->position.x, y, item->fadeAmount, item->depth);
                     } else {
-                        campD8DrawSprite(NULL, resources[0], row + 0x90, item->x, y, item->alpha, item->scale);
+                        campD8DrawSprite(NULL, resources[0], row + 0x90, item->position.x, y, item->fadeAmount, item->depth);
                     }
                 } else if (row == 5) {
-                    campD8DrawSprite(NULL, resources[0], 0x8c, item->x, y, item->alpha, item->scale);
-                    campD8DrawSprite(NULL, resources[0], 0x8d, 230.0f + item->x - 95.0f, y, item->alpha, item->scale);
+                    campD8DrawSprite(NULL, resources[0], 0x8c, item->position.x, y, item->fadeAmount, item->depth);
+                    campD8DrawSprite(NULL, resources[0], 0x8d, 230.0f + item->position.x - 95.0f, y, item->fadeAmount, item->depth);
                 } else if (row > 5) {
-                    campD8DrawSprite(NULL, resources[0], row + 0x88, item->x, y, item->alpha, item->scale);
+                    campD8DrawSprite(NULL, resources[0], row + 0x88, item->position.x, y, item->fadeAmount, item->depth);
                 } else {
-                    campD8DrawSprite(NULL, resources[0], row + 0x87, item->x, y, item->alpha, item->scale);
+                    campD8DrawSprite(NULL, resources[0], row + 0x87, item->position.x, y, item->fadeAmount, item->depth);
                 }
             } else if (klass == 1 && p3cfg_row(pcIndex, &pc) == 0) {
-                p3cfgBoldText(pc.label, item->x + 5.0f, y + 9.0f, item, (pc.flags & P3CFG_ROW_DISABLED) != 0 ? P3CFG_TINT_GRAY : selected ? P3CFG_TINT_LIT : P3CFG_TINT_LABEL, FRFONT_ALIGN_MIDDLE, 120, 17);
+                p3cfgBoldText(pc.label, item->position.x + 5.0f, y + 9.0f, item, (pc.flags & P3CFG_ROW_DISABLED) != 0 ? P3CFG_TINT_GRAY : selected ? P3CFG_TINT_LIT : P3CFG_TINT_LABEL, FRFONT_ALIGN_UP_30_PERCENT_HEIGHT, 120, 17);
             }
         }
         return 1;
@@ -442,20 +442,20 @@ static s32 p3cfgDrawRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, 
     }
     /* 99: the footer: the frame, the "change which setting" hint, the help of the row and the button hints */
     klass = p3cfgRowClass(sP3Cfg.cursor, &pcIndex);
-    campD8DrawSprite(NULL, resources[1], 0, item->x, item->y, item->alpha, item->scale);
-    campD8DrawSprite(NULL, resources[1], 0xd, 408.0f + item->x - 392.0f, item->y, item->alpha, item->scale);
+    campD8DrawSprite(NULL, resources[1], 0, item->position.x, item->position.y, item->fadeAmount, item->depth);
+    campD8DrawSprite(NULL, resources[1], 0xd, 408.0f + item->position.x - 392.0f, item->position.y, item->fadeAmount, item->depth);
     if (klass == 0 || klass == 2) {
-        campD8DrawSprite(NULL, resources[1], (klass == 0 ? sP3Cfg.cursor : P3CFG_RETAIL_ROWS) + 0xf, 47.0f + item->x - 392.0f, item->y, item->alpha, item->scale);
+        campD8DrawSprite(NULL, resources[1], (klass == 0 ? sP3Cfg.cursor : P3CFG_RETAIL_ROWS) + 0xf, 47.0f + item->position.x - 392.0f, item->position.y, item->fadeAmount, item->depth);
     } else if (klass == 1) {
         p3cfg_help(pcIndex, help, sizeof help);
-        p3cfgHelpText(help, 55.0f + item->x - 392.0f, -2.0f + item->y, item);
+        p3cfgHelpText(help, 55.0f + item->position.x - 392.0f, -2.0f + item->position.y, item);
     }
-    campD8DrawSprite(NULL, gCampResources[12], 0, 102.0f + item->x, (f32)0x19f + item->y - (f32)0x181, item->alpha, item->scale);
-    campD8DrawSprite(NULL, gCampResources[12], 1, (f32)0x231 + item->x - 392.0f, (f32)0x19f + item->y - (f32)0x181, item->alpha, item->scale);
+    campD8DrawSprite(NULL, gCampResources[12], 0, 102.0f + item->position.x, (f32)0x19f + item->position.y - (f32)0x181, item->fadeAmount, item->depth);
+    campD8DrawSprite(NULL, gCampResources[12], 1, (f32)0x231 + item->position.x - 392.0f, (f32)0x19f + item->position.y - (f32)0x181, item->fadeAmount, item->depth);
     return 1;
 }
 
-void h_campSystemDrawConfigRecord(CampMenuDrawItem* item, MaestroBlobNode** resources, s32 recordIndex, s32 configRow, const s32* optionValues)
+void h_campSystemDrawConfigRecord(GsTransition* item, MaestroBlobNode** resources, s32 recordIndex, s32 configRow, const s32* optionValues)
 {
     /* Retail passes the unset s0 as the sprite parent, which the draw API ignores; cases 0 and 1 build their sprite in it. */
     MaestroRenderNode* inheritedParent;
@@ -467,38 +467,38 @@ void h_campSystemDrawConfigRecord(CampMenuDrawItem* item, MaestroBlobNode** reso
     switch (recordIndex) {
     case 0:
         inheritedParent = campD8MakeSprite(NULL, resources[0], 0x1e);
-        inheritedParent->depth = item->scale;
-        inheritedParent->x = item->x;
-        inheritedParent->y = item->y;
-        inheritedParent->alphaCutoff = (u8)item->alpha;
+        inheritedParent->depth = item->depth;
+        inheritedParent->x = item->position.x;
+        inheritedParent->y = item->position.y;
+        inheritedParent->alphaCutoff = (u8)item->fadeAmount;
         inheritedParent->angle = -90.0f;
-        campD8SetSprite(inheritedParent, 1);
-        campD8SubmitSprite(inheritedParent);
+        campD8DrawSpriteNode(inheritedParent, 1);
+        campD8FreeSpriteNode(inheritedParent);
         break;
     case 1:
         inheritedParent = campD8MakeSprite(NULL, resources[0], 0x14);
-        inheritedParent->depth = item->scale;
-        inheritedParent->x = item->x;
-        inheritedParent->y = item->y;
-        inheritedParent->alphaCutoff = (u8)item->alpha;
+        inheritedParent->depth = item->depth;
+        inheritedParent->x = item->position.x;
+        inheritedParent->y = item->position.y;
+        inheritedParent->alphaCutoff = (u8)item->fadeAmount;
         inheritedParent->angle = -90.0f;
-        campD8SetSprite(inheritedParent, 1);
-        campD8SubmitSprite(inheritedParent);
+        campD8DrawSpriteNode(inheritedParent, 1);
+        campD8FreeSpriteNode(inheritedParent);
         break;
     case 2: {
         s32 row;
 
         for (row = 0; row < 8; row++) {
-            campD8DrawSprite(inheritedParent, resources[0], 0xe, item->x, item->y + (f32)(row * 33), item->alpha,
-                          item->scale);
-            campD8DrawSprite(inheritedParent, resources[0], 0xe, (f32)0x17b + item->x - 87.0f, item->y + (f32)(row * 33),
-                          item->alpha, item->scale);
+            campD8DrawSprite(inheritedParent, resources[0], 0xe, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                          item->depth);
+            campD8DrawSprite(inheritedParent, resources[0], 0xe, (f32)0x17b + item->position.x - 87.0f, item->position.y + (f32)(row * 33),
+                          item->fadeAmount, item->depth);
         }
         break;
     }
     case 3:
-        campD8DrawSprite(inheritedParent, resources[0], 0x99, item->x, item->y + (f32)(configRow * 33), item->alpha,
-                      item->scale);
+        campD8DrawSprite(inheritedParent, resources[0], 0x99, item->position.x, item->position.y + (f32)(configRow * 33), item->fadeAmount,
+                      item->depth);
         break;
     case 4: {
         s32 row;
@@ -506,15 +506,15 @@ void h_campSystemDrawConfigRecord(CampMenuDrawItem* item, MaestroBlobNode** reso
         for (row = 0; row < 7; row++) {
             if (row == 2) {
                 if (optionValues[1] == 0) {
-                    campD8DrawSprite(inheritedParent, resources[0], 0x9b, item->x, item->y + (f32)(row * 33), item->alpha,
-                                  item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x9b, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                                  item->depth);
                 } else {
-                    campD8DrawSprite(inheritedParent, resources[0], 0x9a, item->x, item->y + (f32)(row * 33), item->alpha,
-                                  item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x9a, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                                  item->depth);
                 }
             } else {
-                campD8DrawSprite(inheritedParent, resources[0], 0x9a, item->x, item->y + (f32)(row * 33), item->alpha,
-                              item->scale);
+                campD8DrawSprite(inheritedParent, resources[0], 0x9a, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                              item->depth);
             }
         }
         break;
@@ -525,18 +525,18 @@ void h_campSystemDrawConfigRecord(CampMenuDrawItem* item, MaestroBlobNode** reso
         for (row = 0; row < 7; row++) {
             if (row != 2 || optionValues[1] != 0) {
                 if (optionValues[row] == 1) {
-                    campD8DrawSprite(inheritedParent, resources[0], 0x9c, item->x, item->y + (f32)(row * 33), item->alpha,
-                                  item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x9c, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                                  item->depth);
                 } else {
-                    campD8DrawSprite(inheritedParent, resources[0], 0x9d, 432.0f + item->x - 388.0f,
-                                  item->y + (f32)(row * 33), item->alpha, item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x9d, 432.0f + item->position.x - 388.0f,
+                                  item->position.y + (f32)(row * 33), item->fadeAmount, item->depth);
                 }
             }
         }
         if (configRow != 7) {
-            campD8DrawSprite(inheritedParent, resources[0], 0xa5, item->x, 231.0f + item->y, item->alpha, item->scale);
+            campD8DrawSprite(inheritedParent, resources[0], 0xa5, item->position.x, 231.0f + item->position.y, item->fadeAmount, item->depth);
         } else {
-            campD8DrawSprite(inheritedParent, resources[0], 0xa6, item->x, 231.0f + item->y, item->alpha, item->scale);
+            campD8DrawSprite(inheritedParent, resources[0], 0xa6, item->position.x, 231.0f + item->position.y, item->fadeAmount, item->depth);
         }
         break;
     }
@@ -546,42 +546,42 @@ void h_campSystemDrawConfigRecord(CampMenuDrawItem* item, MaestroBlobNode** reso
         for (row = 0; row < 8; row++) {
             if (configRow == row) {
                 if (row == 5) {
-                    campD8DrawSprite(inheritedParent, resources[0], 0x95, item->x, item->y + (f32)(row * 33), item->alpha,
-                                  item->scale);
-                    campD8DrawSprite(inheritedParent, resources[0], 0x96, 230.0f + item->x - 95.0f,
-                                  item->y + (f32)(row * 33), item->alpha, item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x95, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                                  item->depth);
+                    campD8DrawSprite(inheritedParent, resources[0], 0x96, 230.0f + item->position.x - 95.0f,
+                                  item->position.y + (f32)(row * 33), item->fadeAmount, item->depth);
                 } else if (row > 5) {
-                    campD8DrawSprite(inheritedParent, resources[0], row + 0x91, item->x, item->y + (f32)(row * 33),
-                                  item->alpha, item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], row + 0x91, item->position.x, item->position.y + (f32)(row * 33),
+                                  item->fadeAmount, item->depth);
                 } else {
-                    campD8DrawSprite(inheritedParent, resources[0], row + 0x90, item->x, item->y + (f32)(row * 33),
-                                  item->alpha, item->scale);
+                    campD8DrawSprite(inheritedParent, resources[0], row + 0x90, item->position.x, item->position.y + (f32)(row * 33),
+                                  item->fadeAmount, item->depth);
                 }
             } else if (row == 5) {
-                campD8DrawSprite(inheritedParent, resources[0], 0x8c, item->x, item->y + (f32)(row * 33), item->alpha,
-                              item->scale);
-                campD8DrawSprite(inheritedParent, resources[0], 0x8d, 230.0f + item->x - 95.0f, item->y + (f32)(row * 33),
-                              item->alpha, item->scale);
+                campD8DrawSprite(inheritedParent, resources[0], 0x8c, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                              item->depth);
+                campD8DrawSprite(inheritedParent, resources[0], 0x8d, 230.0f + item->position.x - 95.0f, item->position.y + (f32)(row * 33),
+                              item->fadeAmount, item->depth);
             } else if (row > 5) {
-                campD8DrawSprite(inheritedParent, resources[0], row + 0x88, item->x, item->y + (f32)(row * 33), item->alpha,
-                              item->scale);
+                campD8DrawSprite(inheritedParent, resources[0], row + 0x88, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                              item->depth);
             } else {
-                campD8DrawSprite(inheritedParent, resources[0], row + 0x87, item->x, item->y + (f32)(row * 33), item->alpha,
-                              item->scale);
+                campD8DrawSprite(inheritedParent, resources[0], row + 0x87, item->position.x, item->position.y + (f32)(row * 33), item->fadeAmount,
+                              item->depth);
             }
         }
         break;
     }
     case 99:
-        campD8DrawSprite(inheritedParent, resources[1], 0, item->x, item->y, item->alpha, item->scale);
-        campD8DrawSprite(inheritedParent, resources[1], 0xd, 408.0f + item->x - 392.0f, item->y, item->alpha,
-                      item->scale);
-        campD8DrawSprite(inheritedParent, resources[1], configRow + 0xf, 47.0f + item->x - 392.0f, item->y, item->alpha,
-                      item->scale);
-        campD8DrawSprite(inheritedParent, gCampResources[12], 0, 102.0f + item->x, (f32)0x19f + item->y - (f32)0x181,
-                      item->alpha, item->scale);
-        campD8DrawSprite(inheritedParent, gCampResources[12], 1, (f32)0x231 + item->x - 392.0f,
-                      (f32)0x19f + item->y - (f32)0x181, item->alpha, item->scale);
+        campD8DrawSprite(inheritedParent, resources[1], 0, item->position.x, item->position.y, item->fadeAmount, item->depth);
+        campD8DrawSprite(inheritedParent, resources[1], 0xd, 408.0f + item->position.x - 392.0f, item->position.y, item->fadeAmount,
+                      item->depth);
+        campD8DrawSprite(inheritedParent, resources[1], configRow + 0xf, 47.0f + item->position.x - 392.0f, item->position.y, item->fadeAmount,
+                      item->depth);
+        campD8DrawSprite(inheritedParent, gCampResources[12], 0, 102.0f + item->position.x, (f32)0x19f + item->position.y - (f32)0x181,
+                      item->fadeAmount, item->depth);
+        campD8DrawSprite(inheritedParent, gCampResources[12], 1, (f32)0x231 + item->position.x - 392.0f,
+                      (f32)0x19f + item->position.y - (f32)0x181, item->fadeAmount, item->depth);
         break;
     }
 }

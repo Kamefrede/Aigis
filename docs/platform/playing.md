@@ -8,9 +8,10 @@ A no-argument launch is the player path (`src/loader.c`, `src/platform/config/p4
 Developer/gate invocations supply the ELF explicitly and do not run first-start dialogs.
 
 Disc selection order is `P4PC_ISO`, then `[game] iso` in `orpheus.ini`, then SDL's system
-file picker. `p4iso_locate_elf` requires an ISO 9660 disc with `SLUS_216.21` in its root.
-A wrong file shows an error and asks again; cancel quits with a message. The validated
-choice is persisted. The executable is extracted to `SLUS_216.21` beside the INI. Each launch
+file picker. Every choice goes through the [disc image check](disc_check.md), which says in a
+plain sentence what is wrong with a file that is cut short, is not an `.iso`, or is another game's
+disc (`SLUS_216.21` must be in its root). A wrong file shows that sentence in a box and asks again;
+cancel quits with a message. The validated choice is persisted. The executable is extracted to `SLUS_216.21` beside the INI. Each launch
 reads the disc's executable again and compares its SHA-256 with the copy's (the size alone is
 not a key: another disc's boot file can have the same size), and the copy is rewritten only when
 the bytes differ, with a stderr line giving the digest; players need not extract it manually.

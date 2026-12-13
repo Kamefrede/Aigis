@@ -18,6 +18,7 @@
 #include "p4gl_date_rect.h"
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
+#include "p4gl_trace.h"
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
 #include "p4gl_skin.h"
@@ -111,6 +112,7 @@ typedef struct P4GpuSkin {
     int32_t numVertices;
     uint8_t hasNormals;
     int32_t boxUsable; /* the usable bone count `boxes` was made for (0: not made) */
+    int paletteSlot; /* last successful palette lookup; only a hint, never proof of identity */
     P4SkinBoxes boxes;
 } P4GpuSkin;
 
@@ -1418,18 +1420,23 @@ static const void *hierarchy_of(const void *atomic)
     return off != 0 ? ptr_at(atomic, off) : NULL;
 }
 
-/* The static part of a skinned vertex (texture coordinates, colour) of the entry, kept while its sources are the bytes it was made from. */
+static int sSkinDirty = -1; /* P4PC_SKIN_DIRTY=1: track palette changes at the matrix stores */
 static inline __attribute__((always_inline)) int bytes_equal(const uint8_t *a, const uint8_t *b, size_t n)
 {
     size_t i;
     uint8_t diff = 0;
 
+    /* On a dirty pose, reject the other slots on the first differing bytes
+     * instead of reducing all eight palettes. Still check every guest vertex
+     * stream: they have no reliable write barrier. */
+    if (sSkinDirty == 1) return memcmp(a, b, n) == 0;
     for (i = 0; i < n; i++) {
         diff |= (uint8_t)(a[i] ^ b[i]);
     }
     return diff == 0;
 }
 
+/* The static part of a skinned vertex (texture coordinates, colour) of the entry, kept while its sources are the bytes it was made from. */
 static inline __attribute__((always_inline)) int skin_static_current(const P4AtomicCacheEntry *e, int32_t numVertices, const uint8_t *uv, const uint8_t *uv2, const uint8_t *prelit, int lit)
 {
     const size_t uvBytes = uv != NULL ? (size_t)numVertices * 8u : 0u;
@@ -1709,7 +1716,7 @@ static void skin_attribs(void)
 }
 
 /* Binds the uniform buffer that holds the first `usable` matrices of bones (a block of `size` bytes at least), filling one when none does. */
-static __attribute__((noinline)) int skin_palette_bind_ring(const float (*bones)[16], int32_t usable, uint32_t size)
+static __attribute__((noinline)) int skin_palette_bind_ring(const float (*bones)[16], int32_t usable, uint32_t size, const uint8_t *clean, int *hint)
 {
     const size_t used = (size_t)usable * 64u;
     const unsigned long long generation = p4gl_ring_generation();
@@ -1717,7 +1724,7 @@ static __attribute__((noinline)) int skin_palette_bind_ring(const float (*bones)
 
     for (i = 0; i < P4_PALETTE_SLOTS; i++) {
         if (sRingPalette[i].bytes != NULL && sRingPalette[i].generation == generation && sRingPalette[i].size >= size &&
-            bytes_equal(sRingPalette[i].bytes, (const uint8_t *)bones, used)) {
+            (clean ? sRingPalette[i].bytes == clean : bytes_equal(sRingPalette[i].bytes, (const uint8_t *)bones, used))) {
             slot = i;
             break;
         }
@@ -1738,11 +1745,14 @@ static __attribute__((noinline)) int skin_palette_bind_ring(const float (*bones)
                 return 0;
             }
         }
+        P4GL_COUNT(paletteWrites, 1);
+        P4GL_COUNT(paletteBytes, size);
         memcpy(sRingPalette[slot].bytes, bones, size);
         sRingPalette[slot].size = size;
         sRingPalette[slot].offset = offset;
         sRingPalette[slot].generation = generation;
     }
+    *hint = slot;
     sRingPalette[slot].stamp = ++sPaletteClock;
     if (sRingPaletteBound != sRingPalette[slot].offset || sRingPaletteBoundSize != size || sPaletteBound != -2) {
         p4gl_glBindBufferRange(GL_UNIFORM_BUFFER, 0, p4gl_ring_buffer(), (ptrdiff_t)sRingPalette[slot].offset, (GLsizeiptr)size);
@@ -1753,17 +1763,19 @@ static __attribute__((noinline)) int skin_palette_bind_ring(const float (*bones)
     return 1;
 }
 
-static __attribute__((noinline)) void skin_palette_bind(const float (*bones)[16], int32_t usable, uint32_t size)
+static __attribute__((noinline)) void skin_palette_bind(const float (*bones)[16], int32_t usable, uint32_t size, const uint8_t *clean, int *hint)
 {
     const size_t used = (size_t)usable * 64u;
     int i, slot = -1, lru = 0;
 
-    if (p4gl_ring_usable() && skin_palette_bind_ring(bones, usable, size)) {
-        return;
+    if (p4gl_ring_usable()) {
+        if (skin_palette_bind_ring(bones, usable, size, clean, hint)) return;
+        clean = NULL; /* the hint was for the streaming ring, not a standalone UBO */
     }
 
     for (i = 0; i < P4_PALETTE_SLOTS; i++) {
-        if (sPalette[i].buffer != 0 && sPalette[i].size >= size && bytes_equal(sPalette[i].bytes, (const uint8_t *)bones, used)) {
+        if (sPalette[i].buffer != 0 && sPalette[i].size >= size &&
+            (clean ? sPalette[i].bytes == clean : bytes_equal(sPalette[i].bytes, (const uint8_t *)bones, used))) {
             slot = i;
             break;
         }
@@ -1785,9 +1797,12 @@ static __attribute__((noinline)) void skin_palette_bind(const float (*bones)[16]
         }
         p4gl_glBindBuffer(GL_UNIFORM_BUFFER, sPalette[slot].buffer);
         p4gl_glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)size, bones, GL_STREAM_DRAW);
+        P4GL_COUNT(paletteWrites, 1);
+        P4GL_COUNT(paletteBytes, size);
         memcpy(sPalette[slot].bytes, bones, size);
         sPalette[slot].size = size;
     }
+    *hint = slot;
     sPalette[slot].stamp = ++sPaletteClock;
     if (sPaletteBound != slot) { /* (-2: binding point 0 holds a ring range, see skin_palette_bind_ring) */
         p4gl_glBindBufferBase(GL_UNIFORM_BUFFER, 0, sPalette[slot].buffer);
@@ -1820,6 +1835,8 @@ static __attribute__((noinline)) int skin_gpu_prepare(P4AtomicCacheEntry *e, con
     P4GpuSkin *gs;
     int32_t usable;
     int lit, rebuild = 0, bucket;
+    const uint8_t *clean = NULL;
+    uint32_t size;
     P4GeomView gv;
 
     if (sGpuSkin < 0) {
@@ -1847,14 +1864,7 @@ static __attribute__((noinline)) int skin_gpu_prepare(P4AtomicCacheEntry *e, con
     if (sSkinSimd < 0) {
         sSkinSimd = P4GL_SKIN_SIMD && p4gl_gl_feature("P4PC_SKIN_SIMD");
     }
-#if P4GL_SKIN_SIMD
-    if (sSkinSimd) {
-        p4gl_skin_bones_simd(skinToBone, nodes, usable, bones);
-    } else
-#endif
-    {
-        p4gl_skin_bones_scalar(skinToBone, nodes, usable, bones);
-    }
+    if (sSkinDirty < 0) sSkinDirty = p4gl_gl_opt_in("P4PC_SKIN_DIRTY");
     lit = geometry_lit(&gv);
     if (!skin_static_current(e, numVertices, uv, uv2, prelit, lit)) {
         skin_static_build(e, numVertices, uv, uv2, prelit, lit);
@@ -1937,6 +1947,31 @@ static __attribute__((noinline)) int skin_gpu_prepare(P4AtomicCacheEntry *e, con
         gs->hasNormals = normals != NULL;
         gs->boxUsable = 0;
     }
+    for (bucket = 0; bucket < P4_ATOMIC_SKIN_BUCKETS - 1 && usable > kSkinBucketBones[bucket]; bucket++) {
+    }
+    size = kSkinBucketBones[bucket] * 64u;
+#if P4GL_SKIN_SIMD
+    if (sSkinSimd) {
+        if (sSkinDirty) {
+            const int i = gs->paletteSlot;
+            /* A ring range expires each frame. An evicted slot is still a valid
+             * candidate: the stores below test against its CURRENT contents. */
+            if (p4gl_ring_usable()) {
+                if (sRingPalette[i].generation == p4gl_ring_generation() && sRingPalette[i].size >= size) clean = sRingPalette[i].bytes;
+            } else if (sPalette[i].buffer && sPalette[i].size >= size) {
+                clean = sPalette[i].bytes;
+            }
+        }
+        if (clean != NULL) {
+            if (p4gl_skin_write_bones(skinToBone, nodes, usable, bones, clean)) clean = NULL;
+        } else {
+            p4gl_skin_bones_simd(skinToBone, nodes, usable, bones);
+        }
+    } else
+#endif
+    {
+        p4gl_skin_bones_scalar(skinToBone, nodes, usable, bones);
+    }
     e->skinAlphaLo = e->skinStaticLo;
     e->skinAlphaHi = e->skinStaticHi;
     e->skinBounds = 0;
@@ -1959,9 +1994,9 @@ static __attribute__((noinline)) int skin_gpu_prepare(P4AtomicCacheEntry *e, con
             }
         }
     }
-    for (bucket = 0; bucket < P4_ATOMIC_SKIN_BUCKETS - 1 && usable > kSkinBucketBones[bucket]; bucket++) {
-    }
-    skin_palette_bind(bones, usable, kSkinBucketBones[bucket] * 64u);
+    P4GL_COUNT(skinned, 1);
+    P4GL_COUNT(clean, clean != NULL);
+    skin_palette_bind(bones, usable, size, clean, &gs->paletteSlot);
     p4gl_glBindVertexArray(gs->vao);
     sSkinBucket = bucket + 1;
     sD[23][3] = (float)usable;
@@ -2828,10 +2863,23 @@ int p4gl_atomic_draw(void *atomic)
                 continue;
             }
         }
+        unsigned shadowTag = 0;
         if (p4gl_sky_date()) {
             int width, height, vp[4], rect[4];
+            p4gl_date_trace(skinned ? "skin" : "atomic", count, b, fbOnly);
             if (!p4gl_target_pixel_size(&width, &height)) return 0;
-            if (sDateRect && e != &clipped && (!skinned || e->skinBounds) && p4gl_gl_viewport(vp) &&
+            /* TEST c01b/f08b, DATM=1, black projected shadows. Texture and
+             * vertex alpha are UNORM, so As <= 160/255 leaves ample headroom.
+             * Preserve the snapshot path for dual/environment passes, alternate
+             * targets, masks and all other TEST states. */
+            const unsigned test = p4gl_sky_test_raw();
+            if ((test == 0xc01bu || test == 0xf08bu) && p4gl_date_stencil_available() &&
+                p4gl_frame_mask_get() == 0 && p4gl_sky_alpha_raw() == 0x44u &&
+                p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) == 0 &&
+                sD[16][0] == 0 && sD[16][1] == 0 && sD[16][2] == 0 && sD[16][3] <= 0.63f &&
+                mat && !matfx_record(mat)) {
+                shadowTag = p4gl_date_stencil_begin(width, height);
+            } else if (sDateRect && e != &clipped && (!skinned || e->skinBounds) && p4gl_gl_viewport(vp) &&
                 p4gl_date_rect(&sD[0][0], skinned ? e->skinMin : e->bmin, skinned ? e->skinMax : e->bmax, vp[0], vp[1], vp[2], vp[3], width, height, rect)) {
                 p4gl_dest_alpha_snapshot_rect(width, height, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
             } else {
@@ -2847,6 +2895,7 @@ int p4gl_atomic_draw(void *atomic)
         }
         if (fbOnly && !(cull & 2u)) {
             /* Failed FB_ONLY/RGB_ONLY fragments never write Z; RGB_ONLY also keeps Ad. */
+            if (shadowTag) p4gl_glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
             sD[19][2] = 1.0f;
             d_flush();
             p4gl_glDepthMask(GL_FALSE);
@@ -2862,6 +2911,7 @@ int p4gl_atomic_draw(void *atomic)
             p4gl_glDepthMask(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u ? GL_TRUE : GL_FALSE);
             sD[19][2] = 0.0f;
         }
+        if (shadowTag) p4gl_date_stencil_end(shadowTag);
         if (mat != NULL) {
             draw_dual_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
             draw_env_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
