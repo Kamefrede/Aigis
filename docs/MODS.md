@@ -136,7 +136,8 @@ explanation). Attach them to a bug report.
 
 ## Tested with Orpheus
 
-Tested on 13 December 2026 with Orpheus (development branch, commit `2338631`, Windows x64; New Moon also on Linux x64) and Aemulus 6.6.0.
+Tested on 13 December 2026 with Orpheus (development branch, commit `2338631`, Windows x64; New Moon also on Linux x64) and Aemulus 6.6.0; New Moon, Colorful
+Partypanel (through Reloaded-II) and P3HD again together with v0.3.5 (Linux and Windows x64), P3P Cut-ins and the CEP on 14 December 2026 with v0.3.5 (Linux).
 Links only: get each mod from its own page.
 
 The results are for **Aemulus's Build output** (enable the mod in Aemulus, press Build, play the output folder). The column "Raw package"
@@ -154,12 +155,13 @@ says what happens when the downloaded package is copied into a mods folder as it
 | [Costume Select](https://gamebanana.com/mods/316208) (Aigis Maid) | battle models | not yet checked | not checked | Loads without errors; Aigis was not in the test party. |
 | [Quick Travel+](https://gamebanana.com/mods/398163) | field scripts + `.pnach` | needs .pnach (feature missing) | needs .pnach | The travel menu needs its PCSX2 code patches (new script commands). |
 | [Direct Commands](https://gamebanana.com/mods/426860) | battle + `.pnach` | needs .pnach (feature missing) | needs .pnach | Controlling party members is a code patch; its files load but change nothing visible. |
+| [P3P Cut-ins](https://gamebanana.com/mods/33847) | battle cut-ins | not checked | **works**: all its files are whole files (15 of 17; the other two are `Package.xml` and the preview) | The game reads its cut-in files in battle (the 6/6 Thebel guardians). |
+| [P3F Community Enhancement Pack](https://gamebanana.com/mods/50322) 5.99 | a collection of 17 packages | not checked | **partly**: of its default selection 78 of 207 files are read | Read as downloaded: High Quality Music, Level Up Theme (its `.pnach` part is missing), Widescreen Font Fix, Slightly Rounded UI, The Answer Compendium, Paulownia Mall QOL Pack and the two cheat sheets. Classic Title Screen, Community Widescreen Fixes, High Quality Party Portraits, Persona 3 The Movie Portraits, Healing Clocks and P3FastStart are archive folders or scripts (they need Aemulus's Build); Emulation Essentials, Render Velvet Room Background and Direct Commands are code patches. |
 
 The raw-package column is from the the beginner test test (2026-12-14: a beginner copied the GameBanana packages into a folder; the game's own
 `mods: the game reads` lines and the pictures of the same scene without mods). Whatever the column says, `p3pc --orpheus-mods check
 --mods FOLDER` tells you for your own folder.
 
-Not tested yet: the [P3F Community Enhancement Pack](https://gamebanana.com/mods/50322).
 
 ## Telling players a mod works on Orpheus
 
