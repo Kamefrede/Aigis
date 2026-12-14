@@ -28,14 +28,14 @@ fi
 "$cc" "${flags[@]}" -I"$platform/files" "$tests/disc_check_test.c" "$platform/files/disc_check.c" "$platform/files/iso9660.c" -o "$build/disc.exe"
 for t in mods_folder reloaded; do
     "$cc" "${flags[@]}" -Isrc -I"$platform/files" "$tests/${t}_test.c" "$platform/files/mods_folder.c" "$platform/files/reloaded.c" \
-        "$platform/files/vfs.c" "$platform/files/iso9660.c" "$platform/os/$os" "${libs[@]}" -o "$build/$t.exe"
+        "$platform/files/vfs.c" "$platform/files/iso9660.c" "$platform/content_digest.c" "$platform/os/$os" "${libs[@]}" -o "$build/$t.exe"
 done
 # the launch planner (corpus + permutations) and the mods gate (safe mode, all-or-nothing, drift, boot record): tools/p3/tests/modgate.sh
 "$cc" "${flags[@]}" -I"$platform/mod" "$tests/modplan_test.c" "$platform/mod/modplan.c" "$platform/content_digest.c" -o "$build/modplan.exe"
 "$cc" "${flags[@]}" -Isrc -I"$platform/files" -I"$platform/mod" -include p4pc/compat.h -DP3_MODAPI=1 -DP3GATE_NO_SDL=1 -DP3GATE_TEST=1 \
     "$tests/modgate_test.c" "$platform/mod/modgate.c" "$platform/mod/modplan.c" "$platform/content_digest.c" "$platform/files/mods_folder.c" \
     "$platform/files/reloaded.c" "$platform/files/vfs.c" "$platform/files/iso9660.c" "$platform/mod/p3mod_host.c" "$platform/mod/p3mod_bridge.c" \
-    "$platform/mod/p3mod_registry.c" "$platform/mod/p3mod_trace.c" "$platform/os/$os" "${libs[@]}" -o "$build/modgate.exe"
+    "$platform/mod/p3mod_registry.c" "$platform/mod/p3mod_trace.c" "$platform/mod/p3mod_broker.c" "$platform/mod/modcaps.c" "$platform/mod/modwire.c" "$platform/os/$os" "${libs[@]}" -o "$build/modgate.exe"
 # the texture pack converter (src/render/p4texconv.c): ASTC / BC7 error, the in-place GS alpha remap, the blob format (synthetic images, no pack)
 "$cc" "${flags[@]}" -Isrc/render -Ithird_party -w -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_CPP "$tests/texpack_test.c" \
     src/render/p4texconv.c src/render/p4content_mips.c third_party/lodepng/lodepng.c third_party/bc7enc/bc7enc.c -lm -o "$build/texpack.exe"
