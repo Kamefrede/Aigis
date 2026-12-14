@@ -10,15 +10,17 @@ O=$HOME/${ORPHEUS_HOME_DIR:-orpheus}
 # a host set up with rsetup.sh --private-store (<shared-host>) keeps its container store under ~/orpheus: every podman call here needs it, as in rrun-remote.sh
 [ -f "$HOME/orpheus/storage.conf" ] && export CONTAINERS_STORAGE_CONF=$HOME/orpheus/storage.conf
 # --- disk guard (the same text in rrun-slot.sh, rrun-remote.sh, rbuild-probe.sh and rbuild-remote.sh): Izanagi's rule (12/6) is ~/orpheus under 30 GB on every host. Nothing starts while it is over
-# ORPHEUS_DISK_LIMIT_GB (default 25: the 5 GB between is what the runs that are already going may still write). du -x: one filesystem, so the container overlay mounts under ~/orpheus are not counted twice.
-dg_mb() { du -sxm "$HOME/orpheus" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }'; }
+# ORPHEUS_DISK_LIMIT_GB (default 25: the 5 GB between is what the runs that are already going may still write). du -x: one filesystem, so the container overlay mounts under ~/orpheus are not counted twice;
+# --exclude='*/overlay/*/merged' (2026-12-14): the merged mounts of RUNNING podman containers (<graphroot>/overlay/<id>/merged, a second view of the layers already counted in diff/) made <shared-host>'s
+# ~/orpheus read 39-45 GB when it really was 18 GB, and the guard refused builds (exit 76).
+dg_mb() { du -sxm --exclude='*/overlay/*/merged' "$HOME/orpheus" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }'; }
 dg_gb() { awk -v m="$1" 'BEGIN { printf "%.1f", m / 1024 }'; }
 dg_check() {   # dg_check [short]: 0 = under the limit; else prints why (and, unless `short`, the largest directories) and returns 1
   local lim=${ORPHEUS_DISK_LIMIT_GB:-25} mb
   mb=$(dg_mb)
   [ "$mb" -le $((lim * 1024)) ] && return 0
   echo "disk guard: ~/orpheus on $(hostname) is $(dg_gb "$mb") GB (du -sx), over the $lim GB limit (the rule is 30 GB in all)"
-  [ "${1:-}" = short ] || { echo "disk guard: the largest directories (du -x, MB):"; du -xm --max-depth=2 "$HOME/orpheus" 2> /dev/null | sort -rn | head -12 | sed 's/^/  /'; }
+  [ "${1:-}" = short ] || { echo "disk guard: the largest directories (du -x, MB):"; du -xm --exclude='*/overlay/*/merged' --max-depth=2 "$HOME/orpheus" 2> /dev/null | sort -rn | head -12 | sed 's/^/  /'; }
   return 1
 }
 IMAGE=${ORPHEUS_IMAGE:-localhost/p4pc-ci}
@@ -41,11 +43,18 @@ now() { date +%s.%N; }
 T0=$(now)
 
 # the one lock of all orpheus builds on the host (trees of other ORPHEUS_HOME_DIRs share it). rbuild.sh takes it before it syncs the tree and holds it for the whole run
-# (ORPHEUS_LOCK_HELD=1); run on its own, this script takes it here.
+# (ORPHEUS_LOCK_HELD=1); run on its own, this script takes it here, through the FIFO ticket queue (rqueue.sh next to this script: the oldest waiter goes first, the wait is logged with
+# position and time; ORPHEUS_QUEUE_WAIT_S (default 14400) is how long it waits before rc 3, 0 = the old try-once; ORPHEUS_LANE names the lane, default: this home).
 if [ "${ORPHEUS_LOCK_HELD:-0}" != 1 ]; then
   mkdir -p "$HOME/orpheus"
-  exec 9>"$HOME/orpheus/.build.lock"
-  flock -n 9 || { echo "rbuild-remote: another orpheus build is running (lock ~/orpheus/.build.lock)"; exit 3; }
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/rqueue.sh" ]; then
+    . "$(dirname "${BASH_SOURCE[0]}")/rqueue.sh"
+    rq_init "$HOME/orpheus/.build.lock" "${ORPHEUS_LANE:-$(basename "$O")}"
+    rq_acquire "${ORPHEUS_QUEUE_WAIT_S:-14400}" || { echo "rbuild-remote: another orpheus build is running (lock ~/orpheus/.build.lock): ${RQ_WHY:-}"; exit 3; }
+  else   # a copy of this script without its rqueue.sh: the old behaviour
+    exec 9>"$HOME/orpheus/.build.lock"
+    flock -n 9 || { echo "rbuild-remote: another orpheus build is running (lock ~/orpheus/.build.lock)"; exit 3; }
+  fi
 fi
 
 NEEDS=()
@@ -183,8 +192,10 @@ MOUNTS=(-v "$O":/orpheus)
 [ "$BUILD" = build ] || MOUNTS+=(-v "$O/$BUILD":/orpheus/build)          # the canonical build directory, whatever the host directory is called
 [ $CC_ON = 1 ] && MOUNTS+=(-v "$CC_ROOT":/ccache)
 if [ "$ANDROID" = 1 ]; then
-  mkdir -p "$HOME/orpheus/android-cache" "$O/out-apk"
-  MOUNTS+=(-v "$HOME/orpheus/android-cache":/android-cache)
+  # ORPHEUS_ANDROID_CACHE: another cache than the host's shared one, e.g. to try a changed ci/android/build_deps.sh recipe without rebuilding the libraries every other checkout links
+  AC=${ORPHEUS_ANDROID_CACHE:-$HOME/orpheus/android-cache}
+  mkdir -p "$AC" "$O/out-apk"
+  MOUNTS+=(-v "$AC":/android-cache)
 fi
 echo "rbuild-remote: image $IMAGE $(echo "$IMAGE_ID" | cut -c1-12), -j$JOBS, nice $NICE, compiler cache $([ $CC_ON = 1 ] && echo "on ($CC_ROOT, $(cc_mb) MB now)" || echo off)"
 set +e

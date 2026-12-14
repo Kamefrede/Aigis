@@ -10,11 +10,15 @@
 #   --host HOST   build on HOST (default ORPHEUS_BUILD_HOST). A host that the site's hosts.sh marks as shared with another project (orpheus_host_cfg): the checkout's home is ~/orpheus/orpheus-<key> (nothing is written outside ~/orpheus), the build runs at nice 19 in the idle
 #                 I/O class, and it does not start while another project's job is active (ORPHEUS_BUSY_PGREP / ORPHEUS_BUSY_LOCKS) (rc=3 like a busy lock). The inputs p4pin / izroot, which such a host may have no bare repos for, are copied (hardlinked) from another home
 #                 on the host, else shipped from the local machine (git archive of <izanagi> and the Persona 4 decomp checkout, cached in out/ship/).
-#   --any-host    the first host of ORPHEUS_BUILD_HOSTS (a space-separated list) whose ~/orpheus/.build.lock is free (and, for a host with a busy gate, no other job is active); rc=3 when none is
+#   --any-host    the first host of ORPHEUS_BUILD_HOSTS (a space-separated list) whose ~/orpheus/.build.lock is free and has no queue (and, for a host with a busy gate, no other job is active); when none, it joins the queue of the host with the fewest waiters (rc=3 only when ORPHEUS_QUEUE_WAIT_S=0 or the wait ran out) is
 # Compiler cache (docs/p3/REMOTE.md "Compiler cache"): one per host, ~/orpheus/ccache (ccache + the generated-output cache, at most ~5 GB), mounted into the build container; the build directory is /orpheus/build in the
 #   container whatever its name here, so every home compiles under the same paths and a second checkout's cold build is mostly hits. The line `rbuild-remote: ccache: ...` at the end of a build says what it did.
 # Disk (docs/p3/REMOTE.md "Disk limits"): no build starts while `du -sx ~/orpheus` on the host is over 25 GB (ORPHEUS_DISK_LIMIT_GB lowers it for one build): exit 76 with the message and the largest directories;
 #   --any-host skips such a host (rbuild-probe.sh says NOSETUP disk guard: ...). The line `rbuild-remote: disk: ...` at the end of a build says how big ~/orpheus and the checkout's home are.
+# The host lock is a FIFO ticket queue (rqueue.sh, 2026-12-14): a busy host no longer answers rc=3 at once, the script takes a ticket and waits for its turn (the oldest waiter goes first; a lane that just
+#   built does not take the next turn while another lane waits), printing `rqueue: ... waiting: position 2 of 3, waited 4m12s; lock held by lane X (pid N, 31m)`; nothing is synced before the turn.
+#   ORPHEUS_QUEUE_WAIT_S = the longest wait (default 14400 = 4 h, then rc=3 as before); 0 = do not queue, rc=3 at once when the lock is held or anybody is queued (the old try-once). ORPHEUS_LANE = the lane's
+#   name in the queue (default: this checkout's home). --any-host: the first FREE host (lock free AND nobody queued), else it queues on the host with the fewest waiters. ORPHEUS_QUEUE=off: the old flock -n.
 # Result: <remote>/out/<home>/p3pc (+ p3pc.info: what it was built from), log rbuild.log beside it. Exit code = the build's; 3 = the host is building for someone else (nothing was synced: retry).
 # <home> is orpheus-<worktree name>-<6 hex of its path> (rkey.sh): the tree, builds, inputs and container on the host and the local output directory are this checkout's own, so no other
 # user's rbuild.sh can overwrite the sources of a build that is running. The host lock (~/orpheus/.build.lock, one for the host) is taken BEFORE the sync and held until this script ends.
@@ -50,7 +54,7 @@ while [ $# -gt 0 ]; do
     --host) HOST=$2; ANYHOST=0; [ "$HOST" = auto ] && { ANYHOST=1; HOST=""; }; shift ;;
     --any-host) ANYHOST=1 ;;
     -j) JOBS=$2; shift ;;
-    -h|--help) sed -n 2,24p "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "rbuild.sh: unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -78,22 +82,30 @@ host_cfg() {
 probe_build_host() { host_cfg "$1"; ssh -o BatchMode=yes -o ConnectTimeout=8 "$1" "$(gate_env "$H_GATE") ${ORPHEUS_DISK_LIMIT_GB:+ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB} ${2:-} bash -s" < "$HERE/rbuild-probe.sh" 2> /dev/null | tail -1 || true; }
 if [ $ANYHOST = 1 ]; then
   read -ra CANDS <<< "${ORPHEUS_BUILD_HOSTS:-$HOST}"
-  HOST=""; NOTE=""; ANYBUSY=0
+  HOST=""; NOTE=""; ANYBUSY=0; BESTQ=999999; BESTH=""
   for h in "${CANDS[@]}"; do
     r=$(probe_build_host "$h")
     case $r in
       FREE*) HOST=$h; break ;;
-      BUSY*) ANYBUSY=1; NOTE="$NOTE; $h: ${r#BUSY }" ;;
+      BUSY*) ANYBUSY=1; NOTE="$NOTE; $h: ${r#BUSY }"
+             q=$(printf '%s' "$r" | sed -n 's/.*\[q=\([0-9][0-9]*\)\]$/\1/p'); q=${q:-0}
+             if [ "$q" -lt "$BESTQ" ]; then BESTQ=$q; BESTH=$h; fi ;;
       NOSETUP*) NOTE="$NOTE; $h: not set up (${r#NOSETUP })" ;;
       *) NOTE="$NOTE; $h: no answer" ;;
     esac
   done
   if [ -z "$HOST" ]; then
     echo "rbuild.sh: no free build host of ${CANDS[*]}${NOTE}"
-    if [ $ANYBUSY = 1 ]; then echo "rbuild.sh: build failed (rc=3); sync 0.0s build 0.0s"; exit 3; fi
-    exit 4
+    if [ $ANYBUSY = 1 ] && [ "${ORPHEUS_QUEUE_WAIT_S:-14400}" -gt 0 ]; then   # every host is busy: take a ticket on the one with the fewest waiters (the lock is FIFO now; retrying to catch a free moment would starve)
+      HOST=$BESTH
+      echo "rbuild.sh: queueing on $HOST ($BESTQ lane(s) waiting there)"
+    else
+      if [ $ANYBUSY = 1 ]; then echo "rbuild.sh: build failed (rc=3); sync 0.0s build 0.0s"; exit 3; fi
+      exit 4
+    fi
+  else
+    echo "rbuild.sh: building on $HOST (first free of ${CANDS[*]})${NOTE}"
   fi
-  echo "rbuild.sh: building on $HOST (first free of ${CANDS[*]})${NOTE}"
 fi
 if [ -z "$HOST" ]; then echo "rbuild.sh: no build host: set ORPHEUS_BUILD_HOST (or pass --host HOST), or ORPHEUS_BUILD_HOSTS with --any-host (docs/p3/REMOTE.md \"Configuration\")" >&2; exit 2; fi
 host_cfg "$HOST"
@@ -103,26 +115,54 @@ if [ ${#HEAD_ARGS[@]} -gt 0 ]; then
 else
   SRC="working tree on $(git -C "$ORPHEUS_REPO" rev-parse --short HEAD)$(git -C "$ORPHEUS_REPO" status --porcelain | head -1 | sed 's/.*/ + local changes/')"
 fi
-T0=$(now)
+TQ0=$(now)
 # The host lock, before anything is synced: an ssh session that holds ~/orpheus/.build.lock while this script lives (it reads a heartbeat line every few seconds and lets go of the
-# lock when they stop: this script ended or was killed). A busy host answers rc=3 here, with the tree on the host untouched.
+# lock when they stop: this script ended or was killed). The lock is a FIFO ticket queue (rqueue.sh hold on the host, shipped first, atomically, with the busy gate script): the session takes a ticket,
+# prints its position while it waits (shown here), and answers LOCKED when it is this lane's turn; no heartbeat for 60 s (this script was killed) removes the ticket. rc=3 (nothing synced): the
+# wait ran out (ORPHEUS_QUEUE_WAIT_S, default 4 h; 0 = do not wait) or, on a host with a busy gate, the other project's job stayed active that long.
+LANE=${ORPHEUS_LANE:-$HOME_DIR}
+RQ_WAIT=${ORPHEUS_QUEUE_WAIT_S:-14400}
+tar -c -C "$HERE" rqueue.sh rbuild-probe.sh | ssh -o BatchMode=yes "$HOST" 'mkdir -p "$HOME/orpheus/bin" && d=$(mktemp -d "$HOME/orpheus/bin/.q.XXXXXX") && tar -x -C "$d" && chmod +x "$d"/* && mv -f "$d"/* "$HOME/orpheus/bin/" && rmdir "$d"' \
+  || { echo "rbuild.sh: cannot ship the queue script to $HOST" >&2; exit 4; }
+GATEARG=""; [ "$H_GATE" = 1 ] && GATEARG=" --gate 'bash \"\$HOME/orpheus/bin/rbuild-probe.sh\"'"
 LOCKLOG=$(mktemp)
 OWNER=$$
-( while kill -0 "$OWNER" 2>/dev/null; do echo hb; sleep 10; done ) | ssh -o BatchMode=yes -o ServerAliveInterval=20 "$HOST" "bash -c 'mkdir -p \"\$HOME/orpheus\"; exec 9>\"\$HOME/orpheus/.build.lock\"; flock -n 9 || { echo BUSY; exit 3; }; echo LOCKED; while read -t 60 _l; do :; done'" > "$LOCKLOG" 2>&1 &
+( while kill -0 "$OWNER" 2>/dev/null; do echo hb; sleep 10; done ) | ssh -o BatchMode=yes -o ServerAliveInterval=20 "$HOST" "$(gate_env "$H_GATE") GATE_ONLY=1 GATE_RC=1 ORPHEUS_LANE='$LANE' ${ORPHEUS_QUEUE:+ORPHEUS_QUEUE=$ORPHEUS_QUEUE }bash \"\$HOME/orpheus/bin/rqueue.sh\" hold --lock \"\$HOME/orpheus/.build.lock\" --lane '$LANE' --wait $RQ_WAIT$GATEARG" > "$LOCKLOG" 2>&1 &
 LOCKPID=$!
 trap 'kill "$LOCKPID" 2>/dev/null || true; rm -f "$LOCKLOG"' EXIT
-host_busy() { echo "rbuild-remote: another orpheus build is running (lock ~/orpheus/.build.lock on $HOST): nothing was synced"; echo "rbuild.sh: build failed (rc=3); sync 0.0s build 0.0s"; exit 3; }
+host_busy() { echo "rbuild-remote: another orpheus build is running (lock ~/orpheus/.build.lock on $HOST${1:+: $1}): nothing was synced"; echo "rbuild.sh: build failed (rc=3); sync 0.0s build 0.0s"; exit 3; }
 # the busy gate (shared hosts only), asked again once the lock is held: the answer comes from rbuild-probe.sh on stdin, not from this command line
 busy_gate_hit() { echo "rbuild.sh: $HOST: $1: nothing was synced"; echo "rbuild.sh: build failed (rc=3); sync 0.0s build 0.0s"; exit 3; }
-for _i in $(seq 1 200); do
-  case "$(cat "$LOCKLOG" 2>/dev/null)" in *LOCKED*) break ;; *BUSY*) host_busy ;; esac
+SHOWN=0
+show_queue() {   # the host's progress lines (position, wait time) into this log, once each
+  local n; n=$(wc -l < "$LOCKLOG" 2>/dev/null || echo 0)
+  if [ "$n" -gt "$SHOWN" ]; then sed -n "$((SHOWN + 1)),${n}p" "$LOCKLOG" | sed -e '/^LOCKED$/d' -e '/^BUSY/d'; SHOWN=$n; fi
+}
+is_locked() { [ -n "$(sed -n '/^LOCKED$/p' "$LOCKLOG" 2>/dev/null)" ]; }
+lock_answer() { # LOCKED | BUSY <why> | (nothing yet)
+  if is_locked; then echo LOCKED; return; fi
+  sed -n 's/^BUSY \{0,1\}//p;' "$LOCKLOG" 2>/dev/null | head -1 | sed 's/^$/-/;s/^/BUSY /'
+}
+ANS=""
+while :; do
+  show_queue
+  ANS=$(lock_answer)
+  case $ANS in
+    LOCKED) break ;;
+    BUSY*) ANS=${ANS#BUSY }; [ "$ANS" = - ] && ANS=""; case $ANS in gate:*) busy_gate_hit "${ANS#gate: }" ;; *) host_busy "$ANS" ;; esac ;;
+  esac
   if ! kill -0 "$LOCKPID" 2>/dev/null; then
-    case "$(cat "$LOCKLOG" 2>/dev/null)" in *LOCKED*) break ;; *BUSY*) host_busy ;; esac
+    sleep 0.5; show_queue
+    is_locked && break
+    ANS=$(lock_answer); case $ANS in BUSY*) ANS=${ANS#BUSY }; [ "$ANS" = - ] && ANS=""; case $ANS in gate:*) busy_gate_hit "${ANS#gate: }" ;; *) host_busy "$ANS" ;; esac ;; esac
     echo "rbuild.sh: cannot take the host lock on $HOST: $(cat "$LOCKLOG")" >&2; exit 4
   fi
-  sleep 0.3
+  sleep 0.4
 done
-case "$(cat "$LOCKLOG" 2>/dev/null)" in *LOCKED*) ;; *) echo "rbuild.sh: no answer from the host lock on $HOST" >&2; exit 4 ;; esac
+show_queue
+QW=$(el "$TQ0" "$(now)")
+[ "${QW%.*}" -ge 2 ] && echo "rbuild.sh: $HOST: waited ${QW}s in the build queue"
+T0=$(now)
 if [ "$H_GATE" = 1 ]; then
   GATE=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" "$(gate_env 1) GATE_ONLY=1 bash -s" < "$HERE/rbuild-probe.sh" 2> /dev/null | tail -1 || true)
   case $GATE in BUSY*) busy_gate_hit "${GATE#BUSY }" ;; esac
@@ -204,4 +244,4 @@ if [ "$FETCH" = 1 ]; then
   [ "$(sha256sum $PRODUCT | cut -c1-64)" = "$RSHA" ] || { echo "rbuild.sh: fetched p3pc differs from the host's"; exit 1; }
 fi
 T3=$(now)
-echo "rbuild.sh: $SRC on $HOST -> $OUT/$PRODUCT ($(stat -c %s "$OUT/$PRODUCT" 2>/dev/null || echo -) bytes)  sync $(el "$T0" "$T1")s  build $(el "$T1" "$T2")s  fetch $(el "$T2" "$T3")s"
+echo "rbuild.sh: $SRC on $HOST -> $OUT/$PRODUCT ($(stat -c %s "$OUT/$PRODUCT" 2>/dev/null || echo -) bytes)  queued ${QW}s  sync $(el "$T0" "$T1")s  build $(el "$T1" "$T2")s  fetch $(el "$T2" "$T3")s"

@@ -22,11 +22,11 @@ RC=0
 for h in "${HOSTS[@]}"; do
   out=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$h" "TOP=$TOP bash -s" 2> /dev/null <<'EOS'
 O=$HOME/orpheus
-mb=$(du -sxm "$O" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }')
+mb=$(du -sxm --exclude='*/overlay/*/merged' "$O" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }')
 lim=${ORPHEUS_DISK_LIMIT_GB:-25}
 st="under the limit"; [ "$mb" -gt $((lim * 1024)) ] && st="OVER the $lim GB limit (nothing starts there)"; [ "$mb" -gt 30720 ] && st="OVER 30 GB"
 echo "$(hostname): ~/orpheus $(awk -v m="$mb" 'BEGIN { printf "%.1f", m / 1024 }') GB (du -sx) - $st; filesystem free: $(df -h --output=avail "$O" | tail -1 | tr -d ' ')"
-echo "  largest (du -x, MB):"; du -xm --max-depth=2 "$O" 2> /dev/null | sort -rn | sed -n "2,$((TOP + 1))p" | sed 's/^/    /'
+echo "  largest (du -x, MB):"; du -xm --exclude='*/overlay/*/merged' --max-depth=2 "$O" 2> /dev/null | sort -rn | sed -n "2,$((TOP + 1))p" | sed 's/^/    /'
 echo "  run directories / wine prefixes (MB, age, owner):"
 for d in "$O"/run/*/ "$O"/wine/*/; do
   [ -d "$d" ] || continue

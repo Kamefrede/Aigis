@@ -39,7 +39,7 @@ ci/android/build_deps.sh	izanagi	b2	public	0		Izanagi (MIT) Persona 4 product co
 ci/android/build_deps_race_test.sh	izanagi	b2	public	0		Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
 ci/android/build_phone_sdl.sh	izanagi	b2	public	0		Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
 ci/android/sdl-offscreen-android.patch	izanagi	b2	public	0		Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
-ci/ffmpeg-7.1.1-hca-window-alignment.patch	izanagi	b2	public	0		Izanagi (MIT) FFmpeg patch (LGPL-2.1-or-later, states it in its header); ci/win32/build_deps.sh and ci/Dockerfile need it (restored after the first import removed it by mistake)	keep with credit (MIT, Izanagi contributors)
+ci/ffmpeg-7.1-hca-window-alignment.patch	izanagi	b2	public	0		Izanagi (MIT) FFmpeg patch (LGPL-2.1-or-later, states it in its header); ci/win32/build_deps.sh and ci/Dockerfile need it (restored after the first import removed it by mistake)	keep with credit (MIT, Izanagi contributors)
 ci/hcavp9/Dockerfile.apply	izanagi	b2	public	2	host=2	Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
 ci/hcavp9/Dockerfile.build	izanagi	b2	public	1	host=1	Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
 ci/hcavp9/build_deps.sh	izanagi	b2	public	0		Izanagi (MIT) Persona 4 product code or tooling that the P3 build and the docs do not use	remove
@@ -6592,3 +6592,12 @@ tools/p3/tests/disc_check.sh	orpheus	a	neither	0		written for Orpheus (the disc 
 tools/p3/tests/disc_check_test.c	orpheus	a	neither	0		written for Orpheus (the disc image check's unit test; synthetic images only)	keep
 tools/p3/tests/disc_start.sh	orpheus	a	neither	0		written for Orpheus (the desktop start with refused disc images; synthetic images)	keep
 tools/p3/tests/skin_dirty_test.c	orpheus	a	neither	0		written for Orpheus (a test of the palette dirty tracking)	keep
+docs/p3/ZIG.md	orpheus	a	neither	0		written for Orpheus (why the Zig toolchain was removed)	keep
+src/platform/sound/p4snd_aaudio.h	izanagi-modified	b2	public	0		Izanagi (MIT): the port's own AAudio output of Izanagi 9f8123ba85, taken unchanged in substance (Android only): published by Izanagi	keep with credit (MIT, Izanagi contributors)
+tools/p3/check_elf_align.py	orpheus	a	neither	0		written for Orpheus (the 16 KiB page alignment check of the APK's native libraries)	keep
+tools/p3/remote/rgate-load.sh	orpheus	a	neither	0		written for Orpheus (the maintainers' remote tools: a load / disk gate of the build queue)	keep
+tools/p3/remote/rqueue.sh	orpheus	a	neither	0		written for Orpheus (the maintainers' remote tools: the FIFO build queue)	keep
+tools/p3/test/aaudio_output_test.c	izanagi-modified	b2	public	0		Izanagi (MIT): the simulated-device test of the AAudio output (9f8123ba85): published by Izanagi	keep with credit (MIT, Izanagi contributors)
+tools/p3/test/movie_hash.c	orpheus	a	neither	0		written for Orpheus (hashes what FFmpeg gives the movie player, to compare two FFmpeg builds; reads the user's own movie files, ships none)	keep
+tools/p3/tests/cbs_import_test.c	orpheus	a	neither	0		written for Orpheus (a test of the save importer's inflate on crafted inputs)	keep
+tools/p3/tests/rqueue_test.sh	orpheus	a	neither	0		written for Orpheus (the build queue's test)	keep

@@ -48,7 +48,7 @@ fi
 cp "$root/LICENSE" "$stage/licenses/Orpheus-LICENSE.txt"
 cp "$root/NOTICE" "$stage/licenses/NOTICE.txt"
 cp "$prefix/share/licenses/SDL3/LICENSE.txt" "$stage/licenses/SDL3-zlib.txt"
-cp "$root/ci/win32/build_deps.sh" "$root/ci/ffmpeg-7.1.1-hca-window-alignment.patch" "$stage/source/"
+cp "$root/ci/win32/build_deps.sh" "$root/ci/ffmpeg-7.1-hca-window-alignment.patch" "$stage/source/"
 if [ $x64 = 1 ]; then
   printf 'Orpheus (p3pc) %s, Windows x64 (llvm-mingw x86_64-w64-mingw32 UCRT)\n' "$version" > "$stage/VERSION.txt"
 else

@@ -1,6 +1,6 @@
 # Releasing Orpheus
 
-How a release is cut, written from the first seven (v0.1.0, v0.2.0, v0.2.1, v0.3.0, v0.3.1, v0.3.2 and v0.3.3). A release is four zip packages (Windows x64, Windows i386, **Linux x64**, the main Linux download, and Linux i386 for systems that still have the 32-bit libraries), from v0.2.0 an Android APK (arm64-v8a, step 2b),
+How a release is cut, written from the first eight (v0.1.0, v0.2.0, v0.2.1, v0.3.0, v0.3.1, v0.3.2, v0.3.3 and v0.3.4). A release is four zip packages (Windows x64, Windows i386, **Linux x64**, the main Linux download, and Linux i386 for systems that still have the 32-bit libraries), from v0.2.0 an Android APK (arm64-v8a, step 2b),
 `SHA256SUMS.txt` and release notes, attached to a GitHub release of [Raikaru/Orpheus](https://github.com/Raikaru/Orpheus/releases). Players download it ([README](../README.md#download-and-play)); they never build.
 v0.1.0 and v0.2.0 were marked **pre-release**; from v0.2.1 a release is a full GitHub release, so that launchers such as RecompLauncher can install it and the update check offers it, and the README, QUICKSTART and the notes say plainly that the port is still early and incomplete.
 
@@ -10,7 +10,7 @@ The rule that makes a release trustworthy: **the binaries are built from the pub
 ## 0. Decide
 
 - The commit: the head of the public `main`, which is the verified tree (the maintainers' sync notes). Nothing is built from a working branch.
-- The version `vMAJOR.MINOR.PATCH` (`v0.1.0` was the first, `v0.2.0` the second: the Android APK, the experimental 60 Hz field mode; `v0.2.1` the third: RecompLauncher support, the first full release; `v0.3.0` the fourth: the in-game settings menu and the experimental 16:9 widescreen; `v0.3.1` the fifth: fixes only, the boot-executable cache keyed by SHA-256, no update request under RecompLauncher; `v0.3.2` the sixth: the 64-bit Linux download, a clean process exit on Android, fuller crash reports; `v0.3.3` the seventh: the walking animations of the 60 Hz field mode, a disc image check that says what is wrong with a file, the native stencil for the projected shadows on Windows and Linux; APK version code 7). The README's status section and [docs/QUICKSTART.txt](QUICKSTART.txt) must say what is true of this commit (what works, what has been
+- The version `vMAJOR.MINOR.PATCH` (`v0.1.0` was the first, `v0.2.0` the second: the Android APK, the experimental 60 Hz field mode; `v0.2.1` the third: RecompLauncher support, the first full release; `v0.3.0` the fourth: the in-game settings menu and the experimental 16:9 widescreen; `v0.3.1` the fifth: fixes only, the boot-executable cache keyed by SHA-256, no update request under RecompLauncher; `v0.3.2` the sixth: the 64-bit Linux download, a clean process exit on Android, fuller crash reports; `v0.3.3` the seventh: the walking animations of the 60 Hz field mode, a disc image check that says what is wrong with a file, the native stencil for the projected shadows on Windows and Linux; APK version code 7; `v0.3.4` the eighth: Android sound through the port's own AAudio output and SDL 3.2.12 (the stuttering of SDL 3.2.10's AAudio output), every Android library 16 KiB aligned, FFmpeg 7.1.6 without the unused hca and vp9 decoders; APK version code 8). The README's status section and [docs/QUICKSTART.txt](QUICKSTART.txt) must say what is true of this commit (what works, what has been
   played, the known gaps); fix them first and sync, because the zips carry QUICKSTART.txt and the notes are written from the status.
 - The build inputs are exactly the commits of BUILDING.md (Persona 4 decompilation `3a281400`, Izanagi `5aea509f`). When one moves, the maintainers re-prove that the public input builds the same
   executables as the pinned private one (the sync procedure's "Izanagi pins" step) before the move reaches BUILDING.md.
@@ -26,7 +26,7 @@ git -C orpheus submodule update --init       # the decomp: the commit the gitlin
 export P4PC_BUILD_VERSION=v0.1.0              # the release's name, at configure time
 cmake -S orpheus -B build-lx -G Ninja -DCMAKE_C_COMPILER=clang -DP3_P4RW_DECOMP=$PWD/p4pin -DP3_P4RW_IZANAGI=$PWD/izroot && ninja -C build-lx -j2 p3pc
 cmake -S orpheus -B build-l64 -G Ninja -DCMAKE_C_COMPILER=clang -DP3_LINUX64=ON -DP3_UB_GUARD=fail -DP3_P4RW_DECOMP=$PWD/p4pin -DP3_P4RW_IZANAGI=$PWD/izroot && ninja -C build-l64 -j2 p3pc
-sh orpheus/ci/win32/build_deps.sh $PWD/linux64deps /usr x86_64-linux-gnu      # SDL3 3.2.10 and the LGPL FFmpeg 7.1.1 of the linux-x64 package (needs patch, curl, nasm, make, cmake, ninja: the image has them; a host's older image may lack `patch`)
+sh orpheus/ci/win32/build_deps.sh $PWD/linux64deps /usr x86_64-linux-gnu      # SDL3 3.2.10 and the LGPL FFmpeg 7.1.6 of the linux-x64 package (needs patch, curl, nasm, make, cmake, ninja: the image has them; a host's older image may lack `patch`)
 cmake -S orpheus -B build-w64 ... toolchain-win64.cmake ... && ninja -C build-w64 -j2 p3pc
 cmake -S orpheus -B build-w32 ... toolchain-win32.cmake ... && ninja -C build-w32 -j2 p3pc
 ```
@@ -50,8 +50,8 @@ pre-push guard, whose hosts have no `.git` either) with the public inputs, and c
 comment changes the file but not the code: compare after `llvm-objcopy --strip-debug --remove-section .note.gnu.build-id` (the loaded sections `.text .rodata .data` are identical before it too). The Windows executables carry no such debug info and compare whole.
 v0.2.0: the Linux executable of the public inputs and the guard's are byte-identical after that. The Linux x64 executable is a Linux build too (its debug info names the source files by MD5, and the host's compiler cache decides which spelling of a file with the same preprocessed text it carries): compare it stripped the same way.
 
-The Windows packages take the four DLLs (`SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll`) from the prefix that `ci/win32/build_deps.sh` made (SDL3 3.2.10, FFmpeg 7.1.1 with the LGPL-only
-configuration and `ci/ffmpeg-7.1.1-hca-window-alignment.patch`): `/opt/p4win32` and `/opt/p4win64` in the image, `tools/p3/win/setup.sh`'s `p4win32` / `p4win64` on a Windows PC. Record their sha256 in the notes.
+The Windows packages take the four DLLs (`SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll`) from the prefix that `ci/win32/build_deps.sh` made (SDL3 3.2.10, FFmpeg 7.1.6 with the LGPL-only
+configuration and `ci/ffmpeg-7.1-hca-window-alignment.patch`): `/opt/p4win32` and `/opt/p4win64` in the image, `tools/p3/win/setup.sh`'s `p4win32` / `p4win64` on a Windows PC. Record their sha256 in the notes.
 The Linux x64 package takes `libSDL3.so.0 libavcodec.so.61 libavutil.so.59 libswscale.so.8` from the `lib/` of the prefix that `sh ci/win32/build_deps.sh <prefix> /usr x86_64-linux-gnu` made in the image (the same SDL3 and FFmpeg sources, checksums, options and patch as the DLLs; built by the image's clang): record their sha256 too.
 `p3pc` is a position independent executable with the RUNPATH `$ORIGIN`, so the libraries beside it are the ones it loads, and **the executable the proof matrix tested (target `l64`, built against the system's libraries by soname) is the one that ships**: the package's libraries have the same sonames.
 

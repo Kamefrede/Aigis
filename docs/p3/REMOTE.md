@@ -58,8 +58,8 @@ the environment: `. ~/.config/orpheus/hosts.sh` in the shell that runs them (the
    (a `git archive` from `IZRWC_REPO`, default `<izanagi-rwclean>`, until the commit is in the host's `<izanagi-repos>/repo.git`) to `~/orpheus/izrwc` and the build passes `-DP3_RWCLEAN_IZANAGI=/orpheus/izrwc`.
    Without it the library's math stays (a status line says so). Hosts that run an older copy of `rbuild-remote.sh` do not take the layer.
 7. **Which host builds** (2026-12-06). `--host HOST` (or `ORPHEUS_BUILD_HOST`) names it, `<build-host>` by default. `--any-host` (or `--host auto`) takes the first host of `ORPHEUS_BUILD_HOSTS` (default
-   `<build-host> <shared-host>`) whose `~/orpheus/.build.lock` is free: `rbuild-probe.sh` is sent over ssh on stdin and answers `FREE`, `BUSY <why>` or `NOSETUP <why>` per host; when every host is busy the exit code is 3 as for a single busy host
-   (`rbuild.sh: no free build host of <build-host> <shared-host>; <build-host>: another Orpheus build holds ...; <shared-host>: ...`), so the retry loop of the same shape (`bash rbuild.sh --any-host ... || [ $? = 3 ]`, sleep) works unchanged. The log says
+   `<build-host> <shared-host>`) whose `~/orpheus/.build.lock` is free **and has nobody queued**: `rbuild-probe.sh` is sent over ssh on stdin and answers `FREE`, `BUSY <why> [q=N]` or `NOSETUP <why>` per host; when every host is busy the script **takes a ticket on the host with the fewest
+   waiters** (`rbuild.sh: no free build host of <build-host> <shared-host>; <build-host>: ...; <shared-host>: ...` then `rbuild.sh: queueing on <shared-host> (0 lane(s) waiting there)`; the old behaviour, rc 3 at once, is `ORPHEUS_QUEUE_WAIT_S=0`), so the retry loop of the same shape (`bash rbuild.sh --any-host ... || [ $? = 3 ]`, sleep) works unchanged. The log says
    which host took the build (`rbuild.sh: building on <shared-host> (first free of <build-host> <shared-host>); <build-host>: another Orpheus build holds ~/orpheus/.build.lock`) and the final line has `on <host>`. Everything else
    (the sync, the lock taken first, the fetch, `--build NAME`) is the same on either host; a checkout has a home on each host it has built on.
 8. **<shared-host> as a build host** (a host shared with another project, "Run hosts" below; an earlier batch and an earlier batch built there by hand first). What `rbuild.sh` does for it, `host_cfg` in the script: (a) **only `~/orpheus` is written**: the checkout's home is
@@ -131,9 +131,10 @@ not rewritten: 5,464 `addss` where the right build has 537). The same single `ou
   `p4pin`, `izroot`, `izrwc` and the build container (`<home>-build`) live in `~/<home>/` on <build-host> (about 0.5 GB each: delete a home you no longer use,
   `ssh <build-host> rm -rf ~/orpheus-<key>`), and the binaries, `p3pc.info` and logs in `<remote>/out/<home>/` (`ORPHEUS_REMOTE_OUT` overrides). The old shared `~/orpheus/` (and the files
   `<remote>/out/p3pc*`) are not used by the scripts any more.
-* **The host lock is taken first.** `rbuild.sh` opens an ssh session that takes `~/orpheus/.build.lock` (still one lock for the host, shared with every home) and keeps it while a heartbeat
-  line arrives every 10 s (it lets go within a minute of the script ending, however it ended). A busy host answers `rbuild.sh: build failed (rc=3)` **before anything is synced**; retry in a loop of
-  your own (`bash rbuild.sh ... || [ $? = 3 ]`, sleep). `rbuild-remote.sh` is told `ORPHEUS_LOCK_HELD=1` and does not take it again (run on its own it still does).
+* **The host lock is taken first, through a FIFO queue** (2026-12-14; [Build queue](#build-queue-2026-12-14)). `rbuild.sh` opens an ssh session that takes a ticket for `~/orpheus/.build.lock` (still one lock
+  for the host, shared with every home), waits for its turn, and keeps the lock while a heartbeat line arrives every 10 s (it lets go within a minute of the script ending, however it ended). A busy host no longer
+  answers `rc=3` at once: the script **waits its turn, printing its position**, and syncs nothing before it (`rc=3` only after `ORPHEUS_QUEUE_WAIT_S`, default 4 h; `0` restores the try-once). A retry loop of your own
+  (`bash rbuild.sh ... || [ $? = 3 ]`, sleep) still works unchanged, it just seldom sees 3. `rbuild-remote.sh` is told `ORPHEUS_LOCK_HELD=1` and does not take it again (run on its own it queues the same way).
 * `rrun.sh` runs the binary of **this checkout** (`out/<home>/p3pc`, or `--build NAME`: `p3pc-NAME`; `ORPHEUS_BIN` overrides). On the laptop it keeps the shared `~/orpheus` (the 4.3 GB disc image lives
   there and the binaries there are named by their sha256), but a run tag is now owned: `orpheus/run-owner/<tag>` holds the key of the checkout that last used it, and another checkout's run of a
   tag less than 2 hours old is refused (`rrun.sh: the run tag '<tag>' is in use by another checkout`) instead of wiping its directory.
@@ -337,6 +338,43 @@ Since commits `dbef890` (`P4PC_HEAP_ZERO` on unless `=0`) and `08a4e6e` (`-DP3_A
 
 Two `rrun.sh` runs of one new binary that start together on one host (a matrix does it: three routes of a target at once) both uploaded `~/orpheus/bin/<name>.part`; the second one's `chmod` found the first one's file already renamed (`chmod: cannot access 'orpheus/bin/p3pc-6dd418beadb3.part'`, rc 1, no output). `rrun.sh` writes `<name>.part.<pid>` now, and it keeps the 14 newest binaries per host, not 5 (a matrix has six in play on a host, and a run that has found its binary there must not lose it to the trimming of another run's upload).
 
+## Build queue (2026-12-14)
+
+The host lock (`~/orpheus/.build.lock` on every build host; a host's own build scripts may use another lock file) used to go to **whoever tried first after a release** (`flock -n` in a retry loop): a lane with back-to-back builds starved
+others for 45-75+ min even with a 5 s retry. `tools/p3/remote/rqueue.sh` (runs on the host; `rbuild.sh` ships it to `~/orpheus/bin/`, atomically, together with `rbuild-probe.sh`, at every build, so a new version is picked up at the
+next build and a running build never has its script changed under it) puts a **FIFO ticket queue** in front of the same flock:
+
+* **Tickets.** A waiter writes `<ns timestamp>-<pid>` under `<lock>.queue/` (`~/orpheus/.build.lock.queue/`): time, pid, the pid's start tick, the host's boot id, lane, host. The timestamp is taken under a mutex above every
+  existing ticket's, so the order is the order of arrival even in the same millisecond or after a clock step. The waiter touches its ticket every second.
+* **The turn.** Only the oldest live ticket may take the lock. It waits in a blocking `flock -w 1` (woken by the kernel the instant the holder lets go: an old script's `flock -n` loop practically never beats it; measured 8/8 in
+  `rqueue_test.sh`), checks it is still first, removes its ticket and writes `.holder` (lane, pid, since) and `.last`. flock still guards the critical section; the holder's death frees it.
+* **Stale tickets expire.** A ticket whose host rebooted (boot id), whose pid is gone or was reused (start tick), or that was not touched for `ORPHEUS_QUEUE_STALE_S` (300) seconds is removed by whoever scans next, logged
+  (`queue.log`: `expired ticket ...: pid 123 is gone`). Nothing waits for a dead waiter. A crashed holder needs no cleanup (flock); its `.holder` note is ignored once its pid is dead.
+* **A lane never takes two consecutive turns while others wait.** The lane that held the lock last (`.last`, for 10 min after it let go: `ORPHEUS_QUEUE_LAST_TTL_S`) goes behind every other lane's tickets: a lane with two targets queued
+  at once, or a retry loop, lets the others in between. Nobody else waiting: no effect, a lone lane takes turns back to back. A lane is `ORPHEUS_LANE`, else the checkout's home (`orpheus-<key>`).
+* **The wait is logged**: `rqueue: lane X waiting: position 2 of 3, waited 4m12s; lock held by lane Y (pid 123, 31m)` (on every position change and every minute; `someone outside the queue (a plain flock user)` when an old script
+  holds it), `rqueue: lane X got the lock on <host> after 12m03s (it was position 2)`, and `rbuild.sh: <host>: waited 723.4s in the build queue`; the final line of a build has `queued Ns`. `bash ~/orpheus/bin/rqueue.sh status`
+  (on the host) shows holder, queue and the last events; `rqueue.sh count` is what `rbuild-probe.sh` uses (a host with a queue is not "free" for `--any-host`).
+* **A killed `rbuild.sh`** (its heartbeat stops, or ssh drops) removes its ticket at once (EOF) or within 60 s (silence): the place is lost, as with any aborted wait.
+* **Lanes: set `ORPHEUS_LANE=<lane name>`** in your build scripts and shell (e.g. the branch's name): it names you in the queue and in the fairness rule; without it the lane is the checkout's home (`orpheus-<key>`), so two worktrees of one lane count as two lanes.
+* **Env**: `ORPHEUS_QUEUE_WAIT_S` (4 h; `0` = never queue: rc 3 at once if the lock is held or anybody is queued), `ORPHEUS_LANE`, `ORPHEUS_QUEUE=off` (the old `flock -n`, no tickets; the emergency exit), `ORPHEUS_QUEUE_STALE_S`,
+  `ORPHEUS_QUEUE_LAST_TTL_S`, `ORPHEUS_QUEUE_HB_S`.
+* **The busy gate of a shared host.** The gate (`rbuild-probe.sh` `GATE_ONLY=1 GATE_RC=1`) is now asked by the queue head while it holds the turn: it keeps the lock and polls every 5 s instead of bouncing back to the end of the queue
+  (`rqueue: lane X has the turn but waits: another project's job is running`).
+* **Private scripts on the hosts** (a host's own build script with `flock -n -E 75 <lock> bash rbuild-remote.sh`) keep working and keep being served (they are "someone outside the queue"), but they stay grab-on-release among
+  themselves. To join the queue replace the `flock` line by
+  `exec bash <src>/tools/p3/remote/rqueue.sh run --lock <lock> --lane <name> --busy-rc 75 --gate 'bash <src>/tools/p3/remote/rgate-load.sh' -- bash <src>/tools/p3/remote/rbuild-remote.sh`
+  (`rgate-load.sh`: a lent host's pause rule, load average over 12 or free disk under 12 GB: the turn is kept and polled instead of exiting 75). `rqueue.sh run` sets `ORPHEUS_LOCK_HELD=1` for the command. A script that sources
+  `rqueue.sh` itself calls `rq_init LOCK LANE; rq_acquire WAIT_S` (fd 9 holds the lock afterwards).
+* **Tests**: `bash tools/p3/tests/rqueue_test.sh` (any Linux box with flock, ~1.5 min): FIFO with 6 waiters and no overlap; SIGKILL of the holder; four kinds of stale ticket; fairness (older ticket of the lane that just held goes
+  second; back-to-back loop; a lone lane); timeouts and try-once; hold mode with silent and vanished clients; a 0.2 s `flock -n` thief against the queue head.
+
+* **Proof (2026-12-14; real builds with these scripts).** <build-host>: a build queued 715 s behind an old-style `flock` holder (`rqueue: lane A waiting: position 1 of 1 ... lock held by someone outside the
+  queue`), took the turn the moment it let go, built and fetched (`queued 715.5s sync 17.7s build 487.1s`); a lane that had just held the lock was put behind another lane's ticket. <shared-host>: lane A in a loop of three back-to-back
+  builds (a retry-loop lane) and lane B arriving 40 s after A's first build began: the turn order was **A1, B1, A2, A3** (B1 `waited 2m55s`, A2 `lock held by lane laneB`), every build rc 0. A third host: a build script of that shape with the
+  `rqueue.sh run` line above built `lx` (387 s); a second lane with `--wait 8 --busy-rc 75` printed its position and the holder (`lock held by lane A (pid 217565, 50s)`) and exited 75. `ORPHEUS_QUEUE_WAIT_S=15` on `rbuild.sh` behind a
+  holder printed the position and exited rc 3 with nothing synced. `rqueue_test.sh`: 31 checks pass on <build-host>.
+
 ## Disk limits (2026-12-06)
 
 **The rule (Izanagi, 12/6): `~/orpheus` stays under 30 GB on every host.** The incident: at about 21:00 <shared-host>'s root filesystem filled (the other project's checks blocked) because three matrix runs of `monorail-5-9-bt` (76,012 flips) each
@@ -352,7 +390,7 @@ It is `tail -c +45 a.wav | sha256sum`, and `sha256sum a.wav` of the same file is
 refuses an evidence directory of the old format, so a hash of one kind is never compared with the other. A binary without `P4PC_AUDIO_HASH` (anything built before this change: detected by the string in the exe) still works: it writes the WAV (bounded by the cap), `rrun-remote.sh` hashes the PCM of the file after the run and removes the file
 unless it was asked for. Whenever the game's stream hash and a kept file both exist, `rrun-remote.sh` compares them (`audio a.wav: the game's stream hash equals the hash of the file's PCM`, or `AUDIO HASH MISMATCH`).
 
-**2. The guard before a start.** `rrun-slot.sh` (`probe` and `run`), `rrun-remote.sh`, `rbuild-remote.sh` and `rbuild-probe.sh` run `du -sx ~/orpheus` (`-x`: one filesystem, so the container overlay mounts under `~/orpheus/podman` are not counted twice; 0.08-0.15 s on the hosts)
+**2. The guard before a start.** `rrun-slot.sh` (`probe` and `run`), `rrun-remote.sh`, `rbuild-remote.sh` and `rbuild-probe.sh` run `du -sx ~/orpheus` (`-x`: one filesystem, so the container overlay mounts under `~/orpheus/podman` are not counted twice; 0.08-0.15 s on the hosts) **with `--exclude='*/overlay/*/merged'`** (buildq, 2026-12-14: the merged mount of a *running* podman container, `<graphroot>/overlay/<id>/merged`, is a second view of layers already counted in `diff/`; ~/orpheus on <shared-host> was reported as 39-45 GB (really 18 GB) while containers were up. On the <shared-host> checked on 12/14, with a build container up and 3.8 GB under its `merged`, plain `du -sx` already skipped the mount (18516 MB with and without the exclusion), so the exclusion makes the guard independent of how du treats that mount rather than changing today's number)
 and **refuse to start above `ORPHEUS_DISK_LIMIT_GB` (25)**: exit **76**, `disk guard: ~/orpheus on <host> is 27.3 GB (du -sx), over the 25 GB limit (the rule is 30 GB in all)` and the largest directories (`du -x --max-depth=2`, top 12). The probes answer `NOSETUP disk guard: ...`, so
 `rrun.sh` and `rbuild.sh --any-host` skip a host that is over and use the next one (all over: `rrun.sh` retries three times and exits 76; the matrix reports the run as an error with the reason, not as a failure of the game). `rrun.sh --host H` / `rbuild.sh --host H` exit 76.
 `ORPHEUS_DISK_LIMIT_GB=N` in the caller's environment lowers the limit for that run (tests). `bash tools/p3/remote/rdisk.sh [HOST...]` (read-only) shows `~/orpheus` per host against the limit, the largest directories, the run directories and wine prefixes with age and owner, and

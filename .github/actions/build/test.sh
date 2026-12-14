@@ -28,6 +28,7 @@ fi
 "$cc" "${flags[@]}" -I"$platform/files" "$tests/disc_check_test.c" "$platform/files/disc_check.c" "$platform/files/iso9660.c" -o "$build/disc.exe"
 "$cc" "${flags[@]}" -I"$platform" "$tests/p4update_managed_test.c" "$platform/diag/p4update.c" \
     "$platform/diag/p4update_net.c" "$platform/config/p4cfg.c" "$platform/os/$os" "${libs[@]}" -o "$build/managed.exe"
+"$cc" "${flags[@]}" "$tests/cbs_import_test.c" third_party/miniz/miniz_tinfl.c -o "$build/cbs.exe"
 for test in ee_add_inline ee_libm_p3 ee_div; do
     objects=()
     case $test in
@@ -44,6 +45,6 @@ done
 cd "$build"
 "${run[@]}" "./$exe" --version | tee version.txt
 grep -F "(commit ${P4PC_CHECK_SHA:0:12})" version.txt
-for test in cache disc managed ee_libm_p3 ee_div ee_add_inline; do
+for test in cache disc managed cbs ee_libm_p3 ee_div ee_add_inline; do
     timeout 300 "${run[@]}" "./$test.exe"
 done

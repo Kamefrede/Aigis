@@ -15,15 +15,17 @@ set -u
 O=$HOME/orpheus
 [ -f "$O/storage.conf" ] && export CONTAINERS_STORAGE_CONF=$O/storage.conf   # a host set up with rsetup.sh --private-store keeps its container store under ~/orpheus
 # --- disk guard (the same text in rrun-slot.sh, rrun-remote.sh, rbuild-probe.sh and rbuild-remote.sh): Izanagi's rule (12/6) is ~/orpheus under 30 GB on every host. Nothing starts while it is over
-# ORPHEUS_DISK_LIMIT_GB (default 25: the 5 GB between is what the runs that are already going may still write). du -x: one filesystem, so the container overlay mounts under ~/orpheus are not counted twice.
-dg_mb() { du -sxm "$HOME/orpheus" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }'; }
+# ORPHEUS_DISK_LIMIT_GB (default 25: the 5 GB between is what the runs that are already going may still write). du -x: one filesystem, so the container overlay mounts under ~/orpheus are not counted twice;
+# --exclude='*/overlay/*/merged' (buildq 12/14): the merged mounts of RUNNING podman containers (<graphroot>/overlay/<id>/merged, a second view of the layers already counted in diff/) made <shared-host>'s
+# ~/orpheus read 39-45 GB when it really was 18 GB, and the guard refused builds (exit 76).
+dg_mb() { du -sxm --exclude='*/overlay/*/merged' "$HOME/orpheus" 2> /dev/null | awk '{ n = $1 } END { print n + 0 }'; }
 dg_gb() { awk -v m="$1" 'BEGIN { printf "%.1f", m / 1024 }'; }
 dg_check() {   # dg_check [short]: 0 = under the limit; else prints why (and, unless `short`, the largest directories) and returns 1
   local lim=${ORPHEUS_DISK_LIMIT_GB:-25} mb
   mb=$(dg_mb)
   [ "$mb" -le $((lim * 1024)) ] && return 0
   echo "disk guard: ~/orpheus on $(hostname) is $(dg_gb "$mb") GB (du -sx), over the $lim GB limit (the rule is 30 GB in all)"
-  [ "${1:-}" = short ] || { echo "disk guard: the largest directories (du -x, MB):"; du -xm --max-depth=2 "$HOME/orpheus" 2> /dev/null | sort -rn | head -12 | sed 's/^/  /'; }
+  [ "${1:-}" = short ] || { echo "disk guard: the largest directories (du -x, MB):"; du -xm --exclude='*/overlay/*/merged' --max-depth=2 "$HOME/orpheus" 2> /dev/null | sort -rn | head -12 | sed 's/^/  /'; }
   return 1
 }
 dg_check || exit 76

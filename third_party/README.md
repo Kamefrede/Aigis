@@ -2,7 +2,7 @@
 
 | Path | What | Licence |
 |---|---|---|
-| `miniz/` | miniz 3.0.2 (deflate and inflate codecs, checksums), used by the PNG capture writer and the save importer | MIT, see `miniz/LICENSE` |
+| `miniz/` | miniz 3.0.2 (deflate and inflate codecs, checksums), used by the PNG capture writer and the save importer; `miniz_tinfl.c` carries upstream's guard against a zero code length (CVE-2018-12913) | MIT, see `miniz/LICENSE` |
 | `izanagi-rwclean/` | the 19 pinned files of Izanagi's RenderWare clean layer (the commit they come from is not public), see its README | MIT (Izanagi contributors), [LICENSES/MIT-Izanagi.txt](../LICENSES/MIT-Izanagi.txt) |
 | `licenses/` | the licence texts of the components in [THIRD_PARTY.md](../THIRD_PARTY.md) that this repository or its builds carry | each file says |
 

@@ -46,11 +46,15 @@ cp "$src/LICENSE" "$assets/licenses/MIT.txt"
 cp "$src/NOTICE" "$assets/licenses/NOTICE.txt"
 cp "$ANDROID_NDK_HOME/NOTICE" "$assets/licenses/Android-NDK-NOTICE.txt"
 cp "$ANDROID_NDK_HOME/NOTICE.toolchain" "$assets/licenses/Android-NDK-toolchain-NOTICE.txt"
-cp "$cache/dl/ffmpeg-7.1.1.tar.xz" "$cache/dl/SDL3-3.2.10.tar.gz" "$assets/source/"
+sdl_ver=$(sed -n 's/^SDL_VER=//p' "$src/ci/android/build_deps.sh")   # the versions the libraries were built from (ci/android/build_deps.sh)
+ffmpeg_ver=$(sed -n 's/^FFMPEG_VER=//p' "$src/ci/android/build_deps.sh")
+[ -n "$sdl_ver" ] && [ -n "$ffmpeg_ver" ] || { echo "android_apk: no SDL_VER / FFMPEG_VER in ci/android/build_deps.sh"; exit 1; }
+grep -qx "SDL3 $sdl_ver .*" "$cache/deps/$abi/sdl.recipe" || { echo "android_apk: $cache/deps/$abi was not built from SDL3 $sdl_ver"; exit 1; }
+cp "$cache/dl/ffmpeg-$ffmpeg_ver.tar.xz" "$cache/dl/SDL3-$sdl_ver.tar.gz" "$assets/source/"
 cp "$src/ci/android/build_deps.sh" "$assets/source/ci/android/"
-cp "$src/ci/ffmpeg-7.1.1-hca-window-alignment.patch" "$assets/source/ci/"
+cp "$src/ci/ffmpeg-7.1-hca-window-alignment.patch" "$assets/source/ci/"
 {
-  echo "Orpheus (Android, $abi) bundles, beside the app's own code: SDL3 3.2.10 (zlib licence), FFmpeg 7.1.1 libavcodec/libavutil/libswscale (LGPL 2.1 or later; shared libraries in lib/$abi,"
+  echo "Orpheus (Android, $abi) bundles, beside the app's own code: SDL3 $sdl_ver (zlib licence), FFmpeg $ffmpeg_ver libavcodec/libavutil/libswscale (LGPL 2.1 or later; shared libraries in lib/$abi,"
   echo "replaceable by repacking and re-signing the APK), and the Android NDK's runtime. The licences are in assets/licenses, the sources and the build recipe in assets/source."
 } > "$assets/THIRD_PARTY_NOTICES.txt"
 
@@ -64,6 +68,9 @@ gradle --no-daemon --console=plain -p "$src/android" "$task" -Porpheus.abi="$abi
   -Porpheus.sdlJava="$cache/deps/sdl-java/app/src/main/java" > "$build/gradle-$abi.log" 2>&1 || { tail -n 40 "$build/gradle-$abi.log"; exit 1; }
 apk=$(find "$src/android" \( -name "app-$variant.apk" -o -name "app-$variant-unsigned.apk" \) 2>/dev/null | head -n 1)
 [ -n "$apk" ] || { echo "android_apk: no APK produced"; exit 1; }
+# every native library must load on a 16 KiB-page device: PT_LOAD p_align >= 16384 in each lib/*/*.so of the APK, and each stored at a 16 KiB offset (not just zipalign's offsets)
+python3 "$src/tools/p3/check_elf_align.py" "$apk" > "$build/elf-align-$abi.log" 2>&1 || { cat "$build/elf-align-$abi.log"; echo "android_apk: a native library is not 16 KiB aligned"; exit 1; }
+tail -n 1 "$build/elf-align-$abi.log"
 cp "$apk" "$out/orpheus-$variant.apk"
 if [ "$variant" = release ]; then   # R8's mapping, for `retrace` of a release crash (keep it with the APK and the unstripped library)
   cp "$src/android/app/build/outputs/mapping/release/mapping.txt" "$out/mapping-$abi.txt" 2>/dev/null || true

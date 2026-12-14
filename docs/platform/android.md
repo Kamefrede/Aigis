@@ -13,7 +13,7 @@ Izanagi (Persona 4) ships this app already; it was left out of the import (UPSTR
 | Part | Izanagi | Orpheus |
 | --- | --- | --- |
 | Build image: SDK 34, NDK r27.2 (clang 18), Gradle 8.7, JDK 21 | `ci/android/Dockerfile` | the same image (`p4pc-android-z1-20261113` on <build-host>) |
-| SDL3 3.2.10 and the LGPL FFmpeg 7.1.1 subset for the ABI | `ci/android/build_deps.sh` | unchanged, cached in `~/orpheus/android-cache` on the host |
+| SDL3 and the LGPL FFmpeg 7.1.6 subset for the ABI | `ci/android/build_deps.sh` | the same script; SDL **3.2.12** on Android (3.2.10's AAudio output spliced the sound: SDL #12882; the desktop builds stay on 3.2.10), cached in `~/orpheus/android-cache` on the host (a changed recipe rebuilds it) |
 | 64-bit model for AArch64: rewritten mirror, tables `--ptr64 --arm64 --pic` | `cmake/sources/080-port64-profile.cmake`, `350-port64-player.cmake` | `cmake/p3/010`, `050`, `060`, `150`, `900` (`P4_ANDROID64`, `P4_PORT64`, `P4_OBJ64`) |
 | Entry: `SDL_main` on a thread whose stack is the guest arena, log pipe, `exit` wrapper, executable extracted from the disc image | `src/platform/android/android_main.c` | the same file without the mod, settings-page and scheduling-hook parts Orpheus does not have |
 | Java: launcher (Storage Access Framework picker), activity, touch pad, log export | `android/` (`org.p4pc.game`) | `android/` (`io.github.raikaru.orpheus`, app name Orpheus, neutral icon) |
@@ -56,7 +56,7 @@ an old grant or an `am start`: a failure is a message box (a scripted run only l
 with an `.iso` of 3,142,743,584 bytes that held no `SLUS_216.21`) was an app that closed with nothing said.
 
 **Display, input, audio.** SDL's EGL gives an ES 3.0 context; the game draws into its native 640x448 target and blits it 4:3-fitted with black bars (the Android defaults of `p4cfg.c` and
-`p4gl_context.c`). A GL context lost on pause is re-created and the textures uploaded again (`p4gl_context.c`, `context_recover`). Audio is SDL3's (AAudio behind it). Controllers arrive
+`p4gl_context.c`). A GL context lost on pause is re-created and the textures uploaded again (`p4gl_context.c`, `context_recover`). Audio plays through the port's own AAudio stream (`p4snd_aaudio.h`, Izanagi's `9f8123ba85`, taken by audio1: [settings](settings.md) `audio.latency`); SDL3's output (AAudio or OpenSL ES behind it) is the fallback and the `safe` path. Controllers arrive
 through SDL's gamepad support; the touch pad (`PadOverlay`: d-pad or analog stick, the four face buttons, L1/R1/L2/R2, Start, Select, LAYOUT) injects the keys the keyboard binding of each PS2
 button uses, hides while a controller is connected, and has a layout editor (the LAYOUT button; stored in `orpheus.ini` as `input.touch_layout`).
 
@@ -103,10 +103,10 @@ that gets the tag, tested as it is published, no game data in it, never a debug 
 
 1. **Build** (a build host, the `p4pc-android` image; the host's tree has no `.git`, so the release names its version): `tools/p3/remote/rbuild.sh --apk --release --version v0.1.0 --version-code 1`.
    `--version-code` is an integer that must grow with every release (Android refuses to update to a lower one); `--version` is the name the package shows. The outputs land in
-   `<remote>/out/<home>/`: `orpheus-release.apk` (unsigned, zip-aligned, 16 KiB page aligned), `libmain-arm64-v8a.so` and `symbols-arm64-v8a.tar.gz`. Keep the last two with the release
+   `<remote>/out/<home>/`: `orpheus-release.apk` (unsigned, zip-aligned; every native library linked for 16 KiB pages: `tools/p3/check_elf_align.py` fails the build when any `lib/*/*.so` has an ELF `PT_LOAD` `p_align` below 16384 or sits at a zip offset that is not a multiple of 16384; SDL3 and FFmpeg get `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` / `-Wl,-z,max-page-size=16384` from `ci/android/build_deps.sh`, since NDK r27 links for 4 KiB by default), `libmain-arm64-v8a.so` and `symbols-arm64-v8a.tar.gz`. Keep the last two with the release
    (an addr2line of a crash log needs the exact library), do not publish them. Record the NDK (27.2.12479018), SDK 34 and the image id like the other targets.
 2. **Sign** on the PC that holds the key, never on a build host: `python tools/p3/android_sign.py orpheus-release.apk --out Orpheus-v0.1.0-android-arm64.apk` (apksigner v2 and v3 schemes, then
-   `apksigner verify` including the native libraries' alignment). The maintainer's key is `%USERPROFILE%\.orpheus-android\orpheus-release.jks` with its password in `orpheus-release.pass` beside it
+   `apksigner verify` including the native libraries' zip alignment, then `check_elf_align.py` for their ELF alignment). The maintainer's key is `%USERPROFILE%\.orpheus-android\orpheus-release.jks` with its password in `orpheus-release.pass` beside it
    (made by `android_sign.py --create-key`; certificate alias `orpheus`, 100 years, RSA 4096). **Back both up outside the PC**: a release signed with another key cannot update an installed one, and the
    key cannot be recovered. `ORPHEUS_ANDROID_KEYSTORE`, `ORPHEUS_ANDROID_KEYPASS_FILE` and `ORPHEUS_APKSIGNER` (apksigner.jar from the image's build-tools: `podman cp`) name the inputs.
 3. **Test the signed APK as a player would**: `adb install` it (id `io.github.raikaru.orpheus`, separate from the debug build) and run the smoke routes from it:
@@ -188,9 +188,28 @@ The win64 pipeline had never produced an AArch64 object, and the phone found fou
 The Android code was read from Izanagi at `eedf6b8f75` (1 December; it is what `parked/p4/android` holds). Izanagi's later Android commits (`git log eedf6b8f75..main` in `<izanagi>`, 2 to 7 December)
 were read for what a phone needs: **taken** `cb1cfb5903` (the resume fix above: `p4gl_win_release`, the rebuild of a context whose binds keep failing; `src/render/p4gl_{context,rt}.c`, `p4gl_surface.h`,
 `p4gl_win.h`) and `977552b97c` (the exact Im2D ADD/SUB `P4PC_GS_BLEND_IM2D_ZF` is off on Android unless set to 1: an Adreno 619 drew a grid of tiles with it; the S20+'s Adreno 650 shows none, which is
-the only GPU this port has run on; `p4gl_im2d.c`, `__ANDROID__` only, desktop code unchanged). **Not taken:** the 0.1.4 pad-layout migration (`PadMigration`, `LegacyPadLayout`: Orpheus has no earlier
-release), the smaller SELECT and START pills, the layout editor's panel and toast (`9472ca368e`, `e200851449`, `66a2b1d630`: looks, and the Java is Orpheus's own), the port's own AAudio output
-(`9f8123ba85`, bound to Izanagi's synthesizer; this build plays through SDL3's AAudio) and the delta-time frame-rate hint of `android_main.c`.
+the only GPU this port has run on; `p4gl_im2d.c`, `__ANDROID__` only, desktop code unchanged). **Taken later** (after player reports of audio stuttering on a Retroid Pocket 6 and an
+Adreno 710 phone, issue #1): `9f8123ba85`, the port's own AAudio output (`src/platform/sound/p4snd_aaudio.h`; the mixer's output section, the `audio output` diagnostic line;
+Izanagi's test as `tools/p3/test/aaudio_output_test.c`). It touches only the output stage of the mixer (what renders into the device), not the synthesizer, the voices or the streams. **Not taken:** the 0.1.4 pad-layout migration (`PadMigration`, `LegacyPadLayout`: Orpheus has no earlier
+release), the smaller SELECT and START pills, the layout editor's panel and toast (`9472ca368e`, `e200851449`, `66a2b1d630`: looks, and the Java is Orpheus's own), and the delta-time frame-rate hint of `android_main.c`.
+
+## Distribution policy (for the maintainer)
+
+Checked 2026-12-13 (a dependency audit); none of it binds the GitHub APK today, but two dates matter:
+
+* **Android developer verification** (https://developer.android.com/developer-verification): since 2026-09-30, certified devices
+  (Android 8 / API 26 and newer) in Brazil, Indonesia, Singapore and Thailand install apps only from verified developers when they come from
+  participating stores; Google expands verification to **all apps on certified devices globally in 2027**, sideloaded APKs like ours included.
+  Before that: register as a developer in the **Android Developer Console** (the path for apps distributed only outside Google Play) and
+  register the app's package name `io.github.raikaru.orpheus` with the release signing key's certificate (the key of
+  `tools/p3/android_sign.py`; the debug id `io.github.raikaru.orpheus.debug` is a separate app). Google's other paths: a
+  **limited distribution account** (students, teachers, hobbyists: up to 50 devices, no government ID or fee) and the **advanced flow** that
+  lets power users install apps of unverified developers. Which one fits is the maintainer's decision (identity, fee, who may install).
+* **Google Play** (not our channel): new apps and updates must target API 36 from 2026-08-31 and support 16 KiB pages for API 35+ from
+  2027-02-01. The APK is 16 KiB ready (every `.so` checked by `tools/p3/check_elf_align.py`). For targetSdk 36 later: AGP 8.13.2 + Gradle 8.14.9
+  (stay on 8.x), edge-to-edge cannot be opted out, predictive back is on by default, and Android 16 ignores orientation and resizability
+  restrictions on large screens (sw600dp+) unless the app is a game: the manifest declares `android:appCategory="game"` (with the older
+  `android:isGame`) so `sensorLandscape` keeps working on tablets and foldables.
 
 ## Not done
 

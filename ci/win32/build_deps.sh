@@ -13,7 +13,7 @@
 # (default /opt/llvm-mingw). Needs: curl, tar, xz, cmake, ninja, make, nasm, patch, python3.
 set -eu
 recipe_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-hca_patch=$recipe_dir/../ffmpeg-7.1.1-hca-window-alignment.patch
+hca_patch=$recipe_dir/../ffmpeg-7.1-hca-window-alignment.patch
 
 prefix=${1:?usage: build_deps.sh <prefix> [llvm-mingw-dir]}
 llvm=${2:-${P4PC_LLVM_MINGW:-/opt/llvm-mingw}}
@@ -30,8 +30,8 @@ esac
 SDL_VER=3.2.10
 SDL_SHA=f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0
 SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-$SDL_VER.tar.gz
-FFMPEG_VER=7.1.1
-FFMPEG_SHA=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+FFMPEG_VER=7.1.6
+FFMPEG_SHA=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz
 
 export PATH="$llvm/bin:$PATH"
@@ -74,12 +74,14 @@ if [ ! -f "$prefix/$sdl_sentinel" ]; then
   cmake --install "$work/sdl/build"
 fi
 
-# ---- FFmpeg (LGPL): the decoders the port uses. mpeg2video + its parser (src/movie/mpeg2_dec.c) and
-# adpcm_adx (src/movie/adx_dec.c), Golden HCA/VP9, and libswscale for picture conversion.
-# A changed option list rebuilds FFmpeg; libavformat stays disabled.
-FFMPEG_OPTS="--enable-decoder=mpeg2video --enable-parser=mpegvideo --enable-decoder=adpcm_adx --enable-decoder=hca --enable-decoder=vp9"
-if [ ! -f "$prefix/$av_sentinel" ] || [ "$(cat "$prefix/ffmpeg.opts" 2>/dev/null)" != "$FFMPEG_OPTS" ] ||
-   ! cmp -s "$hca_patch" "$prefix/ffmpeg-7.1.1-hca-window-alignment.patch"; then
+# ---- FFmpeg (LGPL): the decoders the port uses: mpeg2video + its parser (src/movie/mpeg2_dec.c) and adpcm_adx
+# (src/movie/adx_dec.c), and libswscale for picture conversion. Nothing else opens a decoder (the Golden HCA/VP9 paths of
+# Persona 4 are parked: src/platform/p3_parked_layers.c), so hca and vp9 are not built. The HCA window patch is still
+# applied (source only: a recipe that enables hca again gets the alignment). A changed version or option list rebuilds
+# FFmpeg; libavformat stays disabled.
+FFMPEG_OPTS="--enable-decoder=mpeg2video --enable-parser=mpegvideo --enable-decoder=adpcm_adx"
+if [ ! -f "$prefix/$av_sentinel" ] || [ "$(cat "$prefix/ffmpeg.opts" 2>/dev/null)" != "$FFMPEG_VER $FFMPEG_OPTS" ] ||
+   ! cmp -s "$hca_patch" "$prefix/ffmpeg-7.1-hca-window-alignment.patch"; then
   fetch "$FFMPEG_URL" "$FFMPEG_SHA" ffmpeg-$FFMPEG_VER.tar.xz
   rm -rf "$work/ffmpeg" && mkdir -p "$work/ffmpeg" && tar -xJf "$dl/ffmpeg-$FFMPEG_VER.tar.xz" -C "$work/ffmpeg" --strip-components=1
   patch -d "$work/ffmpeg" -p1 < "$hca_patch"
@@ -95,8 +97,8 @@ if [ ! -f "$prefix/$av_sentinel" ] || [ "$(cat "$prefix/ffmpeg.opts" 2>/dev/null
     --disable-avdevice --disable-avformat --disable-avfilter --disable-swresample \
     --enable-avcodec --enable-swscale $FFMPEG_OPTS \
     --enable-shared --disable-static --disable-debug \
-    --extra-cflags="-O2" && make -j"$(nproc)" && make install) && printf '%s' "$FFMPEG_OPTS" > "$prefix/ffmpeg.opts" \
-    && cp "$hca_patch" "$prefix/ffmpeg-7.1.1-hca-window-alignment.patch"
+    --extra-cflags="-O2" && make -j"$(nproc)" && make install) && printf '%s' "$FFMPEG_VER $FFMPEG_OPTS" > "$prefix/ffmpeg.opts" \
+    && cp "$hca_patch" "$prefix/ffmpeg-7.1-hca-window-alignment.patch"
 fi
 
 echo "build_deps: SDL3 and FFmpeg for $triple are in $prefix"

@@ -21,9 +21,9 @@ Orpheus builds `p3pc`, a native executable, from the Persona 3 FES decompilation
   versions, or `-DP4_LINUX64_PREFIX=` the libraries of `ci/win32/build_deps.sh`) and `llvm` (`llvm-nm`, `llvm-objdump`, `llvm-objcopy`), beside clang 19.
 - Linux i386 build: the 32-bit multiarch development libraries for SDL3 and FFmpeg (`/usr/lib/i386-linux-gnu`: `libSDL3.so`, `libavcodec.so`, `libavutil.so`,
   `libswscale.so`) and the 32-bit glibc (`libc6-dev-i386`). Debian 13 "trixie" works.
-- Windows builds: **llvm-mingw 20261006** (UCRT; its clang/lld place the `.ps2ram` section) and SDL3 3.2.10 and FFmpeg 7.1.1 built for the target (headers, import libraries, DLLs):
+- Windows builds: **llvm-mingw 20261006** (UCRT; its clang/lld place the `.ps2ram` section) and SDL3 3.2.10 and FFmpeg 7.1.6 built for the target (headers, import libraries, DLLs):
   `sh ci/win32/build_deps.sh <prefix> <llvm-mingw> [x86_64-w64-mingw32]` makes them (`/opt/p4win32` for i686, `/opt/p4win64` for x86_64: the defaults of `P4_WIN32_PREFIX` and
-  `P4_WIN64_PREFIX`; it downloads the two source tarballs, checks their sha256 and applies `ci/ffmpeg-7.1.1-hca-window-alignment.patch`).
+  `P4_WIN64_PREFIX`; it downloads the two source tarballs, checks their sha256 and applies `ci/ffmpeg-7.1-hca-window-alignment.patch`).
 - **All of it in one image:** `ci/Dockerfile` is the image the maintainers build in (Debian trixie with the Linux i386 libraries, llvm-mingw in `/opt/llvm-mingw`, the SDL3 / FFmpeg builds
   in `/opt/p4win32` and `/opt/p4win64`, Wine to run the Windows executables headless). `docker build -t p4pc-ci ci/` (an hour, 15 GB), then run the commands below in it
   (`docker run --rm -it -v "$PWD":/work -w /work p4pc-ci bash`).
@@ -106,7 +106,7 @@ The APK is built in a container that holds the Android SDK 34, NDK r27.2, Gradle
 (`p4pin`, `izroot`). Inside it, from the repository root and with a cache directory for SDL3, FFmpeg and Gradle (`/android-cache` below):
 
 ```sh
-sh ci/android/build_deps.sh /android-cache/deps arm64-v8a            # SDL3 3.2.10 and the FFmpeg 7.1.1 subset, for the ABI
+sh ci/android/build_deps.sh /android-cache/deps arm64-v8a            # SDL3 3.2.12 and the FFmpeg 7.1.6 subset, for the ABI
 cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
       -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=/android-cache/deps -DP3_P4RW_DECOMP=/path/to/p4pin -DP3_P4RW_IZANAGI=/path/to/izroot
 ninja -C build-android p3pc                                          # libmain.so

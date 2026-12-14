@@ -37,26 +37,12 @@ RUN curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/grad
  && unzip -q /tmp/gradle.zip -d /opt && mv /opt/gradle-${GRADLE_VERSION} /opt/gradle && rm /tmp/gradle.zip
 ENV PATH=/opt/gradle/bin:$PATH
 
-# Orpheus builds only arm64-v8a; --target build needs neither the emulator nor Zig.
+# Orpheus builds only arm64-v8a; --target build does not need the emulator.
 FROM build AS tests
 RUN sdkmanager "emulator" "${SYSTEM_IMAGE}"
 # One AVD for the tests (x86, 2 GB, no snapshot: every run is a cold boot).
 RUN echo no | avdmanager create avd -n p4pc -k "${SYSTEM_IMAGE}" -d pixel_5 --force \
  && printf 'hw.ramSize=2048\nhw.keyboard=yes\ndisk.dataPartition.size=4096M\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\n' >> /root/.android/avd/p4pc.avd/config.ini
-
-# The pinned Zig nightly of the battle simulator (cmake/zig/pin.cmake: keep the version and the x86_64-linux SHA-256 equal to it),
-# the official ziglang.org/builds archive whose file name carries the version's "+". The Zig objects use the NDK sysroot's bionic
-# headers (cmake/zig/zig_object.py). Last, so the SDK/NDK layers above stay cached; ziglang.org/builds keeps only recent nightlies:
-# the built image keeps this one. A host overrides it with -DP4_ZIG=<zig> or P4_ZIG in the environment.
-ARG ZIG_VERSION=0.18.0-dev.935+ead8f5a7a
-ARG ZIG_SHA256=76258449f1088b6f80359944f9735a4c96e94246e553111155f0af6457ff8de4
-RUN curl -fsSL --proto '=https' --retry 6 --retry-all-errors --retry-delay 10 -o /tmp/zig.tar.xz https://ziglang.org/builds/zig-x86_64-linux-${ZIG_VERSION}.tar.xz \
- && echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - \
- && mkdir -p /opt/zig-${ZIG_VERSION} \
- && tar -xJf /tmp/zig.tar.xz -C /opt/zig-${ZIG_VERSION} --strip-components=1 \
- && rm /tmp/zig.tar.xz \
- && test "$(/opt/zig-${ZIG_VERSION}/zig version)" = "${ZIG_VERSION}"
-ENV P4_ZIG=/opt/zig-${ZIG_VERSION}/zig
 
 ENV CCACHE_DIR=/ccache
 WORKDIR /work

@@ -54,11 +54,11 @@ if [ $win = 1 ]; then
   done
   [ -z "$bad" ] || { echo "package.sh: $exe_name imports$bad" >&2; exit 1; }
   mkdir -p "$stage/source"
-  cp "$repo/ci/win32/build_deps.sh" "$repo/ci/ffmpeg-7.1.1-hca-window-alignment.patch" "$stage/source/"
+  cp "$repo/ci/win32/build_deps.sh" "$repo/ci/ffmpeg-7.1-hca-window-alignment.patch" "$stage/source/"
   cat > "$stage/source/README.txt" << 'EOF'
-The FFmpeg libraries in this package (avcodec-61.dll, avutil-59.dll, swscale-8.dll) are FFmpeg 7.1.1, licensed LGPL-2.1-or-later (the text is
+The FFmpeg libraries in this package (avcodec-61.dll, avutil-59.dll, swscale-8.dll) are FFmpeg 7.1.6, licensed LGPL-2.1-or-later (the text is
 third_party/licenses/FFmpeg-LGPL-2.1.txt), configured with --disable-everything and only the decoders the game's movies and music use, with the one
-patch next to this file. Source: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz (sha256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1).
+patch next to this file. Source: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz (sha256 d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f).
 build_deps.sh is the recipe (sh build_deps.sh <prefix> <llvm-mingw dir> [x86_64-w64-mingw32]): it downloads that source and SDL 3.2.10 (zlib licence),
 applies the patch and builds the DLLs. They are shared libraries: build your own with the same recipe or a modified FFmpeg of the same version
 and put the DLLs beside p3pc.exe to replace these. The project's own source is at https://github.com/Raikaru/Orpheus (MIT, see LICENSE and NOTICE).
@@ -93,13 +93,13 @@ else
     glibc=$(for f in $exe_name $solibs; do objdump -T "$stage/$f"; done | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1)
     [ -n "$glibc" ] || { echo "package.sh: no glibc version found" >&2; exit 1; }
     mkdir -p "$stage/source"
-    cp "$repo/ci/win32/build_deps.sh" "$repo/ci/ffmpeg-7.1.1-hca-window-alignment.patch" "$stage/source/"
+    cp "$repo/ci/win32/build_deps.sh" "$repo/ci/ffmpeg-7.1-hca-window-alignment.patch" "$stage/source/"
     cat > "$stage/source/README.txt" << 'EOF'
 The libraries beside p3pc (libSDL3.so.0, libavcodec.so.61, libavutil.so.59, libswscale.so.8) were built by build_deps.sh in this folder
 (sh build_deps.sh <prefix> /usr x86_64-linux-gnu, Debian 13 "trixie", clang 19):
-* FFmpeg 7.1.1 (libavcodec, libavutil, libswscale), licensed LGPL-2.1-or-later (the text is third_party/licenses/FFmpeg-LGPL-2.1.txt), configured with
+* FFmpeg 7.1.6 (libavcodec, libavutil, libswscale), licensed LGPL-2.1-or-later (the text is third_party/licenses/FFmpeg-LGPL-2.1.txt), configured with
   --disable-everything and only the decoders the game's movies and music use, with the one patch next to this file. Source:
-  https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz (sha256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1).
+  https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz (sha256 d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f).
 * SDL 3.2.10 (libSDL3), zlib licence (third_party/licenses/SDL3-zlib.txt). Source: https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz
   (sha256 f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0).
 They are shared libraries: p3pc finds them next to itself first (its RUNPATH is $ORIGIN). To replace the FFmpeg libraries, build your own with the same recipe or a
@@ -139,7 +139,7 @@ cp "$repo/third_party/miniz/LICENSE" "$stage/third_party/miniz/LICENSE"
     windows-x64) echo 'compiler: llvm-mingw x86_64-w64-mingw32 (UCRT), clang 23.1.3' ;;
     windows-i386) echo 'compiler: llvm-mingw i686-w64-mingw32 (UCRT), clang 23.1.3' ;;
     linux-i386) echo 'compiler: clang 19.1.7 (Debian 13 trixie), i386' ;;
-    linux-x64) echo "compiler: clang 19.1.7 (Debian 13 trixie), x86-64, position independent; SDL3 3.2.10 and FFmpeg 7.1.1 (LGPL) shipped beside p3pc; needs glibc $glibc or newer" ;;
+    linux-x64) echo "compiler: clang 19.1.7 (Debian 13 trixie), x86-64, position independent; SDL3 3.2.10 and FFmpeg 7.1.6 (LGPL) shipped beside p3pc; needs glibc $glibc or newer" ;;
   esac
   printf 'early and incomplete: no game data is included; you need your own disc image of Persona 3 FES (USA), see QUICKSTART.txt\n'
 } > "$stage/VERSION.txt"

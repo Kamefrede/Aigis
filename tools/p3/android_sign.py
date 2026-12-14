@@ -7,7 +7,8 @@
 The key is never in a repository and never on a build host: this runs on the PC that holds it. The keystore and the file with its password are named by the environment
 (`ORPHEUS_ANDROID_KEYSTORE`, `ORPHEUS_ANDROID_KEYPASS_FILE`; defaults under %USERPROFILE%/.orpheus-android/), apksigner is `ORPHEUS_APKSIGNER` (the jar of an SDK's build-tools/<v>/lib,
 copied out of the build image: `podman cp`) and runs on the JDK of PATH. The APK Gradle writes is already zip-aligned (AGP runs zipalign; native libraries are stored uncompressed and page
-aligned), so signing is the only step; `apksigner verify` checks it, including that the native libraries are still 16 KiB aligned.
+aligned), so signing is the only step; `apksigner verify` checks it, including that the native libraries are still 16 KiB aligned in the zip, and
+tools/p3/check_elf_align.py that every library's ELF segments are 16 KiB aligned (PT_LOAD p_align >= 16384), which apksigner does not look at.
 
 A later release must be signed with the same key to update an installed one: back the keystore and its password up (the maintainer's copy, see docs/platform/android.md "Releasing").
 """
@@ -58,6 +59,7 @@ def main():
     subprocess.run([java, "-jar", jar, "sign", "--ks", str(KEYSTORE), "--ks-key-alias", ALIAS, "--ks-pass", "file:" + str(PASSFILE),
                     "--v2-signing-enabled", "true", "--v3-signing-enabled", "true", "--out", a.out, a.apk], check=True)
     subprocess.run([java, "-jar", jar, "verify", "--verbose", "--print-certs", a.out], check=True)
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "check_elf_align.py"), a.out], check=True)
     print("android_sign: %s (%d bytes)" % (a.out, Path(a.out).stat().st_size))
 
 

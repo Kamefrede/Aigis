@@ -43,7 +43,7 @@ UTF-8 (checked through the wide API on Windows, so ANSI mojibake cannot pass). S
 
 `ci/Dockerfile` pins llvm-mingw 20261006 (clang/lld 23.1.3, UCRT).
 `ci/win32/build_deps.sh <prefix> [llvm-mingw-dir]` builds pinned SHA-checked SDL3 3.2.10
-and LGPL shared FFmpeg 7.1.1: MPEG-2 decoder/parser, ADX decoder, swscale and avutil.
+and LGPL shared FFmpeg 7.1.6: MPEG-2 decoder/parser, ADX decoder, swscale and avutil.
 Changing `FFMPEG_OPTS` invalidates its dependency build stamp. Decomp pointer-type
 warnings remain warnings through `-Wno-error=incompatible-pointer-types`, not suppression
 of the diagnostics or reliance on -O0.

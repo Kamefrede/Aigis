@@ -9,9 +9,13 @@
 # (ANDROID_NDK_HOME), curl, tar, xz, cmake, ninja, make, git, python3, flock and, for FFmpeg's x86_64 assembly, nasm. FFmpeg's assembly is on for arm64-v8a
 # (NEON) and x86_64 (both position independent: no text relocations) and off for the 32-bit ABIs (x86 needs text relocations, which Android refuses for
 # apps; the 32-bit ARM kernels are not used). src/render/p4gl_yuv_shader.h models the colour conversion libswscale then runs, per ABI.
+# Every library is linked for 16 KiB pages (Android 15+ devices with a 16 KiB kernel; https://developer.android.com/guide/practices/page-sizes):
+# NDK r27 links for 4 KiB unless asked (r28 and later default to 16 KiB), so SDL gets ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES and FFmpeg
+# -Wl,-z,max-page-size=16384; tools/p3/check_elf_align.py checks every .so of the APK (tools/p3/android_apk.sh fails the build otherwise).
+# What a library was built from (version, checksum, options) is recorded beside it (sdl.recipe, ffmpeg.recipe): another recipe rebuilds it.
 set -eu
 recipe_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-hca_patch=$recipe_dir/../ffmpeg-7.1.1-hca-window-alignment.patch
+hca_patch=$recipe_dir/../ffmpeg-7.1-hca-window-alignment.patch
 
 prefix=${1:?usage: build_deps.sh <prefix> [abi]}
 abi=${2:-x86}
@@ -19,12 +23,15 @@ ndk=${ANDROID_NDK_HOME:?ANDROID_NDK_HOME is not set}
 api=24
 dl=${P4PC_DL_CACHE:-$prefix/../dl-cache}
 
-SDL_VER=3.2.10
-SDL_SHA=f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0
+# Android has its own SDL pin: 3.2.12 fixes 3.2.10's AAudio output, which spliced the sound on phones whose AAudio callback size is not SDL's buffer
+# (SDL issue #12882, commit 2767c1a440). The desktop builds (ci/win32, the p4pc-ci image) stay on 3.2.10.
+SDL_VER=3.2.12
+SDL_SHA=9734f308e130c64a2b4df6bca5884c5aca577ee6c7c77ab3379474ea85e51f96
 SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-$SDL_VER.tar.gz
-FFMPEG_VER=7.1.1
-FFMPEG_SHA=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+FFMPEG_VER=7.1.6
+FFMPEG_SHA=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz
+PAGE_LDFLAGS="-Wl,-z,max-page-size=16384"
 
 case $abi in
   x86) triple=i686-linux-android; arch=x86 ;;
@@ -51,7 +58,9 @@ fetch() { # url sha file
 }
 
 # ---- SDL3
-if [ ! -f "$out/lib/libSDL3.so" ]; then
+SDL_OPTS=-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON   # the NDK toolchain then links with -Wl,-z,max-page-size=16384
+sdl_recipe="SDL3 $SDL_VER $SDL_SHA $SDL_OPTS"
+if [ ! -f "$out/lib/libSDL3.so" ] || [ "$(cat "$out/sdl.recipe" 2>/dev/null)" != "$sdl_recipe" ]; then
   fetch "$SDL_URL" "$SDL_SHA" SDL3-$SDL_VER.tar.gz
   rm -rf "$work/sdl" && mkdir -p "$work/sdl" && tar -xzf "$dl/SDL3-$SDL_VER.tar.gz" -C "$work/sdl" --strip-components=1
   # Keep the race-safe mktemp directory, but not its random suffix in SDL's __FILE__ diagnostics and debug paths.
@@ -60,21 +69,24 @@ if [ ! -f "$out/lib/libSDL3.so" ]; then
   cmake -S "$work/sdl" -B "$work/sdl/build" -G Ninja \
     -DCMAKE_C_FLAGS="$map" -DCMAKE_CXX_FLAGS="$map" \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=$abi -DANDROID_PLATFORM=android-$api \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out" $SDL_OPTS \
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_INSTALL_TESTS=OFF -DSDL_DISABLE_INSTALL_DOCS=ON
   cmake --build "$work/sdl/build"
   cmake --install "$work/sdl/build"
   rm -rf "$prefix/sdl-java" && cp -r "$work/sdl/android-project" "$prefix/sdl-java"
+  printf '%s' "$sdl_recipe" > "$out/sdl.recipe"
 fi
 
-# ---- FFmpeg (LGPL): MPEG-2/parser, VP9, ADX, Golden HCA, libswscale; no libavformat.
-FFMPEG_OPTS="--enable-decoder=mpeg2video --enable-parser=mpegvideo --enable-decoder=adpcm_adx --enable-decoder=hca --enable-decoder=vp9"
+# ---- FFmpeg (LGPL): MPEG-2/parser, ADX, libswscale; no libavformat. hca and vp9 are not built: only the parked Golden paths of
+# Persona 4 opened them (ci/win32/build_deps.sh). The HCA window patch is still applied (source only).
+FFMPEG_OPTS="--enable-decoder=mpeg2video --enable-parser=mpegvideo --enable-decoder=adpcm_adx"
 case $abi in
   arm64-v8a|x86_64) ffasm= ;;
   *) ffasm=--disable-asm ;;
 esac
-if [ ! -f "$out/lib/libavcodec.so" ] || [ "$(cat "$out/ffmpeg.opts" 2>/dev/null)" != "$FFMPEG_OPTS $ffasm" ] ||
-   ! cmp -s "$hca_patch" "$out/ffmpeg-7.1.1-hca-window-alignment.patch"; then
+ffmpeg_recipe="FFmpeg $FFMPEG_VER $FFMPEG_SHA $FFMPEG_OPTS $ffasm --extra-ldflags=$PAGE_LDFLAGS"
+if [ ! -f "$out/lib/libavcodec.so" ] || [ "$(cat "$out/ffmpeg.recipe" 2>/dev/null)" != "$ffmpeg_recipe" ] ||
+   ! cmp -s "$hca_patch" "$out/ffmpeg-7.1-hca-window-alignment.patch"; then
   rm -f "$out"/lib/libavcodec-*.so "$out"/lib/libavutil-*.so "$out"/lib/libswscale-*.so # an earlier version of this script renamed them
   fetch "$FFMPEG_URL" "$FFMPEG_SHA" ffmpeg-$FFMPEG_VER.tar.xz
   rm -rf "$work/ffmpeg" && mkdir -p "$work/ffmpeg" && tar -xJf "$dl/ffmpeg-$FFMPEG_VER.tar.xz" -C "$work/ffmpeg" --strip-components=1
@@ -86,10 +98,11 @@ if [ ! -f "$out/lib/libavcodec.so" ] || [ "$(cat "$out/ffmpeg.opts" 2>/dev/null)
     --disable-everything --disable-programs --disable-doc --disable-network --disable-autodetect ${ffasm:+"$ffasm"} \
     --disable-avdevice --disable-avformat --disable-avfilter --disable-swresample \
     --enable-avcodec --enable-swscale $FFMPEG_OPTS \
-    --enable-shared --disable-static --disable-debug --extra-cflags="-O2" \
+    --enable-shared --disable-static --disable-debug --extra-cflags="-O2" --extra-ldflags="$PAGE_LDFLAGS" \
   && make -j"$(nproc)" && make install) || { echo "build_deps: FFmpeg failed" >&2; exit 1; }
   printf '%s' "$FFMPEG_OPTS $ffasm" > "$out/ffmpeg.opts"
-  cp "$hca_patch" "$out/ffmpeg-7.1.1-hca-window-alignment.patch"
+  printf '%s' "$ffmpeg_recipe" > "$out/ffmpeg.recipe"
+  cp "$hca_patch" "$out/ffmpeg-7.1-hca-window-alignment.patch"
 fi
 
 echo "build_deps: SDL3 and FFmpeg for $abi are in $out"

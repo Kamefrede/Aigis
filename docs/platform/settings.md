@@ -52,6 +52,11 @@ mapping. Other player keys are:
   AAudio low-latency, on most phones an exclusive MMAP stream with a 1 ms burst; 16 ms of SDL buffer): the least delay, and the path that crackled on a Realme 9 Pro (Snapdragon 695)
   where an emulator on the same phone and speaker did not. `safe` (Android) is the OpenSL ES output with a fixed 40 ms buffer, a different driver stack again; where it does not open
   the default path is used and the boot log says so. Other platforms ignore the setting.
+  Since v0.3.4, `normal` and `low` play through the port's own AAudio stream (`src/platform/sound/p4snd_aaudio.h`, Izanagi's 9f8123ba8), not SDL's: the device buffer is sized from what
+  the phone says (its burst and data-callback size) and from the longest run of requests it makes back to back, never under 40 ms of device buffer and 30 ms of mixed sound ready in `normal`
+  (20 / 20 ms in `low`), and it grows by a burst for every underrun the device reports (`AAudioStream_getXRunCount`). SDL 3.2.10's AAudio output, the path of v0.3.3 and before, keeps three of
+  whatever buffer the system gives it ahead, never sets the device buffer and cannot see the device's underruns; it is what crackled continuously on a Realme 9 Pro in Izanagi.
+  Where AAudio is missing (below Android 8) or does not open, SDL's output is used. `P4PC_AAUDIO_OUTPUT=sdl` (a test switch) keeps SDL's output.
 - `input.deadzone` / `P4PC_STICK_DEADZONE`: 0..50 percent, default 0.
 - `input.kb.<button>`: two SDL key-name slots, comma separated, or `none`.
 - `input.pad.<button>`: one SDL gamepad button name, or `none`.

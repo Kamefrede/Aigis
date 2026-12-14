@@ -12,6 +12,7 @@
         android:allowBackup="false"
         android:hasFragileUserData="true"
         android:isGame="true"
+        android:appCategory="game"
         android:extractNativeLibs="false">
 
         <activity

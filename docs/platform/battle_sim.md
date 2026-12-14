@@ -1,5 +1,7 @@
 # Native battle simulator
 
+> Persona 4 / Izanagi only: the battle simulator is parked (`parked/p4`) and Orpheus builds no Zig ([docs/p3/ZIG.md](../p3/ZIG.md)).
+
 The battle simulator runs the game's native battle code for testing; it is not a
 mod or a replacement for playing the game. Its results are not, by themselves,
 proof of PlayStation 2 behavior or of compatibility across every encounter.

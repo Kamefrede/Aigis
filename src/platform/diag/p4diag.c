@@ -78,11 +78,14 @@ static struct {
     /* audio, from the mixer's polls */
     uint64_t audio_callbacks_seen, audio_late, audio_slow, audio_locks, audio_clipped, audio_render_ns;
     uint64_t audio_stream_gaps, audio_stream_gap_frames, audio_stream_gap_max_ns;
+    uint64_t audio_stream_low_us; /* the window's least stream margin (audio_stream_low_seen says whether a stream played) */
+    int audio_stream_low_seen;
     uint64_t audio_window_callbacks;
     uint64_t audio_render_max_ns, audio_gap_max_ns, audio_lock_max_ns;
     float audio_peak, audio_peak_total;
-    uint32_t audio_period_us;
-    int audio_device;
+    uint32_t audio_period_us, audio_burst_us, audio_request_us, audio_group_us, audio_fill_us;
+    uint64_t audio_xruns, audio_starved, audio_grown, audio_device_callbacks;
+    int audio_device, audio_aaudio;
     char build[200];
 } D = {.active = -1};
 
@@ -968,6 +971,15 @@ static void poll_audio(uint64_t now)
     }
     D.audio_device = 1;
     D.audio_period_us = a.period_us;
+    D.audio_aaudio = a.aaudio;
+    D.audio_burst_us = a.burst_us;
+    D.audio_request_us = a.request_us;
+    D.audio_group_us = a.group_us;
+    D.audio_fill_us = a.fill_us;
+    D.audio_xruns = a.xruns;
+    D.audio_starved = a.starved;
+    D.audio_grown = a.grown;
+    D.audio_device_callbacks = a.device_callbacks;
     D.audio_late = a.late;
     D.audio_slow = a.slow;
     D.audio_locks = a.lock_waits;
@@ -976,6 +988,10 @@ static void poll_audio(uint64_t now)
     D.audio_stream_gaps = a.stream_gaps;
     D.audio_stream_gap_frames = a.stream_gap_frames;
     if (a.stream_gap_max_ns > D.audio_stream_gap_max_ns) D.audio_stream_gap_max_ns = a.stream_gap_max_ns;
+    if (a.stream_low_us != UINT64_MAX && (!D.audio_stream_low_seen || a.stream_low_us < D.audio_stream_low_us)) {
+        D.audio_stream_low_us = a.stream_low_us;
+        D.audio_stream_low_seen = 1;
+    }
     D.audio_callbacks_seen = a.callbacks;
     if (a.render_max_ns > D.audio_render_max_ns) D.audio_render_max_ns = a.render_max_ns;
     if (a.gap_max_ns > D.audio_gap_max_ns) D.audio_gap_max_ns = a.gap_max_ns;
@@ -997,6 +1013,9 @@ static void poll_audio(uint64_t now)
         if (e->kind == P4SND_DIAG_LATE) {
             say("audio underrun? t=%.1fs area=\"%s\": the device callback came %.1f ms after the last one (device buffer %.1f ms)", seconds(e->t_ns), area,
                 (double)e->a_us / 1000.0, (double)e->b_us / 1000.0);
+        } else if (e->kind == P4SND_DIAG_XRUN) {
+            say("audio underrun t=%.1fs area=\"%s\": the output ran short %u time(s) (the device's underruns, or a callback the ring could not fill); the device buffer is now %.1f ms", seconds(e->t_ns),
+                area, (unsigned)e->a_us, (double)e->b_us / 1000.0);
         } else if (e->kind == P4SND_DIAG_STARVE) {
             say("audio stream gap t=%.1fs area=\"%s\": a sound stream (category %u) ran dry for %.1f ms and then had data again", seconds(e->t_ns), area,
                 (unsigned)e->b_us, (double)e->a_us / 1000.0);
@@ -1014,18 +1033,30 @@ static void poll_audio(uint64_t now)
 /* One line of audio statistics with every perf window: counters are cumulative, the maxima cover the window. */
 static void print_audio_window(uint64_t now)
 {
+    char low[32] = "-"; /* stream-low: the least a playing stream held ahead of the mixer (its margin), "-" when none played */
+
     if (!D.audio_device) {
         return;
     }
+    if (D.audio_stream_low_seen) {
+        snprintf(low, sizeof low, "%.1fms", (double)D.audio_stream_low_us / 1000.0);
+    }
     say("audio t=%.0fs callbacks=%llu(+%llu) late=%llu slow=%llu lock-waits=%llu clipped=%llu peak=%.2f render-avg=%.2fms render-max=%.2fms gap-max=%.1fms "
-        "device-buffer=%.1fms stream-gaps=%llu stream-gap-max=%.1fms",
+        "device-buffer=%.1fms stream-gaps=%llu stream-gap-max=%.1fms stream-low=%s",
         seconds(now), (unsigned long long)D.audio_callbacks_seen, (unsigned long long)(D.audio_callbacks_seen - D.audio_window_callbacks),
         (unsigned long long)D.audio_late, (unsigned long long)D.audio_slow, (unsigned long long)D.audio_locks, (unsigned long long)D.audio_clipped,
         (double)D.audio_peak, D.audio_callbacks_seen != 0 ? (double)D.audio_render_ns / (double)D.audio_callbacks_seen / 1e6 : 0.0,
         (double)D.audio_render_max_ns / 1e6, (double)D.audio_gap_max_ns / 1e6, (double)D.audio_period_us / 1000.0, (unsigned long long)D.audio_stream_gaps,
-        (double)D.audio_stream_gap_max_ns / 1e6);
+        (double)D.audio_stream_gap_max_ns / 1e6, low);
+    if (D.audio_aaudio) {
+        say("audio output t=%.0fs: AAudio callbacks=%llu burst=%.1fms buffer=%.1fms request=%.1fms request-group=%.1fms ring-fill=%.1fms underruns: device=%llu ring=%llu grown=%llu longest-wait-between-requests=%.1fms",
+            seconds(now), (unsigned long long)D.audio_device_callbacks, (double)D.audio_burst_us / 1000.0, (double)D.audio_period_us / 1000.0, (double)D.audio_request_us / 1000.0, (double)D.audio_group_us / 1000.0,
+            (double)D.audio_fill_us / 1000.0, (unsigned long long)D.audio_xruns, (unsigned long long)D.audio_starved, (unsigned long long)D.audio_grown,
+            (double)D.audio_gap_max_ns / 1e6);
+    }
     D.audio_window_callbacks = D.audio_callbacks_seen;
     D.audio_render_max_ns = D.audio_gap_max_ns = D.audio_lock_max_ns = D.audio_stream_gap_max_ns = 0;
+    D.audio_stream_low_seen = 0;
     D.audio_peak = 0.0f;
 }
 

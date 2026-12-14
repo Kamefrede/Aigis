@@ -38,7 +38,7 @@ ENV P4PC_LLVM_MINGW=/opt/llvm-mingw
 
 # SDL3 and the LGPL FFmpeg subset for i686-w64-mingw32, as DLLs plus import libraries.
 COPY win32/build_deps.sh /usr/local/share/p4pc/ci/win32/build_deps.sh
-COPY ffmpeg-7.1.1-hca-window-alignment.patch /usr/local/share/p4pc/ci/
+COPY ffmpeg-7.1-hca-window-alignment.patch /usr/local/share/p4pc/ci/
 RUN sh /usr/local/share/p4pc/ci/win32/build_deps.sh /opt/p4win32 /opt/llvm-mingw \
  && rm -rf /opt/deps-build /opt/dl-cache
 

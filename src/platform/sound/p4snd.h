@@ -108,13 +108,13 @@ uint64_t p4snd_frames_snapshot(void);
  *   gap     a stream voice (voice line, music, movie sound) ran dry in the middle and then had data again: that much silence in the sound, a click or a drop-out;
  *           the producer (the game's decoder, the disc read) was late, whatever the device did. A voice that ran dry at its end is not counted.
  * The counters are cumulative; the maxima and the peak cover the time since the last poll; events are the ones not yet returned (at most 16 a poll). */
-enum { P4SND_DIAG_LATE = 1, P4SND_DIAG_SLOW = 2, P4SND_DIAG_LOCK = 3, P4SND_DIAG_STARVE = 4 };
+enum { P4SND_DIAG_LATE = 1, P4SND_DIAG_SLOW = 2, P4SND_DIAG_LOCK = 3, P4SND_DIAG_STARVE = 4, P4SND_DIAG_XRUN = 5 };
 
 typedef struct P4SndDiagEvent {
     uint64_t t_ns; /* p4_os_now_ns when it happened */
     int kind;      /* P4SND_DIAG_* */
-    uint32_t a_us; /* late: the gap since the last callback; slow: the time the callback took; lock: the wait */
-    uint32_t b_us; /* late: the nominal period; slow: the audio it produced; lock: 0; gap: the voice's category */
+    uint32_t a_us; /* late: the gap since the last callback; slow: the time the callback took; lock: the wait; xrun: new underruns (the device's count + callbacks the ring could not fill) */
+    uint32_t b_us; /* late: the nominal period; slow: the audio it produced; lock: 0; gap: the voice's category; xrun: the device buffer now */
 } P4SndDiagEvent;
 
 typedef struct P4SndDiag {
@@ -124,7 +124,13 @@ typedef struct P4SndDiag {
     uint64_t stream_gaps, stream_gap_frames;         /* cumulative: gaps in stream voices, and the output frames of silence they made */
     uint64_t render_max_ns, gap_max_ns, lock_max_ns; /* since the last poll */
     uint64_t stream_gap_max_ns;                      /* since the last poll: the longest gap in a stream voice */
+    uint64_t stream_low_us;                          /* since the last poll: the least data a playing stream voice held when a mix chunk began (its margin); UINT64_MAX = no stream */
     float peak;                 /* largest output sample before clamping, since the last poll */
+    /* Android's own AAudio output (p4snd_aaudio.h): late counts the device's underruns and the callbacks the ring could not fill (not the pattern of the callbacks), period_us is
+     * the device buffer now, gap_max_ns the longest wait between runs of callbacks. */
+    int aaudio;
+    uint64_t device_callbacks, xruns, starved, grown;
+    uint32_t burst_us, request_us, group_us, fill_us; /* request: the longest single callback so far */
     P4SndDiagEvent events[16];
     unsigned nevents;
 } P4SndDiag;

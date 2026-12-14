@@ -1,5 +1,6 @@
 /* Shared voice mixer, with SDL output or an explicitly offline console backend. */
 #include "p4snd.h"
+#include "p4snd_aaudio.h"
 #include "p4snd_detmath.h"
 #include "p4snd_reverb.h"
 #include "spu_gauss_table.h"
@@ -331,6 +332,7 @@ static struct {
     _Atomic uint64_t callbacks, late, slow, lock_waits, clipped, render_sum_ns;
     _Atomic uint64_t stream_gaps, stream_gap_frames;
     _Atomic uint64_t stream_gap_max_ns; /* reset by every poll */
+    _Atomic uint64_t stream_low_us;     /* the least data a fed stream voice held when a chunk began, in microseconds of its own rate; UINT64_MAX = none; reset by every poll */
     _Atomic uint64_t render_max_ns, gap_max_ns, lock_max_ns; /* reset by every poll */
     _Atomic int peak_milli;                                  /* reset by every poll */
     uint64_t last_in_ns;                                     /* the audio thread's */
@@ -338,10 +340,22 @@ static struct {
     P4SndDiagEvent events[DIAG_EVENTS];
     _Atomic uint32_t events_written;
     uint32_t events_read;                                    /* the poller's */
-} dg;
+} dg = {.stream_low_us = UINT64_MAX};
 
 /* audio.latency (p4snd.h): read by p4snd_open. */
 static int sLatencyMode = P4SND_LATENCY_NORMAL;
+
+/* Android's own AAudio output (p4snd_aaudio.h; opened in p4snd_open): the stream, its ring and the thread that keeps the ring full. */
+#if !defined(P4SND_HEADLESS) && defined(__ANDROID__)
+#define P4SND_OWN_AAUDIO 1
+#endif
+#ifdef P4SND_OWN_AAUDIO
+static P4SndAa sAa;
+static SDL_Thread *sAaThread;
+static SDL_Semaphore *sAaWake;
+static float *sAaRing;
+static _Atomic int sAaRun, sAaWantPaused, sAaOpen;
+#endif
 
 void p4snd_set_latency(const char *mode)
 {
@@ -379,8 +393,8 @@ static void diag_event(int kind, uint64_t t_ns, uint64_t a_ns, uint64_t b_ns)
     atomic_store_explicit(&dg.events_written, w + 1u, memory_order_release);
 }
 
-/* One finished device callback: when it began and ended, and how many frames it produced. */
-static void diag_callback(uint64_t t_in, uint64_t t_out, int frames)
+/* One render of the mixer: when it began and ended, and how many frames it produced (the timing every output path shares). */
+static void diag_render(uint64_t t_in, uint64_t t_out, int frames)
 {
     const uint64_t render = t_out - t_in;
     const uint64_t budget = (uint64_t)frames * 1000000000ull / P4SND_RATE;
@@ -388,6 +402,16 @@ static void diag_callback(uint64_t t_in, uint64_t t_out, int frames)
     atomic_fetch_add_explicit(&dg.callbacks, 1u, memory_order_relaxed);
     atomic_fetch_add_explicit(&dg.render_sum_ns, render, memory_order_relaxed);
     diag_max(&dg.render_max_ns, render);
+    if (budget != 0 && render >= budget * 8u / 10u) {
+        atomic_fetch_add_explicit(&dg.slow, 1u, memory_order_relaxed);
+        diag_event(P4SND_DIAG_SLOW, t_in, render, budget);
+    }
+}
+
+/* One finished device callback of the SDL output: when it began and ended, and how many frames it produced. */
+static void diag_callback(uint64_t t_in, uint64_t t_out, int frames)
+{
+    diag_render(t_in, t_out, frames);
     if (dg.last_in_ns != 0) {
         const uint64_t gap = t_in - dg.last_in_ns;
 
@@ -401,10 +425,6 @@ static void diag_callback(uint64_t t_in, uint64_t t_out, int frames)
         }
     }
     dg.last_in_ns = t_in;
-    if (budget != 0 && render >= budget * 8u / 10u) {
-        atomic_fetch_add_explicit(&dg.slow, 1u, memory_order_relaxed);
-        diag_event(P4SND_DIAG_SLOW, t_in, render, budget);
-    }
 }
 
 /* A stream voice (a voice line, music, a movie's sound) that ran dry in the middle and has data again: the output had `frames` frames of silence in it, which is a click
@@ -450,6 +470,25 @@ void p4snd_diag_poll(P4SndDiag *out)
     out->period_us = (uint32_t)(dg.period_ns / 1000u);
     out->callbacks = atomic_load_explicit(&dg.callbacks, memory_order_relaxed);
     out->late = atomic_load_explicit(&dg.late, memory_order_relaxed);
+#ifdef P4SND_OWN_AAUDIO
+    if (atomic_load_explicit(&sAaOpen, memory_order_acquire)) {
+        const uint64_t rate = (uint64_t)sAa.rate;
+
+        out->device = 1;
+        out->aaudio = 1;
+        out->device_callbacks = atomic_load_explicit(&sAa.callbacks, memory_order_relaxed);
+        out->xruns = atomic_load_explicit(&sAa.xruns, memory_order_relaxed);
+        out->starved = atomic_load_explicit(&sAa.starved, memory_order_relaxed);
+        out->grown = atomic_load_explicit(&sAa.grown, memory_order_relaxed);
+        out->late = out->xruns + out->starved; /* the device underran, or the ring had too little for a callback: real underruns, not a callback pattern */
+        out->period_us = (uint32_t)((uint64_t)atomic_load_explicit(&sAa.buffer_now, memory_order_relaxed) * 1000000u / rate);
+        out->burst_us = (uint32_t)((uint64_t)atomic_load_explicit(&sAa.burst_now, memory_order_relaxed) * 1000000u / rate);
+        out->request_us = (uint32_t)((uint64_t)atomic_load_explicit(&sAa.frames_max_now, memory_order_relaxed) * 1000000u / rate);
+        out->group_us = (uint32_t)((uint64_t)atomic_load_explicit(&sAa.group_now, memory_order_relaxed) * 1000000u / rate);
+        out->fill_us = (uint32_t)((uint64_t)atomic_load_explicit(&sAa.fill, memory_order_relaxed) * 1000000u / rate);
+        out->gap_max_ns = atomic_exchange_explicit(&sAa.group_max_ns, 0, memory_order_relaxed);
+    }
+#endif
     out->slow = atomic_load_explicit(&dg.slow, memory_order_relaxed);
     out->lock_waits = atomic_load_explicit(&dg.lock_waits, memory_order_relaxed);
     out->clipped_samples = atomic_load_explicit(&dg.clipped, memory_order_relaxed);
@@ -457,8 +496,15 @@ void p4snd_diag_poll(P4SndDiag *out)
     out->stream_gaps = atomic_load_explicit(&dg.stream_gaps, memory_order_relaxed);
     out->stream_gap_frames = atomic_load_explicit(&dg.stream_gap_frames, memory_order_relaxed);
     out->stream_gap_max_ns = atomic_exchange_explicit(&dg.stream_gap_max_ns, 0, memory_order_relaxed);
+    out->stream_low_us = atomic_exchange_explicit(&dg.stream_low_us, UINT64_MAX, memory_order_relaxed);
     out->render_max_ns = atomic_exchange_explicit(&dg.render_max_ns, 0, memory_order_relaxed);
-    out->gap_max_ns = atomic_exchange_explicit(&dg.gap_max_ns, 0, memory_order_relaxed);
+    {
+        const uint64_t gap = atomic_exchange_explicit(&dg.gap_max_ns, 0, memory_order_relaxed);
+
+        if (!out->aaudio) {
+            out->gap_max_ns = gap;
+        }
+    }
     out->lock_max_ns = atomic_exchange_explicit(&dg.lock_max_ns, 0, memory_order_relaxed);
     out->peak = (float)atomic_exchange_explicit(&dg.peak_milli, 0, memory_order_relaxed) / 1000.0f;
     if (w - r > DIAG_EVENTS) {
@@ -829,6 +875,14 @@ static void mix_stream(P4SndVoice *v, float *out, int frames)
     int ch;
     int i;
 
+    if (v->fed && v->rate > 0.0) {
+        /* diagnostics only: how close this stream came to running dry (the producer's margin over the device's requests) */
+        const uint64_t us = (uint64_t)((double)(wr - rd) * 1e6 / v->rate);
+
+        if (us < atomic_load_explicit(&dg.stream_low_us, memory_order_relaxed)) {
+            atomic_store_explicit(&dg.stream_low_us, us, memory_order_relaxed);
+        }
+    }
     for (ch = 0; ch < v->nch; ch++) {
         l[ch] = v->cur_l[ch];
         r[ch] = v->cur_r[ch];
@@ -1331,6 +1385,9 @@ void p4snd_set_user_volume(float gain)
     if (g.stream != NULL) {
         SDL_SetAudioStreamGain(g.stream, g.user_gain);
     }
+#ifdef P4SND_OWN_AAUDIO
+    atomic_store_explicit(&sAa.gain, g.user_gain, memory_order_relaxed);
+#endif
 #endif
 }
 
@@ -1420,6 +1477,266 @@ static void SDLCALL audio_cb(void *userdata, SDL_AudioStream *stream, int additi
     }
 }
 
+#ifdef P4SND_OWN_AAUDIO
+#include <dlfcn.h>
+
+/* ---- Android: the port's own AAudio output (p4snd_aaudio.h) */
+
+static int aa_load(P4SndAaApi *a)
+{
+    void *h = dlopen("libaaudio.so", RTLD_NOW);
+
+    if (h == NULL) {
+        return -1;
+    }
+    memset(a, 0, sizeof *a);
+#define AA_SYM(field, name)                   \
+    do {                                      \
+        *(void **)&a->field = dlsym(h, name); \
+        if (a->field == NULL) {               \
+            return -1;                        \
+        }                                     \
+    } while (0)
+    AA_SYM(create_builder, "AAudio_createStreamBuilder");
+    AA_SYM(set_direction, "AAudioStreamBuilder_setDirection");
+    AA_SYM(set_sharing, "AAudioStreamBuilder_setSharingMode");
+    AA_SYM(set_rate, "AAudioStreamBuilder_setSampleRate");
+    AA_SYM(set_channels, "AAudioStreamBuilder_setChannelCount");
+    AA_SYM(set_format, "AAudioStreamBuilder_setFormat");
+    AA_SYM(set_perf, "AAudioStreamBuilder_setPerformanceMode");
+    AA_SYM(set_data, "AAudioStreamBuilder_setDataCallback");
+    AA_SYM(set_error, "AAudioStreamBuilder_setErrorCallback");
+    AA_SYM(open_stream, "AAudioStreamBuilder_openStream");
+    AA_SYM(delete_builder, "AAudioStreamBuilder_delete");
+    AA_SYM(close, "AAudioStream_close");
+    AA_SYM(start, "AAudioStream_requestStart");
+    AA_SYM(pause, "AAudioStream_requestPause");
+    AA_SYM(burst, "AAudioStream_getFramesPerBurst");
+    AA_SYM(per_callback, "AAudioStream_getFramesPerDataCallback");
+    AA_SYM(capacity, "AAudioStream_getBufferCapacityInFrames");
+    AA_SYM(buffer, "AAudioStream_getBufferSizeInFrames");
+    AA_SYM(set_buffer, "AAudioStream_setBufferSizeInFrames");
+    AA_SYM(xruns, "AAudioStream_getXRunCount");
+    AA_SYM(rate, "AAudioStream_getSampleRate");
+    AA_SYM(channels, "AAudioStream_getChannelCount");
+    AA_SYM(format, "AAudioStream_getFormat");
+    AA_SYM(perf, "AAudioStream_getPerformanceMode");
+#undef AA_SYM
+    *(void **)&a->set_capacity = dlsym(h, "AAudioStreamBuilder_setBufferCapacityInFrames"); /* optional */
+    return 0;
+}
+
+static void aa_render(void *ctx, float *out, int frames)
+{
+    const uint64_t t_in = mixer_now_ns();
+
+    (void)ctx;
+    if (atomic_load(&frame_driven)) {
+        memset(out, 0, (size_t)frames * 2 * sizeof(float)); /* paced practice play: the device plays silence (p4snd_set_frame_driven) */
+        return;
+    }
+    p4snd_render(out, frames);
+    diag_render(t_in, mixer_now_ns(), frames);
+}
+
+static int32_t aa_data_cb(void *stream, void *user, void *audio, int32_t frames)
+{
+    (void)user;
+    p4snd_aa_callback(&sAa, stream, (float *)audio, frames, SDL_GetTicksNS());
+    SDL_SignalSemaphore(sAaWake); /* the ring has room again */
+    return P4AA_CALLBACK_CONTINUE;
+}
+
+static void aa_error_cb(void *stream, void *user, int32_t error)
+{
+    (void)stream;
+    (void)user;
+    (void)error; /* a disconnected or closed-from-outside stream: the thread opens a new one (the callback must not close it) */
+    atomic_store(&sAa.disconnected, 1);
+    SDL_SignalSemaphore(sAaWake);
+}
+
+/* The app went to the background or came back: pause or restart the stream (SDL did this for its own audio devices). Runs on the thread that posts the event. */
+static bool SDLCALL aa_event_watch(void *userdata, SDL_Event *event)
+{
+    (void)userdata;
+    if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND || event->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+        atomic_store(&sAaWantPaused, 1);
+        SDL_SignalSemaphore(sAaWake);
+    } else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND || event->type == SDL_EVENT_WILL_ENTER_FOREGROUND) {
+        atomic_store(&sAaWantPaused, 0);
+        SDL_SignalSemaphore(sAaWake);
+    }
+    return true;
+}
+
+static void aa_log_open(const char *what)
+{
+    const double rate = (double)sAa.rate;
+
+    fprintf(stderr, "p4snd: %s \"AAudio output (own stream)\" via AAudio: device %d Hz, 2 ch, SDL_AUDIO_F32LE, buffer %d frames (%.1f ms); mixer %d Hz stereo float\n", what, sAa.rate,
+            (int)atomic_load(&sAa.buffer_now), (double)atomic_load(&sAa.buffer_now) * 1000.0 / rate, P4SND_RATE);
+    fprintf(stderr,
+            "p4snd: AAudio stream: burst %d frames (%.1f ms), %d frames per data callback (%.1f ms), capacity %d frames, performance mode %d (asked %d), ring fill %d frames (%.1f ms); "
+            "the buffer grows with the device's underruns\n",
+            (int)atomic_load(&sAa.burst_now), (double)atomic_load(&sAa.burst_now) * 1000.0 / rate, (int)atomic_load(&sAa.per_callback_now),
+            (double)atomic_load(&sAa.per_callback_now) * 1000.0 / rate, (int)atomic_load(&sAa.capacity_now), (int)sAa.api.perf(sAa.stream),
+            sAa.mode == 0 ? P4AA_PERF_LOW_LATENCY : P4AA_PERF_NONE, (int)atomic_load(&sAa.fill), (double)atomic_load(&sAa.fill) * 1000.0 / rate);
+}
+
+/* The device went away (headphones, Bluetooth, a route change): a new stream on the default device, keeping the sizes learned so far. */
+static int aa_reopen(void)
+{
+    const P4SndAaPolicy keep = sAa.pol;
+    void *old = sAa.stream;
+
+    atomic_store(&sAa.disconnected, 0);
+    sAa.stream = NULL;
+    if (old != NULL) {
+        sAa.api.close(old);
+    }
+    if (p4snd_aa_open_stream(&sAa, aa_data_cb, aa_error_cb, NULL) != 0) {
+        atomic_store(&sAa.disconnected, 1); /* try again in a moment */
+        return -1;
+    }
+    sAa.pol.fill = p4aa_max(sAa.pol.fill, keep.fill);
+    sAa.pol.buffer = p4aa_max(sAa.pol.buffer, keep.buffer);
+    sAa.pol.group = p4aa_max(sAa.pol.group, keep.group);
+    sAa.pol.steps = keep.steps;
+    atomic_store(&sAa.fill, sAa.pol.fill);
+    atomic_store(&sAa.buffer_now, sAa.api.set_buffer(sAa.stream, sAa.pol.buffer) > 0 ? sAa.pol.buffer : sAa.api.buffer(sAa.stream));
+    if (!atomic_load(&sAaWantPaused)) {
+        sAa.api.start(sAa.stream);
+    }
+    aa_log_open("reopened");
+    return 0;
+}
+
+static int SDLCALL aa_thread_main(void *arg)
+{
+    uint64_t seen_xruns = 0, seen_starved = 0;
+    int paused = 0;
+
+    (void)arg;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    /* the ring is full before the device starts calling (p4snd_open may be called with the mixer lock held, so it cannot render itself) */
+    p4snd_aa_pump_to(&sAa, sAa.pol.buffer + sAa.pol.burst / 2, aa_render, NULL); /* an empty stream asks for its whole buffer at the first callback */
+    if (!atomic_load(&sAaWantPaused)) {
+        sAa.api.start(sAa.stream);
+    } else {
+        paused = 1;
+    }
+    while (atomic_load(&sAaRun)) {
+        const int want_paused = atomic_load(&sAaWantPaused);
+
+        if (atomic_load(&sAa.disconnected)) {
+            /* a stream that opens and fails at once must not make this a spin: the next try is not sooner than 150 ms (300 ms after a failed open) */
+            SDL_Delay(aa_reopen() != 0 ? 300 : 150);
+            paused = want_paused;
+        } else if (want_paused != paused && sAa.stream != NULL) {
+            if (want_paused) {
+                sAa.api.pause(sAa.stream);
+            } else {
+                sAa.api.start(sAa.stream);
+            }
+            paused = want_paused;
+        }
+        if (!paused) {
+            const uint64_t x = atomic_load_explicit(&sAa.xruns, memory_order_relaxed);
+            const uint64_t st = atomic_load_explicit(&sAa.starved, memory_order_relaxed);
+
+            p4snd_aa_pump(&sAa, aa_render, NULL);
+            if (x != seen_xruns || st != seen_starved) {
+                diag_event(P4SND_DIAG_XRUN, mixer_now_ns(), ((x - seen_xruns) + (st - seen_starved)) * 1000u, /* a count in the a_us slot: diag_event divides by 1000 */
+                           (uint64_t)atomic_load(&sAa.buffer_now) * 1000000000ull / (uint64_t)sAa.rate);
+                seen_xruns = x;
+                seen_starved = st;
+            }
+        }
+        SDL_WaitSemaphoreTimeout(sAaWake, 10);
+    }
+    return 0;
+}
+
+static void aa_shutdown(void)
+{
+    if (!atomic_load(&sAaOpen)) {
+        return;
+    }
+    atomic_store(&sAaRun, 0);
+    SDL_RemoveEventWatch(aa_event_watch, NULL);
+    SDL_SignalSemaphore(sAaWake);
+    SDL_WaitThread(sAaThread, NULL);
+    sAaThread = NULL;
+    atomic_store(&sAaOpen, 0);
+    if (sAa.stream != NULL) {
+        void *s = sAa.stream;
+
+        sAa.stream = NULL;
+        sAa.api.close(s);
+    }
+    SDL_DestroySemaphore(sAaWake);
+    sAaWake = NULL;
+    free(sAaRing);
+    sAaRing = NULL;
+}
+
+/* 0: playing through the own stream. -1: not available here (API below 26, a driver that does not give float stereo, ...): the caller takes the SDL path. */
+static int aa_open(void)
+{
+    memset(&sAa, 0, sizeof sAa);
+    if (aa_load(&sAa.api) != 0) {
+        fprintf(stderr, "p4snd: AAudio is not available here (libaaudio.so); using SDL's output\n");
+        return -1;
+    }
+    sAa.mode = sLatencyMode == P4SND_LATENCY_LOW ? 0 : 1;
+    sAa.rate = P4SND_RATE;
+    {
+        const char *b = getenv("P4PC_AAUDIO_BUFFER"), *f = getenv("P4PC_AAUDIO_FILL"); /* test knobs: the first sizes (frames) */
+
+        sAa.force_buffer = b != NULL ? atoi(b) : 0;
+        sAa.force_fill = f != NULL ? atoi(f) : 0;
+    }
+    sAaRing = (float *)calloc((size_t)P4AA_RING * 2, sizeof(float));
+    sAaWake = SDL_CreateSemaphore(0);
+    if (p4snd_aa_ring_init(&sAa, sAaRing) != 0 || sAaWake == NULL || p4snd_aa_open_stream(&sAa, aa_data_cb, aa_error_cb, NULL) != 0) {
+        fprintf(stderr, "p4snd: the AAudio stream did not open; using SDL's output\n");
+        if (sAa.stream != NULL) {
+            sAa.api.close(sAa.stream);
+            sAa.stream = NULL;
+        }
+        if (sAaWake != NULL) {
+            SDL_DestroySemaphore(sAaWake);
+            sAaWake = NULL;
+        }
+        free(sAaRing);
+        sAaRing = NULL;
+        return -1;
+    }
+    atomic_store(&sAa.gain, g.user_gain);
+    dg.period_ns = (uint64_t)atomic_load(&sAa.buffer_now) * 1000000000ull / (uint64_t)sAa.rate;
+    aa_log_open("output");
+    fprintf(stderr, "p4snd: audio.latency=%s: %s\n", sAa.mode == 0 ? "low" : "normal",
+            sAa.mode == 0 ? "AAudio's low-latency mode requested" : "AAudio's ordinary (shared) path, the buffer sized to the device");
+    atomic_store(&sAaRun, 1);
+    atomic_store(&sAaWantPaused, 0);
+    sAaThread = SDL_CreateThread(aa_thread_main, "p4snd-aaudio", NULL);
+    if (sAaThread == NULL) {
+        atomic_store(&sAaRun, 0);
+        sAa.api.close(sAa.stream);
+        sAa.stream = NULL;
+        SDL_DestroySemaphore(sAaWake);
+        sAaWake = NULL;
+        free(sAaRing);
+        sAaRing = NULL;
+        return -1;
+    }
+    atomic_store_explicit(&sAaOpen, 1, memory_order_release);
+    SDL_AddEventWatch(aa_event_watch, NULL);
+    return 0;
+}
+#endif
+
 /* No device: keep time ourselves so stream producers see a draining ring. */
 static int SDLCALL pacer_main(void *arg)
 {
@@ -1501,7 +1818,11 @@ int p4snd_open(void)
     int safe_path = sLatencyMode == P4SND_LATENCY_SAFE;
 
     if (g.opened) {
-        return g.stream != NULL || g.offline ? 0 : -1;
+        return g.stream != NULL || g.offline
+#ifdef P4SND_OWN_AAUDIO
+                   || atomic_load(&sAaOpen)
+#endif
+                   ? 0 : -1;
     }
     g.opened = 1;
     ensure_lock();
@@ -1513,6 +1834,21 @@ int p4snd_open(void)
         const char *live = getenv("P4PC_LOCKSTEP_LIVE");
         if (live == NULL || strcmp(live, "1") != 0) return 0;
     }
+#ifdef P4SND_OWN_AAUDIO
+    /* Android: the port's own AAudio stream, sized to the phone (p4snd_aaudio.h). audio.latency safe stays on SDL's OpenSL ES output; so does anything that does not open here.
+     * P4PC_AAUDIO_OUTPUT=sdl (a test switch) keeps SDL's AAudio output, the path of v0.3.3 and before, which ran dry on phones whose AAudio asks for sound in bursts. */
+    {
+        const char *which = getenv("P4PC_AAUDIO_OUTPUT");
+        const int own = which == NULL || strcmp(which, "sdl") != 0;
+
+        if (!own) {
+            fprintf(stderr, "p4snd: P4PC_AAUDIO_OUTPUT=sdl: SDL's AAudio output, not the port's own stream\n");
+        }
+        if (own && !safe_path && !g.virtual_clock && aa_open() == 0) {
+            return 0;
+        }
+    }
+#endif
 retry_output:
     /* Android: AAudio's low-latency performance mode (an exclusive MMAP stream with a burst of a millisecond or so) is the path some phones' drivers glitch on; SDL asks for it
      * unless this hint says no. audio.latency normal (and safe) say no: the shared path, with a buffer of the system's choosing, is what most apps and emulators use. safe goes
@@ -1601,6 +1937,9 @@ void p4snd_shutdown(void)
         SDL_DestroyAudioStream(g.stream);
         g.stream = NULL;
     }
+#ifdef P4SND_OWN_AAUDIO
+    aa_shutdown();
+#endif
 #endif
     if (g.lock != NULL) {
         mixer_lock(g.lock);
