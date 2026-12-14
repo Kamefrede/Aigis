@@ -28,7 +28,7 @@ Python 3.12 (`python.exe`: CMake cannot start an extensionless shell wrapper or 
 (the Izanagi pin, clang/lld 23.1.3 with the UCRT): the `.ps2ram` placement uses lld's `/sectionlayout`. The PC's own MSYS2 clang 21 is not used.
 
 ```sh
-tools/p3/win/setup.sh --p4 <P4 decomp git dir> --izanagi <Izanagi git dir>   # llvm-mingw, SDL3 3.2.10 and FFmpeg 7.1.6 DLLs, the two RenderWare inputs, under $P3W_TOOLS
+tools/p3/win/setup.sh --p4 <P4 decomp git dir> --izanagi <Izanagi git dir>   # llvm-mingw, SDL3 3.4.22 and FFmpeg 7.1.6 DLLs, the two RenderWare inputs, under $P3W_TOOLS
 tools/p3/win/build.sh                                                        # configure (first time) and build p3pc.exe and the DLLs beside it, -j2
 tools/p3/win/run.sh -n t1 -t 60 --save-in <saves>/dorm-4-18-evening.save.tar   # a timed run in its own directory with its own card
 tools/p3/win/package.sh                                                      # the zip

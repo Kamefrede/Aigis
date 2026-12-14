@@ -1,0 +1,9 @@
+orpheus-plan-input 1
+# 'after' wins over the selection rank: z.base is ranked last but a.patch loads after it, and wins the shared file
+source files a.patch 1 rank=1 after=z.base
+file DATA/X.BIN @patch
+source files z.base 1 rank=5
+file DATA/X.BIN @base
+source files m.other 1 rank=3 before=a.patch,not.selected
+file DATA/Y.BIN @other
+expect ok checked

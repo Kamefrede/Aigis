@@ -1,0 +1,11 @@
+orpheus-plan-input 1
+limit data=1
+# semantic ranges that hold: a percent-of-max heal stays a percent and keeps its full-heal class; a fixed heal grows
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+pristine skill/diarahan Power=100 EffectKind=11 Flags=0
+pristine skill/mediarahan Power=100 EffectKind=11 Flags=0
+pristine skill/dia Power=50 EffectKind=5 Flags=0
+source data healer.mod 1
+patch 1 skill/dia Power scale 6/5 at=data/heal.toml:1
+patch 2 skill/diarahan Power set 100 at=data/heal.toml:2
+expect ok checked

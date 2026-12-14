@@ -1,0 +1,7 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+ERROR        sam.test  text/skills.toml:2  Name = "Feu é": skill names may use plain ASCII letters, digits, spaces and punctuation only (no tags, accents or symbols the name table can't hold)  [TEXT_NAME_CHARS]
+
+Result: REFUSED (1 error). Nothing was started; the game would start with every mod off.
+exit 1

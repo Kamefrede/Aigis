@@ -30,8 +30,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/orpheus/ccache
-          key: cc-${{ matrix.target }}-${{ hashFiles('ci/Dockerfile', 'ci/win32/**', 'ci/*.patch') }}-${{ github.sha }}
-          restore-keys: cc-${{ matrix.target }}-${{ hashFiles('ci/Dockerfile', 'ci/win32/**', 'ci/*.patch') }}-
+          key: cc-${{ matrix.target }}-${{ hashFiles('ci/Dockerfile', 'ci/win32/**', 'ci/linux/**', 'ci/*.patch') }}-${{ github.sha }}
+          restore-keys: cc-${{ matrix.target }}-${{ hashFiles('ci/Dockerfile', 'ci/win32/**', 'ci/linux/**', 'ci/*.patch') }}-
       - uses: ./.github/actions/build
         with:
           target: ${{ matrix.target }}

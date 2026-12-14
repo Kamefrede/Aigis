@@ -1258,6 +1258,7 @@ void p4gl_context_present(void)
         if (p4pc_pad_sdl_take_device_reset()) {
             context_recover(1); /* SDL made a new context for the resumed window */
         }
+        p4gl_raster_texpack_frame(); /* texture pack replacements that became ready (p4gl_texpack.h) */
         p4gl_im2d_flush(); /* the quads the Im2D batcher holds belong to this frame */
         p4pc_fpu_check("the frame's game and GL calls");
         p4gl_frame_rasters_present();

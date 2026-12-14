@@ -22,6 +22,7 @@
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
 #include "p4gl_skin.h"
+#include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
 
 /* RwObject.type of an atomic (rpATOMIC in decomp/include/rw/sky2/rpworld.h). */
@@ -2526,6 +2527,28 @@ static unsigned fb_pass_cull(const P4AtomicCacheEntry *e, uint32_t bucket, int s
                                 tlo, thi);
 }
 
+/* The alpha test of a material whose texture is a texture pack image, as PCSX2 runs it (p4gl_texpack.h): decided from the original texture's CLUT and the
+ * draw's vertex and material alpha, not from the image the draw samples. Returns 2 when no fragment of the original could fail (the test is off: the first pass
+ * alone, without the test), 1 when none could pass (the test is off: under FB_ONLY / RGB_ONLY the second pass alone, without the test), 0 when the test runs per
+ * fragment as for any other texture (no replacement, a 32-bit original, a range that straddles the reference, EQUAL / NOTEQUAL). */
+static unsigned replaced_alpha_test(const P4AtomicCacheEntry *e, uint32_t bucket, int skinned, const void *mat, int32_t func, float ref)
+{
+    const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;
+    const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
+    unsigned tlo, thi;
+    uint32_t sampler;
+
+    if (!p4gl_texpack_on || func == 0 || raster == NULL || !p4gl_raster_replaced_alpha_range((const P4RwRaster *)raster, &tlo, &thi)) {
+        return 0u;
+    }
+    sampler = (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER);
+    if (((sampler >> 8) & 15u) == 4u || ((sampler >> 12) & 15u) == 4u) {
+        return 0u; /* border addressing samples a transparent border the CLUT does not hold */
+    }
+    return p4gl_alpha_pass_cull(func, ref, skinned ? e->skinAlphaLo : e->alphaRange[2u * bucket], skinned ? e->skinAlphaHi : e->alphaRange[2u * bucket + 1u],
+                                ((const uint8_t *)mat)[P4_MATERIAL_COLOR + 3] / 255.0f, tlo, thi);
+}
+
 static void bind_material(const void *mat)
 {
     const int logWanted = p4gl_drawlog_wanted();
@@ -2886,7 +2909,14 @@ int p4gl_atomic_draw(void *atomic)
                 p4gl_dest_alpha_snapshot(width, height);
             }
         }
-        const unsigned cull = fbOnly ? fb_pass_cull(e, b, skinned, mat, fbFunc, fbRef) : 0u;
+        unsigned cull = fbOnly ? fb_pass_cull(e, b, skinned, mat, fbFunc, fbRef) : 0u;
+        const float alphaFunc = sD[15][3];
+        const unsigned forced = replaced_alpha_test(e, b, skinned, mat, (int32_t)alphaFunc, sD[18][3]);
+
+        if (forced == 2u || (fbOnly && forced == 1u)) {
+            cull = forced; /* the pass left draws every fragment: no alpha test */
+            sD[15][3] = 0.0f;
+        }
 
         if (!(cull & 1u)) {
             d_flush();
@@ -2912,6 +2942,7 @@ int p4gl_atomic_draw(void *atomic)
             sD[19][2] = 0.0f;
         }
         if (shadowTag) p4gl_date_stencil_end(shadowTag);
+        sD[15][3] = alphaFunc;
         if (mat != NULL) {
             draw_dual_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
             draw_env_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());

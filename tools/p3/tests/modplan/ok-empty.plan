@@ -1,0 +1,3 @@
+orpheus-plan-input 1
+# nothing selected: mode off, an empty plan
+expect ok off

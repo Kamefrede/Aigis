@@ -1,0 +1,5 @@
+orpheus-plan-input 1
+# a proof run (not a player start) admits the stall fixture (E0a2 proof.stall)
+limit fixtures=1
+source rules proof.stall 1 provider=orpheus.fixture-stall owns=fixture.order_hold observes=trace package=96b48ea577fed6af0a3a4092df31a36b113e242abcad4f9ba69a0ee9b41e6850
+expect ok checked

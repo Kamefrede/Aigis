@@ -30,6 +30,8 @@ char *p4cfg_pref_dir(void);
 
 /* Finds and parses the file (once; later calls do nothing). Safe to call from any thread before the game starts. */
 void p4cfg_load(void);
+/* The same, but never creates the file (`p3pc --orpheus-mods check|plan` inspects and writes nothing). */
+void p4cfg_load_readonly(void);
 /* Startup-only, after owning the actual settings-directory lease and before
  * consumers retain values. Re-read the SAME existing file; no path reselection
  * or file creation. Invalidates borrowed values only on success.0/-1. */

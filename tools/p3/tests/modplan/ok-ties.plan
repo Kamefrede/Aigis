@@ -1,0 +1,9 @@
+orpheus-plan-input 1
+# no ranks: kind, then ASCII id decides (b.two after a.one: b.two wins)
+source files b.two 1
+file DATA/X.BIN @two
+source files a.one 1
+file DATA/X.BIN @one
+source files C.Upper 1
+file DATA/Z.BIN @z
+expect ok checked

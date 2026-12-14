@@ -1,0 +1,19 @@
+# TEST values shaped like the media's (the planner corpus convention): not read from a disc, not retail data except where the
+# decomp's public docs state it (Agi: SKILL #1 row 1, Power 40, docs/data-tables-battle.md "Example"). The tool reads the real values
+# from the player's own disc (--disc); the tests use these (--pristine).
+pristine skill/slash_attack Power=10 EffectKind=1 Flags=2 SpPower=0
+pristine skill/agi Power=40 EffectKind=1 Flags=0 SpPower=0
+pristine skill/agilao Power=100 EffectKind=1 Flags=0 SpPower=0
+pristine skill/maragidyne Power=320 EffectKind=1 Flags=0 SpPower=0
+pristine skill/maragidyne_050 Power=320 EffectKind=1 Flags=0 SpPower=0
+pristine skill/bufu Power=40 EffectKind=1 Flags=0 SpPower=0
+pristine skill/dia Power=40 EffectKind=3 Flags=0 SpPower=0
+pristine skill/media Power=50 EffectKind=8 Flags=0 SpPower=0
+name skill/agi Agi
+name skill/agilao Agilao
+name skill/maragidyne Maragidyne
+name skill/maragidyne_050 Maragidyne
+name skill/bufu Bufu
+name skill/dia Dia
+name skill/media Media
+name skill/slash_attack Slash Attack

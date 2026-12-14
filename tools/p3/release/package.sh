@@ -4,12 +4,13 @@
 # for Windows, strip / readelf for Linux); it writes nothing into the repository.
 #
 #   tools/p3/release/package.sh --target windows-x64|windows-i386|linux-i386|linux-x64 --version v0.1.0 --exe BUILD/p3pc[.exe] --out DIR
-#                               [--dlls /opt/p4win64/bin] [--libs PREFIX/lib] [--llvm-mingw /opt/llvm-mingw] [--symbols DIR] [--commit SHA]
+#                               [--dlls /opt/p4win64/bin] [--libs PREFIX/lib] [--tools DIR] [--llvm-mingw /opt/llvm-mingw] [--symbols DIR] [--commit SHA]
 #
 # The zip holds one folder, Orpheus-<version>-<target>/:
 #   p3pc[.exe]  (+ SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll)    the port and the libraries it loads; the executable has its debug info stripped
 #               (linux-x64: + libSDL3.so.0 libavcodec.so.61 libavutil.so.59 libswscale.so.8 beside p3pc, found first through its RUNPATH $ORIGIN: --libs is the lib/ of
 #               `sh ci/win32/build_deps.sh <prefix> /usr x86_64-linux-gnu`; linux-i386 uses the system's 32-bit libraries and ships none)
+#   orpheus-mods[.exe]  (windows-x64, linux-x64, with --tools DIR)          the mod tool (docs/FIRST-MOD.md): one file made by tools/p3/orpheus_mods/freeze.py
 #   QUICKSTART.txt LICENSE NOTICE THIRD_PARTY.md VERSION.txt
 #   recomplauncher.json                                                     RecompLauncher's setup file, next to the program (https://recomplauncher.com)
 #   LICENSES/ third_party/licenses/ third_party/miniz/LICENSE               the licence texts that THIRD_PARTY.md and NOTICE point at
@@ -18,11 +19,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
-target= version= exe= out= dlls= libs= llvm=${P4PC_LLVM_MINGW:-/opt/llvm-mingw} symbols= commit=
+target= version= exe= out= dlls= libs= tools= llvm=${P4PC_LLVM_MINGW:-/opt/llvm-mingw} symbols= commit=
 while [ $# -gt 0 ]; do
   case $1 in
     --target) target=$2; shift 2 ;; --version) version=$2; shift 2 ;; --exe) exe=$2; shift 2 ;; --out) out=$2; shift 2 ;;
-    --dlls) dlls=$2; shift 2 ;; --libs) libs=$2; shift 2 ;; --llvm-mingw) llvm=$2; shift 2 ;; --symbols) symbols=$2; shift 2 ;; --commit) commit=$2; shift 2 ;;
+    --dlls) dlls=$2; shift 2 ;; --libs) libs=$2; shift 2 ;; --tools) tools=$2; shift 2 ;; --llvm-mingw) llvm=$2; shift 2 ;; --symbols) symbols=$2; shift 2 ;; --commit) commit=$2; shift 2 ;;
     *) echo "package.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -59,7 +60,7 @@ if [ $win = 1 ]; then
 The FFmpeg libraries in this package (avcodec-61.dll, avutil-59.dll, swscale-8.dll) are FFmpeg 7.1.6, licensed LGPL-2.1-or-later (the text is
 third_party/licenses/FFmpeg-LGPL-2.1.txt), configured with --disable-everything and only the decoders the game's movies and music use, with the one
 patch next to this file. Source: https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz (sha256 d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f).
-build_deps.sh is the recipe (sh build_deps.sh <prefix> <llvm-mingw dir> [x86_64-w64-mingw32]): it downloads that source and SDL 3.2.10 (zlib licence),
+build_deps.sh is the recipe (sh build_deps.sh <prefix> <llvm-mingw dir> [x86_64-w64-mingw32]): it downloads that source and SDL 3.4.22 (zlib licence),
 applies the patch and builds the DLLs. They are shared libraries: build your own with the same recipe or a modified FFmpeg of the same version
 and put the DLLs beside p3pc.exe to replace these. The project's own source is at https://github.com/Raikaru/Orpheus (MIT, see LICENSE and NOTICE).
 EOF
@@ -100,13 +101,19 @@ The libraries beside p3pc (libSDL3.so.0, libavcodec.so.61, libavutil.so.59, libs
 * FFmpeg 7.1.6 (libavcodec, libavutil, libswscale), licensed LGPL-2.1-or-later (the text is third_party/licenses/FFmpeg-LGPL-2.1.txt), configured with
   --disable-everything and only the decoders the game's movies and music use, with the one patch next to this file. Source:
   https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz (sha256 d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f).
-* SDL 3.2.10 (libSDL3), zlib licence (third_party/licenses/SDL3-zlib.txt). Source: https://github.com/libsdl-org/SDL/releases/download/release-3.2.10/SDL3-3.2.10.tar.gz
-  (sha256 f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0).
+* SDL 3.4.22 (libSDL3), zlib licence (third_party/licenses/SDL3-zlib.txt). Source: https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+  (sha256 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427).
 They are shared libraries: p3pc finds them next to itself first (its RUNPATH is $ORIGIN). To replace the FFmpeg libraries, build your own with the same recipe or a
 modified FFmpeg of the same version and put the files beside p3pc; to use your distribution's SDL3 (3.2 or newer) delete libSDL3.so.0 from this folder.
 The project's own source is at https://github.com/Raikaru/Orpheus (MIT, see LICENSE and NOTICE).
 EOF
   fi
+fi
+# --- the mod tool (docs/FIRST-MOD.md): the frozen orpheus-mods of tools/p3/orpheus_mods/freeze.py, x86-64 only (windows-x64, linux-x64)
+if [ -n "$tools" ]; then
+  case $target in windows-x64) tool=orpheus-mods.exe ;; linux-x64) tool=orpheus-mods ;; *) echo "package.sh: --tools is for windows-x64 and linux-x64 (the tool is an x86-64 program)" >&2; exit 2 ;; esac
+  [ -f "$tools/$tool" ] || { echo "package.sh: no $tools/$tool (python3 tools/p3/orpheus_mods/freeze.py DIR --check)" >&2; exit 2; }
+  cp "$tools/$tool" "$stage/$tool"
 fi
 if [ -n "$symbols" ]; then
   mkdir -p "$symbols"
@@ -139,7 +146,7 @@ cp "$repo/third_party/miniz/LICENSE" "$stage/third_party/miniz/LICENSE"
     windows-x64) echo 'compiler: llvm-mingw x86_64-w64-mingw32 (UCRT), clang 23.1.3' ;;
     windows-i386) echo 'compiler: llvm-mingw i686-w64-mingw32 (UCRT), clang 23.1.3' ;;
     linux-i386) echo 'compiler: clang 19.1.7 (Debian 13 trixie), i386' ;;
-    linux-x64) echo "compiler: clang 19.1.7 (Debian 13 trixie), x86-64, position independent; SDL3 3.2.10 and FFmpeg 7.1.6 (LGPL) shipped beside p3pc; needs glibc $glibc or newer" ;;
+    linux-x64) echo "compiler: clang 19.1.7 (Debian 13 trixie), x86-64, position independent; SDL3 3.4.22 and FFmpeg 7.1.6 (LGPL) shipped beside p3pc; needs glibc $glibc or newer" ;;
   esac
   printf 'early and incomplete: no game data is included; you need your own disc image of Persona 3 FES (USA), see QUICKSTART.txt\n'
 } > "$stage/VERSION.txt"
@@ -161,7 +168,7 @@ with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         info = zipfile.ZipInfo(rel, epoch)
         info.compress_type = zipfile.ZIP_DEFLATED
         name = os.path.basename(f)
-        exe = name == "p3pc" or (name.startswith("lib") and ".so" in name)
+        exe = name in ("p3pc", "orpheus-mods") or (name.startswith("lib") and ".so" in name)
         info.external_attr = ((0o755 if exe else 0o644) | 0o100000) << 16
         with open(f, "rb") as fh:
             z.writestr(info, fh.read(), compresslevel=9)

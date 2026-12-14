@@ -1,0 +1,1 @@
+check @EXAMPLES/05-skill-names --target w64 --pristine @PRISTINE --write-input plan-input.txt

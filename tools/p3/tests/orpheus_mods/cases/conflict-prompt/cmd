@@ -1,0 +1,1 @@
+plan a b --target w64 --pristine @PRISTINE --explain --write-input plan-input.txt

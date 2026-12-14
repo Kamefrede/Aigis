@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+# an event name that no provider takes (an unknown name)
+source rules a.rules 1 provider=orpheus.noop observes=battle.middle
+expect PROVIDER a.rules battle.middle orpheus.noop

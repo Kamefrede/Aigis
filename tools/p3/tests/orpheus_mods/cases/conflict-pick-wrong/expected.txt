@@ -1,0 +1,23 @@
+$ orpheus-mods plan a b --target w64 --pristine <pristine.txt> --pick skill/agi Power c.mod --write-input plan-input.txt
+orpheus-mods plan: a.mod 1.0.0, b.mod 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+--pick: c.mod sets no value for skill/agi Power (the setters: a.mod, b.mod)
+
+UNAVAILABLE  a.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+ERROR        a.mod  data/skills.toml:2  2 mods set Agi Power to different values (disc 40). The player picks one; nothing is decided by load order.  [PLAN_CONFLICT]
+             The game's planner says: CONFLICT_FIELD: skill/agi Power (pristine 40): 2 packages set different values: a.mod (set 60 at data/skills.toml:2); a.mod (add 5 at data/skills.toml:3); b.mod (set 80 at data/skills.toml:3). Pick one value (the pick is recorded for exactly this set, conflict db32e126ca81d70f); b.mod loads after the others by its own declaration: that orders them, it does not choose; the launcher suggests its value
+             Pick one value: `orpheus-mods plan ... --explain` shows the choice; `--pick skill/agi Power MOD` records it.
+UNAVAILABLE  b.mod  data/skills.toml:3  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+
+Pick one value for Skills.Agi.Power (disc 40). These mods set it:
+  a) a.mod                    sets 60     data/skills.toml:2
+  b) b.mod                    sets 80     data/skills.toml:3
+  The launcher suggests b.mod's value (it loads after the others by its own `after`/`needs`): that orders mods, it never picks for you.
+  Whatever you pick, these still apply on top: a.mod (add 5 at data/skills.toml:3)
+Record your pick (written to the choices file as `choice skill/agi Power db32e126ca81d70f... MOD`):
+  orpheus-mods plan a b --pick skill/agi Power MOD
+The pick is kept for exactly this set of mods, versions and values; if one of them changes, you are asked again.
+
+Result: REFUSED (1 error, 2 unavailable). Nothing was started; the game would start with every mod off.
+exit 1

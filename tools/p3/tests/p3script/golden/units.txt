@@ -1,0 +1,64 @@
+unit round 0.5 floor=0 ceil=1 round=1 trunc=0 ok
+unit round -0.5 floor=-1 ceil=-0 round=-1 trunc=-0 ok
+unit round 2.5 floor=2 ceil=3 round=3 trunc=2 ok
+unit round -2.5 floor=-3 ceil=-2 round=-3 trunc=-2 ok
+unit round 114.99999999999999 floor=114 ceil=115 round=115 trunc=114 ok
+unit round 4503599627370495.5 floor=4503599627370495 ceil=4503599627370496 round=4503599627370496 trunc=4503599627370495 ok
+unit round -4503599627370495.5 floor=-4503599627370496 ceil=-4503599627370495 round=-4503599627370496 trunc=-4503599627370495 ok
+unit round 0.49999999999999994 floor=0 ceil=1 round=0 trunc=0 ok
+unit round 1e+300 floor=1e+300 ceil=1e+300 round=1e+300 trunc=1e+300 ok
+unit round -0 floor=-0 ceil=-0 round=-0 trunc=-0 ok
+unit round 5e-324 floor=0 ceil=1 round=0 trunc=0 ok
+unit round -5e-324 floor=-1 ceil=-0 round=-0 trunc=-0 ok
+unit round 0.9999999999999999 floor=0 ceil=1 round=1 trunc=0 ok
+unit str2d "1.3" rc=0 bits=3ff4cccccccccccd ok
+unit str2d "0.1" rc=0 bits=3fb999999999999a ok
+unit str2d "100" rc=0 bits=4059000000000000 ok
+unit str2d "1e22" rc=0 bits=4480f0cf064dd592 ok
+unit str2d "9007199254740993" rc=2 bits=- ok
+unit str2d "0.12345678901234567" rc=2 bits=- ok
+unit str2d "123456789012345" rc=0 bits=42dc12218377de40 ok
+unit str2d "1e-22" rc=0 bits=3b5e392010175ee6 ok
+unit str2d "1e-23" rc=4 bits=- ok
+unit str2d "1e400" rc=4 bits=- ok
+unit str2d "-0" rc=0 bits=8000000000000000 ok
+unit str2d "0x10" rc=0 bits=4030000000000000 ok
+unit str2d "  12  " rc=0 bits=4028000000000000 ok
+unit str2d "1." rc=0 bits=3ff0000000000000 ok
+unit str2d ".5" rc=0 bits=3fe0000000000000 ok
+unit str2d "nan" rc=1 bits=- ok
+unit str2d "inf" rc=1 bits=- ok
+unit str2d "1e" rc=1 bits=- ok
+unit str2d "" rc=1 bits=- ok
+unit str2d "2.5e3" rc=0 bits=40a3880000000000 ok
+unit str2d "12345678901234567890000" rc=2 bits=- ok
+unit str2d "1000000000000000000000000" rc=0 bits=44ea784379d99db4 ok
+unit gameint 130 rc=0 v=130 ok
+unit gameint 114.99999999999999 rc=0 v=115 ok
+unit gameint 2.5 rc=0 v=3 ok
+unit gameint -2.5 rc=0 v=-3 ok
+unit gameint -0.4 rc=0 v=0 ok
+unit gameint 2147483647.4 rc=0 v=2147483647 ok
+unit gameint 2147483647.5 rc=4 v=0 ok
+unit gameint nan rc=3 v=0 ok
+unit gameint inf rc=3 v=0 ok
+unit gameint64 2^63 rc=4 -2^63 rc=0 ok
+unit scale 100*13/10 rc=0 v=130 ok
+unit scale -7*1/2 rc=0 v=-3 ok
+unit scale 7*-1/2 rc=0 v=-3 ok
+unit scale -1*1/3 rc=0 v=0 ok
+unit scale 9007199254740991*9007199254740991/9007199254740991 rc=0 v=9007199254740991 ok
+unit scale 9007199254740991*3/2 rc=4 v=- ok
+unit scale 1.5*1/1 rc=5 v=- ok
+unit scale 1*1/0 rc=6 v=- ok
+unit scale 9007199254740991*9007199254740990/9007199254740991 rc=0 v=9007199254740990 ok
+unit scale 250*150/100 rc=0 v=375 ok
+unit stream seed=1 mod=demo.mod name=default counter=0 word=7cdc74bd ok
+unit stream seed=1 mod=demo.mod name=default counter=1 word=f64b3d67 ok
+unit stream seed=1 mod=demo.mod name=default counter=2 word=8f0b0dcd ok
+unit stream seed=1 mod=demo.mod name=default counter=3 word=01af917f ok
+unit stream seed=18446744073709551615 mod=orpheus.tartarus-climb name=floors counter=7 word=5606b69a ok
+unit d5 base=2 addon=0 (addon runs until the safe point)
+  | stop base.mod: Base Mod's script stopped (main.luau:1): too big. Changes it already made and its data patches stay.
+  | stop addon.mod: Add-on's script stopped because Base Mod (which it needs) stopped.
+unit d5 stopped=2 addon-after=4 other=0 result=4

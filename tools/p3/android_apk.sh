@@ -5,7 +5,8 @@
 #
 #   src    the checkout (android/ is the Gradle project)
 #   build  the CMake build directory that has libmain.so
-#   cache  the android cache: deps/arm64-v8a (SDL3 and FFmpeg, ci/android/build_deps.sh), deps/sdl-java, dl/ (their source archives), gradle/ and android-user/ (Gradle's own caches)
+#   cache  the android cache: <deps>/arm64-v8a (SDL3 and FFmpeg, ci/android/build_deps.sh), <deps>/sdl-java, dl/ (their source archives), gradle/ and android-user/ (Gradle's own caches);
+#          <deps> = deps-sdl<version>-ffmpeg<version> (`build_deps.sh --name`: one directory per pinned version pair, as rbuild-remote.sh builds them)
 #   out    receives orpheus-<variant>.apk, libmain-arm64-v8a.so (unstripped, for llvm-addr2line / ndk-stack), symbols-arm64-v8a.tar.gz and, for a release, mapping-arm64-v8a.txt (R8)
 #
 # APK_VARIANT=debug|release (default debug): debug is signed with Gradle's debug key (kept in <cache>/android-user, so every build is signed alike and `adb install -r` updates) and has its own
@@ -20,6 +21,9 @@ abi=arm64-v8a
 variant=${APK_VARIANT:-debug}
 export GRADLE_USER_HOME=$cache/gradle ANDROID_USER_HOME=$cache/android-user
 ndkbin=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+deps=$cache/$(sh "$src/ci/android/build_deps.sh" --name)
+sdl_ver=$(sed -n 's/^SDL_VER=//p' "$src/ci/android/build_deps.sh")
+ffmpeg_ver=$(sed -n 's/^FFMPEG_VER=//p' "$src/ci/android/build_deps.sh")
 mkdir -p "$out"
 
 # the libraries of the ABI, stripped for the APK, with their symbols kept outside it (paired to this build): libmain.so (the game), libdisccheck.so (the launcher's disc image check, JNI), SDL3 and FFmpeg
@@ -28,7 +32,7 @@ symbols=$build/android-symbols
 rm -rf "$libs" "$symbols"
 mkdir -p "$libs/$abi" "$symbols/$abi"
 cp "$build/libmain.so" "$out/libmain-$abi.so"
-for so in "$build/libmain.so" "$build/libdisccheck.so" "$cache/deps/$abi/lib/"*.so; do
+for so in "$build/libmain.so" "$build/libdisccheck.so" "$deps/$abi/lib/"*.so; do
   name=$(basename "$so")
   "$ndkbin/llvm-objcopy" --only-keep-debug "$so" "$symbols/$abi/$name.debug"
   "$ndkbin/llvm-strip" --strip-unneeded -o "$libs/$abi/$name" "$so"
@@ -46,11 +50,9 @@ cp "$src/LICENSE" "$assets/licenses/MIT.txt"
 cp "$src/NOTICE" "$assets/licenses/NOTICE.txt"
 cp "$ANDROID_NDK_HOME/NOTICE" "$assets/licenses/Android-NDK-NOTICE.txt"
 cp "$ANDROID_NDK_HOME/NOTICE.toolchain" "$assets/licenses/Android-NDK-toolchain-NOTICE.txt"
-sdl_ver=$(sed -n 's/^SDL_VER=//p' "$src/ci/android/build_deps.sh")   # the versions the libraries were built from (ci/android/build_deps.sh)
-ffmpeg_ver=$(sed -n 's/^FFMPEG_VER=//p' "$src/ci/android/build_deps.sh")
 [ -n "$sdl_ver" ] && [ -n "$ffmpeg_ver" ] || { echo "android_apk: no SDL_VER / FFMPEG_VER in ci/android/build_deps.sh"; exit 1; }
-grep -qx "SDL3 $sdl_ver .*" "$cache/deps/$abi/sdl.recipe" || { echo "android_apk: $cache/deps/$abi was not built from SDL3 $sdl_ver"; exit 1; }
-cp "$cache/dl/ffmpeg-$ffmpeg_ver.tar.xz" "$cache/dl/SDL3-$sdl_ver.tar.gz" "$assets/source/"
+grep -qx "SDL3 $sdl_ver .*" "$deps/$abi/sdl.recipe" || { echo "android_apk: $deps/$abi was not built from SDL3 $sdl_ver"; exit 1; }
+for f in $(sh "$src/ci/android/build_deps.sh" --sources); do cp "$cache/dl/$f" "$assets/source/"; done
 cp "$src/ci/android/build_deps.sh" "$assets/source/ci/android/"
 cp "$src/ci/ffmpeg-7.1-hca-window-alignment.patch" "$assets/source/ci/"
 {
@@ -65,7 +67,7 @@ task=assemble$(echo "$variant" | sed 's/^./\U&/')
 rm -rf "$src/android/app/build/outputs"   # AGP updates an existing APK in place and leaves the dead space of the old one in the file
 gradle --no-daemon --console=plain -p "$src/android" "$task" -Porpheus.abi="$abi" -Porpheus.libs="$libs" -Porpheus.assets="$assets" \
   -Porpheus.versionName="$version_name" -Porpheus.versionCode="$version_code" \
-  -Porpheus.sdlJava="$cache/deps/sdl-java/app/src/main/java" > "$build/gradle-$abi.log" 2>&1 || { tail -n 40 "$build/gradle-$abi.log"; exit 1; }
+  -Porpheus.sdlJava="$deps/sdl-java/app/src/main/java" > "$build/gradle-$abi.log" 2>&1 || { tail -n 40 "$build/gradle-$abi.log"; exit 1; }
 apk=$(find "$src/android" \( -name "app-$variant.apk" -o -name "app-$variant-unsigned.apk" \) 2>/dev/null | head -n 1)
 [ -n "$apk" ] || { echo "android_apk: no APK produced"; exit 1; }
 # every native library must load on a 16 KiB-page device: PT_LOAD p_align >= 16384 in each lib/*/*.so of the APK, and each stored at a 16 KiB offset (not just zipalign's offsets)

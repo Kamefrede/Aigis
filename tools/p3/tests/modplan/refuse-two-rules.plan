@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+source rules a.rules 1 provider=orpheus.noop owns=damage.before_clamp
+source rules b.rules 1 provider=orpheus.noop
+expect RULES a.rules b.rules

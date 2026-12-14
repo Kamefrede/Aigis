@@ -1,0 +1,42 @@
+managed_pair_test (C1a): the managed pair on this target's real file system
+registry: duplicate owner DUPLICATE_OWNER; a 70000-byte save budget LIMIT; a cycle CYCLE (orpheus.test.a>orpheus.test.b>orpheus.test.c)
+sealed order: orpheus.test.counter, orpheus.test.note (registered note first)
+slot names: Save0..Save15 managed; SaveG (Answer), 99998/99999 (alternate ids), 21569 (other game), Save16: refused
+a save whose image fails the retail checks: IMAGE; a capture over its budget: CAPTURE (owner orpheus.test.note); the old pair stays
+a required participant without managed_save: PARTICIPANT_MISSING
+killed after verified: recover -> restored-old, slot holds the old pair
+killed after decision: recover -> finished-new, slot holds the new pair
+killed after installed: recover -> finished-new, slot holds the new pair
+killed after acknowledged: recover -> finished-new, slot holds the new pair
+begin expecting generation 2 after a kill before the decision: GENERATION expected=2 actual=1
+abort before the decision -> aborted; again -> none
+precommit cancels keep generation 1 and its manifest; the next save is generation 2 with parent = that manifest, same lineage
+cancel or kill after each of the 7 game steps before the final poll: the old pair, the slot folder clean (14 cases)
+retried create (EEXIST, not re-seeded) and write: published generation 2; a file outside {image, icon.ico, icon.sys}: ROUTE_MISS; out of bounds: BOUNDS
+create/write with no open transaction: ROUTE_MISS (no raw fallback)
+a second process asking for a slot in transaction: BUSY; after the release: granted
+refusal corrupt-sidecar: INTEGRITY owner=state key=orpheus.parts; preserved byte for byte; participants untouched
+refusal corrupt-image: INTEGRITY owner=state key=image; preserved byte for byte; participants untouched
+refusal external-image: INTEGRITY owner=state key=image; preserved byte for byte; participants untouched
+refusal corrupt-manifest: INTEGRITY owner=state key=orpheus.manifest; preserved byte for byte; participants untouched
+a save over a pair that fails verification: INTEGRITY (preserved, not overwritten)
+refusal missing-required-part: PART_MISSING owner=orpheus.test.extra key=required; preserved byte for byte; participants untouched
+refusal newer-registry-version: VERSION owner=orpheus.test.counter key=schema; preserved byte for byte; participants untouched
+refusal unknown-required-part: UNKNOWN_PART owner=orpheus.test.extra key=required; preserved byte for byte; participants untouched
+refusal participant-refuses-its-record: PART_INVALID owner=orpheus.test.counter key=validate; preserved byte for byte; participants untouched
+an unknown optional part (orpheus.test.note) loads, is carried into generation 2 byte for byte and reads back as 'note-21'
+refusal ordinary-slot-same-bytes: NO_PAIR owner=state key=; preserved byte for byte; participants untouched
+refusal orphan-generation-no-current: NO_PAIR owner=state key=; preserved byte for byte; participants untouched
+refusal loose-copy-of-another-slot: SLOT_MISMATCH owner=state key=slot; preserved byte for byte; participants untouched
+a torn journal: recover, save and load refused RECOVERY_REQUIRED; preserved byte for byte
+refusal torn-journal: RECOVERY_REQUIRED owner=state key=journal; preserved byte for byte; participants untouched
+refusal pending-journal-foreign-current: RECOVERY_REQUIRED owner=state key=current; preserved byte for byte; participants untouched
+advice: Managed save refused (PART_MISSING, orpheus.test.extra): a part the active mods require is missing from this save. Nothing was changed or deleted; the save is kept as it is. To keep playing, start without mods and use an ordinary save (the retail path); this save can be resumed with the same mods once the cause is fixed.
+matrix without an old pair: a save is 36 mutating operations
+matrix with an old pair: a save is 42 mutating operations
+matrix kill: 78 injections, outcome old/absent 58, new 20, other 0
+matrix torn: 78 injections, outcome old/absent 58, new 20, other 0
+matrix nospc: 78 injections, outcome old/absent 58, new 20, other 0
+matrix eio: 78 injections, outcome old/absent 58, new 20, other 0
+matrix full: 78 injections, outcome old/absent 58, new 20, other 0
+matrix recovery: 982 kills inside recovery, each the same outcome as the uninterrupted recovery

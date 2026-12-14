@@ -36,6 +36,13 @@ static struct {
     uint64_t excluded[8];
     P4TextureDumpStats stats;
 } dump;
+/* pcsx2-names.txt: written on the game thread only (p4_texture_dump_pcsx2_name), never by the worker */
+static struct {
+    FILE *file;
+    uint64_t *seen; /* open addressing over a hash of key + name; 0 empty */
+    size_t cap, count;
+    int failed;
+} names;
 
 static const char *origin_name(enum P4TextureOrigin origin)
 {
@@ -216,6 +223,41 @@ fail:
     return -1;
 }
 int p4_texture_dump_active(void) { return dump.active; }
+
+static uint64_t pair_hash(const char *key, const char *name)
+{
+    uint64_t h=1469598103934665603ull; /* FNV-1a */
+    for (const char *p=key;*p;++p) { h^=(uint8_t)*p; h*=1099511628211ull; }
+    h^=' '; h*=1099511628211ull;
+    for (const char *p=name;*p;++p) { h^=(uint8_t)*p; h*=1099511628211ull; }
+    return h?h:1;
+}
+void p4_texture_dump_pcsx2_name(const char key[65], const char *pcsx2_name)
+{
+    char path[PATH_CAP];
+    uint64_t h;
+    size_t i;
+    if (!dump.active || names.failed || !key || !key[0] || !pcsx2_name || !pcsx2_name[0]) return;
+    if (names.count*2>=names.cap) {
+        size_t cap=names.cap?names.cap*2:4096;
+        uint64_t *grown=calloc(cap,sizeof *grown);
+        if (!grown) { names.failed=1; return; }
+        for (size_t k=0;k<names.cap;++k) if (names.seen[k]) {
+            size_t j=(size_t)(names.seen[k]&(cap-1));
+            while (grown[j]) j=(j+1)&(cap-1);
+            grown[j]=names.seen[k];
+        }
+        free(names.seen); names.seen=grown; names.cap=cap;
+    }
+    h=pair_hash(key,pcsx2_name);
+    for (i=(size_t)(h&(names.cap-1));names.seen[i];i=(i+1)&(names.cap-1)) if (names.seen[i]==h) return;
+    if (!names.file) {
+        if (snprintf(path,sizeof path,"%s/pcsx2-names.txt",dump.directory)>=(int)sizeof path ||
+            !(names.file=p4_host_fopen(path,"ab"))) { names.failed=1; return; }
+    }
+    names.seen[i]=h; ++names.count;
+    if (fprintf(names.file,"%s %s\n",key,pcsx2_name)<0 || fflush(names.file)!=0) names.failed=1;
+}
 int p4_texture_dump_submit(const P4TexturePixels *p, enum P4TextureOrigin origin, const char *name, char key_out[65])
 {
     char key[65];
@@ -303,5 +345,9 @@ int p4_texture_dump_finish(void)
         (unsigned long long)dump.stats.errors);
     SDL_DestroyCondition(dump.condition); SDL_DestroyMutex(dump.mutex);
     free(dump.keys); dump.keys=NULL; dump.active=0;
+    if (names.file && fclose(names.file)!=0) names.failed=1;
+    free(names.seen);
+    if (names.failed) fprintf(stderr,"texture dump: pcsx2-names.txt is incomplete\n");
+    memset(&names,0,sizeof names);
     return failed?-1:0;
 }

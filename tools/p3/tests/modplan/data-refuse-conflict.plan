@@ -1,0 +1,10 @@
+orpheus-plan-input 1
+limit data=1
+# two packages set one field to different values, no recorded pick: refused naming both, the row, the field, the values and the source lines
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+pristine skill/agi Power=40 EffectKind=1 Flags=0
+source data a.mod 1
+patch 1 skill/agi Power set 60 at=data/skills.toml:3
+source data b.mod 1
+patch 1 skill/agi Power set 80 at=data/balance.toml:12
+expect CONFLICT_FIELD a.mod b.mod skill/agi Power 60 80 data/skills.toml:3 data/balance.toml:12

@@ -26,9 +26,23 @@ fi
 "$cc" "${flags[@]}" -I"$platform/config" -I"$platform/files" "$tests/p4iso_cache_test.c" \
     "$platform/config/p4elf_cache.c" "$platform/files/iso9660.c" "$platform/content_digest.c" -o "$build/cache.exe"
 "$cc" "${flags[@]}" -I"$platform/files" "$tests/disc_check_test.c" "$platform/files/disc_check.c" "$platform/files/iso9660.c" -o "$build/disc.exe"
+for t in mods_folder reloaded; do
+    "$cc" "${flags[@]}" -Isrc -I"$platform/files" "$tests/${t}_test.c" "$platform/files/mods_folder.c" "$platform/files/reloaded.c" \
+        "$platform/files/vfs.c" "$platform/files/iso9660.c" "$platform/os/$os" "${libs[@]}" -o "$build/$t.exe"
+done
+# the launch planner (corpus + permutations) and the mods gate (safe mode, all-or-nothing, drift, boot record): tools/p3/tests/modgate.sh
+"$cc" "${flags[@]}" -I"$platform/mod" "$tests/modplan_test.c" "$platform/mod/modplan.c" "$platform/content_digest.c" -o "$build/modplan.exe"
+"$cc" "${flags[@]}" -Isrc -I"$platform/files" -I"$platform/mod" -include p4pc/compat.h -DP3_MODAPI=1 -DP3GATE_NO_SDL=1 -DP3GATE_TEST=1 \
+    "$tests/modgate_test.c" "$platform/mod/modgate.c" "$platform/mod/modplan.c" "$platform/content_digest.c" "$platform/files/mods_folder.c" \
+    "$platform/files/reloaded.c" "$platform/files/vfs.c" "$platform/files/iso9660.c" "$platform/mod/p3mod_host.c" "$platform/mod/p3mod_bridge.c" \
+    "$platform/mod/p3mod_registry.c" "$platform/mod/p3mod_trace.c" "$platform/os/$os" "${libs[@]}" -o "$build/modgate.exe"
+# the texture pack converter (src/render/p4texconv.c): ASTC / BC7 error, the in-place GS alpha remap, the blob format (synthetic images, no pack)
+"$cc" "${flags[@]}" -Isrc/render -Ithird_party -w -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_CPP "$tests/texpack_test.c" \
+    src/render/p4texconv.c src/render/p4content_mips.c third_party/lodepng/lodepng.c third_party/bc7enc/bc7enc.c -lm -o "$build/texpack.exe"
 "$cc" "${flags[@]}" -I"$platform" "$tests/p4update_managed_test.c" "$platform/diag/p4update.c" \
     "$platform/diag/p4update_net.c" "$platform/config/p4cfg.c" "$platform/os/$os" "${libs[@]}" -o "$build/managed.exe"
 "$cc" "${flags[@]}" "$tests/cbs_import_test.c" third_party/miniz/miniz_tinfl.c -o "$build/cbs.exe"
+"$cc" "${flags[@]}" -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_CPP "$tests/lodepng_test.c" third_party/lodepng/lodepng.c -o "$build/lodepng.exe"
 for test in ee_add_inline ee_libm_p3 ee_div; do
     objects=()
     case $test in
@@ -45,6 +59,16 @@ done
 cd "$build"
 "${run[@]}" "./$exe" --version | tee version.txt
 grep -F "(commit ${P4PC_CHECK_SHA:0:12})" version.txt
-for test in cache disc managed cbs ee_libm_p3 ee_div ee_add_inline; do
+for test in cache disc managed cbs mods_folder reloaded texpack lodepng ee_libm_p3 ee_div ee_add_inline; do
     timeout 300 "${run[@]}" "./$test.exe"
+done
+timeout 300 "${run[@]}" ./modplan.exe /orpheus/src/tools/p3/tests/modplan/*.plan
+for scenario in off safe safe-env armed drift-open drift-mount drift-tex drift-tex-worker bad-folder bad-rules rules-host-refused boot; do
+    timeout 300 "${run[@]}" ./modgate.exe "$build/modgate-work" "$scenario"
+done
+for start in 1 2; do
+    timeout 300 "${run[@]}" ./modgate.exe "$build/modgate-work" cache-run "$start"
+done
+for want in legacy legacy off legacy; do
+    timeout 300 "${run[@]}" ./modgate.exe "$build/modgate-work" boot-run "$want"
 done

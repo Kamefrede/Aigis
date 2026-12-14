@@ -1,0 +1,4 @@
+id = "sam.test"
+name = "Test"
+version = "1.0.0"
+api = 1

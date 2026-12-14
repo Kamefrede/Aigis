@@ -1,0 +1,6 @@
+orpheus-plan-input 1
+source files a.hardmode 1 incompatible=b.easymode
+file DATA/X.BIN @a
+source files b.easymode 1
+file DATA/Y.BIN @b
+expect INCOMPATIBLE a.hardmode b.easymode

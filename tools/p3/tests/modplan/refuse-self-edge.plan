@@ -1,0 +1,5 @@
+orpheus-plan-input 1
+# a source after itself: a self edge is a cycle, not ignored
+source files a.mod 1 after=a.mod
+file DATA/X.BIN @x
+expect CYCLE a.mod itself

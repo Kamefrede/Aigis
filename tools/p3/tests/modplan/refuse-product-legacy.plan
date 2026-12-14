@@ -1,0 +1,8 @@
+orpheus-plan-input 1
+# an AI rules provider (synthetic: not linked) owns battle.ai; the Aemulus output replaces AICALC.TBL as a whole file
+provider orpheus.test-ai ai.tables
+source legacy legacy.aemulus -
+file BTL/BATTLE/MSG.TBL @msg
+file BTL/BATTLE/AICALC.TBL @ai
+source rules example.ai 1 provider=orpheus.test-ai owns=ai.tables
+expect CONFLICT_PRODUCT legacy.aemulus example.ai BTL/BATTLE/AICALC.TBL battle.ai

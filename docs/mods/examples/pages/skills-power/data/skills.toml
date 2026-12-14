@@ -1,0 +1,7 @@
+# Agi's Power on the disc is 40 (decomp docs/data-tables-battle.md, "Example").
+[Agi]
+Power = 60
+
+[Bufu]
+Power.scale = "3/2"
+Power.atMost = 55

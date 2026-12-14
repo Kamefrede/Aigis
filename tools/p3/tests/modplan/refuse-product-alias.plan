@@ -1,0 +1,7 @@
+orpheus-plan-input 1
+# the same product through another spelling (the Answer's table, lower case, backslashes, the container's name): classified by product
+provider orpheus.test-ai ai.tables
+source files p3f.graphics 1
+file btl.cvm\battle\aicalc_f.tbl;1 @ai
+source rules example.ai 1 provider=orpheus.test-ai owns=ai.tables
+expect CONFLICT_PRODUCT p3f.graphics example.ai BTL/BATTLE/AICALC_F.TBL

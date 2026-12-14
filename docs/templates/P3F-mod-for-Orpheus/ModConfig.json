@@ -1,0 +1,30 @@
+{
+  "ModId": "yourname.p3f.yourmod",
+  "ModName": "Your mod's name",
+  "ModAuthor": "Your name",
+  "ModVersion": "1.0.0",
+  "ModDescription": "What your mod changes, in one sentence. Works on Orpheus (the PC port of Persona 3 FES) via Aemulus or Reloaded-II.",
+  "ModDll": "",
+  "ModIcon": "Preview.png",
+  "ModR2RManagedDll32": "",
+  "ModR2RManagedDll64": "",
+  "ModNativeDll32": "",
+  "ModNativeDll64": "",
+  "Tags": [
+    "Persona 3 FES",
+    "Orpheus"
+  ],
+  "CanUnload": null,
+  "HasExports": null,
+  "IsLibrary": false,
+  "ReleaseMetadataFileName": "Sewer56.Update.ReleaseMetadata.json",
+  "PluginData": {},
+  "IsUniversalMod": false,
+  "ModDependencies": [],
+  "OptionalDependencies": [],
+  "SupportedAppId": [
+    "p3pc.exe",
+    "p3pc"
+  ],
+  "ProjectUrl": ""
+}

@@ -13,7 +13,7 @@ Izanagi (Persona 4) ships this app already; it was left out of the import (UPSTR
 | Part | Izanagi | Orpheus |
 | --- | --- | --- |
 | Build image: SDK 34, NDK r27.2 (clang 18), Gradle 8.7, JDK 21 | `ci/android/Dockerfile` | the same image (`p4pc-android-z1-20261113` on <build-host>) |
-| SDL3 and the LGPL FFmpeg 7.1.6 subset for the ABI | `ci/android/build_deps.sh` | the same script; SDL **3.2.12** on Android (3.2.10's AAudio output spliced the sound: SDL #12882; the desktop builds stay on 3.2.10), cached in `~/orpheus/android-cache` on the host (a changed recipe rebuilds it) |
+| SDL3 3.4.22 and the LGPL FFmpeg 7.1.6 subset for the ABI | `ci/android/build_deps.sh` | cached in `~/orpheus/android-cache/deps-sdl<version>-ffmpeg<version>` on the host (`build_deps.sh --name`: one directory per pinned pair) |
 | 64-bit model for AArch64: rewritten mirror, tables `--ptr64 --arm64 --pic` | `cmake/sources/080-port64-profile.cmake`, `350-port64-player.cmake` | `cmake/p3/010`, `050`, `060`, `150`, `900` (`P4_ANDROID64`, `P4_PORT64`, `P4_OBJ64`) |
 | Entry: `SDL_main` on a thread whose stack is the guest arena, log pipe, `exit` wrapper, executable extracted from the disc image | `src/platform/android/android_main.c` | the same file without the mod, settings-page and scheduling-hook parts Orpheus does not have |
 | Java: launcher (Storage Access Framework picker), activity, touch pad, log export | `android/` (`org.p4pc.game`) | `android/` (`io.github.raikaru.orpheus`, app name Orpheus, neutral icon) |

@@ -30,7 +30,7 @@ if(P4_WIN32 OR P4_WIN64)
     # the Win32 functions of those names; the port's own Win32 calls are `__imp_` references, which the tables step treats as the host's)
     list(APPEND P4_HOST_LIB_ARGS --host-name __ImageBase)
     # Win32 functions the port calls through plain (not `__imp_`) references, because their headers do not declare them dllimport
-    foreach(_p4_w32 CreateToolhelp32Snapshot Module32First Module32Next RtlCaptureStackBackTrace)
+    foreach(_p4_w32 CreateToolhelp32Snapshot Module32First Module32Next Process32FirstW Process32NextW RtlCaptureStackBackTrace)
       list(APPEND P4_HOST_LIB_ARGS --host-name ${_p4_w32})
     endforeach()
   endif()

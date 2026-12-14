@@ -1,0 +1,13 @@
+$ orpheus-mods pack mod --out dist --target w64 --pristine <pristine.txt>
+Packed sam.test-1.0.0.zip (3 files, 833 bytes):
+  README.txt
+  data/skills.toml
+  mod.toml
+zip sha256      0039450301baacf84d88687f1920314726ae898ee6d23d3cea79c29e37a41ecf
+package digest  db9dfee51c7d2f320bac7cd0cc221d4336e8144aa2e9c7f3c329233761905809  (sha256 of orpheus-pack.txt: the files and their hashes)
+Note: the pack is valid, but uses things this Orpheus doesn't offer yet (`orpheus-mods check` lists them): players can check and preview it, the game refuses it until then.
+exit 0
+
+$ orpheus-mods pack mod --out dist --target w64 --pristine <pristine.txt>
+pack: sam.test-1.0.0.zip exists (use --force to replace it; nothing was written)
+exit 1

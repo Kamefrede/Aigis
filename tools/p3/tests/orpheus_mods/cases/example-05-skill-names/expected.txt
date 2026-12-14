@@ -1,0 +1,8 @@
+$ orpheus-mods check <05-skill-names> --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: max.skill-names 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  max.skill-names  text/skills.toml:5  Data.Skills.Name isn't available in this Orpheus (player profile, w64). It arrives with lane A4 (names through the same publisher as Power).  [TEXT_NAME_UNAVAILABLE]
+             check validates the names now (length, characters); the game refuses the mod until then.
+
+Result: CHECKED, NOT PLAYABLE YET: valid (plan dec450d40790c432, content 24655db8f2490576), but 1 thing is not available in this Orpheus (player profile, w64). Nothing was started.
+exit 3

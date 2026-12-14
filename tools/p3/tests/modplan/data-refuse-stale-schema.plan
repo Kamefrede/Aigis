@@ -1,0 +1,9 @@
+orpheus-plan-input 1
+limit data=1
+# checked against another schema (an older pin): check again
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+schema 0000000000000000000000000000000000000000000000000000000000000000
+pristine skill/agi Power=40 EffectKind=1 Flags=0
+source data a.mod 1
+patch 1 skill/agi Power add 5
+expect DATA_STALE a.mod 0000000000000000

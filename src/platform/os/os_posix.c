@@ -800,6 +800,32 @@ void p4_os_directory_unlock(uintptr_t token[2]) {
     token[0] = token[1] = 0;
 }
 
+int p4_os_entry_facts(const char *path, P4OSEntryFacts *out) {
+    struct stat st;
+    if (!path || !out) { errno = EINVAL; return -1; }
+    if (lstat(path, &st) != 0) return -1;
+    out->size = (uint64_t)st.st_size; out->mtime = (int64_t)st.st_mtime; out->ctime = (int64_t)st.st_ctime;
+    out->is_dir = S_ISDIR(st.st_mode) != 0; out->is_file = S_ISREG(st.st_mode) != 0;
+    return 0;
+}
+
+typedef struct { const char *dir; void (*visit)(const char *, const P4OSEntryFacts *, void *); void *user; int failed; } FactsWalk;
+static void facts_visit(const char *name, void *user) {
+    FactsWalk *w = user;
+    char path[PATH_MAX];
+    P4OSEntryFacts facts;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return;
+    if ((size_t)snprintf(path, sizeof path, "%s/%s", w->dir, name) >= sizeof path || p4_os_entry_facts(path, &facts) != 0) { w->failed = 1; return; }
+    w->visit(name, &facts, w->user);
+}
+int p4_os_list_dir_facts(const char *path, void (*visit)(const char *name, const P4OSEntryFacts *facts, void *user), void *user) {
+    FactsWalk w = {path, visit, user, 0};
+    if (!path || !visit) { errno = EINVAL; return -1; }
+    if (p4_os_list_dir(path, facts_visit, &w) != 0) return -1;
+    if (w.failed) { errno = EIO; return -1; }
+    return 0;
+}
+
 int p4_os_list_dir(const char *path, void (*visit)(const char *name, void *user), void *user) {
     DIR *directory = opendir(path);
     struct dirent *entry;

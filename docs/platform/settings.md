@@ -36,12 +36,26 @@ The generated desktop player template selects a 1280x960 window, `fit=4:3` and
 mapping. Other player keys are:
 
 - `[game] iso`: validated disc path; `P4PC_ISO` overrides it. See [startup](playing.md).
-- `[game] mode` / `P4PC_MODE`, `[golden]` (`install`, `hca_key`), `[mods]`, `[packs]` and `[lockstep]`: keys of Izanagi's Persona 4 layers (Golden mode, the mod host, the lockstep tooling), which Orpheus does not
-  build. The template still lists some of them; nothing in Orpheus acts on them (`mods.enabled` and `mods.load_order` are dropped when the file is read).
+- `[mods] folder` / `P4PC_MODS_DIR`: the mods folder, a folder of loose game files laid out like an Aemulus Package Manager build (empty, the default: no mods).
+  A launch from Aemulus (PCSX2's arguments) or with `--mods FOLDER` sets it for that run without writing the file. `[mods] notice` is written by the game: which
+  "needs PCSX2" message the player has already seen. See [the player guide](../MODS.md) and [the contract](../p3/MODS-FILES.md).
+- `[mods] reloaded` / `P4PC_RELOADED`: play the mods enabled for Orpheus in Reloaded-II (empty, the default: off). `auto` finds Reloaded-II where it keeps its
+  settings (Windows: `%APPDATA%\Reloaded-Mod-Loader-II`; Linux: `$WINEPREFIX`, `~/.wine`, Steam's Proton prefixes); or give Reloaded-II's folder, its
+  `ReloadedII.json` or its Wine prefix. `--reloaded[=WHERE]` and a start from Reloaded-II's launcher turn it on for that run without writing the file.
+  `[mods] reloaded_app` / `P4PC_RELOADED_APP`: the Reloaded-II application id to use when it has more than one for Orpheus. `[mods] reloaded_notice` is
+  written by the game (the last "cannot fully work" message seen). See [the player guide](../MODS.md#reloaded-ii).
+- `[game] mode` / `P4PC_MODE`, `[golden]` (`install`, `hca_key`), `[mods] enabled` / `load_order`, `[packs]` and `[lockstep]`: keys of Izanagi's Persona 4 layers (Golden mode, the mod host, the lockstep tooling), which Orpheus does not
+  build (`parked/p4`). The template still lists some of them; nothing in Orpheus acts on them (`mods.enabled` and `mods.load_order` are dropped when the file is read).
 - `movie.hwdecode` / `P4PC_MOVIE_HWDECODE`: `auto` (default) or `off`. Android: decode Golden's VP9 movies on the hardware decoder when there is one, libavcodec
   otherwise and if it fails. `movie.hwverify` / `P4PC_MOVIE_HWVERIFY`: pictures compared with libavcodec at the start (default 1, `-1` all, `0` none).
   `movie.gpuscale` / `P4PC_MOVIE_GPUSCALE`: `auto` (on for Android), `on`, `off`; `movie.gpu` / `P4PC_MOVIE_GPU=0`: no GPU movie path at all.
   See [movie player](../movie_player.md#7-goldens-movies-on-android-hardware-decode-and-gpu-scaling).
+- `[textures] pack` / `P4PC_TEXTURE_PACK` / `p3pc --textures FOLDER` (that run only): an HD texture pack folder (a PCSX2 pack or an Orpheus native pack). Empty (the default): the game's own
+  textures, pixel-identical. A PCSX2 pack is converted into `texture-cache/` in this folder. One of the mods gate's sources ([the player guide](../MODS.md)): `--safe-mode` turns it off.
+- `[textures] convert` / `P4PC_TEXTURE_CONVERT`: how a PCSX2 pack is converted. `used` (the default on desktops): each texture when the game first shows it,
+  in the background (the cache grows with what you play); `all`: the whole pack once, in the background (P3HD 0.14: 5.35 GB); `none` (the default on Android):
+  nothing is converted, only an already converted pack is used (convert it on a desktop with `p3pc --convert-textures FOLDER --astc` and copy it). Empty: the default.
+  RecompLauncher: the optional texture pack folder under Add-ons. See [texture packs](../p3/TEXTURE-REPLACE.md).
 - `[updates] check` / `P4PC_UPDATE_CHECK`: `0` (the default: opt-in) never connects; `1` lets a player run look on GitHub at most once a day for a newer release and say so in **Config > SUPPORT**. One request,
   no identifier, no telemetry: see [diagnostics](diagnostics.md#update-check) and its [privacy note](diagnostics.md#privacy). The SUPPORT page (player runs only) also saves a crash report and has this
   setting as a toggle ([crash reports](diagnostics.md#crash-reports)). Tests and gates never connect; RecompLauncher (`RECOMPLAUNCHER=1`) leaves the check off.

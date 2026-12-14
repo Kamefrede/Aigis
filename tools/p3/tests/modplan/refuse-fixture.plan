@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+# the stall fixture is a test fixture, not a mod: a player plan (fixtures not allowed, the default) refuses it
+source rules a.stall 1 provider=orpheus.fixture-stall owns=fixture.order_hold observes=trace
+expect PROVIDER a.stall orpheus.fixture-stall fixture

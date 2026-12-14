@@ -16,6 +16,9 @@
 #include "../platform/config/p4cfg.h"
 #include "p4gl_readback.h"
 #include "p4gl.h"
+#include "p4gl_texpack.h"
+#include "p4gl_texreplace.h"
+#include "p4pc/texture_key.h"
 #include "p4pc/gmem.h"
 #include "p4pc/platform.h"
 #include "p4pc/battle_sim.h"
@@ -63,6 +66,10 @@ typedef struct RasterSlot {
     P4ContentRaster *content;
     uint8_t content_origin;
     uint8_t aKnown, aLo, aHi; /* the alpha range of the uploaded pixels (p4gl_raster_alpha_range); valid only while aKnown */
+    uint8_t replaced; /* the texture is a texture pack image (p4gl_texpack.c), not the raster's own pixels */
+    uint8_t tpPending; /* a texture pack lookup of tpFp (these pixels) is under way: its replacement is swapped in when it is ready */
+    P4TexPackFp tpFp;
+    uint8_t rKnown, rLo, rHi; /* replaced: the alpha range of the original's whole CLUT (p4gl_raster_replaced_alpha_range); valid only while rKnown */
 } RasterSlot;
 
 static RasterSlot sSlots[P4GL_RASTER_SLOTS];
@@ -120,6 +127,9 @@ static RasterSlot *slotClaim(P4RwRaster *key)
         freeSlot->content = NULL;
         freeSlot->content_origin = P4_TEXTURE_UNKNOWN;
         freeSlot->aKnown = 0;
+        freeSlot->replaced = 0;
+        freeSlot->tpPending = 0;
+        freeSlot->rKnown = 0;
     }
     return freeSlot;
 }
@@ -247,6 +257,20 @@ void p4gl_raster_content_reset(void)
  * Submit copies the used palette bytes before returning to this scratch. */
 static uint8_t capturePaletteScratch[256*4];
 
+/* The P4TEX-V1 format numbers of a raster upload (docs/platform/content_packs.md): ONE rule for the texture dump (captureRaster) and the texture pack's
+ * key (texpackUpload), so that a texture keyed at its first hit in a pack and the same texture in a dump get the same key, with the content-source
+ * tracking on (a dump) or off (play). Taken from the raster alone, never from the provenance: every CLUT this port uploads is 32-bit in raster
+ * memory, so a palette is RGBA8888 (P3's TMX loader, uttmxCreateRasterFromTmx, copies 4 bytes per entry into a 0x504 raster whatever CLUT format
+ * the TMX header names; native TXD palettes are 8888). The RGB555-derived palette format came only from a provenance record of P4's TMX decoder
+ * (p4_content_tmx_image, retail P4 0x00463930, parked): play keyed such a texture RGBA8888, a dump RGB555. */
+static void rasterKeyFormat(const P4RwRaster *r, uint32_t *format, uint32_t *paletteFormat, uint32_t *entries)
+{
+    const uint32_t base=formatBase(r);
+    *format=base==0x4000u?P4_TEX_PAL4:base==0x2000u?P4_TEX_PAL8:base>>8;
+    *entries=base==0x4000u?16u:base==0x2000u?256u:0u;
+    *paletteFormat=*entries?P4_PAL_RGBA8888:P4_PAL_NONE;
+}
+
 
 static void captureRaster(const P4RwRaster *r, RasterSlot *s, const uint8_t *rgba)
 {
@@ -265,20 +289,26 @@ static void captureRaster(const P4RwRaster *r, RasterSlot *s, const uint8_t *rgb
     }
     memset(&pixels,0,sizeof pixels);
     pixels.width=(uint32_t)r->width; pixels.height=(uint32_t)r->height;
-    pixels.format=s->content->source.format;
-    if (!pixels.format)
-        pixels.format=base==0x4000u?P4_TEX_PAL4:base==0x2000u?P4_TEX_PAL8:base>>8;
+    rasterKeyFormat(r,&pixels.format,&pixels.palette_format,&pixels.palette_entries);
     pixels.rgba=rgba;
-    if (base==0x4000u || base==0x2000u) {
-        pixels.palette_entries=base==0x4000u?16:256;
-        pixels.palette_format=s->content->source.palette_format;
-        if (!pixels.palette_format) pixels.palette_format=P4_PAL_RGBA8888;
+    if (pixels.palette_entries) {
         for (uint32_t i=0;i<pixels.palette_entries;++i)
             paletteEntry(r,i,base==0x2000u,capturePaletteScratch+4*i);
         pixels.palette=capturePaletteScratch;
     }
     s->content->key[0]=0;
     p4_texture_dump_submit(&pixels,origin,s->content->source.key,s->content->key);
+    if (s->content->key[0] && s->pixels) {
+        /* the name a PCSX2-layout pack matches this texture by (the texture pack's own lookup, p4gl_texpack.c runJob): a dump PNG copied under it replaces it */
+        static uint8_t scratch[1024*1024*4];
+        P4TexReplaceKey rk;
+        char name[96];
+        if (p4gl_texreplace_raster_key(r->cFormat,(int32_t)r->width,(int32_t)r->height,r->stride,s->pixels,
+                r->palette?(const uint8_t *)P4_G2H(r->palette):NULL,scratch,&rk)==0) {
+            p4gl_texreplace_key_name(&rk,name,sizeof name);
+            p4_texture_dump_pcsx2_name(s->content->key,name);
+        }
+    }
 }
 
 /* The CLUT as RGBA8 entries (paletteEntry of each index), once per texture: the per-pixel lookup of a 256-colour texture was a G2H, the CSM1 index swizzle and the
@@ -530,6 +560,131 @@ static void rememberUpload(const P4RwRaster *r, RasterSlot *s, size_t bytes, siz
     s->uploadStamp = u->stamp = sUploadClock;
 }
 
+/* The slot's texture became a texture pack image: the alpha range of the ORIGINAL's whole CLUT is what the alpha test of its draws is decided by
+ * (p4gl_raster_replaced_alpha_range, PCSX2's rule), never the replacement's own pixels. */
+static void noteReplaced(const P4RwRaster *r, RasterSlot *s)
+{
+    const uint32_t base = formatBase(r);
+
+    s->replaced = 1;
+    s->aKnown = 0; /* the replacement's alpha is not these pixels' */
+    s->rKnown = 0;
+    if ((base == 0x2000u || base == 0x4000u) && r->palette != 0) {
+        /* every CLUT entry, used or not, as PCSX2 reads the CLUT's alpha range */
+        uint8_t lut[256][4];
+        const uint32_t entries = base == 0x2000u ? 256u : 16u;
+        paletteLut(r, base == 0x2000u, entries, lut);
+        s->rLo = 255;
+        s->rHi = 0;
+        for (uint32_t i = 0; i < entries; i++) {
+            s->rLo = lut[i][3] < s->rLo ? lut[i][3] : s->rLo;
+            s->rHi = lut[i][3] > s->rHi ? lut[i][3] : s->rHi;
+        }
+        s->rKnown = 1;
+    }
+}
+
+int p4gl_raster_replaced_alpha_range(const P4RwRaster *raster, unsigned *lo, unsigned *hi)
+{
+    const RasterSlot *s = raster != NULL ? slotFind(raster) : NULL;
+
+    if (s == NULL || !s->replaced || !s->rKnown || s->texture == 0) {
+        return 0;
+    }
+    *lo = s->rLo;
+    *hi = s->rHi;
+    return 1;
+}
+
+/* A texture pack (off unless one is set: p4gl_texpack.h). A replacement already at hand becomes the texture now; otherwise the original pixels are uploaded
+ * as without a pack and, the first time these pixels are seen, a lookup is queued: its result is swapped in by p4gl_raster_texpack_frame. Returns 1 (the
+ * upload is done). */
+static int texpackUpload(P4RwRaster *r, RasterSlot *s, const uint8_t *rgba, uint8_t alphaLo, uint8_t alphaHi)
+{
+    const uint32_t base = formatBase(r);
+    uint8_t pal[256 * 4];
+    P4TexPackUpload u;
+
+    memset(&u, 0, sizeof u);
+    u.width = (uint32_t)r->width;
+    u.height = (uint32_t)r->height;
+    u.cFormat = r->cFormat;
+    u.stride = r->stride;
+    u.rgba = rgba;
+    u.shadow = s->pixels;
+    {
+        uint32_t entries, paletteFormat;
+        rasterKeyFormat(r, &u.texFormat, &paletteFormat, &entries); /* the P4TEX-V1 key as the dump names it */
+        if (entries != 0 && r->palette != 0) { /* without a CLUT there is no key (p4_texture_key refuses it), never another one */
+            u.paletteEntries = entries;
+            u.palFormat = paletteFormat;
+        }
+    }
+    if (u.paletteEntries != 0) {
+        for (uint32_t i = 0; i < u.paletteEntries; i++) {
+            paletteEntry(r, i, base == 0x2000u, pal + 4u * i);
+        }
+        u.palette = pal;
+        u.gsPalette = (const uint8_t *)P4_G2H(r->palette);
+    }
+    const P4TexPackFp fp = p4gl_texpack_fingerprint(&u);
+    const int state = p4gl_texpack_state(&fp);
+    s->tpFp = fp;
+    s->tpPending = 0;
+    if (state == P4TEXPACK_READY) {
+        if (s->texture != 0) {
+            p4gl_im2d_flush(); /* quads the Im2D batcher still holds sample this texture as it was when they were drawn */
+        }
+        if (p4gl_texpack_upload(&fp, &s->texture)) {
+            noteReplaced(r, s);
+            return 1;
+        }
+    }
+    if (s->replaced) { /* replaced before, not now (other pixels or another palette): a fresh texture of the raster's own size */
+        p4gl_im2d_flush();
+        p4gl_glDeleteTextures(1, &s->texture);
+        s->texture = 0;
+        s->replaced = 0;
+    }
+    uploadRgba8(s, r->width, r->height, rgba);
+    noteAlphaRange(r, s, alphaLo, alphaHi);
+    if (state == P4TEXPACK_PENDING || (state == P4TEXPACK_UNKNOWN && p4gl_texpack_submit(&fp, &u))) {
+        s->tpPending = 1;
+    }
+    return 1;
+}
+
+static void texpackResolved(const P4TexPackFp *fp, int state, void *user)
+{
+    (void)user;
+    for (unsigned i = 0; i < P4GL_RASTER_SLOTS; i++) {
+        RasterSlot *s = &sSlots[i];
+
+        if (s->state != P4_SLOT_USED || !s->tpPending || s->tpFp.lo != fp->lo || s->tpFp.hi != fp->hi) {
+            continue;
+        }
+        s->tpPending = 0;
+        if (state == P4TEXPACK_READY) {
+            if (s->texture != 0) {
+                p4gl_im2d_flush();
+            }
+            if (p4gl_texpack_upload(fp, &s->texture)) {
+                noteReplaced(s->key, s);
+            }
+        }
+    }
+}
+
+void p4gl_raster_texpack_frame(void)
+{
+    if (p4gl_texreplace_guard_poll != NULL) {
+        p4gl_texreplace_guard_poll(); /* a pack file the mods gate refused on a worker thread: the game stops here, on its own thread */
+    }
+    if (p4gl_texpack_on) {
+        p4gl_texpack_poll(texpackResolved, NULL);
+    }
+}
+
 /* Converts and uploads the whole level 0 shadow. Returns 0 on success. */
 static int uploadRaster(P4RwRaster *r, RasterSlot *s)
 {
@@ -559,6 +714,14 @@ static int uploadRaster(P4RwRaster *r, RasterSlot *s)
     }
     convertToRgba8(r, s->pixels, rgba, &alphaLo, &alphaHi);
     if (p4_texture_dump_active()) captureRaster(r,s,rgba);
+    p4gl_texpack_init();
+    if (p4gl_texpack_on && !s->frame && (r->cType & P4_RASTER_TYPE_MASK) != P4_RASTER_TYPE_CAMERATEXTURE &&
+        s->content_origin != P4_TEXTURE_MOVIE && s->content_origin != P4_TEXTURE_PROCEDURAL && s->content_origin != P4_TEXTURE_FRAMEBUFFER &&
+        texpackUpload(r, s, rgba, alphaLo, alphaHi)) {
+        s->uploadStamp = 0; /* the slot's texture is now the pack's (or pending one): never reused by cachedUpload */
+        free(rgba);
+        return 0;
+    }
     uploadRgba8(s, r->width, r->height, rgba);
     noteAlphaRange(r, s, alphaLo, alphaHi);
     if (bytes && s->texture) rememberUpload(r, s, bytes, pal);
@@ -814,6 +977,8 @@ int32_t func_004dd2e0(void *pOut, void *pInOut, int32_t nI)
         s->key = NULL;
         s->pixels = NULL;
         s->texture = 0;
+        s->replaced = 0;
+        s->tpPending = 0;
     }
     p4pc_heap_free(P4_G2H(r->palette));
     r->palette = 0;
@@ -1115,6 +1280,14 @@ uint32_t p4gl_raster_texture(const P4RwRaster *raster)
         frameCopy(s); /* the frame so far */
     }
     return s != NULL ? s->texture : 0;
+}
+
+/* 1 when the raster's texture is a texture pack image (mip levels: a mipmapped minification filter may sample it). */
+int p4gl_raster_replaced(const P4RwRaster *raster)
+{
+    const RasterSlot *s = raster != NULL ? slotFind(raster) : NULL;
+
+    return s != NULL && s->replaced;
 }
 
 int p4gl_raster_is_frame(const P4RwRaster *raster)
@@ -1429,6 +1602,8 @@ void p4gl_raster_context_lost(void)
         }
         s->texture = 0;
         s->texW = s->texH = 0;
+        s->replaced = 0;
+        s->tpPending = 0;
         /* a raster with a CPU shadow is the same upload as at unlock; frame copies, render targets and the movie raster are refilled by their next use */
         if (had && s->frame == 0 && s->pixels != NULL && isUploadableType(s->key)) {
             uploadRaster(s->key, s);

@@ -1,0 +1,80 @@
+== joint handshake (MODAPI-CONTRACTS.md "Cross-owner handoff": freeze, checked drain, release without invalidation, new epoch)
+A init run=1 attempt=1 battle=2 world=10
+B init
+B prepare 0 patches over 1 pristine keys (no reader)
+B frozen slot=0 (1 products)
+B begin-load reason=boot load-epoch=1 (read fence held: no new pin)
+B loaded skill.tbl#1 (witness)
+B publish generation 1 load-epoch=1 (fence released)
+C init
+C register core.retail v1 required
+C register rng.streams v1 required
+C seal order=core.retail,rng.streams
+B pin battle-task generation 1 (pins=1)
+A reserve regular serial=1
+A accept serial=1 regular
+A request bond-walk inventory.give(1) expect-world=10 -> ticket 1
+A freeze attempt=1 (no new reservation, request or pump)
+A drain attempt=1 open-roots=1 tickets=1 held=0 queued=1 seq=0 world=10 -> outstanding
+coordinator: save refused (drain outstanding: roots=1 tickets=1)
+A release attempt=1 (same attempt, tokens and tickets go on; nothing invalidated)
+A release -> REFUSED BAD_FENCE owner=broker phase=release
+A invalidate -> REFUSED BAD_FENCE owner=broker phase=invalidate key=late
+A close serial=1 regular outcome=settled
+A   publish #1 turn.started paid
+A   publish #2 action.finished settled
+A   receipt ticket 1 applied
+A barrier post-packets tick=1 applied=1 rejected=0 world=11 batch=cb51f705fff264ca
+A freeze attempt=1 (no new reservation, request or pump)
+A drain attempt=1 open-roots=0 tickets=0 held=0 queued=0 seq=2 world=11 -> clean
+C begin managed_save expected-generation=0
+C   edge locked
+C   edge pending
+C   edge staging
+C   edge verified manifest=f3f1fa759bd80ee9
+C   edge decision
+C   edge installed
+C   edge acknowledged
+C   edge cleanup
+C publish done generation=1 (acknowledged)
+A release attempt=1 (same attempt, tokens and tickets go on; nothing invalidated)
+A request bond-walk inventory.give(1) expect-world=11 -> ticket 2
+A freeze attempt=1 (no new reservation, request or pump)
+A drain attempt=1 open-roots=0 tickets=1 held=0 queued=0 seq=2 world=11 -> outstanding
+B prepare 1 patches over 1 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B frozen slot=1 (1 products)
+B begin-load reason=load load-epoch=2 (read fence held: no new pin)
+C prepare-load generation=1 manifest=f3f1fa759bd80ee9 ready
+B abort reason=player-backed-out (before the first live write)
+B   release staged skill.tbl#1 agi.power
+B   staging released (player-backed-out); live generation unchanged
+C cancel-load reason=player-backed-out (prior world unchanged; nothing applied)
+A release attempt=1 (same attempt, tokens and tickets go on; nothing invalidated)
+B read gen 1 agi.power = 40
+world core.retail=2 rng.streams=200
+A freeze attempt=1 (no new reservation, request or pump)
+A drain attempt=1 open-roots=0 tickets=1 held=0 queued=0 seq=2 world=11 -> outstanding
+B prepare 1 patches over 1 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B frozen slot=1 (1 products)
+B begin-load reason=load load-epoch=3 (read fence held: no new pin)
+C prepare-load generation=1 manifest=f3f1fa759bd80ee9 ready
+B loaded skill.tbl#1 (witness)
+B   generation 1 retiring (pins=1)
+B publish generation 2 load-epoch=3 (fence released)
+C apply generation=1 (one barrier, infallible commits in sealed order) -> Loaded
+A invalidate reason=load tickets-cancelled=1 (not delivered across epochs) roots-dropped=1 -> attempt=2
+world core.retail=1 rng.streams=100
+B loaded -> REFUSED NO_LOAD owner=publisher phase=loaded key=skill.tbl#1
+C apply -> REFUSED PHASE owner=state phase=apply expected=load-ready actual=idle
+C apply -> REFUSED PHASE owner=state phase=apply expected=load-ready actual=idle
+A release -> REFUSED BAD_FENCE owner=broker phase=release
+A close -> REFUSED STALE_TOKEN owner=broker phase=close key=token expected=attempt2 actual=attempt1
+A reserve regular serial=2
+A accept serial=2 regular
+A   publish #3 turn.started paid
+A barrier post-packets tick=2 applied=0 rejected=0 world=11 batch=62bb7c313f558b73
+B read gen 1 agi.power = 40
+B release battle-task generation 1 (pins=0)
+B   generation 1 retired (last reader drained)

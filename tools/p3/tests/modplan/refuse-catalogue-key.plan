@@ -1,0 +1,7 @@
+orpheus-plan-input 1
+# a product whose key is not canonical (an alias spelling): refused, never skipped
+product x.prod btl/battle/x.tbl
+decision x.tables x.prod
+source files a.mod 1
+file DATA/X.BIN @x
+expect INPUT x.prod btl/battle/x.tbl

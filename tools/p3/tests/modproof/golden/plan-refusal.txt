@@ -1,0 +1,35 @@
+== staged plan refusal: one invalid half refuses the whole plan; the other half is never exposed
+plan check -> REFUSED CONFLICT_DECISION owner=damage.before_clamp phase=plan key=damage.before_clamp expected=stronger-agi actual=skill-names
+plan ok p3.plan@2{bind={content=#020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4db,generation=1,plan=#01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da,scenario='journey',session=7},contributors=[{digest=#030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc,id='stronger-agi',kind='data',order=10,version=1},{digest=#040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd,id='skill-names',kind='data',order=20,version=2}],decisions=[{mode='exclusive',owners=['stronger-agi'],site='damage.before_clamp'}],profile='player'} sha=64a637561de57629
+need check l64/player -> REFUSED UNAVAILABLE owner=stronger-agi phase=check key=data.skills.power expected=a3 actual=l64/player
+need boot  l64/player -> REFUSED UNAVAILABLE owner=stronger-agi phase=check key=data.skills.power expected=a3 actual=l64/player
+B init
+B prepare 0 patches over 3 pristine keys (no reader)
+B frozen slot=0 (2 products)
+B begin-load reason=boot load-epoch=1 (read fence held: no new pin)
+B loaded skill.tbl#1 (witness)
+B publish -> REFUSED MISSING_WITNESS owner=publisher phase=publish key=products expected=2 actual=1
+B loaded msg.tbl#1 (witness)
+B publish generation 1 load-epoch=1 (fence released)
+B prepare 2 patches over 3 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B prepare -> REFUSED STALE_EXPECTED owner=skill-names phase=prepare key=agi.name expected=1097296130 actual=1097296128
+B   release staged msg.tbl#1 agi.name
+B   release staged skill.tbl#1 agi.cost
+B   release staged skill.tbl#1 agi.power
+B   staging released (whole recipe refused); live generation unchanged
+B pin battle generation 1 (pins=1)
+B read gen 1 agi.power = 40
+B release battle generation 1 (pins=0)
+B prepare 1 patches over 3 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B frozen slot=1 (2 products)
+B begin-load reason=restart load-epoch=2 (read fence held: no new pin)
+B loaded skill.tbl#1 (witness)
+B loaded msg.tbl#1 (witness)
+B   generation 1 retired (pins=0)
+B publish generation 2 load-epoch=2 (fence released)
+B pin battle generation 2 (pins=1)
+B read gen 2 agi.power = 60
+B read gen 2 agi.name = 1097296128
+B release battle generation 2 (pins=0)

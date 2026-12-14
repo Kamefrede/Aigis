@@ -24,7 +24,8 @@
 # user's rbuild.sh can overwrite the sources of a build that is running. The host lock (~/orpheus/.build.lock, one for the host) is taken BEFORE the sync and held until this script ends.
 # Env: ORPHEUS_REPO (the checkout, default: the git checkout of the current directory, else the one this script sits in, else an error), ORPHEUS_BUILD_HOST,
 #      ORPHEUS_HOME_DIR (the host directory, default orpheus-<key>), ORPHEUS_REMOTE_OUT (the local output directory, default out/<home>),
-#      IZRWC_REPO (an Izanagi checkout that has the commit of config/rwclean_pin.txt, needed only when the pin is not cached next to this script: the pin is shipped to the host once, docs/p3/RWCLEAN.md).
+#      IZRWC_REPO (an Izanagi checkout that has the commit of config/rwclean_pin.txt, needed only when the pin is not cached next to this script: the pin is shipped to the host once, docs/p3/RWCLEAN.md),
+#      ORPHEUS_IMAGE (the build container image, default localhost/p4pc-ci, or the Android one: e.g. an image built from a changed ci/Dockerfile; --any-host skips a host that lacks it).
 # Details: docs/p3/REMOTE.md in the Orpheus repo.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -79,7 +80,7 @@ host_cfg() {
   return 0
 }
 # rbuild-probe.sh on the host, from stdin: FREE | BUSY why | NOSETUP why (empty: no answer)
-probe_build_host() { host_cfg "$1"; ssh -o BatchMode=yes -o ConnectTimeout=8 "$1" "$(gate_env "$H_GATE") ${ORPHEUS_DISK_LIMIT_GB:+ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB} ${2:-} bash -s" < "$HERE/rbuild-probe.sh" 2> /dev/null | tail -1 || true; }
+probe_build_host() { host_cfg "$1"; ssh -o BatchMode=yes -o ConnectTimeout=8 "$1" "$(gate_env "$H_GATE") ${ORPHEUS_DISK_LIMIT_GB:+ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB} ${ORPHEUS_IMAGE:+ORPHEUS_IMAGE='$ORPHEUS_IMAGE'} ${2:-} bash -s" < "$HERE/rbuild-probe.sh" 2> /dev/null | tail -1 || true; }
 if [ $ANYHOST = 1 ]; then
   read -ra CANDS <<< "${ORPHEUS_BUILD_HOSTS:-$HOST}"
   HOST=""; NOTE=""; ANYBUSY=0; BESTQ=999999; BESTH=""
@@ -206,7 +207,7 @@ ship_input() {   # NAME REV: `git archive REV` of the local checkout that has it
   echo "rbuild.sh: shipping $name ${rev:0:8} to $HOST:$RHOME ($(stat -c %s "$tar") bytes)"
   ssh -o BatchMode=yes "$HOST" "mkdir -p $RHOME && rm -rf $RHOME/$name.tmp && mkdir $RHOME/$name.tmp && tar -xz -C $RHOME/$name.tmp && rm -rf $RHOME/$name && mv $RHOME/$name.tmp $RHOME/$name && echo $rev > $RHOME/$name.rev" < "$tar"
 }
-RENV="${APK_VNAME:+ORPHEUS_VERSION_NAME='$APK_VNAME'} ${APK_VCODE:+ORPHEUS_VERSION_CODE='$APK_VCODE'} NINJA_TARGET='$NTARGET' NINJA_KEEP=$NKEEP ANDROID=$ANDROID ANDROID_APK=$ANDROID_APK APK_VARIANT=$APK_VARIANT ORPHEUS_LOCK_HELD=1 ORPHEUS_SRC_INFO='$SRC' JOBS=$JOBS CLEAN=$CLEAN BUILD='$BUILD' CMAKE_ARGS='$CMAKE_ARGS' ORPHEUS_HOME_DIR=$RHOME P4_PIN_REV=$P4_REV IZANAGI_REV=$IZ_REV${P4_GIT:+ P4_GIT=$P4_GIT}${IZ_GIT:+ IZ_GIT=$IZ_GIT} NICE=$H_NICE IONICE=$H_IONICE RBUILD_NOCACHE=${RBUILD_NOCACHE:-0}${RBUILD_NOGEN:+ RBUILD_NOGEN=$RBUILD_NOGEN}${ORPHEUS_CCACHE_GB:+ ORPHEUS_CCACHE_GB=$ORPHEUS_CCACHE_GB}${ORPHEUS_CCACHE_GEN_MB:+ ORPHEUS_CCACHE_GEN_MB=$ORPHEUS_CCACHE_GEN_MB}${ORPHEUS_DISK_LIMIT_GB:+ ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB}"
+RENV="${APK_VNAME:+ORPHEUS_VERSION_NAME='$APK_VNAME'} ${APK_VCODE:+ORPHEUS_VERSION_CODE='$APK_VCODE'} NINJA_TARGET='$NTARGET' NINJA_KEEP=$NKEEP ANDROID=$ANDROID ANDROID_APK=$ANDROID_APK APK_VARIANT=$APK_VARIANT ORPHEUS_LOCK_HELD=1 ORPHEUS_SRC_INFO='$SRC' JOBS=$JOBS CLEAN=$CLEAN BUILD='$BUILD' CMAKE_ARGS='$CMAKE_ARGS' ORPHEUS_HOME_DIR=$RHOME P4_PIN_REV=$P4_REV IZANAGI_REV=$IZ_REV${P4_GIT:+ P4_GIT=$P4_GIT}${IZ_GIT:+ IZ_GIT=$IZ_GIT}${ORPHEUS_IMAGE:+ ORPHEUS_IMAGE='$ORPHEUS_IMAGE'} NICE=$H_NICE IONICE=$H_IONICE RBUILD_NOCACHE=${RBUILD_NOCACHE:-0}${RBUILD_NOGEN:+ RBUILD_NOGEN=$RBUILD_NOGEN}${ORPHEUS_CCACHE_GB:+ ORPHEUS_CCACHE_GB=$ORPHEUS_CCACHE_GB}${ORPHEUS_CCACHE_GEN_MB:+ ORPHEUS_CCACHE_GEN_MB=$ORPHEUS_CCACHE_GEN_MB}${ORPHEUS_DISK_LIMIT_GB:+ ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB}"
 set +e
 ssh -o BatchMode=yes "$HOST" "mkdir -p $RHOME/bin && cat > $RHOME/bin/rbuild-remote.sh" < "$HERE/rbuild-remote.sh"
 RC=$?

@@ -1,0 +1,5 @@
+orpheus-plan-input 1
+lock 0000000000000000000000000000000000000000000000000000000000000000
+source files a.mod 1
+file DATA/X.BIN @x
+expect LOCK

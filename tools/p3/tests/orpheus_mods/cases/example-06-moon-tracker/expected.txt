@@ -1,0 +1,16 @@
+$ orpheus-mods check <06-moon-tracker> --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: jo.moon-tracker 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  jo.moon-tracker  main.luau  main.luau is a script: scripts need the script host (the restricted interpreter, lane B1, and its bindings, lane B2b; order 3), which this Orpheus doesn't have yet  [SCRIPT_UNAVAILABLE]
+             check lists below what the script uses and when each part arrives. Data patches (data/*.toml) work without a script.
+UNAVAILABLE  jo.moon-tracker  main.luau:3  UI.Hud isn't available in this Orpheus (player profile). It arrives with order 3, lane X23.  [SCRIPT_MEMBER_UNAVAILABLE]
+             Remove it, or guard it:  if Mod:Has("UI.Hud") then ... end
+UNAVAILABLE  jo.moon-tracker  main.luau:6  Calendar.DayStarted isn't available in this Orpheus (player profile). It arrives with order 3 (calendar sites).  [SCRIPT_MEMBER_UNAVAILABLE]
+             Remove it, or guard it:  if Mod:Has("Calendar.DayStarted") then ... end
+UNAVAILABLE  jo.moon-tracker  main.luau:6  Game.Loaded isn't available in this Orpheus (player profile). It arrives with order 2-3, lane X22.  [SCRIPT_MEMBER_UNAVAILABLE]
+             Remove it, or guard it:  if Mod:Has("Game.Loaded") then ... end
+UNAVAILABLE  jo.moon-tracker  main.luau:8  Calendar.DaysToFullMoon isn't available in this Orpheus (player profile). It arrives with order 3 (calendar sites).  [SCRIPT_MEMBER_UNAVAILABLE]
+             Remove it, or guard it:  if Mod:Has("Calendar.DaysToFullMoon") then ... end
+
+Result: CHECKED, NOT PLAYABLE YET: valid (plan dec450d40790c432, content 24655db8f2490576), but 5 things are not available in this Orpheus (player profile, w64). Nothing was started.
+exit 3

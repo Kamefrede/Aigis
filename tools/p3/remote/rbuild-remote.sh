@@ -143,14 +143,22 @@ if [ -f CMakeCache.txt ]; then
 fi
 have=$(sed -n 's/^CMAKE_C_COMPILER_LAUNCHER:[A-Z]*=//p' CMakeCache.txt 2> /dev/null | head -1 || true)
 if [ "$ANDROID" = 1 ]; then
-  # SDL3 and FFmpeg for the ABI (a no-op when /android-cache/deps/arm64-v8a has them), and the NDK's toolchain file instead of a compiler
+  # SDL3 and FFmpeg for the ABI (a no-op when /android-cache/<deps>/arm64-v8a has them), and the NDK's toolchain file instead of a compiler. <deps> is named after the pinned versions
+  # (`build_deps.sh --name`, e.g. deps-sdl3.4.22-ffmpeg7.1.6): checkouts that pin other versions share the host's cache without rebuilding each other's libraries (tools/p3/android_apk.sh packs the same one)
   export P4PC_DL_CACHE=/android-cache/dl
-  sh /orpheus/src/ci/android/build_deps.sh /android-cache/deps arm64-v8a > /orpheus/build/deps-arm64-v8a.log 2>&1 || { tail -n 40 /orpheus/build/deps-arm64-v8a.log; exit 1; }
-  CMAKE_COMPILER="-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=/android-cache/deps"
+  ADEPS=/android-cache/$(sh /orpheus/src/ci/android/build_deps.sh --name)
+  echo "rbuild-remote: android libraries $ADEPS"
+  sh /orpheus/src/ci/android/build_deps.sh "$ADEPS" arm64-v8a > /orpheus/build/deps-arm64-v8a.log 2>&1 || { tail -n 40 /orpheus/build/deps-arm64-v8a.log; exit 1; }
+  CMAKE_COMPILER="-DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=$ADEPS"
 else
   CMAKE_COMPILER="-DCMAKE_C_COMPILER=clang"
 fi
-if [ ! -f CMakeCache.txt ] || [ ! -f build.ninja ] || [ -n "$CMAKE_ARGS" ] || [ "$have" != "$LAUNCH" ]; then
+# (an Android build directory configured against another library directory, i.e. other pinned versions, is configured from scratch: find_library keeps the paths it found in the cache)
+stale=0
+if [ "$ANDROID" = 1 ] && [ -f CMakeCache.txt ] && [ "$(sed -n 's/^P4_ANDROID_PREFIX:[A-Z]*=//p' CMakeCache.txt | head -1)" != "$ADEPS" ]; then
+  echo "rbuild-remote: this build directory was configured against other Android libraries: configuring it again"; rm -f CMakeCache.txt; stale=1
+fi
+if [ ! -f CMakeCache.txt ] || [ ! -f build.ninja ] || [ -n "$CMAKE_ARGS" ] || [ "$have" != "$LAUNCH" ] || [ $stale = 1 ]; then
   cmake -S /orpheus/src -B /orpheus/build -G Ninja $CMAKE_COMPILER -DP3_P4RW_DECOMP=/orpheus/p4pin -DP3_P4RW_IZANAGI=/orpheus/izroot $EXTRA_CMAKE \
     "-DCMAKE_C_COMPILER_LAUNCHER=$LAUNCH" "-DCMAKE_CXX_COMPILER_LAUNCHER=$LAUNCH" $CMAKE_ARGS
 fi

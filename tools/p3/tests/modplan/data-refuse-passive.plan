@@ -1,0 +1,7 @@
+orpheus-plan-input 1
+limit data=1
+# a passive skill id has a name and attributes but no SKILL #1 row: no Power
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+source data a.mod 1
+patch 1 skill/resist_slash Power set 60
+expect DATA_KEY a.mod skill/resist_slash passives

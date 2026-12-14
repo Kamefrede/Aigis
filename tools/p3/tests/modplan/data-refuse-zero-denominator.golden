@@ -1,0 +1,9 @@
+orpheus-launch-plan 1:1
+mode 7:checked
+disc 10:SLUS-21621 1:-
+source 1:1 4:data 5:a.mod 1:1 1:0
+digest 1:1 64:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data 1:1 64:5ccfb89410d239d6e7acf0f6de8e5db610c01cb8427e6f60bc8a704ffc9d12dc 7:journey
+patch 1:1 1:1 9:skill/agi 5:Power 5:scale 3:3/0 1:- 1:-
+at 1:1 1:1 13:data/a.toml:2
+end

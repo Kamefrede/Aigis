@@ -1,0 +1,5 @@
+id = "a.mod"
+name = "Test"
+version = "1.0.0"
+api = 1
+needs = ["kim.balance"]

@@ -21,7 +21,7 @@ Orpheus builds `p3pc`, a native executable, from the Persona 3 FES decompilation
   versions, or `-DP4_LINUX64_PREFIX=` the libraries of `ci/win32/build_deps.sh`) and `llvm` (`llvm-nm`, `llvm-objdump`, `llvm-objcopy`), beside clang 19.
 - Linux i386 build: the 32-bit multiarch development libraries for SDL3 and FFmpeg (`/usr/lib/i386-linux-gnu`: `libSDL3.so`, `libavcodec.so`, `libavutil.so`,
   `libswscale.so`) and the 32-bit glibc (`libc6-dev-i386`). Debian 13 "trixie" works.
-- Windows builds: **llvm-mingw 20261006** (UCRT; its clang/lld place the `.ps2ram` section) and SDL3 3.2.10 and FFmpeg 7.1.6 built for the target (headers, import libraries, DLLs):
+- Windows builds: **llvm-mingw 20261006** (UCRT; its clang/lld place the `.ps2ram` section) and SDL3 3.4.22 and FFmpeg 7.1.6 built for the target (headers, import libraries, DLLs):
   `sh ci/win32/build_deps.sh <prefix> <llvm-mingw> [x86_64-w64-mingw32]` makes them (`/opt/p4win32` for i686, `/opt/p4win64` for x86_64: the defaults of `P4_WIN32_PREFIX` and
   `P4_WIN64_PREFIX`; it downloads the two source tarballs, checks their sha256 and applies `ci/ffmpeg-7.1-hca-window-alignment.patch`).
 - **All of it in one image:** `ci/Dockerfile` is the image the maintainers build in (Debian trixie with the Linux i386 libraries, llvm-mingw in `/opt/llvm-mingw`, the SDL3 / FFmpeg builds
@@ -106,9 +106,10 @@ The APK is built in a container that holds the Android SDK 34, NDK r27.2, Gradle
 (`p4pin`, `izroot`). Inside it, from the repository root and with a cache directory for SDL3, FFmpeg and Gradle (`/android-cache` below):
 
 ```sh
-sh ci/android/build_deps.sh /android-cache/deps arm64-v8a            # SDL3 3.2.12 and the FFmpeg 7.1.6 subset, for the ABI
+deps=/android-cache/$(sh ci/android/build_deps.sh --name)            # deps-sdl3.4.22-ffmpeg7.1.6: the directory android_apk.sh packs
+sh ci/android/build_deps.sh $deps arm64-v8a                          # SDL3 3.4.22 and the FFmpeg 7.1.6 subset, for the ABI
 cmake -S . -B build-android -G Ninja -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
-      -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=/android-cache/deps -DP3_P4RW_DECOMP=/path/to/p4pin -DP3_P4RW_IZANAGI=/path/to/izroot
+      -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=$deps -DP3_P4RW_DECOMP=/path/to/p4pin -DP3_P4RW_IZANAGI=/path/to/izroot
 ninja -C build-android p3pc                                          # libmain.so
 APK_VARIANT=release ORPHEUS_VERSION_NAME=v0.2.0 ORPHEUS_VERSION_CODE=2 sh tools/p3/android_apk.sh . build-android /android-cache out   # out/orpheus-release.apk, unsigned
 ```
@@ -120,7 +121,9 @@ The release APK is signed with the maintainer's key outside the repository ([doc
 A release package is built from a clean clone of the commit that is tagged, the same way, with the release named at configure time: `P4PC_BUILD_VERSION=v0.1.0 cmake ...` (the other
 builds say `v0.1.0`-less: the version is the newest `vX.Y.Z` tag that is reachable, else this variable, else empty; the update check compares it with the newest release,
 [docs/platform/diagnostics.md](docs/platform/diagnostics.md)). `-DCMAKE_BUILD_TYPE` is not used: the flags are the port's own and are the same for every build, and there are
-no debug or trace options in a build unless one of the options below is given. [docs/RELEASING.md](docs/RELEASING.md) has the rest (packaging, tests, the GitHub release).
+no debug or trace options in a build unless one of the options below is given. The released packages are configured with **`-DP3_MODAPI=OFF`**: file mods (Aemulus, Reloaded-II, texture
+packs, [docs/MODS.md](docs/MODS.md)) and the mods gate are in every build, the mod API (rules packages and scripts, a developer preview: [docs/p3/MODAPI.md](docs/p3/MODAPI.md)) is compiled out;
+without the option a build has it, hard off unless a rules package is named. [docs/RELEASING.md](docs/RELEASING.md) has the rest (packaging, tests, the GitHub release).
 
 ## Options
 

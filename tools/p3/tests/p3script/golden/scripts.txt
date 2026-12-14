@@ -1,0 +1,278 @@
+== 01-basics.luau
+load status=0 steps=13 work=11
+  | 01-basics: hello	1	2.5	-0	nan	inf	-inf	true	nil
+  | 01-basics: 3	1	2	3	1.5	-1.5
+  | 01-basics: 10	4	ABC	ababab
+  | 01-basics: number	string	3	5
+call Basics() status=0 ret=60 steps=93 work=62
+gameint Damage(100) status=0 ret=130 game=130 steps=2 work=0
+gameint Damage(87) status=0 ret=113.10000000000001 game=113 steps=2 work=0
+  | 01-basics: =0 Zebra=9 apple=1 banana=3 cherry=2 äpfel=4
+call Sorted() status=0 ret=6 steps=81 work=109
+  | 01-basics: 42|   42|42   |-0042|ff|FF|1.5|true|A|%| ab|
+  | 01-basics: 0.1 1e+22 123456789012345 -0
+call Format() status=0 ret=0 steps=26 work=19
+  | 01-basics: 1,3,5,7,9	5	5
+  | 01-basics: 9,7,5,3,1	7	5
+  | 01-basics: 4	true	5	key	val
+  | 01-basics: bbb	240	16
+call Lists() status=0 ret=5 steps=101 work=130
+== 02-decimals.luau
+load status=0 steps=10 work=6
+gameint Boost(100) status=0 ret=114.99999999999999 game=115 steps=2 work=0
+gameint Boost(115) status=0 ret=132.25 game=132 steps=2 work=0
+gameint Boost(87) status=0 ret=100.05 game=100 steps=2 work=0
+gameint Tenth(3) status=0 ret=3.0000000000000004 game=3 steps=13 work=0
+gameint Half(5) status=0 ret=2.5 game=3 steps=2 work=0
+gameint Half(-5) status=0 ret=-2.5 game=-3 steps=2 work=0
+  | 02-decimals: 0.30000000000000004	false	3.9000000000000004	110.00000000000001	267.5	0.3333333333333333
+  | 02-decimals: 3	-3	0	-1	-0
+  | 02-decimals: 1.4142135623730951	nan	3	1	3	10	-1
+  | 02-decimals: 130	375	-3	9007199254740991
+  | 02-decimals: inf	-inf	3.141592653589793
+  | 02-decimals: step	0
+  | 02-decimals: step	0.25
+  | 02-decimals: step	0.5
+  | 02-decimals: step	0.75
+  | 02-decimals: step	1
+call Sums() status=0 ret=0 steps=124 work=84
+== 03-random.luau
+load status=0 steps=6 work=3
+  | 03-random: 2	3	true	c
+  | 03-random: 67	59	false	true
+  | 03-random: 5,4,1,6,3,2
+  | 03-random: 2	7	0.7451950537506491
+call Draws() status=0 ret=973585 steps=70 work=113
+stream default counter=8
+stream loot counter=9
+  | 03-random: 5	2	true	b
+  | 03-random: 86	76	false	true
+  | 03-random: 5,2,3,6,4,1
+  | 03-random: 3	7	0.18650992610491812
+call Draws() status=0 ret=685999 steps=70 work=112
+stream loot counter=18
+rule RuleRandom() status=2 ret=- steps=4 work=13 msg=Test 03-random's script stopped (main.luau:19): a rule can't use Random: a rule must give the same answer every time it is asked. Changes it already made and its data patches stay.
+== 04-budget-steps.luau
+load status=0 steps=6 work=3
+call Short() status=0 ret=5050 steps=206 work=0
+call Spin() status=3 ret=- steps=5000 work=0 msg=Spinner's script stopped (main.luau:19): it ran too long in one go (limit 5000 steps). Changes it already made and its data patches stay.
+call Short() status=4 ret=- steps=0 work=0 msg=Spinner's script stopped (main.luau:19): it ran too long in one go (limit 5000 steps). Changes it already made and its data patches stay.
+  | stop spin.mod: Spinner's script stopped (main.luau:19): it ran too long in one go (limit 5000 steps). Changes it already made and its data patches stay.
+safepoint stopped=1
+call Short() status=4 ret=- steps=0 work=0 msg=Spinner's script stopped (main.luau:19): it ran too long in one go (limit 5000 steps). Changes it already made and its data patches stay.
+== 05-budget-work.luau
+load status=0 steps=6 work=3
+call Small() status=0 ret=1000 steps=6 work=64
+call Big() status=3 ret=- steps=4 work=2000 msg=Test 05-budget-work's script stopped (main.luau:10): it did too much work in one go (limit 2000 work units). Changes it already made and its data patches stay.
+== 06-budget-tables.luau
+load status=0 steps=4 work=1
+call Grow() status=3 ret=- steps=16390 work=20000 msg=Test 06-budget-tables's script stopped (main.luau:7): it did too much work in one go (limit 20000 work units). Changes it already made and its data patches stay.
+== 07-budget-pattern.luau
+load status=0 steps=4 work=1
+call Slow() status=3 ret=- steps=8 work=50000 msg=Test 07-budget-pattern's script stopped (main.luau:6): it did too much work in one go (limit 50000 work units). Changes it already made and its data patches stay.
+== 08-refused.luau
+  | check 08-refused main.luau:3: pairs() isn't allowed: the order of a table's keys isn't the same on every computer. Loop over a list with ipairs(list), or over text keys with Data.SortedPairs(map)
+  | check 08-refused main.luau:5: 'os' isn't available: scripts can't read the clock or the computer (Game.Frame is the game's time)
+  | check 08-refused main.luau:6: math.sin isn't available: it can give different answers on different computers (Orpheus has math.abs, floor, ceil, sqrt, min, max, clamp, sign, round)
+  | check 08-refused main.luau:7: x ^ y isn't available: it can give different answers on different computers. Multiply instead (x * x)
+  | check 08-refused main.luau:8: string.format '%.2f' isn't available: decimal formatting can differ between computers (use tostring(x), or math.round(x) with %d)
+  | check 08-refused main.luau:9: coroutines aren't available: a script waits only inside Scene tasks
+  | check 08-refused main.luau:10: '_G' isn't available: use the names directly
+  | check 08-refused main.luau:11: math.randomseed isn't available: a mod's random numbers come from Random streams seeded by the run
+  | check 08-refused main.luau:12: 'undefinedThing' isn't a name Orpheus scripts know (check the spelling)
+  | check 08-refused main.luau:13: string.pack isn't available in mod scripts (it exposes the raw bits of numbers)
+  | check 08-refused main.luau:14: next() isn't allowed: the order of a table's keys isn't the same on every computer. Use Data.SortedPairs(map)
+  | check 08-refused main.luau:15: 'collectgarbage' isn't available: memory isn't visible to scripts
+load status=1 steps=0 work=0 msg=Test 08-refused's script was refused (main.luau:3): pairs() isn't allowed: the order of a table's keys isn't the same on every computer. Loop over a list with ipairs(list), or over text keys with Data.SortedPairs(map)
+== 09-maploop.luau
+load status=0 steps=6 work=3
+call ListLoop() status=0 ret=140 steps=20 work=4
+call MapLoop() status=2 ret=- steps=6 work=13 msg=Test 09-maploop's script stopped (main.luau:14): can't loop over a table with keys that aren't 1, 2, 3, ... (loop over a list, or use Data.SortedPairs(t) for a table with text keys). Changes it already made and its data patches stay.
+== 10-stateless-upvalue.luau
+load status=0 steps=9 work=7
+call Fine() status=0 ret=201 steps=41 work=15
+call Count() status=2 ret=- steps=3 work=10 msg=Test 10-stateless-upvalue's script stopped (main.luau:24): a function can't change a variable from outside itself after the script has loaded (keep changing data in Mod.Memory or Mod.Saved). Changes it already made and its data patches stay.
+== 11-stateless-table.luau
+load status=0 steps=12 work=9
+call Read() status=0 ret=3 steps=7 work=0
+call Write() status=2 ret=- steps=4 work=4 msg=Test 11-stateless-table's script stopped (main.luau:11): attempt to modify a readonly table. Changes it already made and its data patches stay.
+== 12-stateless-global.luau
+load status=0 steps=6 work=3
+call SetGlobal() status=2 ret=- steps=2 work=8 msg=Test 12-stateless-global's script stopped (main.luau:6): can't change the global 'Level' after the script has loaded (keep changing data in Mod.Memory or Mod.Saved). Changes it already made and its data patches stay.
+== 13-addresses.luau
+load status=0 steps=4 work=1
+  | 13-addresses: false	can't turn a table into text (give it a __tostring metamethod)
+  | 13-addresses: false	can't turn a function into text (give it a __tostring metamethod)
+  | 13-addresses: false	metatables with __mode aren't available in mod scripts (memory isn't visible to scripts)
+  | 13-addresses: false	metatables with __iter aren't available in mod scripts (loop over a list, or use Data.SortedPairs)
+  | 13-addresses: 1	obj	false	main.luau:12: attempt to modify a readonly table
+  | 13-addresses: false	string.format '%f' isn't available in mod scripts (use %d, %s or %x)
+  | 13-addresses: false	string.format %d needs a whole number for its value (got 1.5)
+  | 13-addresses: false	table
+  | 13-addresses: false	main.luau:22: table index is NaN
+  | 13-addresses: nil	nil	nil	true
+  | 13-addresses: false	Data.SortedPairs needs a table whose keys are all text (it has a number key)
+call Probe() status=0 ret=0 steps=114 work=205
+== 14-errors.luau
+load status=0 steps=6 work=3
+call Ok() status=0 ret=1 steps=2 work=0
+call Boom() status=2 ret=- steps=2 work=3 msg=Moon Tracker's script stopped (main.luau:14): attempt to index nil with 'x'. Changes it already made and its data patches stay.
+call Ok() status=4 ret=- steps=0 work=0 msg=Moon Tracker's script stopped (main.luau:14): attempt to index nil with 'x'. Changes it already made and its data patches stay.
+  | stop moon.tracker: Moon Tracker's script stopped (main.luau:14): attempt to index nil with 'x'. Changes it already made and its data patches stay.
+safepoint stopped=1
+call Ok() status=4 ret=- steps=0 work=0 msg=Moon Tracker's script stopped (main.luau:14): attempt to index nil with 'x'. Changes it already made and its data patches stay.
+== 15-error-value.luau
+load status=0 steps=4 work=1
+call Raise() status=2 ret=- steps=3 work=11 msg=Test 15-error-value's script stopped (main.luau:4): the script raised an error value that isn't text (a table). Changes it already made and its data patches stay.
+== 16-integer-mode.luau
+  | check 16-integer-mode main.luau:5: decimals aren't available in this Orpheus (whole numbers only): write Scale(x, 13, 10) instead of x * 1.3
+  | check 16-integer-mode main.luau:5: '/' isn't available in this Orpheus (whole numbers only): use x // y, or Scale(x, num, den)
+load status=1 steps=0 work=0 msg=Test 16-integer-mode's script was refused (main.luau:5): decimals aren't available in this Orpheus (whole numbers only): write Scale(x, 13, 10) instead of x * 1.3
+call F(10) status=4 ret=- steps=0 work=0 msg=Test 16-integer-mode's script was refused (main.luau:5): decimals aren't available in this Orpheus (whole numbers only): write Scale(x, 13, 10) instead of x * 1.3
+== 17-too-precise.luau
+  | check 17-too-precise main.luau:2: Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+load status=1 steps=0 work=0 msg=Test 17-too-precise's script was refused (main.luau:2): Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+== 18-tonumber.luau
+load status=0 steps=4 work=1
+  | 18-tonumber: 1.3	12	16	nil	nil	nil
+  | 18-tonumber: -2500	nil	nil	1e+22	1e-22	false	tonumber only reads base 10 numbers in mod scripts
+  | 18-tonumber: 11	false	main.luau:7: attempt to perform arithmetic (add) on string and number
+call Convert() status=0 ret=0 steps=64 work=53
+== 19-rule.luau
+load status=0 steps=6 work=3
+rule Pure(3) status=0 ret=6 steps=2 work=0
+call Pure(4) status=0 ret=8 steps=2 work=0
+rule Impure() status=2 ret=- steps=3 work=13 msg=Test 19-rule's script stopped (main.luau:10): a rule can't use Random: a rule must give the same answer every time it is asked. Changes it already made and its data patches stay.
+== 20-load-budget.luau
+load status=3 steps=2000 work=0 msg=Test 20-load-budget's script stopped while starting (main.luau:5): it ran too long in one go (limit 2000 steps). Its data patches stay.
+call F() status=4 ret=- steps=0 work=0 msg=Test 20-load-budget's script stopped while starting (main.luau:5): it ran too long in one go (limit 2000 steps). Its data patches stay.
+== 21-sec-deep-nesting.luau
+load status=0 steps=1213 work=607
+call Depth() status=0 ret=300 steps=1505 work=0
+call Poke() status=2 ret=- steps=507 work=4 msg=Test 21-sec-deep-nesting's script stopped (main.luau:10): attempt to modify a readonly table. Changes it already made and its data patches stay.
+== 22-sec-plain-find.luau
+load status=0 steps=17 work=9322
+call F() status=3 ret=- steps=6 work=5000 msg=Test 22-sec-plain-find's script stopped (main.luau:6): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 23-sec-balance.luau
+load status=0 steps=9 work=4380
+call F() status=3 ret=- steps=4 work=5000 msg=Test 23-sec-balance's script stopped (main.luau:5): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 24-sec-bracket-class.luau
+load status=0 steps=18 work=4886
+call F() status=3 ret=- steps=4 work=5000 msg=Test 24-sec-bracket-class's script stopped (main.luau:6): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 25-sec-coercion.luau
+load status=0 steps=14 work=125009
+call T() status=0 ret=1 steps=12 work=0
+call F() status=2 ret=- steps=7 work=5 msg=Test 25-sec-coercion's script stopped (main.luau:8): attempt to perform arithmetic (add) on number and string. Changes it already made and its data patches stay.
+== 26-sec-string-compare.luau
+load status=0 steps=20 work=125012
+call F() status=3 ret=- steps=8 work=5000 msg=Test 26-sec-string-compare's script stopped (main.luau:6): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 27-sec-move-range.luau
+load status=0 steps=6 work=3
+call M() status=3 ret=- steps=7 work=5000 msg=Test 27-sec-move-range's script stopped (main.luau:4): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+call U() status=4 ret=- steps=0 work=0 msg=Test 27-sec-move-range's script stopped (main.luau:4): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 28-sec-print.luau
+load status=0 steps=9 work=1255
+  | 28-sec-print: 1	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...
+  | 28-sec-print: 2	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...
+  | 28-sec-print: 3	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...
+call F() status=0 ret=1 steps=21 work=3762
+== 29-sec-streams.luau
+load status=0 steps=4 work=1
+call F() status=2 ret=- steps=387 work=1843 msg=Test 29-sec-streams's script stopped (main.luau:3): a mod can use at most 64 random streams (Random.Stream(name) with a new name makes one). Changes it already made and its data patches stay.
+== 30-sec-recursion.luau
+load status=0 steps=5 work=1
+call F() status=3 ret=- steps=20000 work=5000 msg=Test 30-sec-recursion's script stopped (main.luau:6): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+call F() status=4 ret=- steps=0 work=0 msg=Test 30-sec-recursion's script stopped (main.luau:6): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 31-sec-utf8.luau
+load status=0 steps=9 work=62505
+call F() status=3 ret=- steps=8 work=5000 msg=Test 31-sec-utf8's script stopped (main.luau:5): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 32-sec-integer-runtime.luau
+load status=0 steps=4 work=1
+  | 32-sec-integer-runtime: nil	15
+  | 32-sec-integer-runtime: false	main.luau:7: this Orpheus uses whole numbers only, and the result isn't one (or is bigger than 9007199254740991): use x // y, or Scale(x, num, den)
+  | 32-sec-integer-runtime: false	4
+  | 32-sec-integer-runtime: false	math.random() gives a decimal, and this Orpheus uses whole numbers only: use math.random(n) or Random.Roll(lo, hi)
+  | 32-sec-integer-runtime: false	main.luau:10: this Orpheus uses whole numbers only, and the result isn't one (or is bigger than 9007199254740991): use x // y, or Scale(x, num, den)
+  | 32-sec-integer-runtime: true	3	1	-5
+call T() status=0 ret=1 steps=156 work=101
+== 33-sec-big-error.luau
+load status=0 steps=9 work=12505
+call F() status=2 ret=- steps=3 work=12502 msg=Test 33-sec-big-error's script stopped (main.luau:5): xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.... Changes it already made and its data patches stay.
+== 34-sec-hex-literal.luau
+  | check 34-sec-hex-literal main.luau:3: Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+load status=1 steps=0 work=0 msg=Test 34-sec-hex-literal's script was refused (main.luau:3): Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+call F() status=4 ret=- steps=0 work=0 msg=Test 34-sec-hex-literal's script was refused (main.luau:3): Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+== 35-sec-optimize-comment.luau
+load status=0 steps=5 work=1
+call F() status=0 ret=2500 steps=1106 work=0
+== 36-sec-limits-refused.luau
+load status=5 steps=0 work=0 msg=Orpheus stopped Test 36-sec-limits-refused's script: main.luau: its memory cap (1000000 bytes) is below what its work limits can use (13965696 bytes) (an infrastructure stop, not a game decision)
+call F() status=4 ret=- steps=0 work=0 msg=Orpheus stopped Test 36-sec-limits-refused's script: main.luau: its memory cap (1000000 bytes) is below what its work limits can use (13965696 bytes) (an infrastructure stop, not a game decision)
+== 37-sec-table-scan.luau
+load status=0 steps=780017 work=305556
+call F() status=3 ret=- steps=8 work=5000 msg=Test 37-sec-table-scan's script stopped (main.luau:8): it did too much work in one go (limit 5000 work units). Changes it already made and its data patches stay.
+== 38-sec-ascii-classes.luau
+load status=0 steps=4 work=1
+  | 38-sec-ascii-classes: true	true
+  | 38-sec-ascii-classes: true	aZ---9-
+  | 38-sec-ascii-classes: aZ?? 9_	0	1
+call F() status=0 ret=1 steps=51 work=75
+== 39-stream-rejection.luau
+load status=0 steps=4 work=1
+call F() status=0 ret=28283263 steps=9 work=4
+stream default counter=4
+check 01-basics.luau problems=0
+check 02-decimals.luau problems=0
+check 03-random.luau problems=0
+check 04-budget-steps.luau problems=0
+check 05-budget-work.luau problems=0
+check 06-budget-tables.luau problems=0
+check 07-budget-pattern.luau problems=0
+  check 08-refused.luau:3: pairs() isn't allowed: the order of a table's keys isn't the same on every computer. Loop over a list with ipairs(list), or over text keys with Data.SortedPairs(map)
+  check 08-refused.luau:5: 'os' isn't available: scripts can't read the clock or the computer (Game.Frame is the game's time)
+  check 08-refused.luau:6: math.sin isn't available: it can give different answers on different computers (Orpheus has math.abs, floor, ceil, sqrt, min, max, clamp, sign, round)
+  check 08-refused.luau:7: x ^ y isn't available: it can give different answers on different computers. Multiply instead (x * x)
+  check 08-refused.luau:8: string.format '%.2f' isn't available: decimal formatting can differ between computers (use tostring(x), or math.round(x) with %d)
+  check 08-refused.luau:9: coroutines aren't available: a script waits only inside Scene tasks
+  check 08-refused.luau:10: '_G' isn't available: use the names directly
+  check 08-refused.luau:11: math.randomseed isn't available: a mod's random numbers come from Random streams seeded by the run
+  check 08-refused.luau:12: 'undefinedThing' isn't a name Orpheus scripts know (check the spelling)
+  check 08-refused.luau:13: string.pack isn't available in mod scripts (it exposes the raw bits of numbers)
+  check 08-refused.luau:14: next() isn't allowed: the order of a table's keys isn't the same on every computer. Use Data.SortedPairs(map)
+  check 08-refused.luau:15: 'collectgarbage' isn't available: memory isn't visible to scripts
+check 08-refused.luau problems=12
+check 09-maploop.luau problems=0
+check 10-stateless-upvalue.luau problems=0
+check 11-stateless-table.luau problems=0
+check 12-stateless-global.luau problems=0
+check 13-addresses.luau problems=0
+check 14-errors.luau problems=0
+check 15-error-value.luau problems=0
+  check 16-integer-mode.luau:5: decimals aren't available in this Orpheus (whole numbers only): write Scale(x, 13, 10) instead of x * 1.3
+  check 16-integer-mode.luau:5: '/' isn't available in this Orpheus (whole numbers only): use x // y, or Scale(x, num, den)
+check 16-integer-mode.luau problems=2
+  check 17-too-precise.luau:2: Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+check 17-too-precise.luau problems=1
+check 18-tonumber.luau problems=0
+check 19-rule.luau problems=0
+check 20-load-budget.luau problems=0
+check 21-sec-deep-nesting.luau problems=0
+check 22-sec-plain-find.luau problems=0
+check 23-sec-balance.luau problems=0
+check 24-sec-bracket-class.luau problems=0
+check 25-sec-coercion.luau problems=0
+check 26-sec-string-compare.luau problems=0
+check 27-sec-move-range.luau problems=0
+check 28-sec-print.luau problems=0
+check 29-sec-streams.luau problems=0
+check 30-sec-recursion.luau problems=0
+check 31-sec-utf8.luau problems=0
+check 32-sec-integer-runtime.luau problems=0
+check 33-sec-big-error.luau problems=0
+  check 34-sec-hex-literal.luau:3: Malformed number (Orpheus numbers have at most 15 significant digits, and are between 1e-22 and about 9e37 or exactly 0)
+check 34-sec-hex-literal.luau problems=1
+check 35-sec-optimize-comment.luau problems=0
+check 36-sec-limits-refused.luau problems=0
+check 37-sec-table-scan.luau problems=0
+check 38-sec-ascii-classes.luau problems=0
+check 39-stream-rejection.luau problems=0

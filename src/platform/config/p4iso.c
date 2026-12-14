@@ -17,6 +17,10 @@
 #endif
 
 #include "../files/disc_check.h"
+#include "../files/iso9660.h"
+#include "../files/mods_folder.h"
+#include "../files/reloaded.h"
+#include "../mod/modgate.h"
 #include "p4cfg.h"
 #include "p4elf_cache.h"
 #include "p4pc/hostpath.h"
@@ -355,4 +359,92 @@ int p4iso_prepare(char *elf, size_t cap)
         default_save_dir();
     }
     return extract_elf(iso, elf, cap);
+}
+
+/* ---- the mods folder (docs/MODS.md) ----------------------------------------------------------- */
+
+void p4iso_mods_launch(const P4ModsLaunch *launch)
+{
+    long long off, size;
+
+    if (launch->kind == P4MODS_LAUNCH_RELOADED) {
+        fprintf(stderr, "p3pc: mods: started with --reloaded (Reloaded-II's mods, setup %s)\n", launch->reloaded);
+    } else {
+        fprintf(stderr, "p3pc: mods: started %s (mods folder %s%s%s)\n", launch->kind == P4MODS_LAUNCH_PCSX2 ? "with PCSX2's arguments (a mod manager such as Aemulus)" : "with --mods",
+                launch->mods[0] ? launch->mods : "none", launch->elf[0] ? ", from -elf " : "", launch->elf);
+    }
+    if (launch->error[0]) {
+        fprintf(stderr, "p3pc: mods: %s\n", launch->error);
+    }
+    if (launch->iso[0] == '\0') {
+        return;
+    }
+    if (p4iso_locate_elf(launch->iso, &off, &size) != 0) {
+        fprintf(stderr, "p3pc: mods: the disc image %s on the command line is not a " P4_GAME_SHORT_TITLE " disc image; using the one in the settings\n", launch->iso);
+        return;
+    }
+    /* this run's disc; the settings file keeps its own */
+    p4_os_setenv("P4PC_ISO", launch->iso, 1);
+}
+
+/* A short id of a text (FNV-1a), to tell one notice from another. */
+static void text_id(const char *text, char out[9])
+{
+    unsigned h = 2166136261u;
+
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        h = (h ^ *p) * 16777619u;
+    }
+    snprintf(out, 9, "%08x", h);
+}
+
+/* Shows a notice once per different text (the id is kept under `key` in the settings). */
+static void notice_once(const char *key, const char *notice)
+{
+    const char *seen = p4cfg_get(key);
+    char id[9];
+
+    text_id(notice, id);
+    if (p4cfg_player_run() && (seen == NULL || strcmp(seen, id) != 0)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Persona 3 FES: mods", notice, NULL);
+        (void)p4cfg_set_str(key, id);
+    }
+}
+
+/* What the launch selected (the mods gate's one selection, p3gate_select_launch: it set P4PC_MODS_DIR / P4PC_RELOADED and checks them with the
+ * rest of the plan): the log lines and the player's notices, once per different text. Selects nothing itself. */
+void p4iso_mods_notices(const char *mods, const char *reloaded, int started_by_reloaded)
+{
+    char notice[2048];
+
+    if (p3gate_safe()) {
+        /* safe mode (src/platform/mod/modgate.h): no selection is read at all: not the command line's, not [mods], not a launch by Reloaded-II */
+        fprintf(stderr, "p3pc: mods: safe mode: the mods selection is not read\n");
+        return;
+    }
+    if (started_by_reloaded) {
+        fprintf(stderr, "p3pc: mods: started by Reloaded-II\n");
+        if (p4reloaded_injected()) {
+            const char *warn = "Reloaded-II loaded its mod loader into Orpheus. Orpheus does not need it and runs no Reloaded-II code: in Reloaded-II, open "
+                               "Edit Application for Orpheus and turn on \"Don't Inject Loader\". Your mods' game files are used either way.";
+            fprintf(stderr, "p3pc: reloaded: %s\n", warn);
+            notice_once("mods.reloaded_notice", warn);
+        }
+    }
+    if (mods == NULL || mods[0] == '\0') {
+        fprintf(stderr, "p3pc: mods: off (no mods folder)\n");
+    } else {
+        fprintf(stderr, "p3pc: mods: mods folder %s\n", mods);
+        if (p4mods_aemulus_notice(mods, notice, sizeof notice) > 0) {
+            fprintf(stderr, "p3pc: mods: %s\n", notice);
+            /* told once per different list: the box comes back only when the packages that need PCSX2 change */
+            notice_once("mods.notice", notice);
+        }
+    }
+    if (reloaded == NULL || reloaded[0] == '\0') {
+        fprintf(stderr, "p3pc: mods: Reloaded-II: off\n");
+    } else if (p4reloaded_notice(p4reloaded_plan(), notice, sizeof notice) > 0) {
+        fprintf(stderr, "p3pc: reloaded: %s\n", notice);
+        notice_once("mods.reloaded_notice", notice);
+    }
 }

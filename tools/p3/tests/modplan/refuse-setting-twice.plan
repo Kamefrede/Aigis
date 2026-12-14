@@ -1,0 +1,7 @@
+orpheus-plan-input 1
+# one setting given twice: refused (qsort of equal keys would make the order undefined)
+setting rules.x 1
+setting rules.x 2
+source files a.mod 1
+file DATA/X.BIN @x
+expect INPUT rules.x 1 2

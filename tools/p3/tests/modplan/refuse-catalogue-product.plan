@@ -1,0 +1,7 @@
+orpheus-plan-input 1
+# a decision naming a product the catalogue does not define: refused, never skipped (stage-0 review 5.4)
+limit rules=1
+decision x.tables x.missing
+provider p.x x.tables
+source rules a.rules 1 provider=p.x owns=x.tables
+expect INPUT x.tables x.missing

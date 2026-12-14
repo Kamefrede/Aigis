@@ -36,6 +36,9 @@ int vfs_override_register(const char *root, const char *provider,
                           const P4VfsPathIndex *index, void *user);
 /* Rolls back pre-mount registrations (used when mod activation fails). */
 void vfs_override_clear(void);
+/* The developer override directory (P4PC_OVERRIDE_DIR) is never mounted in this process (a refused or safe mods plan: the run is the plain
+ * game, not the game plus a developer root). 0, or -1 when it is already mounted. */
+int vfs_developer_forbid(void);
 
 /* One read-only virtual source, registered before mount. open returns a handle
  * retained until release; reads fill exactly the requested in-range span.

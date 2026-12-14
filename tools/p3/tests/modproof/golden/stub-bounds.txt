@@ -1,0 +1,70 @@
+== stub bounds (MODAPI-CONTRACTS.md "Stub bounds and transaction phases": reserve before visible, refuse +1, seal then commit)
+A init run=0 attempt=1 battle=9 world=1
+A reserve regular serial=1
+A accept serial=1 regular
+A filled: children=31 queued=95 reserved=33 (limit 128)
+A capture -> REFUSED CAPACITY owner=broker phase=capture key=hit expected=<=128 actual=129
+A reserve -> REFUSED CAPACITY owner=broker phase=reserve key=facts expected=<=128 actual=129
+A barrier -> REFUSED CAPACITY owner=broker phase=barrier key=post-packets expected=sealed batch actual=SPACE
+A after the failed seal: queued=95 seq=0 world=1 tick-taken=0
+A sealed: queued=0 seq=95 (the whole batch fits AB_BATCH_BYTES)
+A retire child serial=2 applied parent=1 pending=30
+A retire child serial=3 applied parent=1 pending=29
+A retire child serial=4 applied parent=1 pending=28
+A retire child serial=5 applied parent=1 pending=27
+A retire child serial=6 applied parent=1 pending=26
+A retire child serial=7 applied parent=1 pending=25
+A retire child serial=8 applied parent=1 pending=24
+A retire child serial=9 applied parent=1 pending=23
+A retire child serial=10 applied parent=1 pending=22
+A retire child serial=11 applied parent=1 pending=21
+A retire child serial=12 applied parent=1 pending=20
+A retire child serial=13 applied parent=1 pending=19
+A retire child serial=14 applied parent=1 pending=18
+A retire child serial=15 applied parent=1 pending=17
+A retire child serial=16 applied parent=1 pending=16
+A retire child serial=17 applied parent=1 pending=15
+A retire child serial=18 applied parent=1 pending=14
+A retire child serial=19 applied parent=1 pending=13
+A retire child serial=20 applied parent=1 pending=12
+A retire child serial=21 applied parent=1 pending=11
+A retire child serial=22 applied parent=1 pending=10
+A retire child serial=23 applied parent=1 pending=9
+A retire child serial=24 applied parent=1 pending=8
+A retire child serial=25 applied parent=1 pending=7
+A retire child serial=26 applied parent=1 pending=6
+A retire child serial=27 applied parent=1 pending=5
+A retire child serial=28 applied parent=1 pending=4
+A retire child serial=29 applied parent=1 pending=3
+A retire child serial=30 applied parent=1 pending=2
+A retire child serial=31 applied parent=1 pending=1
+A retire child serial=32 applied parent=1 pending=0
+A close serial=1 regular outcome=settled
+A terminal reason=victory children-cancelled=0 roots-closed=0 reservations-cancelled=0 (Ended once)
+A   publish #128 battle.ended victory
+A barrier pre-teardown tick=3 applied=0 rejected=0 world=1 batch=3739f224cb024863
+C init
+C register a123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register b123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register c123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register d123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register e123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register f123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register g123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C register h123456789.123456789.123456789.123456789.123456789.123456789.12 v1
+C seal order=a123456789.123456789.123456789.123456789.123456789.123456789.12,b123456789.123456789.123456789.123456789.123456789.123456789.12,c123456789.123456789.123456789.123456789.123456789.123456789.12,d123456789.123456789.123456789.123456789.123456789.123456789.12,e123456789.123456789.123456789.123456789.123456789.123456789.12,f123456789.123456789.123456789.123456789.123456789.123456789.12,g123456789.123456789.123456789.123456789.123456789.123456789.12,h123456789.123456789.123456789.123456789.123456789.123456789.12
+C begin managed_save expected-generation=0
+C publish -> REFUSED CAPTURE owner=h123456789.123456789.123456789.123456789.123456789.123456789.12 phase=publish key=managed_save expected=within budget actual=0
+C   transaction aborted whole (nothing captured is kept)
+C publish -> REFUSED PHASE owner=state phase=publish expected=save actual=idle
+C begin managed_save expected-generation=0
+C   edge locked
+C   edge pending
+C   edge staging
+C   edge verified manifest=3c9bdc5d60018b37
+C   edge decision
+C   edge installed
+C   edge acknowledged
+C   edge cleanup
+C publish done generation=1 (acknowledged)
+C installed parts=8 last-owner=h123456789.123456789.123456789.123456789.123456789.123456789.12

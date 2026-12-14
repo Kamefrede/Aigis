@@ -39,6 +39,7 @@
 # remote-<TAG>.log (the game's own p4pc.log, if it wrote one), remote-<TAG>.audio.sha256 (audio dumps) and remote-<TAG>.crash.log (only after a crash). The last lines say the host, the TRAP count and the audio hashes.
 # Example:  P4PC_AUTOPRESS_FRAMES=1 P4PC_AUTOPRESS="cross@1540:3" P4PC_CAPTURE_FRAMES=1500,1800 rrun.sh -t 120 -n title
 # Env: ORPHEUS_BIN (binary, default the one of this checkout: out/<home>/p3pc), ORPHEUS_REPO / ORPHEUS_HOME_DIR / ORPHEUS_REMOTE_OUT (as rbuild.sh), ORPHEUS_RUN_HOST / ORPHEUS_RUN_HOSTS / ORPHEUS_PICTURE_HOST,
+#      ORPHEUS_IMAGE (the container image the game runs in, default localhost/p4pc-ci: its SDL3 and FFmpeg are the ones the game loads; a host without it is skipped, no fallback host),
 #      ORPHEUS_SHOTS (<shots>), RRUN_SLOTS (fewer concurrent runs than the host's default), RRUN_NICE.
 # Slots (flock orpheus/slots/<n>.lock on the host, across all checkouts; rrun-slot.sh): <picture-host> 2, <shared-host> 4, <build-host> 3 (~/orpheus/slots.max on a host can lower it). <shared-host> and <build-host> are shared with Izanagi:
 # nice 19, idle I/O class, 2 GB and 2 CPUs per game, and no run starts while another project's job is active there (rrun-slot.sh).
@@ -122,6 +123,15 @@ if [ -n "${P4PC_INPUT_SCRIPT:-}" ] && [ -f "$P4PC_INPUT_SCRIPT" ]; then
   sed -i "s#^P4PC_INPUT_SCRIPT=.*#P4PC_INPUT_SCRIPT=/orpheus/run/$TAG/input.script#" "$ENVF"
   SHIPFILES="input.script"
 fi
+# the proof profile is the harness's (src/platform/mod/modgate.h): its private capability, written for THIS run's scratch card only and shipped
+# beside it (a release never has one; the game consumes it at the start, so nothing it starts inherits it)
+# (P4PC_MODS_PROOF_WITHHOLD=1: the harness's NEGATIVE test of an inherited proof profile: no capability is written, the game must refuse proof)
+if [ "$(sed -n 's/^P4PC_MODS_PROFILE=//p' "$ENVF" | tail -1)" = proof ] && [ "$(sed -n 's/^P4PC_MODS_PROOF_WITHHOLD=//p' "$ENVF" | tail -1)" != 1 ]; then
+  PROOFSAVE=$(sed -n 's/^P4PC_SAVE_DIR=//p' "$ENVF" | tail -1)
+  printf 'orpheus-proof-capability 1\nsave %s\n' "$PROOFSAVE" > "$TMP/proof.cap"
+  echo "P4PC_MODS_PROOF=/orpheus/run/$TAG/proof.cap" >> "$ENVF"
+  SHIPFILES="$SHIPFILES proof.cap"
+fi
 if [ -n "$GDBF" ]; then [ -f "$GDBF" ] || { echo "rrun.sh: no gdb script $GDBF" >&2; exit 2; }; cp "$GDBF" "$TMP/gdb.cmd"; fi
 
 # --- which host --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -148,11 +158,13 @@ wants_pictures() { [ $PICT = yes ] && return 0; [ $PICT = no ] && return 1; has_
 probe_host() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$1" "$(gate_env "$H_GATE") $DGENV bash -s -- probe $H_SLOTS" < "$HERE/rrun-slot.sh" 2> /dev/null | tail -1 || true; }
 FIXED=0; HOSTS=(); WHYHOST=""
 DGENV=""; [ -n "${ORPHEUS_DISK_LIMIT_GB:-}" ] && DGENV="ORPHEUS_DISK_LIMIT_GB=$ORPHEUS_DISK_LIMIT_GB"   # a lower limit for this run (the host's own is 25 GB)
+[ -n "${ORPHEUS_IMAGE:-}" ] && DGENV="$DGENV ORPHEUS_IMAGE='$ORPHEUS_IMAGE'"   # another container image than localhost/p4pc-ci (a host that lacks it is skipped: NOSETUP)
 if [ -n "$HOST" ]; then HOSTS=("$HOST"); FIXED=1; WHYHOST="ORPHEUS_RUN_HOST"
 elif [ $WINE != 0 ]; then read -ra HOSTS <<< "${ORPHEUS_RUN_HOSTS:-}"; WHYHOST="wine (no GPU)"
 elif wants_pictures; then read -ra HOSTS <<< "${ORPHEUS_PICTURE_HOST:-}"; WHYHOST="pictures"
 else read -ra HOSTS <<< "${ORPHEUS_RUN_HOSTS:-}"; WHYHOST="no pictures"; fi
 FALLBACK=${ORPHEUS_FALLBACK_HOST:-}
+[ -n "${ORPHEUS_IMAGE:-}" ] && FALLBACK=   # (another image: only the hosts that have it, no fallback that may not)
 [ ${#HOSTS[@]} -gt 0 ] || { echo "rrun.sh: no run host: set ORPHEUS_RUN_HOST, or ORPHEUS_RUN_HOSTS (no pictures, Wine) / ORPHEUS_PICTURE_HOST (pictures); docs/p3/REMOTE.md \"Configuration\"" >&2; exit 2; }
 if [ $WHERE = 1 ]; then echo "rrun.sh would run on: ${HOSTS[*]} ($WHYHOST)$([ $FIXED = 0 ] && [ "$WHYHOST" = "no pictures" ] && echo "; ${FALLBACK:-no other host} when none of them is usable")"; exit 0; fi
 pick_host() {

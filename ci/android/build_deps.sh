@@ -13,25 +13,32 @@
 # NDK r27 links for 4 KiB unless asked (r28 and later default to 16 KiB), so SDL gets ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES and FFmpeg
 # -Wl,-z,max-page-size=16384; tools/p3/check_elf_align.py checks every .so of the APK (tools/p3/android_apk.sh fails the build otherwise).
 # What a library was built from (version, checksum, options) is recorded beside it (sdl.recipe, ffmpeg.recipe): another recipe rebuilds it.
+#
+#   sh ci/android/build_deps.sh --name       prints deps-sdl<version>-ffmpeg<version>: the prefix directory a shared cache keeps these libraries in
+#                                            (tools/p3/remote/rbuild-remote.sh, tools/p3/android_apk.sh), so checkouts that pin other versions never
+#                                            rebuild each other's libraries in one directory
+#   sh ci/android/build_deps.sh --sources    prints the file names of the source archives (in $P4PC_DL_CACHE once a build has fetched them)
 set -eu
 recipe_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 hca_patch=$recipe_dir/../ffmpeg-7.1-hca-window-alignment.patch
+
+SDL_VER=3.4.22
+SDL_SHA=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-$SDL_VER.tar.gz
+FFMPEG_VER=7.1.6
+FFMPEG_SHA=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz
+PAGE_LDFLAGS="-Wl,-z,max-page-size=16384"
+case ${1:-} in
+  --name) echo "deps-sdl$SDL_VER-ffmpeg$FFMPEG_VER"; exit 0 ;;
+  --sources) echo "SDL3-$SDL_VER.tar.gz ffmpeg-$FFMPEG_VER.tar.xz"; exit 0 ;;
+esac
 
 prefix=${1:?usage: build_deps.sh <prefix> [abi]}
 abi=${2:-x86}
 ndk=${ANDROID_NDK_HOME:?ANDROID_NDK_HOME is not set}
 api=24
 dl=${P4PC_DL_CACHE:-$prefix/../dl-cache}
-
-# Android has its own SDL pin: 3.2.12 fixes 3.2.10's AAudio output, which spliced the sound on phones whose AAudio callback size is not SDL's buffer
-# (SDL issue #12882, commit 2767c1a440). The desktop builds (ci/win32, the p4pc-ci image) stay on 3.2.10.
-SDL_VER=3.2.12
-SDL_SHA=9734f308e130c64a2b4df6bca5884c5aca577ee6c7c77ab3379474ea85e51f96
-SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-$SDL_VER.tar.gz
-FFMPEG_VER=7.1.6
-FFMPEG_SHA=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
-FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz
-PAGE_LDFLAGS="-Wl,-z,max-page-size=16384"
 
 case $abi in
   x86) triple=i686-linux-android; arch=x86 ;;

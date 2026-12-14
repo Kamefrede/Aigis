@@ -1,0 +1,5 @@
+orpheus-plan-input 1
+source files a.mod 1
+file DATA/X.BIN @one
+file data\x.bin @two
+expect ALIAS a.mod DATA/X.BIN

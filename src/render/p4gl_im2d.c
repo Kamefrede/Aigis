@@ -27,6 +27,7 @@
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
 #include "p4gl_readback.h"
+#include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
 #include "p4pc/ps2_libc.h"
 #include "p4pc/tables.h"
@@ -1394,7 +1395,14 @@ int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler)
         p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, address_mode(addressU));
         p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, address_mode(addressV));
     }
-    p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter_mode(filter));
+    {
+        GLint minFilter = filter_mode(filter);
+        /* a texture pack image has mip levels (p4gl_texpack.c): minify it through them */
+        if (p4gl_texpack_on && minFilter == GL_LINEAR && p4gl_raster_replaced((const P4RwRaster *)P4_G2H(rasterValue))) {
+            minFilter = 0x2703; /* GL_LINEAR_MIPMAP_LINEAR */
+        }
+        p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+    }
     p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter_mode(filter));
     return 1;
 }
@@ -2408,9 +2416,10 @@ static int im2d_alpha_all_zero(const P4Sky2Vertex *vertices, int32_t numVertices
  * passing fragments and the failing ones. Most of the game's HUD sprites use ATST NEVER, so their first draw discards every fragment; others have vertex and texture
  * alpha that cannot reach the threshold or cannot fall below it. Returns bit 0: the first draw covers nothing, bit 1: the second covers nothing. When one is left,
  * its test cannot discard anything either, so the caller draws it with the alpha function off (one draw, no inversion uniforms). P4PC_PASSCULL=0 keeps both draws.
- * NEVER holds for every draw; the bounds need plain geometry (no AA line coverage, no cell transport) and a texture whose alpha range is known. */
+ * NEVER holds for every draw; the bounds need plain geometry (no AA line coverage, no cell transport) and a texture whose alpha range is known.
+ * replaced: the decision PCSX2 makes for a texture pack image instead (p4gl_texpack.h): the range of the original's CLUT, whatever P4PC_PASSCULL says. */
 static unsigned im2d_pass_cull(int32_t func, float ref, int line, int cells, const P4Sky2Vertex *v, int32_t numVertices, const uint16_t *indices,
-                               int32_t numIndices, const ImTextureState *texture)
+                               int32_t numIndices, const ImTextureState *texture, int replaced)
 {
     static int enabled = -1;
     float lo = 1e9f, hi = -1e9f;
@@ -2419,13 +2428,13 @@ static unsigned im2d_pass_cull(int32_t func, float ref, int line, int cells, con
     if (enabled < 0) {
         enabled = p4gl_gl_feature("P4PC_PASSCULL");
     }
-    if (!enabled) {
+    if (!enabled && !replaced) {
         return 0u;
     }
     if (func == 8) {
         return 1u; /* NEVER: the first pass discards every fragment */
     }
-    if (line || cells || numVertices <= 0) {
+    if (line || cells || numVertices <= 0 || (replaced && !texture->textured)) {
         return 0u;
     }
     for (int32_t i = 0, n = indices != NULL ? numIndices : numVertices; i < n; i++) {
@@ -2441,7 +2450,7 @@ static unsigned im2d_pass_cull(int32_t func, float ref, int line, int cells, con
         const uint32_t raster = p4gl_render_state(P4GL_RS_TEXTURERASTER);
 
         if (texture->textured != 1 || texture->border != 0 || p4gl_texture_samples_border() || raster == 0
-            || !p4gl_raster_alpha_range((const P4RwRaster *)P4_G2H(raster), &tlo, &thi)) {
+            || !(replaced ? p4gl_raster_replaced_alpha_range : p4gl_raster_alpha_range)((const P4RwRaster *)P4_G2H(raster), &tlo, &thi)) {
             return 0u;
         }
     }
@@ -2675,7 +2684,15 @@ static int32_t im2d_draw(GLenum mode, const P4Sky2Vertex *vertices, int32_t numV
     p4gl_depth_apply_values(p4gl_render_state_or(P4GL_RS_ZTESTENABLE, 1u) != 0u, zWrite);
     p4gl_glDisable(GL_CULL_FACE);
     p4gl_frame_mask_apply();
-    cull = fbOnly ? im2d_pass_cull(fbFunc, fbRef, line, cells, vertices, numVertices, indices, numIndices, &texture) : 0u;
+    cull = fbOnly ? im2d_pass_cull(fbFunc, fbRef, line, cells, vertices, numVertices, indices, numIndices, &texture, 0) : 0u;
+    if (p4gl_texpack_on && texture.textured && !ateOff && (fbOnly || p4gl_sky_alpha_func() != 0)) {
+        /* a texture pack image: the alpha test as PCSX2 runs it (p4gl_texpack.h); a pass it leaves is drawn without the test */
+        const unsigned forced = im2d_pass_cull(fbOnly ? fbFunc : p4gl_sky_alpha_func(), fbOnly ? fbRef : p4gl_sky_alpha_ref(), line, cells, vertices, numVertices,
+                                               indices, numIndices, &texture, 1);
+        if (forced == 2u || (fbOnly && forced == 1u)) {
+            cull = forced;
+        }
+    }
     single = cull != 0u;
     sXTex = texture.textured != 0;
     sXCont = texture.textured != 0 && texture.continuous != 0;

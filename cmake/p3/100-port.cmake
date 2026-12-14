@@ -40,6 +40,11 @@ add_library(p3port OBJECT
   src/platform/rw_plugin_wrappers.c
   # files: the disc, its CVM containers and the CRI file systems
   src/platform/files/vfs.c
+  src/platform/files/mods_folder.c
+  src/platform/files/reloaded.c
+  # the mods gate and the launch planner (src/platform/mod/modgate.h): compiled with or without the mod API
+  src/platform/mod/modgate.c
+  src/platform/mod/modplan.c
   src/platform/files/iso9660.c
   src/platform/files/disc_check.c
   src/platform/files/io_worker.c
@@ -114,7 +119,13 @@ add_library(p3port OBJECT
   src/render/p4gl_mdleffect.c src/render/p4gl_native.c src/render/p4gl_nativetex.c src/render/p4gl_ptank.c src/render/p4gl_raster.c
   src/render/p4gl_yuv.c src/render/p4gl_readback.c src/render/p4gl_state.c src/render/p4tmx.c
   src/render/p4texture_key.c src/platform/p4texture_dump.c src/platform/p4content_source.c src/platform/p4content.c
+  # Texture packs (off unless [textures] pack / P4PC_TEXTURE_PACK is set: docs/p3/TEXTURE-REPLACE.md): the runtime, the PCSX2 names, the converter
+  src/render/p4gl_texpack.c src/render/p4gl_texreplace.c src/render/p4texconv.c src/render/p4content_mips.c
+  third_party/lodepng/lodepng.c third_party/bc7enc/bc7enc.c
 )
+set_source_files_properties(third_party/lodepng/lodepng.c PROPERTIES COMPILE_DEFINITIONS "LODEPNG_NO_COMPILE_ENCODER;LODEPNG_NO_COMPILE_DISK;LODEPNG_NO_COMPILE_CPP")
+# vendor code kept byte for byte: its own warnings are not the port's
+set_source_files_properties(third_party/bc7enc/bc7enc.c PROPERTIES COMPILE_OPTIONS "-w")
 # Retail 0x004C4200 (RwFreeListForAllUsed) forwarded to the library's body; with the clean layer's plcore-mem the layer owns the address (its marker is a retail-address owner: gen_port's tables step
 # refuses a second provider), so the forwarding thunk is left out.
 if(NOT (P3_RWCLEAN_ACTIVE AND "plcore-mem" IN_LIST P3_RWCLEAN_SUBSYSTEMS))
@@ -122,6 +133,27 @@ if(NOT (P3_RWCLEAN_ACTIVE AND "plcore-mem" IN_LIST P3_RWCLEAN_SUBSYSTEMS))
 endif()
 target_compile_definitions(p3port PRIVATE ${P4_PORT_DEFINES})
 target_include_directories(p3port PRIVATE src/movie src/render src/platform/files "${P4_FFMPEG_INC}" "${CMAKE_SOURCE_DIR}/third_party")
+# the mod API host (docs/p3/MODAPI.md; option P3_MODAPI in 070-mirror.cmake): linked providers only, hard off without a package
+if(P3_MODAPI)
+  target_sources(p3port PRIVATE src/platform/mod/p3mod_host.c src/platform/mod/p3mod_bridge.c src/platform/mod/p3mod_registry.c
+    src/platform/mod/p3mod_trace.c src/platform/mod/p3mod_broker.c   # the capture-only fact broker (B2a)
+    src/platform/mod/modcaps.c src/platform/mod/modwire.c)   # the capability catalogue of the profiles (check = arm: p3mod_admit -> mc_check)
+  set_property(SOURCE src/loader.c src/platform/mod/modgate.c APPEND PROPERTY COMPILE_DEFINITIONS P3_MODAPI=1)
+endif()
+
+# The managed save pair (order 1 lane C1a, docs/p3/MANAGED-SAVES.md): Agreement C v1's durable transport with dummy participants.
+# INTERNAL: OFF in every player build until its proof closes. With it ON, a dev or proof plan saves and loads ONLY in the managed
+# namespace (<save root>/orpheus-managed/v1/...); everything else (player, Off, safe mode, a refused plan) is the ordinary card, and
+# with it OFF none of this is compiled (ps2_memcard.c is the retail-path file it was).
+option(P3_MODSAVE_INTERNAL "managed save pair (internal, C1a): dev/proof plans save into the managed namespace" OFF)
+if(P3_MODSAVE_INTERNAL)
+  target_sources(p3port PRIVATE src/platform/memcard/managed_pair.c src/platform/memcard/managed_pair_fs.c
+    src/platform/memcard/managed_route.c src/platform/mod/modcodec.c)
+  if(NOT P3_MODAPI)
+    target_sources(p3port PRIVATE src/platform/mod/modwire.c)
+  endif()
+  set_property(SOURCE src/platform/memcard/ps2_memcard.c APPEND PROPERTY COMPILE_DEFINITIONS P3_MODSAVE_INTERNAL=1)
+endif()
 
 # Dev measurement only (docs/p3/OVERHEAD.md, tools/p3/perf/): -DP4_EE_COUNT=ON counts the calls of the EE adder/divider/square root and how often their result differs
 # from the host's plain round-toward-zero unit (a `p4pc ee_count:` line every 1000 flips). Off in every shipping build; the results of the game are the same either way.

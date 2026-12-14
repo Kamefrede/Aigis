@@ -1,0 +1,8 @@
+orpheus-plan-input 1
+limit data=1
+# 100 on a percent-of-max heal is the full-heal class another reader tests: moving across it is refused (power.fullheal)
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+pristine skill/salvation Power=100 EffectKind=11 Flags=0
+source data a.mod 1
+patch 1 skill/salvation Power add -1
+expect DATA_SEMANTIC power.fullheal skill/salvation 99

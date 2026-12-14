@@ -1,0 +1,93 @@
+# The draw sites of the Orpheus mod API (docs/p3/MODAPI.md "RNG consumer identity"): every game function that calls datCalcRand.
+# tools/p3/modapi_sites.py rewrites each call datCalcRand(X) of a `site` row in the MIRROR to
+#   datCalcRand(p3m_on(8u) ? p3m_rand_site(SITE, PURPOSE, X) : (X))     SITE = cid * 256 + the call's ordinal in the function (1..count)
+# and refuses a datCalcRand call in a compiled function with no row (the static half of 'every draw has a consumer id').
+#   cid       stable numeric id of the function (never reused; new functions get new ids)
+#   status    `site`, or `skip:<reason>` (the calls stay unmarked: their draws have site 0, which the E0a checker refuses)
+#   unit marker signature   the owner, as in sites.tsv
+#   count     the number of datCalcRand calls in the body (in text order: the ordinals)
+#   context   16-hex sha256 of the whitespace-normalised lines that hold the calls
+#   purpose   the class a provider sees (include/p3mod/abi0.h P3M_RANDP_*): formula, ai, order, voice, camera, setup, turn, reward, anim, skill, field
+#   note      the function
+# `python tools/p3/modapi_sites.py rand-init --decomp DIR` rewrites it from a decomp (keeping ids, purposes and status).
+1	site	src/Battle/battle.c	FUN_0027d8d0	void btlRollPartyFatigue(void)	1	83c7ba2fb14fe11d	setup	btlRollPartyFatigue
+2	site	src/Battle/btlAction.c	FUN_00289b50	void btlActionUpdateIdlePartyMovement(BtlAction*)	1	313e33e9b76094f4	anim	btlActionUpdateIdlePartyMovement
+3	site	src/Battle/btlAction.c	FUN_0028d5a0	void btlActionUpdateStateBad(BtlAction*)	2	2a5b3c1778d71fda	turn	btlActionUpdateStateBad
+4	site	src/Battle/btlAction.c	FUN_0028eb50	void btlActionUpdateStateAttack(BtlAction*)	1	e16e1d2d5c8048c5	skill	btlActionUpdateStateAttack
+5	site	src/Battle/btlAction.c	FUN_00290be0	void btlActionUpdateStateSkill(BtlAction*)	2	d3c9dbd859848e65	skill	btlActionUpdateStateSkill
+6	site	src/Battle/btlAction.c	FUN_00297a60	void btlActionInitStateRoundUpMes(BtlAction*)	1	1addfe808156396e	skill	btlActionInitStateRoundUpMes
+7	site	src/Battle/btlAction.c	FUN_00299e90	BtlAction* btlActionCreate(void)	1	f2c093792081d4c3	setup	btlActionCreate
+8	site	src/Battle/btlAICommand.c	FUN_002c3430	u32 btlAICommandSelectCandidates(BtlAction*, u32, u32, u16, int, FormationPredicate)	1	e3bea45970bb316b	ai	btlAICommandSelectCandidates
+9	site	src/Battle/btlAICommand.c	FUN_002c3770	u32 btlAICommandPickAi(BtlAction*, u32)	3	a75f99cd15c0123c	ai	btlAICommandPickAi
+10	site	src/Battle/btlAICommand.c	FUN_002c3f00	u32 btlAICommandPickMyAi(BtlAction*)	1	6d72069a5213ad67	ai	btlAICommandPickMyAi
+11	site	src/Battle/btlAICommand.c	FUN_002c4200	u32 btlAICommandPickAiRev(BtlAction*)	1	25e2299020bc4083	ai	btlAICommandPickAiRev
+12	site	src/Battle/btlAICommand.c	FUN_002c4760	u32 btlAICommandPickRnd(BtlAction*)	1	25e2299020bc4083	ai	btlAICommandPickRnd
+13	site	src/Battle/btlAICommand.c	FUN_002c5380	s32 btlAICommandPickRecoverySkill(BtlAction*, BtlAction*, s32, s32)	1	f91d6194345d9771	ai	btlAICommandPickRecoverySkill
+14	site	src/Battle/btlAICommand.c	FUN_002c59d0	s32 btlAICommandPickRecoveryItem(BtlAction*, BtlAction*, s16, s32)	1	f91d6194345d9771	ai	btlAICommandPickRecoveryItem
+15	site	src/Battle/btlAIScript.c	FUN_002c65d0	BtlAction* btlAICommandPickTargetByInjury(BtlAction*)	1	ed1b9c1b2655fcec	ai	btlAICommandPickTargetByInjury
+16	site	src/Battle/btlAIScript.c	FUN_002c6e30	BtlAiWeightedCommand* btlAISelectWeightedEntry(BtlAction*, u16)	1	a8a43f023b43e69c	ai	btlAISelectWeightedEntry
+17	site	src/Battle/btlAIScript.c	FUN_002ce5c0	u32 btlAICommandScriptFindActionIdViaWeakSelection(void)	1	f51c787582eb0896	ai	btlAICommandScriptFindActionIdViaWeakSelection
+18	site	src/Battle/btlAIScript.c	FUN_002ce6c0	u32 btlAICommandPickStandingWeakCandidate(void)	1	f51c787582eb0896	ai	btlAICommandPickStandingWeakCandidate
+19	site	src/Battle/btlAIScript.c	FUN_002ce7a0	u32 btlAICommandPickDownWeakCandidate(void)	1	f51c787582eb0896	ai	btlAICommandPickDownWeakCandidate
+20	site	src/Battle/btlAIScript.c	FUN_002ce880	u32 btlAICommandPickNormalCandidate(void)	1	f51c787582eb0896	ai	btlAICommandPickNormalCandidate
+21	site	src/Battle/btlAIScript.c	FUN_002ce960	u32 btlAICommandPickStandingNormalCandidate(void)	1	f51c787582eb0896	ai	btlAICommandPickStandingNormalCandidate
+22	site	src/Battle/btlAIScript.c	FUN_002cea40	u32 btlAICommandPickDownNormalCandidate(void)	1	f51c787582eb0896	ai	btlAICommandPickDownNormalCandidate
+23	site	src/Battle/btlAIScript.c	FUN_002ceb20	u32 btlAICommandScriptFindAllyWithoutHojoActionId(void)	1	4eb2a0ed2b51101d	ai	btlAICommandScriptFindAllyWithoutHojoActionId
+24	site	src/Battle/btlAIScript.c	FUN_002cec30	u32 btlAICommandScriptFindOppWithoutHojoActionId(void)	1	4eb2a0ed2b51101d	ai	btlAICommandScriptFindOppWithoutHojoActionId
+25	site	src/Battle/btlAIScript.c	FUN_002ced60	u32 btlAICommandScriptFindHighestLevelOppActionId(void)	1	6336f052d568f1ce	ai	btlAICommandScriptFindHighestLevelOppActionId
+26	site	src/Battle/btlAIScript.c	FUN_002cf070	u32 btlAICommandScriptFindRandomAilmentFreeNomalActionId(void)	1	8cd1bc5159182f9d	ai	btlAICommandScriptFindRandomAilmentFreeNomalActionId
+27	site	src/Battle/btlAIScript.c	FUN_002cf1d0	u32 btlAICommandScriptFindHighestLevelNonNomalIgnoringKarnActionId(void)	1	22ad182f8f50fc92	ai	btlAICommandScriptFindHighestLevelNonNomalIgnoringKarnActionId
+28	site	src/Battle/btlAIScript.c	FUN_002cfeb0	u32 btlAICommandScriptFindSelectedOrRandomEcActionId(void)	1	8b58389500a260d4	ai	btlAICommandScriptFindSelectedOrRandomEcActionId
+29	site	src/Battle/btlAIScript.c	FUN_002d0150	u32 btlAICommandScriptFindHeadSelectedOrRandomEcActionId(void)	1	8b58389500a260d4	ai	btlAICommandScriptFindHeadSelectedOrRandomEcActionId
+30	site	src/Battle/btlCamera.c	FUN_002a54f0	void btlCameraFrameAction(BtlCamera*, u32, s32, s32)	2	54c79f6c3c60e721	camera	btlCameraFrameAction
+31	site	src/Battle/btlCamera.c	FUN_002b3980	void btlCameraInitStateWin(BtlCamera*)	1	b901022edeeb8fa1	camera	btlCameraInitStateWin
+32	site	src/Battle/btlCamera.c	FUN_002b4f40	void btlCameraInitStateRoundup(int)	1	36dabebe587817db	camera	btlCameraInitStateRoundup
+33	site	src/Battle/btlCamera.c	FUN_002b5650	void btlCameraInitStateNyxFeather(int)	1	36dabebe587817db	camera	btlCameraInitStateNyxFeather
+34	site	src/Battle/btlCamera.c	FUN_002b6070	void btlCameraBuildTargetOnlyFrames(BtlCamera*, f32, f32)	1	47b618e03ecc7a02	camera	btlCameraBuildTargetOnlyFrames
+35	site	src/Battle/btlCamera.c	FUN_002b6bf0	void btlCameraB64InitWork(B64CameraWork*, BtlAction*, BtlAction*, B64CameraScript*, u16)	1	d3c955f9b2b07841	camera	btlCameraB64InitWork
+36	site	src/Battle/btlEfficacy.c	FUN_002d7560	void btlTargetAddEnemyRewards(BtlAction*)	1	d32c5cb0e59a5d61	reward	btlTargetAddEnemyRewards
+37	site	src/Battle/btlEfficacy.c	FUN_002d9d70	s32 btlEfficacyGetResultIndexOnCommandIdle(BtlAction*)	1	01fd9f7c52eb80f7	skill	btlEfficacyGetResultIndexOnCommandIdle
+38	site	src/Battle/btlEfficacy.c	FUN_002dad00	void btlSoundUpdateRecordRequest(void)	1	6d9cc708ab5f17cf	voice	btlSoundUpdateRecordRequest
+39	site	src/Battle/btlEfficacy.c	FUN_002dae30	void btlActionUpdateTurnTimers(u32)	1	9dfb2ac27155a9f9	turn	btlActionUpdateTurnTimers
+40	site	src/Battle/btlEfficacy.c	FUN_002db2a0	void btlActionArmTurnTimer(u16)	4	33f1be0107d4a26d	turn	btlActionArmTurnTimer
+41	site	src/Battle/btlFormation.c	FUN_002b93e0	u32 btlFormationCreateWork(BtlFormationState*, u16, BtlUnit*, BtlUnit*, u32)	1	060c1ac21a64940f	setup	btlFormationCreateWork
+42	site	src/Battle/btlMain.c	FUN_0029b280	void btlMainInitStateUnitCreate(BtlStateWork*)	2	8e99e17466d7199b	setup	btlMainInitStateUnitCreate
+43	site	src/Battle/btlMain.c	FUN_0029d1f0	void btlMainInitStateCondition(BtlStateWork*)	4	9c7b986bd6f6fe4a	setup	btlMainInitStateCondition
+44	site	src/Battle/btlOrder.c	FUN_0029a750	void btlOrderRebuild(void)	3	612bace512878a5a	order	btlOrderRebuild
+45	site	src/Battle/btlSupport.c	FUN_002dbb00	u32 btlVoiceSelectAnalyzeLine(BtlUnit*)	5	9796a3781807c444	voice	btlVoiceSelectAnalyzeLine
+46	site	src/Battle/btlSupport.c	FUN_002dc070	u32 btlActionRollEntersBadState(BtlAction*)	1	b6850a3b73dd6080	turn	btlActionRollEntersBadState
+47	site	src/Battle/btlSupport.c	FUN_002dc180	u32 btlActionRollBadStatusCures(BtlAction*)	1	70b2136d45dc2e28	turn	btlActionRollBadStatusCures
+48	site	src/Battle/btlSupport.c	FUN_002defe0	u32 btlVoiceSelectOneMore(BtlAction*)	81	6c95630e73516007	voice	btlVoiceSelectOneMore
+49	site	src/Battle/btlSupport.c	FUN_002e0350	u32 btlVoiceSelectAttackStart(BtlAction*)	8	6985d65b24396a33	voice	btlVoiceSelectAttackStart
+50	site	src/Battle/btlSupport.c	FUN_002e0620	s32 btlVoiceSelectPersonaSummon(BtlAction*, s32)	8	09ff866dc67036fd	voice	btlVoiceSelectPersonaSummon
+51	site	src/Battle/btlSupport.c	FUN_002e12d0	u32 btlVoiceSelectHitLanded(BtlAction*)	8	9bde8a59b3c5c81e	voice	btlVoiceSelectHitLanded
+52	site	src/Battle/btlSupport.c	FUN_002e2410	u32 btlVoiceSelectChangeFormation(BtlAction*)	1	5f33496e42c0c0fa	voice	btlVoiceSelectChangeFormation
+53	site	src/Battle/btlSupport.c	FUN_002e2560	u32 btlVoiceSelectAttackMiss(BtlAction*)	1	093c4d3509eb0abd	voice	btlVoiceSelectAttackMiss
+54	site	src/Battle/btlSupport.c	FUN_002e2680	u32 btlVoiceSelectWait(BtlAction*)	9	0e21021fd4ffad40	voice	btlVoiceSelectWait
+55	site	src/Battle/btlTarget.c	FUN_002d1490	s32 btlScrCmd_AI_RND(void)	1	d30a1240e423585e	ai	btlScrCmd_AI_RND
+56	site	src/Battle/btlTarget.c	FUN_002d1660	void btlTargetPickBadStatusCommand(BtlAction*, BtlTarget*, u32)	1	3a5120321b32a1b0	ai	btlTargetPickBadStatusCommand
+57	site	src/Battle/btlTarget.c	FUN_002d4ed0	u32 btlTargetRollShuffleTime(BtlAction*)	1	50f634d5f10ce9d8	reward	btlTargetRollShuffleTime
+58	site	src/Battle/btlTarget.c	FUN_002d50c0	u16 btlTargetGetOpeningSide(void)	2	a670c321e376f8d4	order	btlTargetGetOpeningSide
+59	site	src/Battle/btlTarget.c	FUN_002d5570	s32 btlSkillRollRandomVariant(s32)	2	2aecc7d7ff032718	skill	btlSkillRollRandomVariant
+60	site	src/Battle/btlTarget.c	FUN_002d5bc0	s32 btlSkillPickRandomOracle(void)	1	90d821925f2f169b	skill	btlSkillPickRandomOracle
+61	site	src/Battle/btlUnit.c	FUN_00282bc0	void btlUnitSetRandomAnimFrame(BtlUnit*)	1	f6346b6c6e0743a8	anim	btlUnitSetRandomAnimFrame
+62	site	src/Battle/btlUnit.c	FUN_002850f0	u32 btlUnitUpdateModelPacket(void*)	1	1bb0b3171c48eb34	anim	btlUnitUpdateModelPacket
+63	site	src/Battle/btlVoice.c	FUN_002e5060	void btlBossCameraInitStateSkillReciteE(BtlCamera*)	3	04e0868b7bfdd688	camera	btlBossCameraInitStateSkillReciteE
+64	site	src/Battle/btlVoice.c	FUN_002e7890	void btlBossCameraInitStateSkillExecPc(BtlCamera*)	2	b1d165df2102c9a7	camera	btlBossCameraInitStateSkillExecPc
+65	site	src/Battle/btlVoice.c	FUN_002e82b0	void btlBossCameraInitStateSkillExecEc(BtlCamera*)	2	4c64d524ca407da5	camera	btlBossCameraInitStateSkillExecEc
+66	site	src/Battle/btlVoice.c	FUN_002e8e20	void btlBossCameraInitStateAll(BtlCamera*)	1	228337742ca4f2e3	camera	btlBossCameraInitStateAll
+67	site	src/Battle/btlVoice.c	FUN_002e8f40	void btlBossCameraInitStateEnemyAll(BtlCamera*)	1	228337742ca4f2e3	camera	btlBossCameraInitStateEnemyAll
+68	site	src/Battle/btlVoice.c	FUN_002f2890	void btlBossVoiceScene1ACBInit(BtlAction*)	1	03a9ff2188e1ed49	voice	btlBossVoiceScene1ACBInit
+69	site	src/Battle/btlVoice.c	FUN_002f5030	void btlBoss1B0PickLeastUsedPc(BtlAction*)	1	41b45c73f8c67a07	ai	btlBoss1B0PickLeastUsedPc
+70	site	src/Graphics/Model/mdlFile.c	FUN_0031ef80	void mdlCueOwnerScheduleAnimCue(MdlCueOwner*, s16, u16)	2	389bc23a723a7049	anim	mdlCueOwnerScheduleAnimCue
+71	site	src/Main/Battle/Data/datCalc.c	FUN_00303130	s32 datCalcCalcDamage(u16, DatUnit*, DatUnit*, u16, u16, u16, s32, u8)	3	fec720bd343fd530	formula	datCalcCalcDamage
+72	site	src/Main/Battle/Data/datCalc.c	FUN_00305970	u32 datCalcRollBadStatus(u16, DatUnit*, DatUnit*)	2	b2dbc894a0514fd6	formula	datCalcRollBadStatus
+73	site	src/Main/Battle/Data/datCalc.c	FUN_00308a80	u16 datCalcPickRandomDiaOrMediaSkill(DatUnit*)	1	ce0980448a80e080	ai	datCalcPickRandomDiaOrMediaSkill
+74	site	src/Main/Battle/Data/datCalc.c	FUN_00309490	s32 datCalcRollHitOutcome(DatUnit*, DatUnit*, u16, s32)	2	f84eca32ee18a7cd	formula	datCalcRollHitOutcome
+75	site	src/Main/Battle/Data/datCalc.c	FUN_0030a740	s32 datCalcRollHitKind(DatUnit*, DatUnit*, u16, u16, u32)	4	06796d92870db013	formula	datCalcRollHitKind
+76	site	src/Main/Battle/Data/datCalc.c	FUN_0030b210	u32 datCalcRollStumbleOnMiss(DatUnit*, DatUnit*, u16, u16, u16, u32)	1	841d8c3b2e54ba76	formula	datCalcRollStumbleOnMiss
+77	site	src/Main/Battle/Data/datCalc.c	FUN_0030b640	s16 datCalcResolveLethalHitGuard(DatUnit*, u16)	4	50b90fb93a06057f	formula	datCalcResolveLethalHitGuard
+78	site	src/Main/Battle/Data/datCalc.c	FUN_0030b9a0	u8 datCalcRollHitCount(DatUnit*, u16, u16)	1	2d972b7ab17bf962	formula	datCalcRollHitCount
+79	site	src/Main/Battle/Data/datCalc.c	FUN_0030bde0	u16 datCalcRollEnemySpoils(DatUnit*, s32*)	3	6152cc12dc60f204	reward	datCalcRollEnemySpoils
+80	site	src/Main/Battle/Data/datCalc.c	FUN_0030c2a0	u32 datCalcRollEscape(DatUnit*)	1	841d8c3b2e54ba76	formula	datCalcRollEscape
+81	site	src/Main/Battle/Data/datPersona.c	FUN_00175ce0	void datPersonaRollLevelUps(DatPersonaWork*, DatPersonaLevelUpResult*)	1	753731fec5644e84	reward	datPersonaRollLevelUps

@@ -98,7 +98,7 @@ typedef struct Chunk {
     X(ColorMask) X(BlendEquation) X(BlendFuncSeparate) X(BlendColor) X(Uniform3f) X(Uniform3fv) X(Uniform4f) X(Uniform4fv) X(UniformMatrix3fv) \
     X(UniformMatrix4fv) X(GenFramebuffers) X(BindFramebuffer) X(FramebufferTexture2D) X(CheckFramebufferStatus) X(ReadPixels) X(GenRenderbuffers) \
     X(DeleteFramebuffers) X(DeleteRenderbuffers) X(BindRenderbuffer) X(RenderbufferStorage) X(FramebufferRenderbuffer) X(ProgramParameteri) X(GetProgramBinary) \
-    X(ProgramBinary)
+    X(ProgramBinary) X(CompressedTexImage2D)
 
 static struct {
 #define X(n) __typeof__(p4gl_gl##n) n;
@@ -185,7 +185,7 @@ enum {
 #define X(n, p, c, wl, u) OP_##n,
     RT_SCALAR(X)
 #undef X
-    OP_TEXIMAGE, OP_TEXSUBIMAGE, OP_BUFFERDATA, OP_UNIFORMV, OP_DELETE, OP_REFILL, OP_SWAP, OP_SWAPINT, OP_RPC, OP_PIXELSTORE, OP_BINDFRAMEBUFFER, OP_REBIND, OP_TARGETCHECK, OP_RINGPUT
+    OP_TEXIMAGE, OP_TEXSUBIMAGE, OP_BUFFERDATA, OP_UNIFORMV, OP_DELETE, OP_REFILL, OP_SWAP, OP_SWAPINT, OP_RPC, OP_PIXELSTORE, OP_BINDFRAMEBUFFER, OP_REBIND, OP_TARGETCHECK, OP_RINGPUT, OP_COMPTEXIMAGE
 };
 
 /* Calls that wait for the render thread. The caller's stack holds the arguments and the result. */
@@ -252,7 +252,7 @@ static const char *const kOpName[] = {
 #define X(n, p, c, wl, u) #n,
     RT_SCALAR(X)
 #undef X
-    "TexImage", "TexSubImage", "BufferData", "UniformV", "Delete", "Refill", "Swap", "SwapInt", "Rpc", "PixelStore", "BindFramebuffer", "Rebind", "TargetCheck", "RingPut"
+    "TexImage", "TexSubImage", "BufferData", "UniformV", "Delete", "Refill", "Swap", "SwapInt", "Rpc", "PixelStore", "BindFramebuffer", "Rebind", "TargetCheck", "RingPut", "CompTexImage"
 };
 
 #ifdef P3_GL_TRACE
@@ -608,6 +608,19 @@ static void P4GL_APIENTRY rt_TexImage2D(GLenum t, GLint l, GLint ifmt, GLsizei w
     {
         const uint64_t wd[9] = {t, wi(l), wi(ifmt), wi(w), wi(h), wi(b), f, ty, px != NULL};
         rec(OP_TEXIMAGE, wd, 9, px, bytes, px != NULL ? bytes + 8u : 0);
+    }
+}
+
+/* Texture pack levels (p4gl_texpack.c): the compressed bytes are copied into the record, like a TexImage2D's pixels. */
+static void P4GL_APIENTRY rt_CompressedTexImage2D(GLenum t, GLint l, GLenum ifmt, GLsizei w, GLsizei h, GLint b, GLsizei size, const void *data)
+{
+    if (!S.on) {
+        R.CompressedTexImage2D(t, l, ifmt, w, h, b, size, data);
+        return;
+    }
+    {
+        const uint64_t wd[7] = {t, wi(l), ifmt, wi(w), wi(h), wi(b), wi(size)};
+        rec(OP_COMPTEXIMAGE, wd, 7, data, (size_t)size, (size_t)size + 8u);
     }
 }
 
@@ -1683,6 +1696,9 @@ static RT_NOINLINE void exec_chunk(Chunk *c)
                             w[8] != 0 ? (const void *)payload : NULL);
             break;
         case OP_BUFFERDATA: R.BufferData((GLenum)w[0], (GLsizeiptr)(int64_t)w[1], w[3] != 0 ? (const void *)payload : NULL, (GLenum)w[2]); break;
+        case OP_COMPTEXIMAGE:
+            R.CompressedTexImage2D((GLenum)w[0], (GLint)w[1], (GLenum)w[2], (GLsizei)w[3], (GLsizei)w[4], (GLint)w[5], (GLsizei)w[6], (const void *)payload);
+            break;
         case OP_RINGPUT: p4gl_ring_exec_put(w[0], payload, (size_t)w[1]); break;
         case OP_UNIFORMV:
             if (w[0] == 0) {

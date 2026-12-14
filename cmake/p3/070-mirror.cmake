@@ -83,11 +83,22 @@ set(P4_DECOMP_SYMBOL_FILES
 # stripped_functions.tsv is written by the same step (gen_port.py mirror): a BYPRODUCT, so that ninja knows the rule that makes it. The 64-bit ABI merge reads it
 # (150-port64.cmake); without the declaration a fresh build directory failed at ninja's load with "'gen/stripped_functions.tsv', needed by
 # 'gen/obj64w/abi_merged.json', missing and no known rule" (an older directory had the file left on disk from an earlier mirror).
+# The Orpheus mod API (docs/p3/MODAPI.md): ON places the checked sites of config/modapi/sites.tsv into the mirror (gen_port.py mirror --modapi,
+# tools/p3/modapi_sites.py) and links the host (src/platform/mod/); with no package named at run time it is hard off. OFF compiles it out:
+# the mirror pass does not run, no host file is built, and the mirror is the one without the mod API.
+option(P3_MODAPI "the mod API: checked sites in the mirror and the linked provider host (hard off unless a package is named)" ON)
+set(P3_MODAPI_MIRROR_ARGS)
+set(P3_MODAPI_MIRROR_BYPRODUCTS)
+if(P3_MODAPI)
+  set(P3_MODAPI_MIRROR_ARGS --modapi)
+  set(P3_MODAPI_MIRROR_BYPRODUCTS "${P4_GEN}/modapi_manifest.tsv")
+endif()
 add_custom_command(
   OUTPUT ${P4_MIRROR_FILES}
-  BYPRODUCTS "${P4_GEN}/stripped_functions.tsv"
-  COMMAND ${P3_STANDIN_ENV} "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_port.py" mirror --decomp "${P4_DECOMP}" --build "${P4_GEN}"
+  BYPRODUCTS "${P4_GEN}/stripped_functions.tsv" ${P3_MODAPI_MIRROR_BYPRODUCTS}
+  COMMAND ${P3_STANDIN_ENV} "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_port.py" mirror --decomp "${P4_DECOMP}" --build "${P4_GEN}" ${P3_MODAPI_MIRROR_ARGS}
   DEPENDS ${P4_DECOMP_FILES} ${P4_DECOMP_SYMBOL_FILES} ${P4_OVERRIDES} ${P3_STANDIN_FILES} ${P4RW_BINDINGS}
+    "${CMAKE_SOURCE_DIR}/config/modapi/sites.tsv" "${CMAKE_SOURCE_DIR}/config/modapi/rand_sites.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/modapi_sites.py" "${CMAKE_SOURCE_DIR}/include/p3mod/site_bridge.h"
     "${CMAKE_SOURCE_DIR}/config/units.txt" "${CMAKE_SOURCE_DIR}/config/excluded_units.txt"
     "${CMAKE_SOURCE_DIR}/config/rw_clean.json" "${P4_GEN}/rw_clean.json"
     "${CMAKE_SOURCE_DIR}/config/port_owned.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols.txt"

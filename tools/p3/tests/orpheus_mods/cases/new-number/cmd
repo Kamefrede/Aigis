@@ -1,0 +1,2 @@
+new stronger-agi
+check stronger-agi --target w64 --pristine @PRISTINE --write-input plan-input.txt

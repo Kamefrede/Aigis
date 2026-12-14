@@ -322,3 +322,39 @@ path = "third_party/miniz/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2013-2014 RAD Game Tools and Valve Software; 2010-2014 Rich Geldreich and Tenacious Software LLC"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third_party/lodepng/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2005-2026 Lode Vandevenne"
+SPDX-License-Identifier = "Zlib"
+
+[[annotations]]
+path = ["third_party/xxhash/**", "third_party/licenses/xxHash-BSD-2-Clause.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2012-2021 Yann Collet"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+[[annotations]]
+path = ["third_party/bc7enc/**", "third_party/licenses/bc7enc-MIT-or-Unlicense.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2020 Richard Geldreich, Jr."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["third_party/bcdec/**", "third_party/licenses/bcdec-MIT.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2022 Sergii Kudlai"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third_party/licenses/PyInstaller-COPYING.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2010-2023 PyInstaller Development Team; 2005-2009 Giovanni Bajo"
+SPDX-License-Identifier = "GPL-2.0-or-later WITH PyInstaller-exception-5.4"
+
+[[annotations]]
+path = "third_party/licenses/Python-3.12-LICENSE.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2001-2025 Python Software Foundation"
+SPDX-License-Identifier = "PSF-2.0"

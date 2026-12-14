@@ -1,0 +1,8 @@
+orpheus-plan-input 1
+source files a.one 1 after=b.two
+file DATA/X.BIN @a
+source files b.two 1 after=c.three
+file DATA/Y.BIN @b
+source files c.three 1 requires=a.one
+file DATA/Z.BIN @c
+expect CYCLE a.one b.two

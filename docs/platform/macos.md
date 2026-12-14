@@ -26,7 +26,7 @@ Requirements: the Xcode command line tools (SDK, `ld`, `codesign`), CMake 3.20 o
   major. Only `clang`, `llvm-nm`, `llvm-objdump`, their two LLVM dylibs and the builtin headers are extracted.
   Linking uses Apple's `ld` (`-fuse-ld=ld`, set by
   `ci/macos/configure.sh`), the SDK is the command line tools' (`xcrun --show-sdk-path`).
-- **SDL3 3.2.10** and the **LGPL-only FFmpeg 7.1.6 subset**: the same tarballs, checksums and configure options as
+- **SDL3 3.4.22** and the **LGPL-only FFmpeg 7.1.6 subset**: the same tarballs, checksums and configure options as
   `ci/win32/build_deps.sh`, built as dylibs whose install names are `@rpath/...`, with the architecture's assembly like the other
   builds (on Intel through nasm 2.16.03, built from its pinned source): the renderer's movie colour model reproduces swscale's SIMD
   YUV conversion (`src/render/p4gl_yuv_shader.h`), which `movie_colour_cpu64` checks exhaustively.

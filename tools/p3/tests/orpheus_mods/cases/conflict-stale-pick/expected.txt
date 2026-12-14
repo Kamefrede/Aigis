@@ -1,0 +1,63 @@
+$ orpheus-mods plan a b --target w64 --pristine <pristine.txt> --pick skill/agi Power b.mod --write-input plan-input.txt
+orpheus-mods plan: a.mod 1.0.0, b.mod 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+Recorded in orpheus-mods.choices: choice skill/agi Power db32e126ca81d70f228b5ecef1aba51255ae2afa9f2f83e33880e2cfa18d35e2 b.mod
+
+UNAVAILABLE  a.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+UNAVAILABLE  b.mod  data/skills.toml:3  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+
+Preview (pristine TEST values from --pristine; nothing ran):
+  Skills.Agi.Power               40 -> 85     a.mod (set 60 at data/skills.toml:2)  (not picked); a.mod (add 5 at data/skills.toml:3); b.mod (set 80 at data/skills.toml:3)
+                             allowed for Agi: 0..32767 (a negative Power is not less damage)
+                             your recorded pick: b.mod (conflict db32e126ca81d70f...)
+                             Undo: set it back to 40, or delete the line.
+
+Result: CHECKED, NOT PLAYABLE YET: valid (plan 5a7c30e7523446cb, content e1a4b5568a982c8c), but 2 things are not available in this Orpheus (player profile, w64). Nothing was started.
+exit 3
+
+$ orpheus-mods plan a b c --target w64 --pristine <pristine.txt> --explain --write-input plan-input.txt
+orpheus-mods plan: a.mod 1.0.0, b.mod 1.0.0, c.mod 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  a.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+ERROR        a.mod  data/skills.toml:2  3 mods set Agi Power to different values (disc 40). The player picks one; nothing is decided by load order.  [PLAN_CONFLICT]
+             The game's planner says: CONFLICT_FIELD: skill/agi Power (pristine 40): 3 packages set different values: a.mod (set 60 at data/skills.toml:2); a.mod (add 5 at data/skills.toml:3); b.mod (set 80 at data/skills.toml:3); c.mod (set 70 at data/skills.toml:2). Pick one value (the pick is recorded for exactly this set, conflict 6040b1a67de34775); the recorded pick was for another set of contributions (a package, a version or a value changed): pick again
+             Pick one value: `orpheus-mods plan ... --explain` shows the choice; `--pick skill/agi Power MOD` records it.
+UNAVAILABLE  b.mod  data/skills.toml:3  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+UNAVAILABLE  c.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+
+Your earlier pick (b.mod) was for a different set of mods, versions or values (conflict db32e126ca81d70f...); the set changed, so it no longer counts: pick again.
+Pick one value for Skills.Agi.Power (disc 40). These mods set it:
+  a) a.mod                    sets 60     data/skills.toml:2
+  b) b.mod                    sets 80     data/skills.toml:3
+  c) c.mod                    sets 70     data/skills.toml:2
+  Whatever you pick, these still apply on top: a.mod (add 5 at data/skills.toml:3)
+Record your pick (written to the choices file as `choice skill/agi Power 6040b1a67de34775... MOD`):
+  orpheus-mods plan a b c --pick skill/agi Power MOD
+The pick is kept for exactly this set of mods, versions and values; if one of them changes, you are asked again.
+
+The game's plan --explain (src/platform/mod/modplan.c; the same text `p3pc --orpheus-mods plan --explain` prints):
+Launch plan (format 1): mode checked
+  disc SLUS-21621, executable sha256 -
+  plan sha256    8db2c864a58b95336e52edd938298d88690314ee23236a71b83a97211f0504bd  (support: everything below)
+  content sha256 fb25dfb9162e75dd6e4c66dde067cc87fc9190e8723e04030f1c3f527271f5d7  (save compatibility: file layers, rules, data, gameplay settings)
+Load order (a later file layer wins a file both have):
+  1. data     a.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       2 patches
+  2. data     b.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       1 patches
+       after a.mod
+  3. data     c.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       1 patches
+Data patches (schema 5ccfb89410d239d6..., decomp pin 597943504720, scenario journey), each value computed from the pristine data:
+  Conflict on skill/agi Power: the launcher asks the player to pick one value and records it in the lock as
+    choice skill/agi Power 6040b1a67de347756752423b67e66582ebd5ef7ede5a0f272d1f7ab562570e9c <package id>
+  (`after` orders packages, it never chooses: D4)
+Result: REFUSED CONFLICT_FIELD: skill/agi Power (pristine 40): 3 packages set different values: a.mod (set 60 at data/skills.toml:2); a.mod (add 5 at data/skills.toml:3); b.mod (set 80 at data/skills.toml:3); c.mod (set 70 at data/skills.toml:2). Pick one value (the pick is recorded for exactly this set, conflict 6040b1a67de34775); the recorded pick was for another set of contributions (a package, a version or a value changed): pick again
+  Nothing is armed: the game starts with every mod off.
+
+Result: REFUSED (1 error, 3 unavailable). Nothing was started; the game would start with every mod off.
+exit 1

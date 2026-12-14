@@ -1,0 +1,45 @@
+$ orpheus-mods plan base tweak cap --target w64 --pristine <pristine.txt> --explain --write-input plan-input.txt
+orpheus-mods plan: base.mod 1.0.0, tweak.mod 1.0.0, cap.mod 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  base.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+UNAVAILABLE  tweak.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+UNAVAILABLE  cap.mod  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+
+Preview (pristine TEST values from --pristine; nothing ran):
+  Skills.Agi.Power               40 -> 48     base.mod (set 45 at data/skills.toml:2); base.mod (scale 3/2 at data/skills.toml:3); tweak.mod (scale 2/3 at data/skills.toml:2); tweak.mod (add 7 at data/skills.toml:3); cap.mod (atMost 48 at data/skills.toml:2); cap.mod (atLeast 10 at data/skills.toml:3)
+                             allowed for Agi: 0..32767 (a negative Power is not less damage)
+                             Undo: set it back to 40, or delete the line.
+  Skills.Bufu.Power              40 -> 45     base.mod (add 5 at data/skills.toml:6)
+                             allowed for Bufu: 0..32767 (a negative Power is not less damage)
+                             Undo: set it back to 40, or delete the line.
+
+The game's plan --explain (src/platform/mod/modplan.c; the same text `p3pc --orpheus-mods plan --explain` prints):
+Launch plan (format 1): mode checked
+  disc SLUS-21621, executable sha256 -
+  plan sha256    c22878279343f6217c7485213db87ce3fbbcfadb805a6943c08df6c8a07e5e52  (support: everything below)
+  content sha256 deb079abaf7de342a8043b5a5e97d2183b517125dd7ea786bf8ad102ab3814a2  (save compatibility: file layers, rules, data, gameplay settings)
+Load order (a later file layer wins a file both have):
+  1. data     base.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       3 patches
+  2. data     tweak.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       2 patches
+       after base.mod
+  3. data     cap.mod 1.0.0  [data package (typed patches, merged per field from the pristine data)]
+       2 patches
+Data patches (schema 5ccfb89410d239d6..., decomp pin 597943504720, scenario journey), each value computed from the pristine data:
+  skill/agi Power: 40 -> 48
+       base.mod (set 45 at data/skills.toml:2)
+       base.mod (scale 3/2 at data/skills.toml:3)
+       tweak.mod (scale 2/3 at data/skills.toml:2)
+       tweak.mod (add 7 at data/skills.toml:3)
+       cap.mod (atMost 48 at data/skills.toml:2)
+       cap.mod (atLeast 10 at data/skills.toml:3)
+  skill/bufu Power: 40 -> 45
+       base.mod (add 5 at data/skills.toml:6)
+Result: OK (planned; data patches are planning only in this build: the publisher that arms them is lane A3)
+
+Result: CHECKED, NOT PLAYABLE YET: valid (plan c22878279343f621, content deb079abaf7de342), but 3 things are not available in this Orpheus (player profile, w64). Nothing was started.
+exit 3

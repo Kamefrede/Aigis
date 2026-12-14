@@ -1,0 +1,7 @@
+id = "sam.test"
+name = "Test"
+version = "1.0.0"
+api = 1
+
+[tables]
+Boons = "schema/boons.luau"

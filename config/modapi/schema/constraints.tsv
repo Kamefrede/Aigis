@@ -1,0 +1,18 @@
+# Cross-field (semantic) constraints of the writable data fields (A1, curated). The planner checks them on the MERGED row, after every
+# patch of the plan is applied (docs/p3/MODAPI-DATA.md "Constraints"): a value inside the schema range can still mean something else to
+# a reader (a negative Power is not "less damage", a Power of 100 on a percent-of-max heal is the full-heal class). A refusal names the
+# constraint, the row, the values and every contributor. modschema_gen.py copies these rows into the schema (they are part of its
+# semantic revision) and checks that every field named exists.
+# Columns (tab separated):
+#   id         constraint key (stable; refusals and docs cite it)
+#   field      the constrained (writable) field
+#   when       conditions on the row's merged values, joined by ';' (all must hold): `F in v,v,...` or `F has MASK`
+#   rule       `range LO..HI` (the final value must be inside) | `unchanged` (no plan may change it) | `sameclass V` (final == V exactly when pristine == V)
+#   why        the evidence at the pin (decomp file:line)
+id	field	when	rule	why
+power.percent	Power	EffectKind in 8,9,10,11	range 0..100	datCalc.c:1727-1740,1781-1794: (current or maximum * power) / 100 is a percent of HP; beyond 100 a heal or damage exceeds the bar the kind means
+power.random	Power	EffectKind in 15	range 1..32767	datCalc.c:1724: healing = datCalcRand(power): a bound of 0 or less has no random amount below it
+power.signed	Power	EffectKind in 1,2,3,4,5,12,13,14	range 0..32767	datCalc.c:1721 (HEAL_FIXED), 1770-1771 (fixed and drain), 1840 (REDUCE_TO), 1741/1795-1797 (the formulas: term 19 datScript.c:235): a negative power is not "less damage" (signed power is not safe negative damage, REVIEW 6.1)
+power.unread	Power	EffectKind in 0,6,7,16	unchanged	datCalc.c:1719 (NONE), 1761 (HEAL_50), 1831 (DAMAGE_50), 1846 (ALL_OUT: its own formula): datCalcCalcDamage does not use power for these kinds; a change would claim an effect no reader has
+power.weapon	Power	Flags has 0x2;EffectKind in 1,2,12,14	unchanged	datScript.c:231-233: term 19 of a WEAPON skill reads the attacker's physical attack stat, not power
+power.fullheal	Power	EffectKind in 11	sameclass 100	g_data_2.c:1490-1500 datIsMaxPercentFullHealSkill: power == 100 on a percent-of-max heal is the full-heal class pb_main.c:338,419 test; a change across 100 moves the skill into or out of that class

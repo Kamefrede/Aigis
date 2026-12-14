@@ -1,0 +1,14 @@
+# Skill names: at most 18 bytes each (plain ASCII). A name is only text: the skill keeps its key (skill/agi), so data
+# patches and other mods that name [Agi] still find it.
+
+[Agi]
+Name = "Fire I"
+
+[Agilao]
+Name = "Fire II"
+
+[Agidyne]
+Name = "Fire III"
+
+[Maragi]
+Name = "Fire I (all)"

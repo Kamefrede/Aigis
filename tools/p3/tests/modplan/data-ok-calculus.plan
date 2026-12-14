@@ -1,0 +1,18 @@
+orpheus-plan-input 1
+limit data=1
+# set, two scales (one truncation at the end), two adds, clamps from three packages: (45 x 3/2 x 2/3 = 45) + 7 - 2 = 50, at most 48
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+pristine skill/agi Power=40 EffectKind=1 Flags=0
+pristine skill/bufu Power=40 EffectKind=1 Flags=0
+source data base.mod 1 rank=1
+patch 1 skill/agi Power set 45 at=data/skills.toml:3
+patch 2 skill/agi Power scale 3/2 at=data/skills.toml:4
+patch 3 skill/bufu Power add 5 at=data/skills.toml:7
+source data tweak.mod 2 rank=2 after=base.mod
+patch 10 skill/agi Power scale 2/3 at=data/balance.toml:1
+patch 11 skill/agi Power add 7 at=data/balance.toml:2
+patch 12 skill/agi Power add -2 at=data/balance.toml:3
+source data cap.mod 1 rank=3
+patch 1 skill/agi Power atMost 48 at=data/caps.toml:1
+patch 2 skill/agi Power atLeast 10 at=data/caps.toml:2
+expect ok checked

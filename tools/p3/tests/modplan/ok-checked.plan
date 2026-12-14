@@ -1,0 +1,6 @@
+orpheus-plan-input 1
+# no legacy build: checked
+source files a.mod 1 rank=1
+file BTL/BATTLE/SKILL.TBL @a
+source rules b.rules 3 rank=2 provider=orpheus.demo-damage owns=damage.before_clamp observes=trace package=483a214e04e34ebda086692ae29682ad52548b337d976dab60fde8689c316aa9
+expect ok checked

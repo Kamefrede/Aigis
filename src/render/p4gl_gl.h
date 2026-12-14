@@ -139,6 +139,9 @@ extern void (P4GL_APIENTRY *p4gl_glTexSubImage2D)(GLenum target, GLint level, GL
                                     GLsizei width, GLsizei height, GLenum format, GLenum type,
                                     const void *pixels);
 extern void (P4GL_APIENTRY *p4gl_glTexParameteri)(GLenum target, GLenum pname, GLint param);
+/* Compressed texture levels (texture packs, p4gl_texpack.c): core in OpenGL 1.3 and ES 2.0. */
+extern void (P4GL_APIENTRY *p4gl_glCompressedTexImage2D)(GLenum target, GLint level, GLenum internalFormat, GLsizei width, GLsizei height,
+                                                         GLint border, GLsizei imageSize, const void *data);
 extern void (P4GL_APIENTRY *p4gl_glPixelStorei)(GLenum pname, GLint param);
 extern void (P4GL_APIENTRY *p4gl_glClearColor)(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 extern void (P4GL_APIENTRY *p4gl_glClear)(GLbitfield mask);
@@ -271,7 +274,9 @@ enum {
     P4GL_CAP_PROGRAM_BINARY = 1u << 6,    /* glGetProgramBinary (ES 3.0, GL 4.1) */
     P4GL_CAP_INVALIDATE = 1u << 7,        /* glInvalidateFramebuffer (ES 3.0, GL 4.3) */
     P4GL_CAP_ASTC = 1u << 8,
-    P4GL_CAP_ETC2 = 1u << 9
+    P4GL_CAP_ETC2 = 1u << 9,
+    P4GL_CAP_BPTC = 1u << 10, /* BC7 (GL 4.2, ARB/EXT_texture_compression_bptc) */
+    P4GL_CAP_S3TC = 1u << 11  /* BC1-3 (EXT_texture_compression_s3tc) */
 };
 unsigned p4gl_gl_caps(void);
 /* Compiles both stages and links them into one program, or loads the program from the binary cache when the context offers program binaries and an earlier run

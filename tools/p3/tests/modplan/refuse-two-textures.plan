@@ -1,0 +1,6 @@
+orpheus-plan-input 1
+source textures textures.p3hd 0.14
+file a.png @a
+source textures textures.other 1
+file b.png @b
+expect TEXTURES textures.other textures.p3hd

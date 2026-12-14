@@ -1,0 +1,1 @@
+check mod --target w64 --disc no-such.iso --write-input plan-input.txt

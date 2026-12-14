@@ -28,6 +28,8 @@ void (P4GL_APIENTRY *p4gl_glTexSubImage2D)(GLenum target, GLint level, GLint xof
                              GLsizei width, GLsizei height, GLenum format, GLenum type,
                              const void *pixels);
 void (P4GL_APIENTRY *p4gl_glTexParameteri)(GLenum target, GLenum pname, GLint param);
+void (P4GL_APIENTRY *p4gl_glCompressedTexImage2D)(GLenum target, GLint level, GLenum internalFormat, GLsizei width, GLsizei height,
+                                                  GLint border, GLsizei imageSize, const void *data);
 void (P4GL_APIENTRY *p4gl_glPixelStorei)(GLenum pname, GLint param);
 void (P4GL_APIENTRY *p4gl_glClearColor)(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 void (P4GL_APIENTRY *p4gl_glClear)(GLbitfield mask);
@@ -262,7 +264,8 @@ unsigned p4gl_gl_caps(void)
 static const struct { unsigned bit; const char *name; } kCapNames[] = {
     {P4GL_CAP_BUFFER_STORAGE, "buffer_storage"}, {P4GL_CAP_FRAMEBUFFER_FETCH, "framebuffer_fetch"}, {P4GL_CAP_PARALLEL_COMPILE, "parallel_compile"},
     {P4GL_CAP_TIMER_QUERY, "timer_query"}, {P4GL_CAP_MULTI_DRAW, "multi_draw"}, {P4GL_CAP_BASE_VERTEX, "base_vertex"},
-    {P4GL_CAP_PROGRAM_BINARY, "program_binary"}, {P4GL_CAP_INVALIDATE, "invalidate"}, {P4GL_CAP_ASTC, "astc"}, {P4GL_CAP_ETC2, "etc2"}};
+    {P4GL_CAP_PROGRAM_BINARY, "program_binary"}, {P4GL_CAP_INVALIDATE, "invalidate"}, {P4GL_CAP_ASTC, "astc"}, {P4GL_CAP_ETC2, "etc2"},
+    {P4GL_CAP_BPTC, "bptc"}, {P4GL_CAP_S3TC, "s3tc"}};
 
 static void caps_scan(int es, int major, int minor)
 {
@@ -277,7 +280,9 @@ static void caps_scan(int es, int major, int minor)
         {"GL_ARB_draw_elements_base_vertex", P4GL_CAP_BASE_VERTEX},
         {"GL_ARB_get_program_binary", P4GL_CAP_PROGRAM_BINARY}, {"GL_OES_get_program_binary", P4GL_CAP_PROGRAM_BINARY},
         {"GL_ARB_invalidate_subdata", P4GL_CAP_INVALIDATE},
-        {"GL_KHR_texture_compression_astc_ldr", P4GL_CAP_ASTC}, {"GL_ARB_ES3_compatibility", P4GL_CAP_ETC2}};
+        {"GL_KHR_texture_compression_astc_ldr", P4GL_CAP_ASTC}, {"GL_ARB_ES3_compatibility", P4GL_CAP_ETC2},
+        {"GL_ARB_texture_compression_bptc", P4GL_CAP_BPTC}, {"GL_EXT_texture_compression_bptc", P4GL_CAP_BPTC},
+        {"GL_EXT_texture_compression_s3tc", P4GL_CAP_S3TC}};
     int n = 0, i;
     unsigned k;
 
@@ -293,6 +298,9 @@ static void caps_scan(int es, int major, int minor)
         }
         if (major > 4 || (major == 4 && minor >= 3)) {
             sCaps |= P4GL_CAP_INVALIDATE | P4GL_CAP_ETC2;
+        }
+        if (major > 4 || (major == 4 && minor >= 2)) {
+            sCaps |= P4GL_CAP_BPTC; /* core in OpenGL 4.2 */
         }
         if (major > 4 || (major == 4 && minor >= 4)) {
             sCaps |= P4GL_CAP_BUFFER_STORAGE;
@@ -2045,6 +2053,7 @@ int p4gl_gl_load(void)
     missing |= p4gl_resolve((void **)&p4gl_glCopyTexSubImage2D, "glCopyTexSubImage2D");
     missing |= p4gl_resolve((void **)&p4gl_glActiveTexture, "glActiveTexture");
     missing |= p4gl_resolve((void **)&p4gl_glTexParameteri, "glTexParameteri");
+    missing |= p4gl_resolve((void **)&p4gl_glCompressedTexImage2D, "glCompressedTexImage2D");
     missing |= p4gl_resolve((void **)&p4gl_glPixelStorei, "glPixelStorei");
     missing |= p4gl_resolve((void **)&p4gl_glClearColor, "glClearColor");
     missing |= p4gl_resolve((void **)&p4gl_glClear, "glClear");

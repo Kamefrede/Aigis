@@ -31,6 +31,9 @@
 #include "p4pc/mod_save_native.h"
 #include "mod_save_transport.h"
 #include "p4pc/save_import.h"
+#ifdef P3_MODSAVE_INTERNAL
+#include "managed_route.h" /* the managed namespace (internal builds only: docs/p3/MANAGED-SAVES.md) */
+#endif
 
 #define P4PC_MC_PORTS 2
 #define P4PC_MC_CWD_MAX 128
@@ -225,6 +228,15 @@ int32_t func_00513368(void *params, void *extra)
         return P4PC_MC_ERR_PARAM;
     }
     port = p[1] - 2;
+#ifdef P3_MODSAVE_INTERNAL
+    /* a dev/proof plan: the game sees only the managed card; the ordinary card is not created, recovered or written */
+    if (p4_mcm_active()) {
+        if (p4_mcm_open(port)) return P4PC_MC_ERR_CREATE;
+        sSockets[port].open = 1;
+        sSockets[port].cwd[0] = '\0';
+        return port;
+    }
+#endif
     if (snprintf(dir, sizeof dir, "%s", saveRoot()) >= (int)sizeof dir ||
         p4_os_extended_path(dir, sizeof dir) != 0)
         return P4PC_MC_ERR_CREATE;
@@ -295,6 +307,9 @@ int32_t func_00513598(int32_t socket)
     if (sPending) {
         return P4PC_MC_ERR_FORMAT_BUSY;
     }
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) { beginAsync(P4PC_MC_KIND_FORMAT, p4_mcm_format()); return 0; }
+#endif
     p4_mod_save_transport_abort();
     p4_mod_save_transport_load_abort();
     sSaveFaultSocket=-1;
@@ -341,6 +356,9 @@ int32_t func_005137b8(int32_t socket, const char *name, void *result)
         return P4PC_MC_ERR_SOCKET;
     }
     if (sPending) return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) { sLastName = name ? name : "(null)"; return beginAsync(P4PC_MC_KIND_SEARCHFILE, p4_mcm_search(sSockets[socket].cwd, name, result)); }
+#endif
     if (buildPath(socket, name, path, sizeof path) != 0) {
         return beginAsync(P4PC_MC_KIND_SEARCHFILE, P4PC_MC_FAIL(ENOENT));
     }
@@ -383,6 +401,9 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
     FILE *f;size_t got=0;int32_t res;
     if(!validSocket(socket))return P4PC_MC_ERR_SOCKET;
     if(sPending)return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if(p4_mcm_active()){sLastName=name?name:"(null)";return beginAsync(P4PC_MC_KIND_READFILE,p4_mcm_read(sSockets[socket].cwd,name,buf,offset,size));}
+#endif
     if(p4_mod_save_transport_saving()){
         /* BUSY completes nothing: the game polls forever for a result that never comes (the card check stuck on "Checking
          * memory card"). So only a save that is really under way refuses a read. begin ran at the overwrite prompt, and a
@@ -437,6 +458,9 @@ int32_t func_00513cc8(int32_t socket, const char *name, const void *data, uint32
         return P4PC_MC_ERR_SOCKET;
     }
     if (sPending) return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) { sLastName = name ? name : "(null)"; return beginAsync(P4PC_MC_KIND_WRITEFILE, p4_mcm_write(sSockets[socket].cwd, name, data, offset, size)); }
+#endif
     if (refuseUnstagedSave(socket,name))
         return beginAsync(P4PC_MC_KIND_WRITEFILE,P4PC_MC_FAIL(EIO));
     if (buildPath(socket, name, path, sizeof path) != 0) {
@@ -482,6 +506,9 @@ int32_t func_00513de8(int32_t socket, const char *name)
         return P4PC_MC_ERR_SOCKET;
     }
     if (sPending) return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) { sLastName = name ? name : "(null)"; return beginAsync(P4PC_MC_KIND_CREATEFILE, p4_mcm_create(sSockets[socket].cwd, name)); }
+#endif
     if (refuseUnstagedSave(socket,name))
         return beginAsync(P4PC_MC_KIND_CREATEFILE,P4PC_MC_FAIL(EIO));
     if (buildPath(socket, name, path, sizeof path) != 0) {
@@ -512,6 +539,9 @@ int32_t func_005140f8(int32_t socket, const char *name)
         return P4PC_MC_ERR_SOCKET;
     }
     if (sPending) return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) { sLastName = name ? name : "(null)"; return beginAsync(P4PC_MC_KIND_MKDIR, p4_mcm_mkdir(sSockets[socket].cwd, name)); }
+#endif
     if (refuseUnstagedSave(socket,name))
         return beginAsync(P4PC_MC_KIND_MKDIR,P4PC_MC_FAIL(EIO));
     if (buildPath(socket, name, path, sizeof path) != 0) {
@@ -533,6 +563,15 @@ int32_t func_005141f0(int32_t socket, const char *name)
         return P4PC_MC_ERR_SOCKET;
     }
     if (sPending) return P4PC_MC_ERR_BUSY;
+#ifdef P3_MODSAVE_INTERNAL
+    if (p4_mcm_active()) {
+        char next[P4PC_MC_CWD_MAX];
+        sLastName = name ? name : "(null)";
+        res = p4_mcm_chdir(sSockets[socket].cwd, name, next, sizeof next);
+        if (res == 0) strcpy(sSockets[socket].cwd, next);
+        return beginAsync(P4PC_MC_KIND_CHDIR, res);
+    }
+#endif
     if (!name || name[0] == '\0' || (name[0] == '/' && name[1] == '\0')) {
         sSockets[socket].cwd[0] = '\0';
         return beginAsync(P4PC_MC_KIND_CHDIR, 0);

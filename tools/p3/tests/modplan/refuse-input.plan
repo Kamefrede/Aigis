@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+source files a.mod 1
+file ../outside/X.BIN @x
+expect INPUT a.mod ../outside/X.BIN

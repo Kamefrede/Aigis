@@ -1,0 +1,39 @@
+== generation retirement (Agreement B v1 item 3: pins outlive the caller; no reuse before the drain)
+B init
+B prepare 0 patches over 1 pristine keys (no reader)
+B frozen slot=0 (1 products)
+B begin-load reason=boot load-epoch=1 (read fence held: no new pin)
+B loaded skill.tbl#1 (witness)
+B publish generation 1 load-epoch=1 (fence released)
+B pin hud generation 1 (pins=1)
+B pin battle-task generation 1 (pins=2)
+B prepare 1 patches over 1 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B frozen slot=1 (1 products)
+B begin-load reason=title-reload load-epoch=2 (read fence held: no new pin)
+B pin -> REFUSED FENCED owner=publisher phase=pin key=menu
+B source skill.tbl#1 (immutable staged bytes for the copy)
+B loaded skill.tbl#1 (witness)
+B   generation 1 retiring (pins=2)
+B publish generation 2 load-epoch=2 (fence released)
+B reuse -> REFUSED READERS_PINNED owner=publisher phase=reuse key=retiring expected=0 actual=2
+B read gen 1 agi.power = 40
+B pin menu generation 2 (pins=1)
+B read gen 2 agi.power = 60
+B release hud generation 1 (pins=1)
+B release battle-task generation 1 (pins=0)
+B   generation 1 retired (last reader drained)
+B read -> REFUSED STALE_LEASE owner=publisher phase=read key=lease expected=pinned actual=gen1
+B release -> REFUSED STALE_LEASE owner=publisher phase=release key=lease expected=pinned actual=gen1
+B reuse storage of generation 1
+B prepare 1 patches over 1 pristine keys (no reader)
+B   staged skill.tbl#1 agi.power 40 -> 60 (stronger-agi)
+B frozen slot=0 (1 products)
+B begin-load reason=same-content-reload load-epoch=3 (read fence held: no new pin)
+B loaded skill.tbl#1 (witness)
+B   generation 2 retiring (pins=1)
+B publish generation 3 load-epoch=3 (fence released)
+B retire generation 2 -> retiring (pins=1; no new pin)
+B read gen 2 agi.power = 60
+B release menu generation 2 (pins=0)
+B   generation 2 retired (last reader drained)

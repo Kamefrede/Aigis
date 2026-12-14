@@ -28,4 +28,8 @@ int p4_texture_dump_submit(const P4TexturePixels *pixels, enum P4TextureOrigin o
 void p4_texture_dump_stats(P4TextureDumpStats *stats);
 /* Drains and joins. Returns -1 if any eligible image failed; disabled is 0. */
 int p4_texture_dump_finish(void);
+/* The PCSX2 replacement name of a dumped texture (docs/p3/TEXTURE-REPLACE.md "Recolour one texture"): one line `<P4TEX-V1 key> <PCSX2 name>` in
+ * <root>/textures/p4tex-v1/pcsx2-names.txt, once per pair, so that a PNG of the dump can be copied into a PCSX2-layout pack under the name the pack
+ * reader matches. Game thread only (the raster upload that submitted the key); disabled: nothing. */
+void p4_texture_dump_pcsx2_name(const char key[65], const char *pcsx2_name);
 #endif

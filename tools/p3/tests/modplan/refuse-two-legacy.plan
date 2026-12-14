@@ -1,0 +1,6 @@
+orpheus-plan-input 1
+source legacy legacy.aemulus -
+file DATA/X.BIN @a
+source legacy legacy.other -
+file DATA/X.BIN @b
+expect LEGACY legacy.aemulus legacy.other

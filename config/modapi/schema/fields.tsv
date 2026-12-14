@@ -1,0 +1,22 @@
+# The data fields of the mod API's first slice (A1: the curated half of the schema; docs/p3/MODAPI-DATA.md "The schema").
+# tools/p3/modschema_gen.py joins these rows with what it reads from the decomp at the pin (the GameIds enums, the struct layout, the
+# data-tables registry, the readers in the source) into config/modapi/schema/schema.txt and src/platform/mod/modschema_table.inc.
+# A field is WRITABLE only with every column filled from evidence: purpose, source bank, the exact consumer(s) (the reader set the
+# generator must find, no more, no less), and the test that proves it. "Inferred" or "non-provisional" in the decomp is not evidence.
+# Columns (tab separated):
+#   member     canonical capability key (config/modapi/capabilities.tsv)
+#   field      the author's field name (Data.Skills.<field>; the planner's FIELD)
+#   product    the product key: collection.scenario (the bank binding comes from the decomp registry, never an address)
+#   cfield     Struct.member of the decomp layout the bytes are
+#   access     write = patches are planned (the publisher that arms them is A3); read = a planner input only (constraints, explain)
+#   range      the schema range (the type's range unless narrower): LO..HI
+#   purpose    what the bytes mean for the game
+#   readers    the exact consumers, comma list of decomp functions (the generator fails when the source reads the member elsewhere)
+#   test       the fixtures that prove the field (tools/p3/tests/modplan/) and the later game proof
+#   note       evidence (file:line at the pin) and limits
+member	field	product	cfield	access	range	purpose	readers	test	note
+data.skills.power	Power	skills.journey	BtlSkillData.power	write	-32768..32767	HP power of the skill: what datCalcCalcDamage turns into HP damage or healing, per EffectKind (formula term 19 for non-weapon formula skills, the fixed amount, the percent, the random bound)	datCalcCalcDamage,datScriptEvalTerm,datIsMaxPercentFullHealSkill	data-ok-agi-set, data-ok-calculus, data-refuse-semantic-*; game: A3 modproof intended change (example 01, a controlled Agi hit vs control)	datCalc.c:1700 (channel 1 reads power and effectKind), datScript.c:235 (term SKILL_POWER, parameter 1, non-weapon non-all-out), g_data_2.c:1496 (EffectKind 11 with power 100 = the full-heal class pb_main.c:338,419 tests); the constraints below keep each reader's meaning
+data.skills.effect_kind	EffectKind	skills.journey	BtlSkillData.effectKind	read	0..255	how datCalcCalcDamage reads Power (BtlSkillEffect: formula, fixed, percent, random, 50, reduce-to, all-out)	-	the constraint fixtures	read-only in this pin: a constraint input of Power
+data.skills.flags	Flags	skills.journey	BtlSkillData.flags	read	0..255	BtlSkillFlag bits (0x2 WEAPON: term 19 reads the attack stat instead of Power)	-	the constraint fixtures	read-only in this pin: a constraint input of Power
+data.skills.sp_power	SpPower	skills.journey	BtlSkillData.spPower	read	-32768..32767	SP power (channel 2 of datCalcCalcDamage)	-	-	read-only: no exposure row yet (a later A1 row with its reader set)
+data.skills.name	Name	names.shared	-	read	-	the skill's name (MSG.TBL #1, 19 bytes with the terminating NUL)	-	-	read-only: A4 (names through the same publisher) adds the exposure with every formatting buffer checked

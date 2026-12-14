@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+# the E0a2 identity package (proof.b: every observer of the noop provider, rand included) plans
+source rules proof.b 1 provider=orpheus.noop owns=damage.before_clamp observes=battle.begin,battle.end,trace,rand package=f68258c84c33540b0db6ca464c3835da6a0ddc485eef5765460cc97d2ebf3219
+expect ok checked

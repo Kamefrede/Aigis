@@ -4,6 +4,7 @@ one table of what happened, and the comparisons that every change used to be pro
 
     python tools/p3/matrix.py [--commit REV] [--control REV|none] [--set smoke|story|pictures|all|NAME,..] [--routes name,name] [--targets lx,w32,w64,l64]
                               [--out DIR] [--jobs N] [--routes-from each|new] [--no-cache] [--clean-homes] [--strict] [--dry-run]
+                              [--image IMG] [--control-image IMG]
     tools/p3/matrix.sh  ...      the same (a bash wrapper: Git Bash on the PC)
 
 What it does (every build and every game run is remote: tools/p3/remote/rbuild.sh --any-host, rrun.sh; nothing is built or run on the local machine):
@@ -41,7 +42,7 @@ from io import BytesIO
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent.parent
+REPO = Path(os.environ["MATRIX_REPO"]) if os.environ.get("MATRIX_REPO") else HERE.parent.parent   # a tools copy (no checkout on the PC) reads commits from MATRIX_REPO
 REMOTE = HERE / "remote"
 ROUTES_REL = "tools/p3/routes"
 MANIFEST = HERE / "matrix-routes.tsv"
@@ -226,6 +227,7 @@ class Rev:
         self.routes_dir = None      # staged tools/p3/routes of the commit
         self.bins = {}              # target -> Path of the binary (cache)
         self.prebuilt = {}          # target -> a binary somebody else built (--bin / --control-bin): used as it is, not built, not cached
+        self.image = None           # --image / --control-image: the container image this side is built and run in (None: the hosts' default, localhost/p4pc-ci)
 
     def has_target(self, tgt):
         """does this commit's tree build the target? Only l64 (-DP3_LINUX64=ON) has a start: a commit from before it would silently build the i386 executable under that name"""
@@ -296,6 +298,11 @@ class Matrix:
             if git("rev-parse", "--verify", "--quiet", "origin/main^{commit}", check=False) == self.new.sha:
                 ctl = "none"           # the commit is origin/main: nothing to compare with
         self.ctl = None if ctl == "none" else Rev("ctl", ctl)
+        self.new.image = a.image or None
+        if self.ctl:
+            self.ctl.image = a.control_image or None
+        elif a.control_image:
+            raise SystemExit("matrix: --control-image without a control")
         for rev, specs in ((self.new, a.bin), (self.ctl, a.control_bin)):
             for spec in specs or []:
                 t, _, f = spec.partition("=")
@@ -316,8 +323,10 @@ class Matrix:
         self.ctl_routes_same = {}
 
     # -- env for the children
-    def env(self):
-        e = {k: v for k, v in os.environ.items() if not k.startswith("P4PC_") and k != "ROUTE_PARAMS"}
+    def env(self, rev=None):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("P4PC_") and k != "ROUTE_PARAMS" and k != "ORPHEUS_IMAGE"}
+        if rev is not None and rev.image:
+            e["ORPHEUS_IMAGE"] = rev.image   # rbuild.sh / rrun.sh: built and run in this image, on the hosts that have it
         e["ORPHEUS_REPO"] = str(REPO).replace("\\", "/")
         e["ORPHEUS_HOME_DIR"] = MATRIX_HOME
         e["ORPHEUS_REMOTE_OUT"] = str(self.ev / "build").replace("\\", "/")
@@ -326,7 +335,9 @@ class Matrix:
 
     # -- builds ---------------------------------------------------------------------------------------------------------------------------------------------
     def bin_path(self, rev, tgt):
-        return CACHE / "bins" / rev.tree[:16] / tgt / ("p3pc.exe" if TARGETS[tgt]["exe"] else "p3pc")
+        # (a binary built in another image than the default is cached apart: the image's SDL3 / FFmpeg headers and import libraries are part of what it was built from)
+        sub = tgt if not rev.image else "%s@%s" % (tgt, re.sub(r"[^A-Za-z0-9._-]+", "_", rev.image))
+        return CACHE / "bins" / rev.tree[:16] / sub / ("p3pc.exe" if TARGETS[tgt]["exe"] else "p3pc")
 
     def build(self, rev, tgt):
         """the binary of REV for TGT: the cache, else rbuild.sh on the first free host (retried while every host is busy)"""
@@ -347,6 +358,8 @@ class Matrix:
             self.builds[key] = dict(cached=True, sha256=sha256_file(dst))
             return True
         name = "mx-%s-%s" % (rev.role, tgt)
+        if rev.image:   # its own build directory per image (the configured paths of one image's libraries are not another's)
+            name += "-" + hashlib.sha1(rev.image.encode()).hexdigest()[:6]
         out = self.ev / "build"
         out.mkdir(parents=True, exist_ok=True)
         cmd = [BASH, str(REMOTE / "rbuild.sh"), "--head", "--rev", rev.sha, "--any-host", "--build", name]
@@ -362,7 +375,7 @@ class Matrix:
             with open(logf, "a", encoding="utf-8") as lf:
                 lf.write("== try %d %s\n" % (n, time.strftime("%H:%M:%S")))
                 lf.flush()
-                rc = subprocess.run(cmd, env=self.env(), stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+                rc = subprocess.run(cmd, env=self.env(rev), stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             if rc not in (3, 4) or time.time() > deadline:
                 break
             time.sleep(30)
@@ -383,7 +396,7 @@ class Matrix:
         os.replace(dst.with_name(dst.name + ".part"), dst)
         info = out / (prod.name + ".info")
         sha = sha256_file(dst)
-        (dst.parent / "build.json").write_text(json.dumps(dict(commit=rev.sha, tree=rev.tree, target=tgt, sha256=sha, host=host, built=time.strftime("%Y-%m-%d %H:%M:%S"),
+        (dst.parent / "build.json").write_text(json.dumps(dict(commit=rev.sha, tree=rev.tree, target=tgt, sha256=sha, host=host, built=time.strftime("%Y-%m-%d %H:%M:%S"), image=rev.image or "default",
                                                                info=info.read_text(errors="replace").strip() if info.exists() else ""), indent=1))
         rev.bins[tgt] = dst
         self.builds[key] = dict(cached=False, sha256=sha, host=host, secs=round(time.time() - t0))
@@ -447,14 +460,30 @@ class Matrix:
             return None, "flatten.py failed: " + r.stderr.decode(errors="replace").strip()[-160:]
         return path, hashlib.sha1(r.stdout).hexdigest()
 
+    def run_env_text(self, role):
+        """the effective environment a role's runs get beyond the matrix's own (--run-env and the profile it implies): part of the run cache key, so a
+        modded run of a binary is never the cached control of the same binary (modproof2: control-cache separation)"""
+        if role != "new":
+            return ""
+        env = {}
+        for kv in (self.a.run_env or []):
+            k, _, v = kv.partition("=")
+            env[k] = v
+        if env.get("P4PC_MODS_PACKAGE") and "P4PC_MODS_PROFILE" not in env:
+            env["P4PC_MODS_PROFILE"] = "proof"
+        return " ".join("%s=%s" % kv for kv in sorted(env.items()))
+
     def run_key(self, rev, route, tgt, flat_sha):
         fx = ""
         if route.fixture:
             fp = SAVES / ("%s.save.tar" % route.fixture)
             fx = sha256_file(fp)[:16] if fp.exists() else "missing"
-        parts = [sha256_file(rev.bins[tgt]), flat_sha, fx, route.params, str(route.secs * (1 if tgt in NATIVE_LINUX else WINE_FACTOR)), route.end, "turbo2", "v2-pcm-hash"]
+        parts = [sha256_file(rev.bins[tgt]), flat_sha, fx, route.params, str(route.secs * (1 if tgt in NATIVE_LINUX else WINE_FACTOR)), route.end, "turbo2", "v2-pcm-hash",
+                 "v3-env=" + self.run_env_text(rev.role)]
         if route.env:
             parts.append(" ".join("%s=%s" % kv for kv in sorted(route.env.items())))   # (only a route with an environment: the keys of the cached runs of the others stay)
+        if rev.image:
+            parts.append("image=" + rev.image)   # (the image's SDL3 / FFmpeg are what the game loads at run time; the default image keeps the keys of the runs cached before this option)
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:20]
 
     def make_jobs(self, rev, tgt):
@@ -488,11 +517,11 @@ class Matrix:
 
     def save_to_cache(self, rec, outp):
         d = self.cache_dir(rec)
-        if d is None:
-            return
+        if d is None or self.run_env_text(rec["role"]):
+            return                                   # only a CLEAN run (no --run-env) is ever cached: the cache serves controls only
         d.mkdir(parents=True, exist_ok=True)
         shutil.copy2(outp, d / "out.gz")
-        (d / "run.json").write_text(json.dumps({k: v for k, v in rec.items() if k in ("rc", "game_rc", "audio", "audio_line", "host", "ran", "route", "target", "role", "flat")} | dict(commit=rec["rev"].sha, by=self.tagbase, saved=time.strftime("%Y-%m-%d %H:%M:%S")), indent=1))
+        (d / "run.json").write_text(json.dumps({k: v for k, v in rec.items() if k in ("rc", "game_rc", "audio", "audio_line", "host", "ran", "route", "target", "role", "flat")} | dict(commit=rec["rev"].sha, by=self.tagbase, saved=time.strftime("%Y-%m-%d %H:%M:%S"), clean=True, env="", key=rec["key"], out_sha256=sha256_file(outp)), indent=1))
 
     def run_one(self, rec):
         route = next(r for r in self.routes if r.name == rec["route"])
@@ -505,11 +534,13 @@ class Matrix:
         d = self.cache_dir(rec)
         meta = json.loads((d / "run.json").read_text()) if d is not None and (d / "run.json").exists() else {}
         # (not an entry this very matrix run wrote: a control with the commit's own binary would then be compared with itself; it is run again, which is a determinism check)
-        if role == "ctl" and d is not None and not self.a.no_cache and (d / "out.gz").exists() and meta and meta.get("by") != self.tagbase:
+        # (only an entry that says it is clean, with no environment, under the very key, whose output is the bytes it recorded: anything else is run again)
+        if (role == "ctl" and d is not None and not self.a.no_cache and not self.a.no_run_cache and (d / "out.gz").exists() and meta and meta.get("by") != self.tagbase
+                and meta.get("clean") is True and meta.get("env") == "" and meta.get("key") == rec["key"] and meta.get("out_sha256") == sha256_file(d / "out.gz")):
             shutil.copy2(d / "out.gz", outp)
             if meta.get("audio_line"):
                 (rdir / (base + ".audio.sha256")).write_text(meta["audio_line"] + "\n")
-            rec.update(status="done", cached=meta.get("saved", "?"), rc=meta.get("rc"), game_rc=meta.get("game_rc"), audio=meta.get("audio"), audio_line=meta.get("audio_line"),
+            rec.update(status="done", cached=meta.get("saved", "?"), cached_by=meta.get("by"), rc=meta.get("rc"), game_rc=meta.get("game_rc"), audio=meta.get("audio"), audio_line=meta.get("audio_line"),
                        host=meta.get("host", "?"), ran=meta.get("ran"))
             log("run  ctl %-9s %-3s: cached (%s)" % (route.name, tgt, rec["cached"]))
             return
@@ -518,7 +549,7 @@ class Matrix:
         tag = self.tag(rec)
         secs = route.secs * (1 if tgt in NATIVE_LINUX else WINE_FACTOR)
         pic = rec["pictures"]
-        env = self.env()
+        env = self.env(rev)
         env["P4PC_TURBO"] = "1" if pic else "2"
         env["P4PC_INPUT_STATE_LOG"] = "1"
         env["P4PC_INPUT_SCRIPT"] = rec["script"].replace("\\", "/")
@@ -528,6 +559,10 @@ class Matrix:
             for kv in (self.a.run_env or []):
                 k, _, v = kv.partition("=")
                 env[k] = v
+            # a matrix run that names a rules package is a proof run (docs/p3/MODAPI-CONTRACTS.md 2.1: the game's default profile is player,
+            # which refuses the dev/proof-only providers and events); --run-env P4PC_MODS_PROFILE=player makes the negative test
+            if env.get("P4PC_MODS_PACKAGE") and "P4PC_MODS_PROFILE" not in env:
+                env["P4PC_MODS_PROFILE"] = "proof"
         if route.params:
             env["ROUTE_PARAMS"] = route.params
         for k, v in route.env.items():
@@ -983,6 +1018,11 @@ class Matrix:
         j = dict(known=[list(k) for k in known], fixed=[list(f) for f in fixed], verdict=v, commit=self.new.sha, tree=self.new.tree, control=self.ctl.sha if self.ctl else None, control_tree=self.ctl.tree if self.ctl else None, set=self.a.set, targets=self.targets,
                  regressed=regress, changed=changed, failed=[list(f) for f in fails], errors=self.errors, seconds=round(el), evidence=str(self.ev),
                  builds={"%s-%s" % k: v_ for k, v_ in self.builds.items()},
+                 runs={"%s/%s/%s" % k: dict({x: r.get(x) for x in ("status", "rc", "game_rc", "cached", "cached_by", "reused", "key", "flat", "host", "audio", "why")},
+                                             env=self.run_env_text(k[0]), binary=self.builds.get((k[0], k[2]), {}).get("sha256"),
+                                             out_sha256=sha256_file(self.ev / "runs" / k[0] / ("%s-%s.out.gz" % (k[1], k[2]))) if (self.ev / "runs" / k[0] / ("%s-%s.out.gz" % (k[1], k[2]))).exists() else None)
+                       for k, r in sorted(self.runs.items())},
+                 routes_from=self.a.routes_from, no_run_cache=bool(self.a.no_run_cache), run_env=sorted(self.a.run_env or []),
                  routes={n: dict(targets={t: {k: r.get(k) for k in ("status", "end", "ends", "game_rc", "steps_n", "flip", "traps", "audio", "host", "ran", "why")} for t, r in row["targets"].items()},
                                  xt={t: {k: x.get(k) for k in ("identical", "flipdiff", "states_equal", "audio_equal", "text", "compare_py")} for t, x in row["xt"].items()},
                                  ctl={t: {k: c.get(k) for k in ("identical", "text")} for t, c in row["ctl"].items()}) for n, row in res.items()})
@@ -1134,6 +1174,9 @@ class Matrix:
         self.ev.mkdir(parents=True, exist_ok=True)
         _logf = open(self.ev / "matrix.log", "a", encoding="utf-8")
         log("matrix: commit %s (%s)%s; set %s; targets %s; evidence %s" % (self.new.short, self.new.subject, "; control %s" % self.ctl.short if self.ctl else "; no control", self.a.set, ",".join(self.targets), self.ev))
+        if self.new.image or (self.ctl and self.ctl.image):
+            log("matrix: images: commit %s, control %s" % (self.new.image or "default", (self.ctl.image or "default") if self.ctl else "-"))
+            self.notes.append("images: the commit is built and run in %s, the control in %s" % (self.new.image or "the default image", (self.ctl.image or "the default image") if self.ctl else "-"))
         self.disk_note("start")
         self.new.stage_routes(self.ev / "routes" / "new")
         if self.ctl:
@@ -1218,9 +1261,13 @@ def main(argv=None):
     ap.add_argument("--bin", action="append", metavar="TARGET=FILE", help="a binary of the commit under test that somebody else built (lx, w32, w64, l64; repeatable): used as it is, not built and not cached (the run cache is keyed by its sha256 all the same)")
     ap.add_argument("--control-bin", action="append", metavar="TARGET=FILE", help="the same for the control")
     ap.add_argument("--routes-from", choices=["each", "new"], default="each", help="each: the control runs the route files of its own commit (default); new: the control runs the commit's route files")
+    ap.add_argument("--image", default="", help="the container image the commit is built and run in (default: the hosts' localhost/p4pc-ci), e.g. one built from the commit's changed ci/Dockerfile; "
+                    "only the hosts that have it build and run (ORPHEUS_BUILD_HOSTS / ORPHEUS_RUN_HOSTS); its binaries and runs are cached apart from the default image's")
+    ap.add_argument("--control-image", default="", help="the same for the control")
     ap.add_argument("--run-env", action="append", metavar="VAR=VAL", help="an environment variable for the COMMIT's game runs (repeatable; e.g. P4PC_PORT_ARENA=6, a dev switch of the binary under test); the control's runs do not get it")
     ap.add_argument("--mask-readouts", action="store_true", help="drop the input script's battle-menu readout (menu= wheel= skill= item= pers= turn= tgt= ready=: the battle panel's work area, read whether or not it is initialised or still alive) from the state lines before they are compared; "
                     "default off (the runs' own text); the result of a run is not changed, only what counts as a state-line difference")
+    ap.add_argument("--no-run-cache", action="store_true", help="never serve a control run from the run cache (a FRESH control; the binaries may still come from the cache); its clean runs are still saved")
     ap.add_argument("--no-cache", action="store_true", help="rebuild and rerun the control too (the cache only serves the control; the commit's own runs are always made)")
     ap.add_argument("--clean-homes", action="store_true", help="remove the matrix's whole build home on the hosts at the end (the next run's builds are cold then); by default the build directories unused for a day, "
                     "whatever is over MATRIX_HOME_MAX_GB (6), and the leftovers of killed runs go (tidy_homes)")

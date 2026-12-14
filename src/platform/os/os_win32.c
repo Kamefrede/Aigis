@@ -626,6 +626,60 @@ int p4_os_list_dir_utf8(const char *path, void (*visit)(const char *name, void *
     return p4_os_list_dir(path,visit,user);
 }
 
+static int64_t filetime_seconds(FILETIME t)
+{
+    const int64_t ticks = (int64_t)(((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime);
+    return ticks / 10000000 - 11644473600LL; /* 100 ns ticks since 1601 -> seconds since 1970 */
+}
+static void entry_facts(DWORD attributes, DWORD sizeHigh, DWORD sizeLow, FILETIME written, FILETIME created, P4OSEntryFacts *out)
+{
+    const int link = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    out->size = ((uint64_t)sizeHigh << 32) | sizeLow;
+    out->mtime = filetime_seconds(written);
+    out->ctime = filetime_seconds(created);
+    out->is_dir = !link && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    out->is_file = !link && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+int p4_os_list_dir_facts(const char *path, void (*visit)(const char *name, const P4OSEntryFacts *facts, void *user), void *user)
+{
+    WCHAR pattern[4096]; WIN32_FIND_DATAW entry;
+    if (!visit || utf8_file_path(path,pattern)) { errno = EINVAL; return -1; }
+    size_t length = wcslen(pattern);
+    if (!length) { errno = ENOENT; return -1; }
+    if (length + 3 >= 4096) { errno = ENAMETOOLONG; return -1; }
+    if (pattern[length-1] != L'\\' && pattern[length-1] != L'/') pattern[length++] = L'\\';
+    pattern[length++] = L'*'; pattern[length] = 0;
+    HANDLE handle = FindFirstFileExW(pattern,FindExInfoBasic,&entry,FindExSearchNameMatch,NULL,FIND_FIRST_EX_LARGE_FETCH);
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        errno = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ENOENT :
+                error == ERROR_ACCESS_DENIED ? EACCES : error == ERROR_DIRECTORY ? ENOTDIR : EIO;
+        return -1;
+    }
+    int result = 0;
+    do {
+        char name[4096];
+        P4OSEntryFacts facts;
+        if (!wcscmp(entry.cFileName,L".") || !wcscmp(entry.cFileName,L"..")) continue;
+        if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,entry.cFileName,-1,name,sizeof name,NULL,NULL)) {
+            errno = EINVAL; result = -1; break;
+        }
+        entry_facts(entry.dwFileAttributes,entry.nFileSizeHigh,entry.nFileSizeLow,entry.ftLastWriteTime,entry.ftCreationTime,&facts);
+        visit(name,&facts,user);
+    } while (FindNextFileW(handle,&entry));
+    if (!result && GetLastError() != ERROR_NO_MORE_FILES) { errno = EIO; result = -1; }
+    FindClose(handle);
+    return result;
+}
+int p4_os_entry_facts(const char *path, P4OSEntryFacts *out)
+{
+    WCHAR wide[4096]; WIN32_FILE_ATTRIBUTE_DATA data;
+    if (!out || utf8_file_path(path,wide)) { errno = EINVAL; return -1; }
+    if (!GetFileAttributesExW(wide,GetFileExInfoStandard,&data)) { errno = ENOENT; return -1; }
+    entry_facts(data.dwFileAttributes,data.nFileSizeHigh,data.nFileSizeLow,data.ftLastWriteTime,data.ftCreationTime,out);
+    return 0;
+}
+
 int p4_os_directory_lock(const char *path, uintptr_t token[2]) {
     if (!path || !token || token[0] || token[1]) { errno = EINVAL; return -1; }
     WCHAR wide[4096];

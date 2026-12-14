@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+# check = arm: the demo provider does not take battle.begin (the host refuses it at boot, so the plan must too)
+source rules a.rules 1 provider=orpheus.demo-damage owns=damage.before_clamp observes=battle.begin
+expect PROVIDER a.rules battle.begin orpheus.demo-damage

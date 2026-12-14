@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+source files p3f.uifix 0.3 requires=p3f.newmoon
+file DATA/X.BIN @a
+expect MISSING p3f.uifix p3f.newmoon

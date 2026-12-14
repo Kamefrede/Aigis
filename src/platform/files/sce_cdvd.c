@@ -10,6 +10,7 @@
 
 #include "p4pc/platform.h"
 #include "vfs.h"
+#include "mods_folder.h"
 #include "io_worker.h"
 #include "p4pc/vfs_source.h"
 #include "p4pc/profile_trace.h"
@@ -25,10 +26,18 @@ int func_00510460(int mode)
     if (!iso) {
         fprintf(stderr, "p4pc: sceCdInit: P4PC_ISO is unset, no disc files will be found\n");
     }
+    /* The mods folder (P4PC_MODS_DIR, docs/p3/MODS-FILES.md) joins before the mount; unset, nothing is registered and the tree is the disc's.
+     * With the mods gate the planned layers join all or none and the gate checks the mounted set (it stops the game on a difference); a set
+     * that cannot be mounted whole is never played as a subset: the mount fails. */
+    if (p4mods_register() != 0) {
+        fprintf(stderr, "p4pc: sceCdInit: the mod layers could not be mounted as planned; the file system is not mounted\n");
+        return 0;
+    }
     if (vfs_source_mount_selected() != 0) {
         fprintf(stderr, "p4pc: sceCdInit: mount failed (P4PC_ISO=%s)\n", iso);
         return 0;
     }
+    p4mods_report();
     return 1;
 }
 

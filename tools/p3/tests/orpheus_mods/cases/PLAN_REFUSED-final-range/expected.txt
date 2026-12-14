@@ -1,0 +1,10 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  sam.test  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+ERROR        sam.test  data/skills.toml:2  Agilao Power would end up 40000, outside -32768..32767: the operations together go past what the field can hold.  [PLAN_REFUSED]
+             The game's planner says: DATA_VALUE: skill/agilao Power would be 40000, outside -32768..32767 (the field's range): sam.test (scale 400/1 at data/skills.toml:2)
+
+Result: REFUSED (1 error, 1 unavailable). Nothing was started; the game would start with every mod off.
+exit 1

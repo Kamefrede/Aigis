@@ -42,6 +42,8 @@ static const struct {
     {"movie.hwdecode", "P4PC_MOVIE_HWDECODE"}, {"movie.hwverify", "P4PC_MOVIE_HWVERIFY"}, {"movie.gpuscale", "P4PC_MOVIE_GPUSCALE"},
     {"movie.gpu", "P4PC_MOVIE_GPU"},
     {"updates.check", "P4PC_UPDATE_CHECK"},
+    {"mods.folder", "P4PC_MODS_DIR"}, {"mods.reloaded", "P4PC_RELOADED"}, {"mods.reloaded_app", "P4PC_RELOADED_APP"},
+    {"textures.pack", "P4PC_TEXTURE_PACK"}, {"textures.convert", "P4PC_TEXTURE_CONVERT"},
 };
 
 #ifndef P4CFG_CONSOLE
@@ -149,6 +151,15 @@ const char *p4cfg_template(void)
            "pad.right = dpright\n"
            "\n"
            "[mods]\n"
+           "# A folder of loose game files to play with, laid out like an Aemulus Package Manager build for Persona 3 FES (DATA, BTL, BGM folders). Empty: no mods.\n"
+           "# Launching from Aemulus sets it for that run by itself (docs/MODS.md). Never Orpheus's own folder: Aemulus empties its output folder when it builds.\n"
+           "folder =\n"
+           "# Play the mods enabled for Orpheus in Reloaded-II (it manages them; Orpheus reads its setup and runs none of its code). auto = where\n"
+           "# Reloaded-II keeps its settings (Linux: your Wine or Proton prefix); or the folder of Reloaded-II, or its Wine prefix. Empty: off.\n"
+           "# Launching Orpheus from Reloaded-II turns it on for that run by itself (docs/MODS.md).\n"
+           "reloaded =\n"
+           "# The Reloaded-II application to use, by its id, when Reloaded-II has more than one for Orpheus. Empty: found by itself.\n"
+           "reloaded_app =\n"
            "# Opt-in package ids, comma separated. Empty keeps retail behavior; P4PC_MODS=0 overrides this list.\n"
            "enabled =\n"
            "# Optional enabled mod order; later mods win. Changes take effect on restart.\n"
@@ -159,6 +170,15 @@ const char *p4cfg_template(void)
            "# Opt-in engine-pack ids, comma separated. P4PC_PACKS=0 disables this selector.\n"
            "enabled =\n"
            "# Packages default to packs/ beside this file; P4PC_PACK_DIR overrides packs.directory.\n"
+           "\n"
+           "[textures]\n"
+           "# An HD texture pack to play with: its folder (a PCSX2 pack such as P3HD's `replacements` folder, or an Orpheus pack). Empty: the game's own textures.\n"
+           "# A PCSX2 pack is converted once, in the background, into texture-cache beside this file (docs/p3/TEXTURE-REPLACE.md). --safe-mode turns it off.\n"
+           "pack =\n"
+           "# A PCSX2 pack is converted: used = each texture when the game first shows it (the cache grows with what you play; the default on a\n"
+           "# desktop), all = the whole pack once, in the background (P3HD 0.14: 5.35 GB), none = not at all (the default on Android: convert on a\n"
+           "# desktop with `p3pc --convert-textures FOLDER --astc` and copy the result). Empty: the default.\n"
+           "convert =\n"
            "\n"
            "[updates]\n"
            "# Off by default. 1: look on GitHub once a day for a newer release and say so in the in-game Config (SUPPORT). One request, nothing about you is sent; 0 never asks.\n"
@@ -371,6 +391,15 @@ int p4cfg_player_run(void)
 }
 
 #endif
+static int sNoCreate; /* p4cfg_load_readonly: an inspection never writes the file */
+
+void p4cfg_load_readonly(void)
+{
+    sNoCreate = 1;
+    p4cfg_load();
+    sNoCreate = 0;
+}
+
 void p4cfg_load(void)
 {
     const char *over;
@@ -415,7 +444,7 @@ void p4cfg_load(void)
         return;
     }
 #ifndef P4CFG_CONSOLE
-    if (over != NULL && over[0] != '\0' && getenv("P4PC_SETTINGS_TEST") != NULL) {
+    if (!sNoCreate && over != NULL && over[0] != '\0' && getenv("P4PC_SETTINGS_TEST") != NULL) {
         /* a test of the in-game settings (P4PC_SETTINGS_TEST=1) writes the file P4PC_CONFIG names: it is made when missing, so there is somewhere to save to */
         f = p4_host_fopen(sPath, "wb");
         if (f != NULL) {
@@ -424,7 +453,7 @@ void p4cfg_load(void)
             return;
         }
     }
-    if (over == NULL && p4cfg_player_run()) {
+    if (!sNoCreate && over == NULL && p4cfg_player_run()) {
         /* the first run of a player: write the file (and use it), so the settings can be found */
         f = p4_host_fopen(sPath, "wb");
         if (f != NULL) {

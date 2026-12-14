@@ -1,0 +1,10 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: sam-stronger-agi 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  sam-stronger-agi  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+ERROR        sam-stronger-agi  mod.toml:1  the id "Sam Stronger Agi" may only use a-z, 0-9 and . - _ between them  [MOD_ID_BAD]
+             Try id = "sam-stronger-agi" (lower case; it is yours forever, so pick it once).
+
+Result: REFUSED (1 error, 1 unavailable). Nothing was started; the game would start with every mod off.
+exit 1

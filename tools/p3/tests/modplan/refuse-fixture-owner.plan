@@ -1,0 +1,5 @@
+orpheus-plan-input 1
+# the noop provider cannot own the fixture decision
+limit fixtures=1
+source rules a.rules 1 provider=orpheus.noop owns=fixture.order_hold
+expect PROVIDER a.rules fixture.order_hold orpheus.noop

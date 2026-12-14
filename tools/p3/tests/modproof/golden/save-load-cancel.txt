@@ -1,0 +1,68 @@
+== save / load cancellation (Agreement C v1: registry, publication edges, recovery, load preflight)
+C init
+C register a v1 required
+C register b v1 required
+C register c v1 required
+C seal -> REFUSED CYCLE owner=state phase=seal key=a>c>b>a
+C init
+C register rng.streams v1 required
+C register mod.saved.example v1
+C register core.retail v1 required
+C register -> REFUSED DUPLICATE_OWNER owner=core.retail phase=register
+C seal order=core.retail,mod.saved.example,rng.streams
+C register -> REFUSED SEALED owner=late.owner phase=register
+world core.retail=1 mod.saved.example=10 rng.streams=100
+C begin managed_save expected-generation=0
+C   edge locked
+C   edge pending
+C   edge staging
+C   edge verified manifest=11c1c1a596b9f35a
+C   edge decision
+C   edge installed
+C   edge acknowledged
+C   edge cleanup
+C publish done generation=1 (acknowledged)
+C begin -> REFUSED GENERATION owner=state phase=begin key=managed_save expected=0 actual=1
+C begin managed_save expected-generation=1
+C   edge locked
+C   edge pending
+C   edge staging
+C   KILLED after staging (journal=pending)
+C begin -> REFUSED RECOVERY_REQUIRED owner=state phase=begin key=managed_save
+C abort -> recovery-required
+C recover -> restored-old (installed generation=1)
+C begin managed_save expected-generation=1
+C abort -> aborted
+C abort -> none
+C begin managed_save expected-generation=1
+C   edge locked
+C   edge pending
+C   edge staging
+C   edge verified manifest=a8960189fe6b7010
+C   edge decision
+C   KILLED after decision (journal=decision)
+C abort -> already-committed
+C recover -> finished-new (installed generation=2)
+world core.retail=3 mod.saved.example=30 rng.streams=300
+C prepare-load generation=2 manifest=a8960189fe6b7010 ready
+C cancel-load reason=player-backed-out (prior world unchanged; nothing applied)
+world core.retail=3 mod.saved.example=30 rng.streams=300
+C prepare-load -> REFUSED PART_INVALID owner=mod.saved.example phase=load
+C   prior world unchanged (refused before any mutation)
+world core.retail=3 mod.saved.example=30 rng.streams=300
+C prepare-load generation=2 manifest=a8960189fe6b7010 ready
+C apply generation=2 (one barrier, infallible commits in sealed order) -> Loaded
+world core.retail=2 mod.saved.example=20 rng.streams=200
+C apply -> REFUSED PHASE owner=state phase=apply expected=load-ready actual=idle
+C begin managed_save expected-generation=2
+C apply -> REFUSED PHASE owner=state phase=apply expected=load-ready actual=save
+C publish -> REFUSED STALE_OP owner=state phase=publish expected=op7 actual=op6
+C   edge locked
+C   edge pending
+C   edge staging
+C   edge verified manifest=eabe92cc6a196046
+C   edge decision
+C   edge installed
+C   edge acknowledged
+C   edge cleanup
+C publish done generation=3 (acknowledged)

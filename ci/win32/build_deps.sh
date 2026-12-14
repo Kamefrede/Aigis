@@ -27,8 +27,8 @@ case $triple in
   *) echo "build_deps: unsupported triple $triple" >&2; exit 1 ;;
 esac
 
-SDL_VER=3.2.10
-SDL_SHA=f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0
+SDL_VER=3.4.22
+SDL_SHA=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 SDL_URL=https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL3-$SDL_VER.tar.gz
 FFMPEG_VER=7.1.6
 FFMPEG_SHA=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
@@ -55,8 +55,9 @@ fetch() { # url sha file
   echo "$2  $dl/$3" | sha256sum -c - >/dev/null || { echo "build_deps: checksum mismatch for $3" >&2; exit 1; }
 }
 
-# ---- SDL3
-if [ ! -f "$prefix/$sdl_sentinel" ]; then
+# ---- SDL3 (what it was built from is recorded beside it, sdl.recipe: a prefix that holds another version is rebuilt, never kept by its file name alone)
+sdl_recipe="SDL3 $SDL_VER $SDL_SHA"
+if [ ! -f "$prefix/$sdl_sentinel" ] || [ "$(cat "$prefix/sdl.recipe" 2>/dev/null)" != "$sdl_recipe" ]; then
   fetch "$SDL_URL" "$SDL_SHA" SDL3-$SDL_VER.tar.gz
   rm -rf "$work/sdl" && mkdir -p "$work/sdl" && tar -xzf "$dl/SDL3-$SDL_VER.tar.gz" -C "$work/sdl" --strip-components=1
   if [ $native = 1 ]; then sdl_target="-DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER=$cxx"
@@ -72,6 +73,7 @@ if [ ! -f "$prefix/$sdl_sentinel" ]; then
     -DSDL_DISABLE_INSTALL_DOCS=ON
   cmake --build "$work/sdl/build"
   cmake --install "$work/sdl/build"
+  printf '%s' "$sdl_recipe" > "$prefix/sdl.recipe"
 fi
 
 # ---- FFmpeg (LGPL): the decoders the port uses: mpeg2video + its parser (src/movie/mpeg2_dec.c) and adpcm_adx

@@ -31,7 +31,7 @@ Needs Windows 10 or 11 (64-bit; p3pc.exe is a 32-bit program), a GPU with OpenGL
 
 What is in the package
     p3pc.exe                       the port: the game's code, rebuilt for PC, and the platform layer
-    SDL3.dll                       SDL 3.2.10 (zlib licence): window, input, audio
+    SDL3.dll                       SDL 3.4.22 (zlib licence): window, input, audio
     avcodec-61.dll avutil-59.dll swscale-8.dll
                                    FFmpeg 7.1.6, LGPL 2.1+, only the MPEG-2 and ADX decoders and    
                                    swscale. source\ has the build recipe and patch; replace the DLLs

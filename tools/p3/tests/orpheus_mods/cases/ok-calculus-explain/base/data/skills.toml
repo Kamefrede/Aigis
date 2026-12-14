@@ -1,0 +1,6 @@
+[Agi]
+Power.set = 45
+Power.scale = "3/2"
+
+[Bufu]
+Power.add = 5

@@ -1,0 +1,4 @@
+orpheus-plan-input 1
+# a linked provider claiming a decision it cannot own
+source rules a.rules 1 provider=orpheus.noop owns=ai.tables
+expect PROVIDER a.rules ai.tables orpheus.noop

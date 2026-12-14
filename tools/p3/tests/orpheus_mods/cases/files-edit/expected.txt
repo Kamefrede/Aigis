@@ -1,0 +1,19 @@
+$ orpheus-mods edit mod<SKILL.TBL> --at 0x532 --s16 60
+mod/BTL/BATTLE/SKILL.TBL at 0x532: 0 -> 60
+exit 0
+
+$ orpheus-mods edit mod<SKILL.TBL> --at 0x532 --s16 40000
+orpheus-mods edit: 40000 does not fit in a s16 (-32768 .. 32767) (nothing was changed)
+exit 1
+
+$ orpheus-mods edit mod<SKILL.TBL> --at 0x2000 --u8 1
+orpheus-mods edit: offset 0x2000 is past the end of SKILL.TBL (1344 bytes) (nothing was changed)
+exit 1
+
+$ orpheus-mods edit mod<SKILL.TBL> --at 0x500 --text Twenty letters long!! --size 19
+orpheus-mods edit: "Twenty letters long!!" is 21 letters; this place holds at most 18 (and a zero byte after them) (nothing was changed)
+exit 1
+
+$ orpheus-mods edit mod<SKILL.TBL> --at 0x500 --text Spark --size 19
+mod/BTL/BATTLE/SKILL.TBL at 0x500: "" -> "Spark"
+exit 0

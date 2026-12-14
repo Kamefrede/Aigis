@@ -16,10 +16,10 @@ win over disc entries, including in the merged directory tree. `sceCdInit` (`004
 mounts the VFS and fails loudly for an unreadable named ISO; with no ISO it mounts only
 overrides. [Player disc selection](playing.md) supplies the normal launch path.
 
-Enabled [file/data mods](https://github.com/Raikaru/Izanagi/blob/main/docs/modding/files.md) add read-only layers between the disc
-and the developer override directory. Sorting, duplicate-file diagnostics and
-opt-in configuration are described there. No enabled packages means the existing
-disc/loose-file lookup order is unchanged.
+A [mods folder](../p3/MODS-FILES.md) (an Aemulus Package Manager build, selected outside the game by
+PCSX2-style launch arguments, `--mods`, `P4PC_MODS_DIR` or `[mods] folder`) adds read-only, case-insensitive
+layers between the disc and the developer override directory; later layers win. No mods folder means
+the existing disc/loose-file lookup order is unchanged. Player guide: [docs/MODS.md](../MODS.md).
 
 `sce_file.c` implements `sceOpen`, `sceRead`, `sceLseek`, `sceLseek64`, `sceClose` and
 `sceSync`. Writes are refused. SDK read-only flag 1 is accepted; write modes 2/3 and

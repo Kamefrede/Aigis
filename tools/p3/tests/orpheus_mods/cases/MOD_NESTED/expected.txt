@@ -1,0 +1,8 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: mod - (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+ERROR        mod  stronger-agi/mod.toml  the mod is one folder further down, in stronger-agi/  [MOD_NESTED]
+             Move everything in stronger-agi/ up one level (the zip was unpacked into an extra folder), or check that folder instead.
+
+Result: REFUSED (1 error). Nothing was started; the game would start with every mod off.
+exit 1

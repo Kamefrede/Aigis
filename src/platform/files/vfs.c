@@ -92,6 +92,7 @@ static OverrideRoot source_developer;
 static P4OSFileIdentity source_disc_identity;
 static unsigned source_plans;
 static int disc_forbidden;
+static int developer_forbidden; /* vfs_developer_forbid: the developer override directory is never mounted in this process */
 int vfs_source_forbid_disc(void)
 {
     if (disc || mounted || source_prepared) return -1;
@@ -289,6 +290,15 @@ static int register_root(const char *root, const char *provider, P4VfsOriginKind
     return 0;
 }
 
+int vfs_developer_forbid(void)
+{
+    developer_forbidden = 1;
+    source_developer.path[0] = '\0'; /* a source prepared before the refusal forgets it too */
+    for (int i = 0; mounted && i < override_count; i++)
+        if (override_roots[i].kind == P4_VFS_DEVELOPER) return -1; /* too late: already mounted (the caller stops the game) */
+    return 0;
+}
+
 int vfs_override_register(const char *root, const char *provider,
                           const P4VfsPathIndex *index, void *user)
 {
@@ -326,9 +336,11 @@ int vfs_mount(const char *iso_path, const char *override_dir)
     if (mounted) {
         return 0;
     }
+    if (developer_forbidden) override_dir = NULL;
     if (source_prepared && (strcmp(iso_path ? iso_path : "", source_iso) ||
         strcmp(override_dir ? override_dir : "", source_developer.path) ||
         (disc && !same_identity(disc, &source_disc_identity)))) return -1;
+    if (developer_forbidden) override_dir = NULL;
     if (override_dir && override_dir[0] && register_root(override_dir, "developer", P4_VFS_DEVELOPER, NULL, NULL) != 0)
         return -1;
     if (iso_path && !source_prepared && index_disc(iso_path, 0) != 0) {
@@ -356,7 +368,7 @@ int vfs_source_prepare_selected(void)
 {
     if (source_prepared) return disc && !same_identity(disc, &source_disc_identity) ? -1 : 0;
     if (mounted) return -1;
-    const char *iso = disc_forbidden ? NULL : p4_host_getenv("P4PC_ISO"), *developer = p4_host_getenv("P4PC_OVERRIDE_DIR");
+    const char *iso = disc_forbidden ? NULL : p4_host_getenv("P4PC_ISO"), *developer = developer_forbidden ? NULL : p4_host_getenv("P4PC_OVERRIDE_DIR");
     if ((iso && strlen(iso) >= sizeof source_iso) ||
         (developer && strlen(developer) >= sizeof source_developer.path)) return -1;
     if (iso && index_disc(iso, 1)) return -1;

@@ -1,0 +1,20 @@
+orpheus-plan-input 1
+# an Aemulus output, two Reloaded-II mods, a texture pack and the noop rules package together
+disc SLUS-21621 -
+setting rules.example.noop.double 0
+setting textures.cache_mb 512 cosmetic
+source legacy legacy.aemulus - rank=0 label=the-Aemulus-output
+file BTL/BATTLE/MSG.TBL @aemulus-msg
+file DATA/FIELD/F001.BIN @aemulus-f001
+file BGM/01.ADX @same-music
+source files p3f.newmoon 1.2.0 rank=1
+file btl/battle/msg.tbl @newmoon-msg
+file BGM/01.ADX @same-music
+file DATA/CAMP/PTYPNL.BIN @newmoon-ptypnl
+source files p3f.uifix 0.3 rank=2 requires=p3f.newmoon
+file DATA.CVM/CAMP/PTYPNL.BIN @uifix-ptypnl
+source textures textures.p3hd 0.14 rank=1000
+file 8f2c0000aaaa0001-1b0e000000000000-00005993.png @tex1
+file sub/0000000000000002-0000000000000000-00000014.dds @tex2
+source rules example.noop 1 rank=2000 provider=orpheus.noop owns=damage.before_clamp observes=battle.begin,battle.end package=e2941945f069430a0ba2aba4db9d33ada8c8b39676188d46b51b08f4384c355b
+expect ok legacy

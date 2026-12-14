@@ -1,0 +1,22 @@
+orpheus-launch-plan 1:1
+mode 7:checked
+disc 10:SLUS-21621 1:-
+source 1:1 5:files 6:ui.mod 1:1 1:1
+digest 1:1 64:ae4ed3193408df4823168583f4de069172d466d0372bf02febd95f956aa2c3cb
+source 1:2 8:textures 7:hd.pack 1:1 1:1
+digest 1:2 64:addd68fc5f0e674c2f4df5fec888ef468dd0a8c87ca694fd4eea87ec7a73a77a
+source 1:3 5:rules 9:dmg.rules 1:1 1:0
+digest 1:3 64:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+rules 1:3 12:orpheus.noop 19:damage.before_clamp 0: 1:-
+source 1:4 4:data 12:stronger-agi 1:1 1:0
+digest 1:4 64:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+file 1:1 15:DATA/FONT/X.BIN 1:1 64:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+file 1:2 7:T/1.PNG 1:1 64:e3b98a4da31a127d4bde6e43033f66ba274cab0eb7eb1c70ec41402bf6273dd8
+data 1:1 64:5ccfb89410d239d6e7acf0f6de8e5db610c01cb8427e6f60bc8a704ffc9d12dc 7:journey
+patch 1:4 1:1 9:skill/agi 5:Power 3:add 2:10 1:- 1:-
+at 1:4 1:1 18:data/skills.toml:2
+pristine 9:skill/agi 10:EffectKind 1:1
+pristine 9:skill/agi 5:Flags 1:0
+pristine 9:skill/agi 5:Power 2:40
+value 9:skill/agi 5:Power 2:40 2:50 1:4
+end

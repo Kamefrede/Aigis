@@ -23,12 +23,16 @@ case $TARGET in
         exe=p3pc.exe ;;
     android-arm64)
         export P4PC_DL_CACHE=/android-cache/dl
-        sh "$src/ci/android/build_deps.sh" /android-cache/deps arm64-v8a >deps.log 2>&1 || { tail -60 deps.log; exit 1; }
+        adeps=/android-cache/$(sh "$src/ci/android/build_deps.sh" --name)   # (the directory tools/p3/android_apk.sh packs: one per pinned SDL / FFmpeg pair)
+        sh "$src/ci/android/build_deps.sh" "$adeps" arm64-v8a >deps.log 2>&1 || { tail -60 deps.log; exit 1; }
         args=(-DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a
-              -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX=/android-cache/deps)
+              -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static -DP4_ANDROID_PREFIX="$adeps")
         exe=libmain.so ;;
     *) exit 2 ;;
 esac
+# the mod API (rules packages, scripts) is compiled out of every build this CI makes, like the released packages: file mods (Aemulus,
+# Reloaded-II, texture packs) and the mods gate stay; docs/RELEASING.md
+args+=(-DP3_MODAPI=OFF)
 if [[ -z $version ]]; then
     export P3W_CCACHE=/usr/bin/ccache CCACHE_MAXSIZE=500M CCACHE_COMPILERCHECK=content
     args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DP3_CENSUS_CHECK=fail -DP3_NOFMA_GUARD=fail

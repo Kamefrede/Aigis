@@ -1,0 +1,51 @@
+{
+  "increment": "0b",
+  "about": "Stage 0b: the release-evidence set of REVIEW §8 on the joined foundation (feat/modgate + feat/modapi-e0a2). docs/p3/MODPROOF.md.",
+  "profile": "proof",
+  "fixture": {
+    "control": "merge-base:origin/main",
+    "routes": ["ng", "visit", "fn430"],
+    "targets": ["lx", "w32", "w64", "l64"],
+    "battle_routes": ["ng", "visit", "fn430"]
+  },
+  "packages": {
+    "proof.b": "orpheus-mod=0;id=proof.b;version=1;provider=orpheus.noop;owns=damage.before_clamp;observes=battle.begin,battle.end,trace",
+    "proof.c": "orpheus-mod=0;id=proof.c;version=1;provider=orpheus.demo-damage;owns=damage.before_clamp;observes=trace",
+    "proof.fault": "orpheus-mod=0;id=proof.fault;version=1;provider=orpheus.fault;owns=damage.before_clamp;observes=trace"
+  },
+  "cases": [
+    {"id": "compiled-out", "why": "the branch built with -DP3_MODAPI=OFF: no site placed, no host file compiled",
+     "build": {"cmake": "-DP3_MODAPI=OFF"},
+     "expect": {"vs_control": "identical", "status": "compiled-out", "log_absent": ["^p3mod: "]}},
+    {"id": "hard-off", "why": "nothing selected, but every stale selector a launcher could leave behind is set (hostile)",
+     "env": {"P4PC_MODS_SHA256": "@sha:proof.c", "P4PC_MODS_TRACE": "1", "P4PC_MODS_LOG": "/tmp/stale-mods.log", "P4PC_MODS_LOCK": "@sha:proof.b",
+             "P4PC_MODS_STATE_DIR": "/tmp/stale-state", "P4PC_RELOADED_APP": "p3pc", "P4PC_SAFE_MODE": "0"},
+     "expect": {"vs_control": "identical", "status": "off", "log_absent": ["^p3mod: ", "plan ARMED", "REFUSED"]}},
+    {"id": "safe", "why": "explicit safe mode with potent selectors (the demo-damage package, a missing Aemulus folder, a missing texture pack)",
+     "env": {"P4PC_SAFE_MODE": "1", "P4PC_MODS_PACKAGE": "@inline:proof.c", "P4PC_MODS_SHA256": "@sha:proof.c", "P4PC_MODS_TRACE": "1",
+             "P4PC_MODS_DIR": "/orpheus/modproof-does-not-exist", "P4PC_TEXTURE_REPLACE": "/orpheus/modproof-does-not-exist"},
+     "expect": {"vs_control": "identical", "status": "safe", "log_present": ["SAFE MODE"], "log_absent": ["^p3mod: package", "plan ARMED"]}},
+    {"id": "armed", "why": "armed pass-through: the noop provider owns damage.before_clamp (always DEFER) and observes battle.begin/end + trace",
+     "needs": [["damage.before_clamp", 1], ["battle.begin", 1], ["battle.end", 1], ["trace", 1]],
+     "env": {"P4PC_MODS_PACKAGE": "@inline:proof.b", "P4PC_MODS_SHA256": "@sha:proof.b", "P4PC_MODS_TRACE": "1"},
+     "expect": {"vs_control": "identical", "status": "active", "cross_target": "identical",
+                "witness": {"battle.begin": 1, "battle.end": 1, "damage.before_clamp": 1, "trace.rand": 1}, "witness_routes": "battle_routes"}},
+    {"id": "intended", "why": "intended change: demo-damage doubles party formula HP damage on enemies (RESOLVE only)",
+     "needs": [["damage.before_clamp", 1], ["trace", 1]],
+     "env": {"P4PC_MODS_PACKAGE": "@inline:proof.c", "P4PC_MODS_SHA256": "@sha:proof.c", "P4PC_MODS_TRACE": "1"},
+     "expect": {"vs_control": "changed", "changed_routes": ["visit", "fn430"], "status": "active", "cross_target": "identical",
+                "witness": {"damage.before_clamp": 1, "damage.before_clamp.accept": 1}, "witness_routes": ["visit", "fn430"]}},
+    {"id": "bad-package", "why": "a wrong digest (64 zeros) on the noop package: refused, the run is the retail port",
+     "env": {"P4PC_MODS_PACKAGE": "@inline:proof.b", "P4PC_MODS_SHA256": "0000000000000000000000000000000000000000000000000000000000000000", "P4PC_MODS_TRACE": "1"},
+     "expect": {"vs_control": "identical", "status": "refused", "log_absent": ["^p3mod: package \\S+ v\\d+ active", "plan ARMED"]}},
+    {"id": "runtime-failure", "why": "a provider ERROR mid-run must fail closed and withdraw the decision; needs a linked fault provider",
+     "needs": [["fixture.provider_fault", 1]],
+     "unavailable": {"why": "no linked fault provider in game builds (host test only: modapi_host_test ERROR/invalid ACCEPT)",
+                     "negative_env": {"P4PC_MODS_PACKAGE": "@inline:proof.fault", "P4PC_MODS_SHA256": "@sha:proof.fault", "P4PC_MODS_TRACE": "1"},
+                     "negative_expect": {"vs_control": "identical", "status": "refused", "log_absent": ["^p3mod: package \\S+ v\\d+ active"]}}},
+    {"id": "rollback", "why": "disable after an armed session: clean restart, managed state rolled back, ordinary card untouched",
+     "needs": [["state.transaction", 1], ["mod.saved", 1]],
+     "unavailable": {"why": "no managed pair in game builds (Agreement C is a stub: tools/p3/tests/modproof/golden/save-load-cancel.txt); ABI 0 writes no save data",
+                     "negative_env": null}}
+  ]
+}

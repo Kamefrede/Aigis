@@ -17,7 +17,12 @@ identifier for `p4tex-v1/<hash>`. The exact input bytes are:
 
 Source format numbers are 1 ARGB1555, 2 RGB565, 3 ARGB4444, 4 L8, 5 RGBA8888,
 6 RGB888, 7 RGB555, 8 PAL4, 9 PAL8. Palette format numbers are 0 none,
-1 RGBA8888, 2 RGB555-derived. Alpha is the decoded host RGBA8 convention;
+1 RGBA8888, 2 RGB555-derived. In Orpheus (P3) the renderer takes source format and palette
+format from the raster alone, for the dump and the texture pack's key alike
+(`rasterKeyFormat`, src/render/p4gl_raster.c): every raster CLUT is 32-bit in
+memory (P3's TMX loader copies 4 bytes per entry), so palettes are 1 and a key
+is the same with content tracking on or off; 2 came only from P4's TMX decoder.
+Alpha is the decoded host RGBA8 convention;
 PS2 alpha expansion/CLUT swizzling must already have happened. Native structs,
 stride, padding, addresses, filename, sampler state and replacement dimensions
 are not hashed. A pixel/palette decoding change requires a new key schema.

@@ -1,0 +1,10 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  sam.test  data/skills.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+ERROR        sam.test  data/skills.toml:2  Agi Power would be -5 (disc 40), but a negative Power is not less damage (power.signed: range 0..32767).  [PLAN_REFUSED]
+             The game's planner says: DATA_SEMANTIC: skill/agi Power would be -5 (pristine 40), which breaks constraint power.signed (when EffectKind in 1,2,3,4,5,12,13,14: range 0..32767): sam.test (set -5 at data/skills.toml:2)
+
+Result: REFUSED (1 error, 1 unavailable). Nothing was started; the game would start with every mod off.
+exit 1

@@ -1,0 +1,7 @@
+# Change one number, then run:  orpheus-mods check --disc YOUR.iso
+# check shows Agi's Power on your disc (40) -> your value, and refuses a value the game can't use.
+# Agi is a formula skill: Power 0..32767 is allowed; a sensible range to try is 40..200.
+# Undo: set it back to 40 (or delete the Power line).
+
+[Agi]
+Power = 60

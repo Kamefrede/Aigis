@@ -1,0 +1,3 @@
+$ orpheus-mods new mod
+orpheus-mods new: mod already exists; pick another name (nothing was changed)
+exit 1

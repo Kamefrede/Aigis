@@ -1,0 +1,41 @@
+== child / interrupt / terminal (Agreement A v1 items 1-2, 4)
+A init run=1 attempt=1 battle=1 world=100
+A reserve regular serial=1
+A capture serial=1 init.fact (held)
+A accept serial=1 regular
+A reserve child serial=2 parent=1
+A accept serial=2 child
+A capture serial=2 hit
+A reserve interrupt serial=3 parent=1
+A accept serial=3 interrupt (parent suspended, not a second paid root)
+A close -> REFUSED SUSPENDED owner=broker phase=close key=regular
+A close serial=3 interrupt outcome=settled (parent resumed)
+A close -> REFUSED SETTLE_PENDING owner=broker phase=close key=children expected=0 actual=1
+A retire child serial=2 applied parent=1 pending=0
+A retire -> REFUSED DOUBLE_RETIRE owner=broker phase=retire key=child
+A close serial=1 regular outcome=settled
+A close -> REFUSED DOUBLE_CLOSE owner=broker phase=close key=regular
+A   publish #1 turn.started paid
+A   publish #2 init.fact
+A   publish #3 hit
+A   publish #4 interrupt.started linked
+A   publish #5 action.finished settled
+A   publish #6 child.applied
+A   publish #7 action.finished settled
+A barrier post-packets tick=10 applied=0 rejected=0 world=100 batch=b075f5f730fcbbf5
+A barrier -> REFUSED DUPLICATE_PUMP owner=broker phase=barrier key=post-packets expected=>10 actual=10
+A reserve regular serial=4
+A capture serial=4 init.fact (held)
+A cancel serial=4 reason=abandoned-admission dropped=1 (private; no public event)
+A reserve regular serial=5
+A accept serial=5 regular
+A reserve child serial=6 parent=5
+A accept serial=6 child
+A terminal reason=escape children-cancelled=1 roots-closed=1 reservations-cancelled=0 (Ended once)
+A terminal -> REFUSED DOUBLE_END owner=broker phase=terminal key=escape
+A close -> REFUSED DOUBLE_CLOSE owner=broker phase=close key=regular
+A   publish #8 turn.started paid
+A   publish #9 child.cancelled terminal
+A   publish #10 action.finished aborted
+A   publish #11 battle.ended escape
+A barrier pre-teardown tick=11 applied=0 rejected=0 world=100 batch=4c3eae6e054a78d3

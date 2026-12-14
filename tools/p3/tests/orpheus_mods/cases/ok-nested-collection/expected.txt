@@ -1,0 +1,15 @@
+$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
+orpheus-mods check: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
+
+UNAVAILABLE  sam.test  data/balance.toml:2  Data.Skills.Power isn't available in this Orpheus (player profile, w64). It arrives with lane A3 (the publisher that writes SKILL #1).  [DATA_MEMBER_UNAVAILABLE]
+             check, plan --explain and the before -> after preview work now; the game refuses the mod until then.
+UNAVAILABLE  sam.test  data/balance.toml:4  Data.Balance can't be patched in this Orpheus yet: it arrives with order 5, lane F6  [DATA_COLLECTION_UNAVAILABLE]
+             Data.Skills (Power) is the first patchable table.
+
+Preview (pristine TEST values from --pristine; nothing ran):
+  Skills.Agi.Power               40 -> 50     sam.test (add 10 at data/balance.toml:2)
+                             allowed for Agi: 0..32767 (a negative Power is not less damage)
+                             Undo: set it back to 40, or delete the line.
+
+Result: CHECKED, NOT PLAYABLE YET: valid (plan d062b1012217b694, content fb7094c8d8986182), but 2 things are not available in this Orpheus (player profile, w64). Nothing was started.
+exit 3

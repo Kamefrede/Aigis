@@ -244,6 +244,14 @@ int p4_os_replace_file_durable(const char *from, const char *to);
  * A name is valid only during its callback. Supports extended-length Windows
  * roots without MinGW dirent's MAX_PATH cap. Returns 0, or -1 with errno set. */
 int p4_os_list_dir(const char *path, void (*visit)(const char *name, void *user), void *user);
+/* The facts of a directory entry without opening it (links are not followed: a link is neither a file nor a directory). Times are whole
+ * seconds since 1970 UTC; ctime is the creation time on Windows, the inode change time elsewhere. */
+typedef struct { uint64_t size; int64_t mtime, ctime; int is_dir, is_file; } P4OSEntryFacts;
+/* p4_os_list_dir with each entry's facts: on Windows from the directory listing itself (FindFirstFileW: no per-file open, which is what
+ * makes a stat of thousands of pack files on a USB disk take a minute), elsewhere one lstat per entry. Not "." and "..". 0, or -1 with errno. */
+int p4_os_list_dir_facts(const char *path, void (*visit)(const char *name, const P4OSEntryFacts *facts, void *user), void *user);
+/* The same facts of one path, the same way (Windows: GetFileAttributesExW, no open), so that they compare equal to a listing's. */
+int p4_os_entry_facts(const char *path, P4OSEntryFacts *out);
 /* Sleeps for roughly us microseconds. */
 void p4_os_usleep(unsigned us);
 

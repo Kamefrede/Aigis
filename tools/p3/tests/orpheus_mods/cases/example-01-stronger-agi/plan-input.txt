@@ -1,0 +1,8 @@
+orpheus-plan-input 1
+# lowered by orpheus-mods from the mod folders; pristine values from the player's disc (or test values)
+limit data=1
+disc SLUS-21621 -
+schema 5ccfb89410d239d6e7acf0f6de8e5db610c01cb8427e6f60bc8a704ffc9d12dc
+pristine skill/agi Power=40 EffectKind=1 Flags=0 SpPower=0
+source data sam.stronger-agi 1.0.0 rank=1
+patch 1 skill/agi Power set 60 at=data/skills.toml:7

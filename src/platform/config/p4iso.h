@@ -35,5 +35,14 @@ int p4iso_check(const char *iso, P4DiscReport *report);
  * pass the disc check. */
 int p4iso_locate_elf(const char *iso, long long *offset, long long *size);
 
+/* A launch by a mod manager (src/platform/files/mods_folder.h): logs what the command line said and, when it named a usable disc image, makes it
+ * this run's disc (P4PC_ISO; orpheus.ini is not changed). Call after p4iso_player_log and before p4iso_prepare. */
+struct P4ModsLaunch;
+void p4iso_mods_launch(const struct P4ModsLaunch *launch);
+/* The mods of a player run (docs/MODS.md) are selected by the mods gate (p3gate_select_launch: one selection for a start and for
+ * `--orpheus-mods check|plan`; a mods folder that is or holds Orpheus's own folders refuses the whole set there). This writes the log lines
+ * and tells the player once about mods that cannot fully work here. */
+void p4iso_mods_notices(const char *mods, const char *reloaded, int started_by_reloaded);
+
 
 #endif

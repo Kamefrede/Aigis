@@ -1,0 +1,5 @@
+$ orpheus-mods pack mod --out dist --target w64 --pristine <pristine.txt>
+pack: Play.cmd: launch scripts and programs are never packed (players make their own; never run one that came with a download)
+pack: files/: whole game files (the legacy layer) aren't packed by orpheus-mods (no retail files in a pack); share data/*.toml patches instead
+pack: refused (2 problems; nothing was written)
+exit 1

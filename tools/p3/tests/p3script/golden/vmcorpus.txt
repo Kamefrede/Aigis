@@ -1,0 +1,4 @@
+vmcorpus bytecode=ecaab8a8473c670b5f70ef75e8fceb56a468c720cae9a1bdb2d763869cbc8e0e
+vmcorpus loaded-bytecode = bytecode
+vmcorpus status=0 steps=5683256 work=310217 
+vmcorpus canon=f13addf0a8dec3592c8bfe99ac7db6587a40fce3cc652a966aa7eb34f4172bc6

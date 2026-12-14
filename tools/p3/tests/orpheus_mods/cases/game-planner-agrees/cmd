@@ -1,0 +1,1 @@
+check mod --target w64 --pristine @PRISTINE --game-planner "{python} @TOOL/planner.py --explain {}" --write-input plan-input.txt

@@ -110,6 +110,12 @@ from about 56 ms to about 15 ms); menus, events and battles stay at 30 and the m
 particle effects still tick at 30, and a part of the game that was not tested at 60 can show glitches: if one does, remove the line. Needs vsync on. More:
 docs/p3/FRAMERATE.md in the project. The full list of keys: docs/platform/settings.md and docs/platform/video_presentation.md in the project.
 
+Mods: Orpheus plays Persona 3 FES mods built by Aemulus Package Manager (its output folder: --mods FOLDER or [mods] folder), the mods you
+enable in Reloaded-II (--reloaded or [mods] reloaded = auto) and HD texture packs made for PCSX2 such as P3HD (--textures FOLDER or [textures] pack).
+Whole game files only: PCSX2 code patches (.pnach) and a package's unbuilt archive folders are not applied. Nothing is used unless you select it;
+p3pc --safe-mode starts once without any mod. p3pc --orpheus-mods check says how many of your mod's files the game reads. The orpheus-mods program
+in this folder (Windows x64 and Linux x64 packages) checks and makes simple mods. Guides: docs/MODS.md and docs/FIRST-MOD.md in the project.
+
 6. Known problems
 -----------------
 This is early software. Large parts of the game have not been played through on the port; expect crashes and "trap" lines in the log where code that

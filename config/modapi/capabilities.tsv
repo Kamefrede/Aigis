@@ -1,0 +1,75 @@
+# The build capability catalog of the mod API (docs/p3/MODPROOF.md "Capability manifests"; REVIEW §3 "Join blocker", §8
+# "Refuse any unavailable member at check/boot"). One row per member a package, script, tool or test client can ask for.
+# tools/p3/modcaps_gen.py turns it into src/platform/mod/modcaps_table.inc (`--check`: stale = test failure).
+# Columns (tab separated):
+#   member    canonical key (a-z 0-9 . _ : - / @ +), unique
+#   kind      decision | event | diagnostic | provider | format | contract | service | data | participant
+#   tier      private | preview | stable  (stable only after a §3.10 promotion; nothing is stable at 0b)
+#   rev       behaviour/schema revision (a need may ask for a minimum)
+#   targets   comma list of lx l64 w32 w64 android, or * (all), or - (none)
+#   profiles  comma list of player dev proof stub, or * (all), or - (none). proof = the proof harness's private fixtures;
+#             stub = the linked test client of the 0b stubs (tools/p3/tests/modstub_client.c), never a game binary.
+#             Fixtures (P3M_PROVIDER_FIXTURE) are a property of the profile: player never, dev never, proof/stub allowed (parent decision 12/13)
+#   owner     the single owner (Agreement A/B/C v1 owners, or the lane that will provide it)
+#   note      why / where; for an unavailable member: which lane makes it available
+# A member is AVAILABLE for (target, profile) when both lists contain them. Everything else is UNAVAILABLE and refused at
+# check and at boot (a need marked optional is recorded as absent instead and needs an explicit guard).
+member	kind	tier	rev	targets	profiles	owner	note
+wire.p3mw	format	private	1	*	*	contracts	the canonical wire (src/platform/mod/modwire.c): plans, receipts, participant records, manifests
+plan.launch	format	private	1	lx,l64,w32,w64	player,dev,proof	modgate	modplan.c canonical serialization format 1 (feat/modgate); Android has no selection yet
+plan.v2	format	private	1	*	stub	contracts	contributors + composite decisions (modcodec.c); host boot integration is stage 1 (A2)
+receipt.proof	format	private	1	*	proof,stub	modproof	the proof harness receipt (tools/p3/modproof.py, modcodec.c)
+receipt.action	format	private	1	*	stub	broker	Agreement A v1 Receipt; game delivery is B2a
+participant.record	format	private	1	*	stub	state	Agreement C v1 Participant; native participants are C1a / E0c
+damage.before_clamp	decision	private	1	lx,l64,w32,w64	player,dev,proof	host	ABI 0 X03-shaped demo site (positive ACCEPT only); not Battle.DamageRule
+fixture.order_hold	decision	private	1	lx,l64,w32,w64	proof	host	E0a2 stall fixture (provider flag P3M_PROVIDER_FIXTURE): proof-only, refused in player and dev profiles
+orpheus.noop	provider	private	1	lx,l64,w32,w64	player,dev,proof	host	linked provider: owns damage.before_clamp (always DEFER), observes battle.begin/end, trace, rand
+orpheus.demo-damage	provider	private	1	lx,l64,w32,w64	dev,proof	host	linked demo provider (doubles party formula HP damage): never armed in a player run
+orpheus.fixture-stall	provider	private	1	lx,l64,w32,w64	proof	host	TEST FIXTURE (P3M_PROVIDER_FIXTURE): proof profile only
+orpheus.test-faulty	provider	private	1	-	-	host	linked only with -DP3MOD_TEST_PROVIDERS (modapi_host_test ERROR / invalid ACCEPT): no game build has it
+battle.begin	event	private	1	lx,l64,w32,w64	player,dev,proof	host	ABI 0 event (btlStart)
+battle.end	event	private	1	lx,l64,w32,w64	player,dev,proof	host	ABI 0 event (btlDestroy)
+trace	diagnostic	private	1	lx,l64,w32,w64	dev,proof	host	P3M_DIAG_TRACE_BIT: a diagnostic bit, not a delivered event
+rand	event	private	1	lx,l64,w32,w64	dev,proof	host	P3M_EV_RAND bit 3, observe only (never index names by P3M_EV_COUNT = 2)
+facts	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a capture-only broker (p3mod_broker.c): the published facts to the trace and a linked observer; no script gets them (B2b). Proof: docs/p3/MODAPI-PROOF.md "B2a"
+fact.epoch.begin	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: the first fact of an epoch after the title / load barrier (sites facts.title, facts.load)
+fact.battle.begin	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: btlStart (site battle.begin), published at the next tick barrier
+fact.battle.end	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: btlDestroy before teardown (site battle.end), after every root closed once
+fact.turn.started	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: the order's accepted admission (site trace.adm.commit, after turnNo++)
+fact.action.settled	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: action over (MODAPI.md): STANDBY/DEAD/EXIT after the finish, or closed by terminal/teardown; with its applied result packets
+fact.battle.phase	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: the main battle state's init (site own.main.init)
+fact.calendar.day	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: clndStartDay (site facts.calendar.day)
+fact.field.enter	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: the field root's START_CONTROL (site facts.field.enter); a PAIR with fact.field.exit (mods3-join2): one entered field at a time, control regained in it is no new enter
+fact.field.exit	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a: the ENTERED field is left, once per enter (mods3-join2): its root torn down (site facts.field.exit), another field's control, or the title/load barrier; never for a field the player did not enter
+fact.field.teardown	event	private	1	lx,l64,w32,w64	proof,stub	broker	B2a DIAGNOSTIC: every field root torn down (K_Field_DestroyRootTask, site facts.field.exit), entered or not (event and transition maps too); consumers use the enter/exit pair
+fact.fixture.echo	event	private	1	lx,l64,w32,w64	proof,stub	broker	TEST FIXTURE: raised by orpheus.fixture-facts inside a delivery (the nested-raise and overflow tests)
+fact.menu.open	event	private	1	-	-	broker	B2a: not built: no reviewed site for the camp / COMMAND menu open and close yet
+fact.shuffle.time	event	private	1	-	-	broker	B2a: not built: no reviewed settle site for Shuffle Time's pick yet
+fact.level.up	event	private	1	-	-	broker	B2a: not built: no reviewed settle site for a level up (the result screen's growth) yet
+orpheus.fixture-facts	provider	private	1	lx,l64,w32,w64	proof	host	TEST FIXTURE (P3M_PROVIDER_FIXTURE): the broker's in-game negative tests (unknown site, nested raise, overflow): proof only
+ai.tables	decision	private	1	-	-	host	planner catalogue only: reserved, owns product battle.ai; no provider; a package claiming it is refused
+broker.reserve	contract	private	1	*	stub	broker	Agreement A v1 reserve/capture/accept/cancel/close: stub only (B2a makes it native)
+broker.request	contract	private	1	*	stub	broker	Agreement A v1 request/barrier/freeze/invalidate: stub only
+publisher.generation	contract	private	1	*	stub	publisher	Agreement B v1 prepare/beginLoad/source/loaded/publish/pin/retire: stub only (A3)
+state.transaction	contract	private	1	*	stub	state	Agreement C v1 begin/route/poll/seal/publish/recover: stub only (C1a)
+state.checkpoint	contract	private	1	*	stub	state	Agreement C v1.2 volatile O/B checkpoints: stub only (E0d)
+state.managed_pair	contract	private	1	lx,l64,w32,w64,android	stub	state	C1a (feat/o1-save): Agreement C v1 durable pair, NATIVE (src/platform/memcard/managed_pair.c) with dummy participants; proven by the linked test client tools/p3/tests/managed_pair_host.sh (4 desktop targets; Android arm64 under qemu): crash matrix, refusals, ordinary card untouched. No game profile: the game routing is behind -DP3_MODSAVE_INTERNAL (off in player builds) until C1b + stage0fix save isolation
+pair.manifest	format	private	1	*	stub	state	C1a persistence formats, P3MW: p3.pair v1 (manifest), p3.pair.parts v1 (sidecar), p3.pair.current v1, p3.pair.journal v1 (docs/p3/MANAGED-SAVES.md)
+state.managed_route	service	private	1	-	-	c1b	the game memory card routed into the managed namespace for dev/proof plans: built only with -DP3_MODSAVE_INTERNAL=ON (C1a: one save route proven on lx and w64, docs/p3/MANAGED-SAVES.md); available in no game profile until C1b proves it in game runs and stage0fix lands trusted profile selection
+battle.damage_rule	service	preview	1	-	-	b3	Battle.DamageRule: not built: needs B1 restricted interpreter + B3 rule dispatcher
+battle.reward_rule	service	preview	1	-	-	x16	Battle.RewardRule: not built: reward settlement X16 is separate from B3
+battle.started	event	preview	1	-	-	b2b	Battle.Started: not built: public projection of battle.begin (Agreement A §3 audiences)
+mod.saved	participant	preview	1	-	-	c1b	Mod.Saved: not built: managed pair + participant (Agreement C)
+inventory.give	service	preview	1	-	-	b3	Inventory:Give: not built: an action (Agreement A §5 request -> ticket)
+ui.notify	service	preview	1	-	-	x23	UI.Notify: not built
+data.skills.power	data	preview	1	-	-	a3	Data.Skills.Power: schema row (A1) and patch calculus (A2) exist, PLANNING only (plan.data); arming needs the publisher generation over SKILL #1 (Agreement B), lane A3
+data.skills.name	data	preview	1	-	-	a4	Data.Skills.Name: not built: MSG #1 names through the same publisher
+plan.data	format	private	1	*	stub	modplan	the data records of the launch plan (MP_DATA_FORMAT 1, docs/p3/MODAPI-DATA.md): A2 patch calculus over the generated schema; planning only (`limit data=1`: CLI and host tests); a game start refuses a data source UNAVAILABLE until A3; D1 widens it to dev with the checker
+data.schema	format	private	1	*	stub	modschema	the generated data schema (A1: config/modapi/schema/schema.txt from the decomp pin + curated fields.tsv/constraints.tsv; tools/p3/modschema_gen.py --check); its sha256 is in every data plan
+
+script.restricted	service	preview	1	lx,l64,w32,w64	stub	b1	the restricted deterministic Luau profile (src/platform/mod/script/p3script.cpp on Luau 0.744 + third_party/luau_patches/0002): checker + VM-boundary refusals, step/work budgets metered inside the interpreter, sealed (stateless) callbacks, D5 stop at the safe point; proof tools/p3/luau (docs/p3/MODAPI-SCRIPT.md). Not linked into any game build: player/dev/proof arrive with the B2b bindings
+script.numbers.decimal	format	preview	1	lx,l64,w32,w64	stub	b1	owner decision N1: decimals = IEEE binary64 basic operations + p3num (own floor/ceil/round/sqrt/parse; Luau Schubfach print), NaN canonical wherever observable, one rounding into the game (nearest, ties away from zero); cross-target corpus docs/p3/MODAPI-SCRIPT.md "N1"
+script.numbers.integer	format	preview	1	lx,l64,w32,w64	stub	b1	the integer-only fallback of N1 (checker refuses decimals and /, suggests Scale): kept available in case a target ever fails the N1 corpus
+script.random.stream	service	preview	1	lx,l64,w32,w64	stub	b1	Random streams v1 (Agreement A v1 §7): SHA-256 over LP(domain) LP(run seed) LP(mod id) LP(name) + LE64 counter, first LE32 word, rejection sampling, Fisher-Yates; vectors in tools/p3/tests/p3script/golden/units.txt
+script.sorted_pairs	service	preview	1	lx,l64,w32,w64	stub	b1	Data.SortedPairs: text keys in unsigned byte (UTF-8 code point) order from a snapshot
+script.scale	service	preview	1	lx,l64,w32,w64	stub	b1	Scale(x, num, den) / Percent(x, p): exact 128-bit rational, one truncation toward zero, canonical zero

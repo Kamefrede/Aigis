@@ -1,0 +1,24 @@
+== retry with a stale token (Agreement A v1 item 5 + C v1.2: invalidate fences every token and ticket)
+A init run=1 attempt=1 battle=4 world=500
+A reserve regular serial=1
+A accept serial=1 regular
+A request bond-walk inventory.give(1) expect-world=500 -> ticket 1
+A freeze attempt=1 (no new reservation, request or pump)
+A request -> REFUSED FENCED owner=broker phase=request key=inventory.give
+A barrier -> REFUSED FENCED owner=broker phase=barrier key=post-packets
+A invalidate -> REFUSED BAD_FENCE owner=broker phase=invalidate key=retry
+A invalidate reason=retry tickets-cancelled=1 (not delivered across epochs) roots-dropped=1 -> attempt=2
+A close -> REFUSED STALE_TOKEN owner=broker phase=close key=token expected=attempt2 actual=attempt1
+A capture -> REFUSED STALE_TOKEN owner=broker phase=capture key=token expected=attempt2 actual=attempt1
+A reserve -> REFUSED STALE_TOKEN owner=broker phase=reserve key=token expected=attempt2 actual=attempt1
+A reserve regular serial=2
+A accept serial=2 regular
+A request bond-walk inventory.give(1) expect-world=500 -> ticket 2
+A request bond-walk inventory.give(1) expect-world=500 -> ticket 3
+A   publish #1 turn.started paid
+A   receipt ticket 2 applied
+A   receipt ticket 3 rejected stale-revision
+A barrier post-packets tick=20 applied=1 rejected=1 world=501 batch=8b9e9ba0ebe68eaf
+A close serial=2 regular outcome=settled
+A   publish #2 action.finished settled
+A barrier post-packets tick=21 applied=0 rejected=0 world=501 batch=09d1addf36c8f95b

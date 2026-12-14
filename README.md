@@ -74,6 +74,8 @@ What works, from the milestone reports ([M1](docs/p3/M1-REPORT.md), [M2](docs/p3
 - **An experimental 60 Hz field mode** (off by default, below) lowers the lag between a stick press and the hero moving from about 56 ms to about 15 ms in the field.
 - **An in-game settings menu** (v0.3.0): the PC options are extra rows of the game's own System > Config and of the title's CONFIG, with the game's frame, cursor and fonts (read from your disc), opened with Esc, F1 or Select + Start.
   The default game is unchanged: the proof matrix (95 routes on Linux, Windows i386 and Windows x64) ends identically with the menu in the build.
+- **Mods** (v0.3.5): Persona 3 FES mods built by Aemulus Package Manager, the mods you manage in Reloaded-II and HD texture packs made for PCSX2 (P3HD), whole game files only,
+  all through one gate with a safe mode; nothing is read unless you select it ([docs/MODS.md](docs/MODS.md), [Your first mod](docs/FIRST-MOD.md)).
 - **An experimental 16:9 widescreen** (v0.3.0, off by default, below): the game laid out for a 16:9 picture the way the community PCSX2 widescreen patch does it, compared with the patched PCSX2 in a dozen scenes.
 
 Known gaps, stated plainly:
@@ -153,7 +155,7 @@ variables, which win over the file. [docs/platform/settings.md](docs/platform/se
 
 [docs/p3/](docs/p3) is the documentation of this port: the milestone reports, the bug classes found, the RenderWare layer, the retail oracle, the input scripts,
 the remote build and run tools and the audio, Windows and save-import notes. [docs/platform/](docs/platform) is the platform layer's documentation, written for
-Izanagi; where a page names Persona 4, Golden mode or mods, it describes Izanagi and not Orpheus. [docs/publication-audit.md](docs/publication-audit.md) says
+Izanagi; where a page names Persona 4 or Golden mode, it describes Izanagi and not Orpheus (Orpheus's own mods: [docs/MODS.md](docs/MODS.md)). [docs/publication-audit.md](docs/publication-audit.md) says
 where every file of this repository came from.
 
 ## Credits

@@ -378,6 +378,10 @@ void p4gl_state_save(P4GlStateSnap *out);
 void p4gl_state_restore(const P4GlStateSnap *in);
 /* Draws the Im2D quads the batcher (p4gl_im2d.c) still holds. Called before anything that draws, copies, reads or changes what those quads sample or draw into. */
 void p4gl_im2d_flush(void);
+/* 1 when the raster's texture is a texture pack image (p4gl_texpack.c). */
+int p4gl_raster_replaced(const P4RwRaster *raster);
+/* Game thread, once a frame (p4gl_context_present): swaps in the texture pack replacements that became ready. Nothing without a pack. */
+void p4gl_raster_texpack_frame(void);
 
 /* The value the game set for a RwRenderState id, else dflt; the FARFOGPLANE float when finite and past
  * fogStart, else 0 (src/render/p4gl_state.c). */

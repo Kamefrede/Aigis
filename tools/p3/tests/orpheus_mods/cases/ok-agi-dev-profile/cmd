@@ -1,0 +1,1 @@
+check mod --target w64 --pristine @PRISTINE --profile dev --write-input plan-input.txt

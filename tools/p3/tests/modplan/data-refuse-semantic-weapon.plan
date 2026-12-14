@@ -1,0 +1,8 @@
+orpheus-plan-input 1
+limit data=1
+# a weapon skill's formula reads the attack stat, not Power: a change has no reader (power.weapon)
+# pristine values here are TEST INPUTS (the shape of the media's values), not retail data: the publisher (A3) reads the real ones
+pristine skill/slash_attack Power=0 EffectKind=1 Flags=2
+source data a.mod 1
+patch 1 skill/slash_attack Power set 30
+expect DATA_SEMANTIC power.weapon a.mod

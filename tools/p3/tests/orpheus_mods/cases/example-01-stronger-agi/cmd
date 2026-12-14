@@ -1,0 +1,1 @@
+check @EXAMPLES/01-stronger-agi --target w64 --pristine @PRISTINE --write-input plan-input.txt

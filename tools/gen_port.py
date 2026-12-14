@@ -31,6 +31,7 @@ import build_cache
 import p3_mirror
 sys.path.insert(0, str(Path(__file__).resolve().parent / "p3"))
 import p3_widescreen  # noqa: E402  (tools/p3/p3_widescreen.py: the 16:9 rows of docs/p3/WIDESCREEN.md)
+import modapi_sites  # noqa: E402  (tools/p3/modapi_sites.py: bridge.generate, the checked sites of docs/p3/MODAPI.md)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -4139,7 +4140,8 @@ def mirror_cache_inputs(decomp, build, mod_hooks):
             "mod_hooks": mod_hooks, "rw_clean": rw_clean_selected(build),
             "decomp_files": build_cache.input_files(decomp_paths, root=decomp),
             "port_files": build_cache.input_files(port_paths, root=ROOT),
-            "versions": build_cache.versions(__file__, str(ROOT / "tools/mod_codegen.py"), str(ROOT / "tools/p3_mirror.py"), str(ROOT / "tools/p3_narrow.py")),
+            "versions": build_cache.versions(__file__, str(ROOT / "tools/mod_codegen.py"), str(ROOT / "tools/p3_mirror.py"), str(ROOT / "tools/p3_narrow.py"),
+                                            str(ROOT / "tools/p3/modapi_sites.py")),  # config/modapi/ is under config/ above; cmd_mirror bypasses this cache today
             "toolchain": build_cache.compiler_identity(sys.executable)}
 
 
@@ -4336,6 +4338,16 @@ def generate_mirror(a):
     print(f"gen_port: mirror: gave {zero_init} locals that are read before a write a zero initialiser (config/mirror_zero_init.txt, tools/p3/audit_uninit.py)")
     offset_checks, offset_files = contracts.run(portable_offset_asserts, stage)
     print(f"gen_port: mirror: preserved {offset_checks} constant offset assertions in {offset_files} files")
+    # bridge.generate (docs/p3/MODAPI.md "Sites"): the checked mod API sites go in last, on the final text of every owner (after the late
+    # fixes, the widescreen rows and the zero initialisers), before the contracts are finished. It checks owner, marker, signature, anchor,
+    # cardinality and context itself and stops the build on drift whether the contracts are on or not. Compiled out (-DP3_MODAPI=OFF):
+    # the pass does not run and the mirror is byte for byte the one without the mod API.
+    modapi_manifest = build / "modapi_manifest.tsv"
+    if getattr(a, "modapi", False):
+        sites, skips = contracts.run(modapi_sites.generate, stage, modapi_manifest, modapi_sites.TABLE, set(units), stage_name="modapi_bridge_generate")
+        print(f"gen_port: mirror: placed {sites} mod API sites, {skips} listed as skipped (config/modapi/sites.tsv -> {modapi_manifest.name})")
+    elif modapi_manifest.exists():
+        modapi_manifest.unlink()
     write_if_changed(build / "stripped_functions.tsv", "".join(f"{addr:08x}\t{name}\n" for addr, name in sorted(set(STRIPPED))))
     contracts.finish()
     plan = rw_clean_selected(build)
@@ -4345,6 +4357,8 @@ def generate_mirror(a):
         print(f"gen_port: mirror: RenderWare clean subsystems {', '.join(plan['subsystems'])}: {len(plan['sources'])} clean units "
               f"own {owned_addrs} retail addresses; stripped {stripped} definitions at them from other units; "
               f"{len(plan['units'])} replaced units not compiled")
+    if getattr(a, "modapi", False):
+        modapi_sites.verify_published(stage, modapi_manifest)   # every placed site survived the later steps, exactly once
     publish_mirror(stage, build / "decomp")
     shutil.rmtree(stage)
     print(f"gen_port: mirror: {len(units)} units, {changed} mirror files spliced by overrides")
@@ -5315,6 +5329,8 @@ def main():
     m.add_argument("--build", required=True)
     m.add_argument("--mod-hooks", action="store_true",
                    help="emit typed per-address entry guards and host-only original-call bridges")
+    m.add_argument("--modapi", action="store_true",
+                   help="place the checked mod API sites of config/modapi/sites.tsv (bridge.generate; CMake P3_MODAPI=ON)")
     m.add_argument("--refresh-contracts", action="store_true",
                    help="explicitly replace reviewed per-pass/per-unit edit expectations; never used by builds or nightly")
     m.set_defaults(fn=cmd_mirror)
