@@ -170,7 +170,8 @@ Battle route (the beginner test's): SKILL.TBL with Agi 40 -> 60 makes the first 
 MSG.TBL with Agi renamed shows "Fire Spark" in the COMMAND menu's skill list (`remote-o2p-agi-*`). Texture dump of the battle route: 69
 textures, `pcsx2-names.txt` with 69 names; five Tartarus floor/wall PNGs turned into a pack by `texture-pack`, inverted, played with
 `P4PC_TEXTURE_PACK`: `5 found, 5 replacement uploads`, 78,315 pixels of the battle wheel shot changed (`remote-o2p-tex-battle*`). Interface
-pictures (the party panel) are NOT in the dump: 2,222 uploads of unknown provenance are excluded (owner question). `orpheus-mods play` (the
+pictures (the party panel) are NOT in the dump at this commit: 2,222 uploads of unknown provenance are excluded (owner question; later
+closed later: untraced interface uploads are dumped with origin `unknown`, a P4TEX-V1 key name and a `pcsx2-names.txt` line). `orpheus-mods play` (the
 frozen Linux tool, hidden, one game slot): check OK 2 of 2, admission receipt `state armed, profile dev, mount committed`, the game read
 SKILL.TBL and MSG.TBL (`remote-<build-host>-orpheus-mods-play.txt`).
 

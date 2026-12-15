@@ -275,30 +275,39 @@ static void rasterKeyFormat(const P4RwRaster *r, uint32_t *format, uint32_t *pal
 static void captureRaster(const P4RwRaster *r, RasterSlot *s, const uint8_t *rgba)
 {
     P4TexturePixels pixels;
+    char key[65];
+    char *identity;
+    const char *source_name;
     uint32_t base=formatBase(r);
     uint32_t type=r->cType&P4_RASTER_TYPE_MASK;
     enum P4TextureOrigin origin=(enum P4TextureOrigin)s->content_origin;
     if (s->frame || type==P4_RASTER_TYPE_CAMERA || type==P4_RASTER_TYPE_CAMERATEXTURE ||
         type==P4_RASTER_TYPE_ZBUFFER) origin=P4_TEXTURE_FRAMEBUFFER;
     if (p4_content_sources_enabled) p4_content_sources_assert_owner();
-    if (!s->content || origin==P4_TEXTURE_FRAMEBUFFER || origin==P4_TEXTURE_PROCEDURAL ||
+    if (origin==P4_TEXTURE_FRAMEBUFFER || origin==P4_TEXTURE_PROCEDURAL ||
         origin==P4_TEXTURE_MOVIE || origin==P4_TEXTURE_OVERRIDE) {
         if (s->content) s->content->key[0]=0;
         p4_texture_dump_submit(NULL,origin,NULL,NULL);
         return;
     }
+    /* An interface raster uploaded without traced disc provenance (the archive loaders the content observer does not see) is still
+     * the player's own texture: dump it with origin "unknown", keyed by its P4TEX-V1 content key (the same table the texture pack
+     * reader uses), so the recolour recipe covers menus and the battle party panel too (docs/p3/TEXTURE-REPLACE.md). */
+    if (!s->content) origin=P4_TEXTURE_UNKNOWN;
     memset(&pixels,0,sizeof pixels);
     pixels.width=(uint32_t)r->width; pixels.height=(uint32_t)r->height;
     rasterKeyFormat(r,&pixels.format,&pixels.palette_format,&pixels.palette_entries);
     pixels.rgba=rgba;
     if (pixels.palette_entries) {
+        if (!r->palette) return; /* no CLUT to key: never a dump error for the game's upload */
         for (uint32_t i=0;i<pixels.palette_entries;++i)
             paletteEntry(r,i,base==0x2000u,capturePaletteScratch+4*i);
         pixels.palette=capturePaletteScratch;
     }
-    s->content->key[0]=0;
-    p4_texture_dump_submit(&pixels,origin,s->content->source.key,s->content->key);
-    if (s->content->key[0] && s->pixels) {
+    if (s->content) { s->content->key[0]=0; identity=s->content->key; source_name=s->content->source.key; }
+    else { key[0]=0; identity=key; source_name=NULL; }
+    p4_texture_dump_submit(&pixels,origin,source_name,identity);
+    if (identity[0] && s->pixels) {
         /* the name a PCSX2-layout pack matches this texture by (the texture pack's own lookup, p4gl_texpack.c runJob): a dump PNG copied under it replaces it */
         static uint8_t scratch[1024*1024*4];
         P4TexReplaceKey rk;
@@ -306,7 +315,7 @@ static void captureRaster(const P4RwRaster *r, RasterSlot *s, const uint8_t *rgb
         if (p4gl_texreplace_raster_key(r->cFormat,(int32_t)r->width,(int32_t)r->height,r->stride,s->pixels,
                 r->palette?(const uint8_t *)P4_G2H(r->palette):NULL,scratch,&rk)==0) {
             p4gl_texreplace_key_name(&rk,name,sizeof name);
-            p4_texture_dump_pcsx2_name(s->content->key,name);
+            p4_texture_dump_pcsx2_name(identity,name);
         }
     }
 }

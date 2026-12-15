@@ -261,11 +261,16 @@ void p4_texture_dump_pcsx2_name(const char key[65], const char *pcsx2_name)
 int p4_texture_dump_submit(const P4TexturePixels *p, enum P4TextureOrigin origin, const char *name, char key_out[65])
 {
     char key[65];
+    const char *source_name;
     size_t image_size, palette_size, bytes;
     DumpJob *job;
     int remembered;
     if (!dump.active) return 0;
+    /* An upload whose disc provenance the content observer did not trace (interface pictures: menus, the party panel) is accepted
+     * with origin "unknown" when there are pixels to key; the P4TEX-V1 key is its stable name (inventory source). A NULL image is
+     * still only an exclusion reason. */
     if (origin!=P4_TEXTURE_DISC && origin!=P4_TEXTURE_FONT_DISC &&
+        !(origin==P4_TEXTURE_UNKNOWN && p!=NULL) &&
         !(origin==P4_TEXTURE_SYNTHETIC && dump.synthetic)) {
         SDL_LockMutex(dump.mutex);
         ++dump.stats.excluded;
@@ -274,6 +279,7 @@ int p4_texture_dump_submit(const P4TexturePixels *p, enum P4TextureOrigin origin
         return 0;
     }
     if (p4_texture_key(p,key)!=0) goto fail;
+    source_name=(name && *name)?name:key;
     if (key_out) memcpy(key_out,key,65);
     image_size=(size_t)p->width*p->height*4;
     palette_size=(size_t)p->palette_entries*4;
@@ -302,7 +308,7 @@ int p4_texture_dump_submit(const P4TexturePixels *p, enum P4TextureOrigin origin
     memset(job,0,sizeof *job);
     job->pixels=*p; job->bytes=bytes; job->origin=origin;
     memcpy(job->key,key,sizeof key);
-    snprintf(job->name,sizeof job->name,"%s",name?name:"");
+    snprintf(job->name,sizeof job->name,"%s",source_name);
     memcpy(job->data,p->rgba,image_size); job->pixels.rgba=job->data;
     if (palette_size) memcpy(job->data+image_size,p->palette,palette_size);
     job->pixels.palette=palette_size?job->data+image_size:NULL;

@@ -6,6 +6,7 @@ add_library(p3port OBJECT
   src/vu0.c
   src/platform/guest.c
   src/platform/p3_addr.c
+  src/platform/p3_test_hooks.c
   src/platform/ee_float.c
   src/platform/ps2_kernel.c
   src/platform/kernel_init.c

@@ -58,7 +58,12 @@ on PCSX2.
   `cheats_ws/` -> `<cheats>\<name>_aem.pnach`), textures (`texture_override/` -> PCSX2's replacements folder), and finally `Merger.UpperAll`:
   every name in the output is upper-cased. The output is the HostFS layout above.
 - **Launch** (`MainWindow.LaunchCommand`): runs the "PCSX2.exe" path with `-nogui -elf "<ELF path>" -fastboot -- "<ISO path>"`, or, when that
-  file is named `pcsx2.exe`, the PCSX2 1.6 form `--nogui --elf="<ELF path>"` (no ISO). It needs both paths to exist.
+  file is named `pcsx2.exe`, the PCSX2 1.6 form `--nogui --elf="<ELF path>"` (no ISO). It needs both paths to exist. The path itself must
+  be a file whose name contains `pcsx2` (`ConfigWindowP3F.SetupPCSX2Shortcut` logs `[ERROR] Invalid EXE.` for any other name and keeps the
+  old setting), which is why a Windows package ships `pcsx2-orpheus.exe` beside `p3pc.exe` (docs/MODS.md step 4):
+  `src/platform/win32/pcsx2_orpheus.c` starts the sibling `p3pc.exe` with exactly those arguments, in the same folder and environment, and
+  exits with its exit code (cmake/p3/900-link.cmake builds it as a dependency of `p3pc`; `tools/p3/win/package.sh` and
+  `tools/p3/release/package.sh` copy it into the package).
 
 ## What Aemulus passes, and what Orpheus does with it
 

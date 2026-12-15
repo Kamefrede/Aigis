@@ -1,5 +1,6 @@
 #!/bin/bash
-# Zip p3pc.exe and the DLLs it loads into <dist>/p3pc-win32-<version>.zip (never into the repo; the default is <repo>/../orpheus-dist).
+# Zip p3pc.exe, the launcher a mod manager is pointed at (pcsx2-orpheus.exe, docs/MODS.md "One-time setup") and the DLLs they load into
+# <dist>/p3pc-win32-<version>.zip (never into the repo; the default is <repo>/../orpheus-dist).
 # The package holds no game data: the player starts p3pc.exe and picks their own Persona 3 FES (USA) disc image.
 #
 #   tools/p3/win/package.sh [--x64] [--build DIR] [--out DIR]     --x64: the 64-bit build (<repo>/../orpheus-win64-build, SDL3 and FFmpeg of x86_64-w64-mingw32)
@@ -29,14 +30,20 @@ stage=$out/$name
 rm -rf "$stage"; mkdir -p "$stage/licenses" "$stage/source"
 # Stripped: the build directory keeps the exe with its line tables for the crash log's addr2line.
 "$llvm/bin/llvm-strip.exe" -o "$stage/p3pc.exe" "$build/p3pc.exe" 2>/dev/null || cp "$build/p3pc.exe" "$stage/p3pc.exe"
+# The launcher Aemulus accepts (its picker wants a name containing "pcsx2", and any name but "pcsx2.exe" gets the command line with the
+# disc image): a dependency of p3pc, so beside it in the build directory (cmake/p3/900-link.cmake).
+[ -f "$build/pcsx2-orpheus.exe" ] || { echo "package.sh: no $build/pcsx2-orpheus.exe (it is a dependency of the p3pc target)" >&2; exit 2; }
+"$llvm/bin/llvm-strip.exe" -o "$stage/pcsx2-orpheus.exe" "$build/pcsx2-orpheus.exe" 2>/dev/null || cp "$build/pcsx2-orpheus.exe" "$stage/pcsx2-orpheus.exe"
 for dll in SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll; do cp "$prefix/bin/$dll" "$stage/$dll"; done
 # Only the shipped DLLs and the system ones may be imported (no MinGW runtime DLL).
 bad=
-for dll in $("$llvm/bin/llvm-objdump.exe" -p "$stage/p3pc.exe" | sed -n 's/^ *DLL Name: *//p' | sed 's/[[:space:]]*$//'); do
-  case $(echo "$dll" | tr 'A-Z' 'a-z') in
-    sdl3.dll|avcodec-61.dll|avutil-59.dll|swscale-8.dll|kernel32.dll|user32.dll|api-ms-win-crt-*-l1-1-0.dll) ;;
-    *) bad="$bad $dll" ;;
-  esac
+for exe in p3pc.exe pcsx2-orpheus.exe; do
+  for dll in $("$llvm/bin/llvm-objdump.exe" -p "$stage/$exe" | sed -n 's/^ *DLL Name: *//p' | sed 's/[[:space:]]*$//'); do
+    case $(echo "$dll" | tr 'A-Z' 'a-z') in
+      sdl3.dll|avcodec-61.dll|avutil-59.dll|swscale-8.dll|kernel32.dll|user32.dll|api-ms-win-crt-*-l1-1-0.dll) ;;
+      *) bad="$bad $exe:$dll" ;;
+    esac
+  done
 done
 [ -z "$bad" ] || { echo "package.sh: p3pc.exe imports$bad" >&2; exit 1; }
 cp "$root/docs/p3/WINDOWS.md" "$stage/README-windows.md"

@@ -46,3 +46,19 @@ Host tests registered through the test factory also receive 64-bit variants.
 Write fixtures using `tests/guest_test.h` and avoid casting retail addresses
 directly to host pointers. See [BUILDING.md](../BUILDING.md) for configuration
 and test commands, and [porting](porting.md) for mirror and symbol details.
+
+## Where the address-translation rules live
+
+- `include/p4pc/guest.h`: `P4_G2H` / `P4_H2G` (identity on i386, the guest block plus the image and hardware windows on 64-bit),
+  `P4_FN_G2H` / `P4_FN_H2G`, and the rules for port code (never assume `sizeof(void *) == 4`, never store a host pointer in guest memory).
+- `docs/port64.md` (this file, "Guest addresses and pointers") and `docs/porting.md` ("Shared native address reads"): the guest-block and
+  executable-image-window model; `P4_GUEST_IMAGE` is `0x04000000`, so a static host buffer in the executable has a guest address above the
+  guest block and is reachable only through the window lookup in `p4_g2h_slow`.
+- `CONTRIBUTING.md` ("64-bit from now on"): the rule for new port code, and the mirror's rewrite (`tools/port64/gptr_rewrite.py`), which
+  emits `p4_g2h` / `p4_h2g` at every guest pointer read, store and pointer/integer conversion.
+- Decomp fields whose declared C roles are swapped for MWCC's addu order (`ItfMesCmdCtx.text` as `s32` and `.cursor` as `u8 *`) defeat that
+  rewrite: `ctx->cursor + ctx->text` becomes `p4_g2h(cursor) + text`, i.e. `p4_guest_base + guest address` with no window lookup, so a
+  message whose text is outside the guest block faults in the tag handlers that read arguments this way. `config/mirror_fixes_late.txt`
+  spells those sums `(u8 *)(ctx->text + (s32)ctx->cursor)` (the `itfMesCmdData` form), which the rewriter translates once with `p4_g2h_off`.
+  `P4PC_TEST_HOST_TEXT=1` (`src/platform/p3_test_hooks.c`) is the default-off proof hook that puts a message page's text in a static host
+  buffer in the image window.

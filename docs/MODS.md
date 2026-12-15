@@ -82,10 +82,18 @@ explanation). Attach them to a bug report.
    | Output Folder | your empty folder, e.g. `C:\Mods\P3F\output` |
    | P3F ISO Path | your Persona 3 FES (USA) disc image (`.iso`) |
    | P3F ELF Path | the `SLUS_216.21.ELF` in the output folder |
-   | PCSX2.exe Path | Orpheus's `p3pc.exe` (the copy you play: your download folder, or where RecompLauncher installed Orpheus) |
+   | PCSX2.exe Path | `pcsx2-orpheus.exe`, the launcher in Orpheus's folder, beside `p3pc.exe` (an older download: see below) |
    | Cheats Folder, Cheats WS Folder, Textures Folder | leave empty (Orpheus does not use them) |
 
-   Do not rename `p3pc.exe` to `pcsx2.exe`: Aemulus then leaves the disc image out of the launch.
+   Aemulus only accepts a launcher whose file name contains `pcsx2` (pick any other file and it logs `[ERROR] Invalid EXE.` and keeps the
+   old setting), and it builds PCSX2's command line from that name: a file named exactly `pcsx2.exe` gets PCSX2 1.6's form, which does not
+   name the disc image, so the game would start with the disc in Orpheus's own settings instead (or stop with "No disc image").
+   `pcsx2-orpheus.exe` is the launcher Orpheus ships for this: it starts the `p3pc.exe` beside it with exactly the arguments and the folder
+   Aemulus passes, waits for it, and ends with the game's exit code (it says so on stderr and exits 2 when `p3pc.exe` is missing).
+
+   **An older download that has no `pcsx2-orpheus.exe`**: copy `p3pc.exe` (in the same folder) to `pcsx2-orpheus.exe` and pick the
+   copy: a copy of the game plays exactly the same, it is just not replaced when Orpheus is updated (`pcsx2-orpheus.exe` follows
+   `p3pc.exe`). Copy it again after such an update, or download the current package.
 5. Press **Unpack Base Files** once (it takes a few minutes).
 
 ## Playing
@@ -138,6 +146,9 @@ explanation). Attach them to a bug report.
 
 Tested on 13 December 2026 with Orpheus (development branch, commit `2338631`, Windows x64; New Moon also on Linux x64) and Aemulus 6.6.0; New Moon, Colorful
 Partypanel (through Reloaded-II) and P3HD again together with v0.3.5 (Linux and Windows x64), P3P Cut-ins and the CEP on 14 December 2026 with v0.3.5 (Linux).
+The Aemulus launch itself was re-checked on 15 December 2026 with v0.3.5: Aemulus's own command line (`-nogui -elf "<output>\SLUS_216.21.ELF" -fastboot -- "<iso>"`)
+through `pcsx2-orpheus.exe` and through a copy of `p3pc.exe` under that name, on Windows x64 (hidden) and under Wine on Linux, with the Aemulus output folder in
+the launch plan, the game reading its mod file, and exit 0; and the `pcsx2.exe` name without a disc image in the command line (no settings `iso`): "No disc image".
 Links only: get each mod from its own page.
 
 The results are for **Aemulus's Build output** (enable the mod in Aemulus, press Build, play the output folder). The column "Raw package"

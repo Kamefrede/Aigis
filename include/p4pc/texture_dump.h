@@ -20,7 +20,9 @@ int p4_texture_dump_start(const char *root, int allow_synthetic);
 int p4_texture_dump_active(void);
 /* Copies original decoded pixels for worker encoding. Backpressure is deliberate
  * in this opt-in diagnostic mode: eligible one-frame variants are never dropped.
- * Excluded sources produce only an inventory reason. name may be NULL.
+ * Excluded sources produce only an inventory reason. name may be NULL; an upload
+ * with origin P4_TEXTURE_UNKNOWN and pixels is accepted (provenance "unknown" in
+ * the inventory, the P4TEX-V1 key as its source name when name is empty).
  * Optional key_out receives the computed identity without a second hash;
  * disabled/excluded submissions do not touch it. */
 int p4_texture_dump_submit(const P4TexturePixels *pixels, enum P4TextureOrigin origin,

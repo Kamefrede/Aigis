@@ -20,7 +20,7 @@ So a first mod is: copy one game file from your disc into a folder, change a few
 | A skill's name (menus and battle) | `BTL/BATTLE/MSG.TBL` | 19 bytes per skill, the name and zero bytes after it; Agi's starts at `0x2c7` | **yes** (example 2); at most 18 letters, plain ASCII |
 | A shop price | an item table (not documented yet) | | **not yet** |
 | One line of dialogue | message scripts inside the disc's archives (`.PAK`/`.BIN`) | | **not as loose files**: a file inside an archive needs Aemulus's Build (below) |
-| The party panel's colours | textures inside `DATA/CAMP/PTYPNL.PAK` and `BTL/SND_BENC/PANEL/*BP_ALL.BIN` | | **not yet as a file mod**: those are archive members (Aemulus's Build of a panel mod such as Colorful Partypanel works), and the texture dump does not save interface pictures yet |
+| The party panel's colours | textures inside `DATA/CAMP/PTYPNL.PAK` and `BTL/SND_BENC/PANEL/*BP_ALL.BIN` | | **yes, as a texture pack** (not as a loose file: those are archive members, so Aemulus's Build of a panel mod such as Colorful Partypanel also works). `p3pc --texture-dump` saves the panel's pictures too; follow [Recolour one texture](p3/TEXTURE-REPLACE.md#recolour-one-texture) |
 | How a place, a character model or a weapon looks | textures of the field and model files | | **yes, as a texture pack**: [Recolour one texture](p3/TEXTURE-REPLACE.md#recolour-one-texture) |
 
 Files *inside* an archive (a folder named like `DATA/CAMP/PTYPNL/` next to the disc's `DATA/CAMP/PTYPNL.PAK`) are what Aemulus
@@ -86,6 +86,10 @@ Tell `orpheus-mods` where your disc image is, once per terminal window (it only 
    your memory card is never touched), and after you quit shows the game's admission receipt and which mod files the game read. Load a
    save, go into a battle, cast Agi: it does more damage than before (in our test, the first Shadow at the Tartarus entrance lost 42 HP
    instead of 34). (`p3pc --mods stronger-agi` also plays it, with your normal saves.)
+
+   Aemulus Package Manager can build and launch the same folder too. Its **PCSX2.exe Path** has to be `pcsx2-orpheus.exe`, the launcher
+   that comes beside Orpheus's `p3pc.exe`: Aemulus refuses `p3pc.exe` itself with `[ERROR] Invalid EXE.`, and a launcher named exactly
+   `pcsx2.exe` makes it leave the disc image out of the launch. The rest of the settings are in [MODS.md](MODS.md#one-time-setup).
 
 ## Example 2: give Agi a new name
 

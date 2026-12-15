@@ -72,3 +72,8 @@ done
 for want in legacy legacy off legacy; do
     timeout 300 "${run[@]}" ./modgate.exe "$build/modgate-work" boot-run "$want"
 done
+if [[ $TARGET == windows-x64 ]]; then
+    # the launcher a mod manager is pointed at (src/platform/win32/pcsx2_orpheus.c, docs/MODS.md "One-time setup"): it starts the p3pc.exe
+    # beside it with the arguments, folder and environment it was given and exits with that program's exit code (tools/p3/tests/launcher.sh)
+    timeout 300 bash "$tests/launcher.sh" "$cc" "$build" wine
+fi

@@ -111,12 +111,17 @@ one-frame animation variants being dropped. The bounded identity index admits
 at most 65,535 distinct keys per service run; exhaustion reports incomplete,
 never silently drops output.
 
-Only identified original-disc images are accepted. Static disc font images
-can be dumped with `replaceable:false`; framebuffer, movie, procedural,
-overridden and unknown sources are excluded and counted by reason. Synthetic
+Identified original-disc images and untraced uploads are accepted. A raster
+upload whose disc provenance the content observer did not trace (interface
+pictures: menus, the battle party panel) is submitted as origin `unknown`; its
+inventory row records `"origin":"unknown"`, and when no source name is given
+its stable name is the P4TEX-V1 key. Static disc font images can be dumped with
+`replaceable:false`; framebuffer, movie, procedural and overridden sources are
+excluded and counted by reason, as is a submission with no pixels. Synthetic
 bytes are allowed only by an explicit tool/test initialization argument, never
 by normal player configuration. Callers must establish provenance before
-submission; the dump service does not infer it from a raster's address/type.
+submission; the dump service does not infer it from a raster's address/type
+(`p4gl_raster.c` marks an untraced raster upload as `unknown`).
 The raster unlock at retail 0x003fd230 and palette unlock at 0x003fd520 are the
 canonical post-conversion capture boundary; the native import seam is
 0x003fd940 and TMX decode is 0x00463930.

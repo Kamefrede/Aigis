@@ -233,3 +233,17 @@ if(P3_CHECK_ABI)
     COMMENT "Checking ABI shapes (config/abi_ledger.tsv)" VERBATIM)
   add_dependencies(p3pc p3_check_abi)
 endif()
+
+# The second name a mod manager can be pointed at (docs/MODS.md "One-time setup"): Aemulus Package Manager accepts a launcher only when its
+# file name contains "pcsx2" (ConfigWindowP3F.xaml.cs, SetupPCSX2Shortcut), and builds PCSX2's command line with the disc image for every name
+# that is not exactly "pcsx2.exe" (MainWindow.xaml.cs, LaunchCommand, the Qt form). pcsx2-orpheus.exe is a small launcher that starts the
+# p3pc.exe beside it with exactly the arguments, working directory and environment it was given and exits with the game's exit code
+# (src/platform/win32/pcsx2_orpheus.c); a package therefore ships one game executable, and an update of p3pc.exe is followed by it. It is a
+# dependency of p3pc, so every build that builds the game builds it, and a release package copies it beside p3pc.exe
+# (tools/p3/win/package.sh, tools/p3/release/package.sh). Windows only: the other targets have no mod manager that asks for a name.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+  add_executable(p3pc_modlauncher WIN32 src/platform/win32/pcsx2_orpheus.c)
+  set_target_properties(p3pc_modlauncher PROPERTIES OUTPUT_NAME pcsx2-orpheus)
+  target_compile_options(p3pc_modlauncher PRIVATE -Wall -Wextra)
+  add_dependencies(p3pc p3pc_modlauncher)
+endif()

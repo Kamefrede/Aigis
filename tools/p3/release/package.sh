@@ -8,6 +8,10 @@
 #
 # The zip holds one folder, Orpheus-<version>-<target>/:
 #   p3pc[.exe]  (+ SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll)    the port and the libraries it loads; the executable has its debug info stripped
+#   pcsx2-orpheus.exe  (Windows)                                            the launcher Aemulus Package Manager is pointed at instead of p3pc.exe: its picker wants a name
+#               containing "pcsx2", and any name but "pcsx2.exe" gets the command line that names the disc image (docs/MODS.md step 4). It starts the
+#               p3pc.exe beside it with the arguments, folder and environment it was given and exits with the game's exit code
+#               (src/platform/win32/pcsx2_orpheus.c); a dependency of p3pc, stripped of debug info like it
 #               (linux-x64: + libSDL3.so.0 libavcodec.so.61 libavutil.so.59 libswscale.so.8 beside p3pc, found first through its RUNPATH $ORIGIN: --libs is the lib/ of
 #               `sh ci/win32/build_deps.sh <prefix> /usr x86_64-linux-gnu`; linux-i386 uses the system's 32-bit libraries and ships none)
 #   orpheus-mods[.exe]  (windows-x64, linux-x64, with --tools DIR)          the mod tool (docs/FIRST-MOD.md): one file made by tools/p3/orpheus_mods/freeze.py
@@ -44,16 +48,23 @@ if [ $win = 1 ]; then
   exe_name=p3pc.exe
   [ -d "$dlls" ] || { echo "package.sh: --dlls DIR (SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll)" >&2; exit 2; }
   "$llvm/bin/llvm-strip" --strip-debug -o "$stage/$exe_name" "$exe"
+  # The launcher a mod manager can be pointed at (docs/MODS.md "One-time setup"): built beside p3pc.exe as a dependency of that target
+  # (cmake/p3/900-link.cmake), stripped of debug info like the game; the packages of both architectures hold it.
+  launcher=$(dirname "$exe")/pcsx2-orpheus.exe
+  [ -f "$launcher" ] || { echo "package.sh: no $launcher (pcsx2-orpheus.exe is a dependency of the p3pc target: cmake/p3/900-link.cmake)" >&2; exit 2; }
+  "$llvm/bin/llvm-strip" --strip-debug -o "$stage/pcsx2-orpheus.exe" "$launcher"
   for d in SDL3.dll avcodec-61.dll avutil-59.dll swscale-8.dll; do cp "$dlls/$d" "$stage/$d"; done
   # only the shipped DLLs and the system ones may be imported (no MinGW runtime DLL)
   bad=
-  for d in $("$llvm/bin/llvm-objdump" -p "$stage/$exe_name" | sed -n 's/^ *DLL Name: *//p' | sed 's/[[:space:]]*$//'); do
-    case $(echo "$d" | tr 'A-Z' 'a-z') in
-      sdl3.dll|avcodec-61.dll|avutil-59.dll|swscale-8.dll|kernel32.dll|user32.dll|api-ms-win-crt-*.dll) ;;
-      *) bad="$bad $d" ;;
-    esac
+  for e in $exe_name pcsx2-orpheus.exe; do
+    for d in $("$llvm/bin/llvm-objdump" -p "$stage/$e" | sed -n 's/^ *DLL Name: *//p' | sed 's/[[:space:]]*$//'); do
+      case $(echo "$d" | tr 'A-Z' 'a-z') in
+        sdl3.dll|avcodec-61.dll|avutil-59.dll|swscale-8.dll|kernel32.dll|user32.dll|api-ms-win-crt-*.dll) ;;
+        *) bad="$bad $e:$d" ;;
+      esac
+    done
   done
-  [ -z "$bad" ] || { echo "package.sh: $exe_name imports$bad" >&2; exit 1; }
+  [ -z "$bad" ] || { echo "package.sh: imports$bad" >&2; exit 1; }
   mkdir -p "$stage/source"
   cp "$repo/ci/win32/build_deps.sh" "$repo/ci/ffmpeg-7.1-hca-window-alignment.patch" "$stage/source/"
   cat > "$stage/source/README.txt" << 'EOF'

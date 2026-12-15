@@ -19,7 +19,10 @@ yourname.p3f.yourmod/        the Reloaded-II mod folder (rename it to your ModId
    on a code framework: Orpheus runs no mod code.
 3. Check it: `orpheus-mods check P3F` (or `p3pc --orpheus-mods check --mods P3F`). Every file must say it replaces a game file; a
    **WARN** names each file the game would not read, with the reason.
-4. Try it: `p3pc --mods P3F`, or install the whole folder into Reloaded-II's `Mods` folder and tick it.
+4. Try it: `p3pc --mods P3F`, or install the whole folder into Reloaded-II's `Mods` folder and tick it. For Aemulus Package Manager, put the
+   `P3F` folder in its `Packages\Persona 3 FES\` and build and launch as usual; its **PCSX2.exe Path** must be
+   `pcsx2-orpheus.exe`, the launcher beside Orpheus's `p3pc.exe` (see [MODS.md](../../MODS.md#one-time-setup) — Aemulus refuses
+   `p3pc.exe` itself with `[ERROR] Invalid EXE.`, and a file named exactly `pcsx2.exe` loses the disc image).
 
 Rules (from [MODS.md](../../MODS.md) "For mod authors"):
 

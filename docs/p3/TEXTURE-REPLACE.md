@@ -52,11 +52,12 @@ and its `orpheus-mods` program (see [Your first mod](../FIRST-MOD.md)); any imag
    p3pc --texture-dump C:\p3dump
    ```
 
-   Every texture the game shows is saved once as a PNG in `C:\p3dump\textures\p4tex-v1\`, named by its key (64 letters and digits,
+   Every texture the game uploads is saved once as a PNG in `C:\p3dump\textures\p4tex-v1\`, named by its key (64 letters and digits,
    e.g. `3fa9c1...e07.png`). `pcsx2-names.txt` beside them gives, for each key, the name a texture pack uses for it. (`--texture-dump` is off
-   in safe mode. The pictures are the game's: never share them.) The dump saves the textures of places and 3D models; **interface
-   pictures (menus, the party panel, portraits) are not saved yet** (the game loads them in a way the dump does not trace), so they cannot
-   be recoloured this way today.
+   in safe mode. The pictures are the game's: never share them.) This includes the interface pictures: menus, portraits and the **battle
+   party panel** (dump from a battle with the command wheel and party panel on screen). The game loads those in a way the dump does not
+   trace to a disc file, so their line in `inventory.jsonl` records `"origin":"unknown"` and names the source by the texture's key; the
+   PNG, its key and its `pcsx2-names.txt` line work in a pack like any other.
 
 2. **Find your picture.** Open the folder with large icons and look for it. Note its file name without `.png` (the first 8 letters are enough).
 
@@ -224,6 +225,10 @@ eleven are pixel-identical with the switch off (the texture alpha fix, `<evidenc
   and in play (off). Every CLUT this port uploads is 32-bit in raster memory (P3's TMX loader `uttmxCreateRasterFromTmx` copies 4 bytes
   per entry into a 0x504 raster whatever CLUT format the TMX header names), so a palette is keyed RGBA8888; the RGB555-derived palette format
   of the schema came only from P4's TMX decoder's provenance (parked), which made play and a dump name those textures differently.
+- **Interface pictures.** A raster upload without traced disc provenance is dumped too (origin `unknown`, its inventory `source` is the
+  P4TEX-V1 key). Its PNG, key and `pcsx2-names.txt` line (from the same `p4gl_texreplace_raster_key` the pack reader uses) are exactly
+  those of a known-source texture, so menus and the battle party panel can be recoloured and replaced like places and models. Framebuffer,
+  movie, procedural and overridden rasters stay excluded.
 
 ## Measured with P3HD 0.14
 
@@ -290,7 +295,8 @@ Evidence `<evidence>/`; Windows x64 hidden as above (scale:3), Linux x64 on <bui
   against main `66e0dca12`): **PASS, identical** with the pack unset, and with `P4PC_SAFE_MODE=1` + a pack set (every run says SAFE MODE).
 - **Keys.** A run with `P4PC_TEXTURE_DUMP` and the pack: the 63 textures the dump keyed (PAL8 and PAL4, palette format 1) have the same 63
   P4TEX-V1 keys in the pack's log of that run and in a play run without the dump. The P3 dump keys the textures whose disc provenance it
-  sees (the TXD ones); the TMX loader's rasters carry none and are not dumped.
+  sees (the TXD ones); the TMX loader's rasters carry none. (At this commit they were not dumped; a later update added untraced uploads as
+  origin `unknown`, including the interface pictures, so textures of the battle party panel are dumped and can be recoloured.)
 
 ## Android
 

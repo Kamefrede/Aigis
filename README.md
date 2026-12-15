@@ -75,7 +75,7 @@ What works, from the milestone reports ([M1](docs/p3/M1-REPORT.md), [M2](docs/p3
 - **An in-game settings menu** (v0.3.0): the PC options are extra rows of the game's own System > Config and of the title's CONFIG, with the game's frame, cursor and fonts (read from your disc), opened with Esc, F1 or Select + Start.
   The default game is unchanged: the proof matrix (95 routes on Linux, Windows i386 and Windows x64) ends identically with the menu in the build.
 - **Mods** (v0.3.5): Persona 3 FES mods built by Aemulus Package Manager, the mods you manage in Reloaded-II and HD texture packs made for PCSX2 (P3HD), whole game files only,
-  all through one gate with a safe mode; nothing is read unless you select it ([docs/MODS.md](docs/MODS.md), [Your first mod](docs/FIRST-MOD.md)).
+  all through one gate with a safe mode; nothing is read unless you select it ([docs/MODS.md](docs/MODS.md), [Your first mod](docs/FIRST-MOD.md)). The Windows packages include `pcsx2-orpheus.exe` for Aemulus's PCSX2.exe Path (v0.3.6), and `p3pc --texture-dump` now saves interface pictures (menus and the party panel) too.
 - **An experimental 16:9 widescreen** (v0.3.0, off by default, below): the game laid out for a 16:9 picture the way the community PCSX2 widescreen patch does it, compared with the patched PCSX2 in a dozen scenes.
 
 Known gaps, stated plainly:
