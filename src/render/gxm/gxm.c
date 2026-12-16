@@ -680,8 +680,10 @@ static unsigned sPassCount = 1, sPass;
 typedef struct {
     uint8_t *mem;
     uint32_t guest, width, height; /* the raster's guest address and the texture's padded size */
+    uint32_t flip;                 /* the flip the game thread copied it on, for the movie trace */
 } Picture;
 static Picture sPicture[PICTURES];
+extern uint32_t p4pc_flip_count(void);
 static int sPictureLatest = -1; /* written by the game thread, read by it at submit */
 static int sPictureUsed = -1;   /* the picture of the flip the render thread is walking */
 
@@ -717,6 +719,7 @@ int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, 
         memcpy(v + (size_t)row * texW / 2u, plane[2] + (size_t)row * (size_t)stride[2], cw);
     }
     p->guest = rasterGuest;
+    p->flip = p4pc_flip_count();
     __atomic_store_n(&sPictureLatest, b, __ATOMIC_RELEASE);
     return 0;
 }
@@ -726,9 +729,16 @@ int p3gxm_movie_latest(void)
     return __atomic_load_n(&sPictureLatest, __ATOMIC_ACQUIRE);
 }
 
-void p3gxm_movie_use(int picture)
+/* P4PC_MOVIE_LOG (mwply.c's per-call log) also turns on one line per presented flip naming the flip its movie picture was copied on. */
+void p3gxm_movie_use(int picture, uint32_t flip)
 {
+    static int trace = -1;
+    if (trace < 0) {
+        const char *e = getenv("P4PC_MOVIE_LOG");
+        trace = e != NULL && *e != '\0';
+    }
     sPictureUsed = picture;
+    if (trace && picture >= 0) p3gxm_say("p3gxm: movie flip %u samples the picture copied on flip %u\n", (unsigned)flip, (unsigned)sPicture[picture].flip);
 }
 
 /* A raster asset with a draw's filter and address modes; the 1x1 white texture when there is none. */

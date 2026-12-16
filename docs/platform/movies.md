@@ -73,6 +73,9 @@ The Vita's packet build sends the decoded picture to the GXM back half as YUV, w
 copies them into the next of three `YUV420P3_CSC0` textures, padded to the GS's power-of-two size that the guest UVs address. GXM's sampler
 converts YUV to RGB (BT.601, video range), so the movie quad shares the Im fragment program. `p3gxm_submit` binds the latest picture to its
 flip, and the render thread samples it wherever a draw names the movie raster. The game's own Im2D quad places the picture, as on Linux.
+Each flip presents the picture decoded for it. A shot is the flip it was asked on, as on Linux: the render thread, still on an earlier
+flip when the game asks, waits for that flip's stream. `P4PC_MOVIE_LOG` stamps each line with its flip and, on the Vita, adds a
+`p3gxm: movie flip N samples the picture copied on flip M` line per presented flip to `orpheus.log`.
 
 ## Picture fitting
 

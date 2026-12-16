@@ -633,6 +633,8 @@ static inline __attribute__((always_inline)) void get_cur_frm(void *h, void *frm
 /* mwPlyGetCurFrm. P4PC_MOVIE_LOG=<file>: one line per call with everything the game can see of the answer (the status, the frame handed
  * out, its number and size), to compare two runs: the frame, the status and the end of a movie must not depend on how the picture is made
  * or on whether it is drawn. */
+extern uint32_t p4pc_flip_count(void);
+
 void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
     static FILE *log;
     static int log_open;
@@ -663,10 +665,10 @@ void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
         memcpy(w + 3, frm + 0x24, 4);
         memcpy(w + 4, frm + 0x00, 4);
         if (w[4] != 0)
-            fprintf(log, "calls %lld stat %d frame index %d size %dx%d number %d\n", p ? (long long)p->calls : -1, p ? p->stat : -1, w[0], w[1], w[2],
-                    w[3]);
+            fprintf(log, "flip %u calls %lld stat %d frame index %d size %dx%d number %d\n", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1,
+                    p ? p->stat : -1, w[0], w[1], w[2], w[3]);
         else
-            fprintf(log, "calls %lld stat %d no frame\n", p ? (long long)p->calls : -1, p ? p->stat : -1);
+            fprintf(log, "flip %u calls %lld stat %d no frame\n", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1, p ? p->stat : -1);
         fflush(log);
     }
 }

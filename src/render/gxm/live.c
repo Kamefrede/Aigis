@@ -13,14 +13,17 @@
 typedef struct {
     uint8_t *data;
     size_t size, cap;
-    int picture; /* the movie picture the flip draws (p3gxm_movie_latest at submit) */
+    int picture;   /* the movie picture the flip draws (p3gxm_movie_latest at submit) */
+    uint32_t flip; /* the game's flip number at submit */
 } Slot;
 
 static Slot sSlot[2];
+extern uint32_t p4pc_flip_count(void);
 static unsigned sWrite;
 static SceUID sFree = -1, sFull = -1;
 static char sShotPath[256];
 static volatile int sShotAsked, sShotDone;
+static uint32_t sShotFlip; /* the flip the shot was asked on: the shot is that flip, as Linux captures the next present */
 
 static int render_thread(SceSize args, void *argp)
 {
@@ -32,11 +35,13 @@ static int render_thread(SceSize args, void *argp)
         sceKernelWaitSema(sFull, 1, NULL);
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
-        p3gxm_movie_use(sSlot[read].picture);
+        p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
         p3gxm_live_frame(sSlot[read].data, sSlot[read].size);
         p3vita_pmu_mark_render();
-        if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE)) {
+        /* The render thread is still on an earlier flip when the game asks: shooting it showed a movie picture two flips early. */
+        if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE) && (int32_t)(sSlot[read].flip - sShotFlip) >= 0) {
             p3gxm_live_shot(sShotPath);
+            p3gxm_say("p3gxm: shot %s is flip %u\n", sShotPath, (unsigned)sSlot[read].flip);
             __atomic_store_n(&sShotAsked, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&sShotDone, 1, __ATOMIC_RELEASE);
         }
@@ -82,13 +87,16 @@ void p3gxm_submit(const uint8_t *data, size_t size)
     memcpy(s->data, data, size);
     s->size = size;
     s->picture = p3gxm_movie_latest();
+    s->flip = p4pc_flip_count();
     sWrite ^= 1u;
     sceKernelSignalSema(sFull, 1);
 }
 
 void p3gxm_shot_request(const char *path)
 {
+    p3gxm_say("p3gxm: shot %s asked on flip %u\n", path, (unsigned)p4pc_flip_count());
     strncpy(sShotPath, path, sizeof sShotPath - 1);
+    sShotFlip = p4pc_flip_count();
     __atomic_store_n(&sShotDone, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&sShotAsked, 1, __ATOMIC_RELEASE);
 }
