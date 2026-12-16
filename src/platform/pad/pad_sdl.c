@@ -38,6 +38,10 @@
 #include "p4pc/hostmath.h"
 #include "../config/p4cfg.h"
 #include "p4pc/walk_script.h"
+#ifdef __vita__
+#include <psp2/ctrl.h>
+#include <psp2/touch.h>
+#endif
 #include "../../render/p4gl_api.h"
 #include "../../render/p4gl_win.h"
 
@@ -57,6 +61,9 @@ static SDL_Gamepad *sGamepad;
 static void loadBindings(void);
 static void virtualPadInit(void);
 static void virtualPadUpdate(void);
+#ifdef __vita__
+static void vitaPadInit(void);
+#endif
 static int sInitState; /* 0 not tried, 1 ok, -1 failed */
 static int sInputMode; /* 0 player, 1 script (video only), 2 explicit virtual fixture only */
 static void (*sKeyHook)(int);
@@ -305,6 +312,17 @@ int p4pc_pad_sdl_init(void)
             return -1;
         }
         loadBindings();
+#ifdef __vita__
+        /* The player's controls, unless a run is scripted (P4PC_INPUT=script, or the state-keyed P4PC_INPUT_SCRIPT of the scenarios). */
+        {
+            const char *mode = getenv("P4PC_INPUT");
+            const char *script = getenv("P4PC_INPUT_SCRIPT");
+
+            if (!p4_battle_sim_renderless && !(mode != NULL && strcmp(mode, "script") == 0) && (script == NULL || script[0] == '\0')) {
+                vitaPadInit();
+            }
+        }
+#endif
         sInitState = 1;
         return 0;
     }
@@ -581,6 +599,99 @@ static void readGamepad(P4PadSnapshot *out)
     out->rx = x;
     out->ry = y;
 }
+
+#ifdef __vita__
+/* The Vita's own buttons and sticks, read through sceCtrl's Ext2 call, which reports the handheld's L/R as L1/R1 and a PS TV DualShock's L1..R3
+ * as they are. SDL's Vita joystick reads the same buffer but needs its event pump and gives no rear touch. The handheld has no L2/R2/L3/R3: the
+ * rear touch pad's left and right halves are L2 and R2 (the calendar and event menus page with them); L3 and R3 stay unmapped, read by no
+ * player-facing screen in the decomp. */
+static int sVitaPad;   /* 1 handheld, 2 PS TV */
+static SceTouchPanelInfo sRearPanel;
+
+static void vitaPadInit(void)
+{
+    sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
+    sVitaPad = sceCtrlIsMultiControllerSupported() ? 2 : 1;
+    if (sVitaPad == 1) {
+        sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &sRearPanel);
+        sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
+    }
+    fprintf(stderr, "p4pc pad: vita %s controls\n", sVitaPad == 1 ? "handheld" : "PS TV");
+}
+
+/* A sceCtrl stick byte (0..255, centre 128) in SDL axis units, so it takes the gamepad's dead zone and PCSX2 mapping. */
+static int vitaAxis(uint8_t b)
+{
+    const int d = (int)b - 128;
+
+    return d < 0 ? d * 256 : d * 32767 / 127;
+}
+
+static void readVitaPad(P4PadSnapshot *out)
+{
+    static const struct { uint32_t vita; uint16_t bit; } kVita[] = {
+        { SCE_CTRL_UP, P4PC_PAD_UP }, { SCE_CTRL_DOWN, P4PC_PAD_DOWN }, { SCE_CTRL_LEFT, P4PC_PAD_LEFT }, { SCE_CTRL_RIGHT, P4PC_PAD_RIGHT },
+        { SCE_CTRL_CROSS, P4PC_PAD_CROSS }, { SCE_CTRL_CIRCLE, P4PC_PAD_CIRCLE }, { SCE_CTRL_SQUARE, P4PC_PAD_SQUARE },
+        { SCE_CTRL_TRIANGLE, P4PC_PAD_TRIANGLE }, { SCE_CTRL_START, P4PC_PAD_START }, { SCE_CTRL_SELECT, P4PC_PAD_SELECT },
+        { SCE_CTRL_L1, P4PC_PAD_L1 }, { SCE_CTRL_R1, P4PC_PAD_R1 }, { SCE_CTRL_L2, P4PC_PAD_L2 }, { SCE_CTRL_R2, P4PC_PAD_R2 },
+        { SCE_CTRL_L3, P4PC_PAD_L3 }, { SCE_CTRL_R3, P4PC_PAD_R3 },
+    };
+    SceCtrlData ctrl;
+    uint32_t held;
+    uint8_t x, y;
+    size_t i;
+
+    memset(&ctrl, 0, sizeof ctrl);
+    if (sceCtrlPeekBufferPositiveExt2(0, &ctrl, 1) < 0) {
+        return;
+    }
+    held = ctrl.buttons;
+    if (sVitaPad == 1) {
+        SceTouchData rear;
+        const int midX = (sRearPanel.minAaX + sRearPanel.maxAaX) / 2;
+
+        if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &rear, 1) >= 0) {
+            for (i = 0; i < rear.reportNum; i++) {
+                held |= rear.report[i].x < midX ? SCE_CTRL_L2 : SCE_CTRL_R2;
+            }
+        }
+    }
+    for (i = 0; i < sizeof kVita / sizeof kVita[0]; i++) {
+        if (held & kVita[i].vita) {
+            setBit(out, kVita[i].bit);
+        }
+    }
+    p4pc_pad_stick(vitaAxis(ctrl.lx), vitaAxis(ctrl.ly), sStickDead, &x, &y);
+    out->lx = x;
+    out->ly = y;
+    p4pc_pad_stick(vitaAxis(ctrl.rx), vitaAxis(ctrl.ry), sStickDead, &x, &y);
+    out->rx = x;
+    out->ry = y;
+}
+
+/* P4PC_PAD_LOG=1: once a second, the snapshot the Vita's controls gave (the self-test of a run nobody can press buttons in). */
+static void logVitaPad(const P4PadSnapshot *out)
+{
+    static int enabled = -1;
+    static uint64_t next;
+    const uint64_t now = SDL_GetTicks();
+
+    if (enabled < 0) {
+        const char *e = getenv("P4PC_PAD_LOG");
+
+        enabled = e != NULL && e[0] == '1';
+    }
+    if (!enabled || now < next) {
+        return;
+    }
+    next = now + 1000;
+    if (out->buttons == 0) {
+        fprintf(stderr, "p4pc pad: vita no buttons, sticks %02x %02x %02x %02x\n", out->lx, out->ly, out->rx, out->ry);
+    } else {
+        fprintf(stderr, "p4pc pad: vita buttons %04x, sticks %02x %02x %02x %02x\n", out->buttons, out->lx, out->ly, out->rx, out->ry);
+    }
+}
+#endif
 
 static uint16_t autoButtonBit(const char *name, size_t len);
 
@@ -1366,6 +1477,12 @@ void p4pc_pad_sdl_read(P4PadSnapshot *out)
         p4pc_pad_keys_to_snapshot(keys, numkeys, out);
     }
     if (sInputMode != 1) readGamepad(out);
+#ifdef __vita__
+    if (sVitaPad != 0) {
+        readVitaPad(out);
+        logVitaPad(out);
+    }
+#endif
     if (sInputMode == 0) p4pc_pad_touch_stick_apply(out, sStickDead, sSettingsMenuActive && sSettingsMenuActive());
 
     /* Keyboard left stick: the D-pad, used only when the gamepad stick is idle. */

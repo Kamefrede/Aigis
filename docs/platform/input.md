@@ -39,6 +39,13 @@ left stick: `p4pc_pad_touch_stick(x, y)` takes the thumb offset in units of the 
 `p4pc_pad_sdl_read` then converts it like a gamepad axis, through `input.deadzone` and the
 PCSX2 quantization above, only while the gamepad's left stick is idle (it then outranks the D-pad's synthesized stick).
 
+On the PS Vita (the packet build, no SDL window) `p4pc_pad_sdl_read` reads the Vita's own controls through
+`sceCtrlPeekBufferPositiveExt2` port 0, unless `P4PC_INPUT=script` or `P4PC_INPUT_SCRIPT` is set: Cross, Circle, Square,
+Triangle, Start, Select and the D-pad as labelled, L/R as L1/R1, both sticks through the gamepad's stick mapping above.
+The rear touch pad's left and right halves are L2 and R2, which the calendar and event menus page with. L3 and R3 are
+unmapped: the decomp reads L3 only in the event editor and R3 nowhere. A PS TV DualShock reports L1..R3 as they are.
+`P4PC_PAD_LOG=1` logs the Vita snapshot once a second (`p4pc pad: vita no buttons, sticks ...`).
+
 ## Libpad packet and request lifetime
 
 Port 0 slot 0 is the controller; port 1 reports disconnected (0). Packets are 32-byte
