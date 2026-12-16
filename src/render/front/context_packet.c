@@ -103,6 +103,9 @@ void p4gl_raster_claimed(P4RwSlot *s)
 void p4gl_raster_release(const P4RwRaster *r, P4RwSlot *s)
 {
     (void)s;
+#ifdef __vita__
+    p3gxm_movie_released(P4_H2G(r));
+#endif
     p4pkt_raster_released(r);
 }
 

@@ -684,7 +684,8 @@ typedef struct {
 } Picture;
 static Picture sPicture[PICTURES];
 extern uint32_t p4pc_flip_count(void);
-static int sPictureLatest = -1; /* written by the game thread, read by it at submit */
+static int sPictureLatest = -1; /* written by the game thread, read by it at submit; -1 once its raster is released */
+static int sPictureNext;        /* the game thread's next picture to fill */
 static int sPictureUsed = -1;   /* the picture of the flip the render thread is walking */
 
 static uint32_t pow2(uint32_t v)
@@ -698,7 +699,7 @@ int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, 
 {
     const uint32_t texW = pow2((uint32_t)rasterW), texH = pow2((uint32_t)rasterH);
     if (w <= 0 || h <= 0 || w > rasterW || h > rasterH || texW > PICTURE_W || texH > PICTURE_H) return -1;
-    const int b = (sPictureLatest + 1) % PICTURES;
+    const int b = sPictureNext;
     Picture *p = &sPicture[b];
     const size_t lumaBytes = (size_t)texW * texH, chromaBytes = lumaBytes / 4;
     if (p->mem == NULL) {
@@ -720,8 +721,18 @@ int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, 
     }
     p->guest = rasterGuest;
     p->flip = p4pc_flip_count();
+    sPictureNext = (b + 1) % PICTURES;
     __atomic_store_n(&sPictureLatest, b, __ATOMIC_RELEASE);
     return 0;
+}
+
+/* RW reuses a destroyed raster's struct for the next raster it creates: a flip submitted after the movie raster is gone must not bind
+ * the picture to whatever raster now has its address, or that raster draws as an old movie picture. Flips
+ * submitted before keep their picture; their streams still draw the movie raster. */
+void p3gxm_movie_released(uint32_t rasterGuest)
+{
+    const int latest = sPictureLatest;
+    if (latest >= 0 && sPicture[latest].guest == rasterGuest) __atomic_store_n(&sPictureLatest, -1, __ATOMIC_RELEASE);
 }
 
 int p3gxm_movie_latest(void)
