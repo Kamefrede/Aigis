@@ -60,7 +60,7 @@ keysym() {
 
 # The firmware and settings come from the seed once; every installed app and its data stay out of it.
 make_root() {
-    [[ -d "$pref" ]] && return
+    [[ -f "$root/xdg/config/Vita3K/config.yml" ]] && return
     [[ -d "$seed/pref/os0" ]] || die "no Vita3K firmware in $seed/pref"
     mkdir -p "$root/xdg"
     rsync -a --exclude "/ux0/app/*" --exclude "/ux0/data/*" "$seed/pref/" "$pref/"
