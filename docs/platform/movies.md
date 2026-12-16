@@ -25,8 +25,11 @@ at `+0xc/+0x10`, macroblock dimensions `+0x14/+0x18`, rate*1000 at `+0x20`, fram
 The first frame is prepared after 20 GetCurFrm updates. The 29.97 Hz update schedule
 returns consecutive pictures while keeping up, no picture when ahead, and catches up to
 the newest due frame when late, unless frame sync forbids dropping. The clock prefers
-played audio samples, then `P4PC_MOVIE_CLOCK=tick` for deterministic tests, then monotonic
-time. Tick mode advances one 1/29.97-second step per GetCurFrm, not per host second.
+`P4PC_MOVIE_CLOCK=tick` for deterministic tests, then played audio samples, then the tick under
+a virtual scheduler clock (`P4PC_TURBO`), then monotonic time. Tick mode advances one
+1/29.97-second step per GetCurFrm, not per host second. An explicit tick outranks the audio
+clock because the audio device plays at wall-clock speed, so pictures per flip would follow
+the host's speed.
 Audio is decoded/queued as demux reaches it. After audio ends, fallback time continues
 from its endpoint. Loops restart until `mwPlyReleaseLp`.
 

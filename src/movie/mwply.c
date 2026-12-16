@@ -22,9 +22,10 @@
  * floor(clock * fps); with the target at most one frame ahead of or on the last frame shown the next
  * frame is returned, a target further ahead (the game ran late) skips to it like Sofdec's catch-up, and a
  * target behind the last frame (the game runs fast) returns nothing. The clock is, in order of
- * preference: the audio device's played-sample count when the audio lane reports one
- * (p4pc_movie_audio_played, mwply.h: video waits on audio as in Sofdec), one 1/29.97 s per GetCurFrm call
- * with P4PC_MOVIE_CLOCK=tick (deterministic tests and captures), or the monotonic clock.
+ * preference: one 1/29.97 s per GetCurFrm call with P4PC_MOVIE_CLOCK=tick (deterministic tests and captures:
+ * the audio device plays at the host's wall-clock speed, so it would not), the audio device's played-sample
+ * count when the audio lane reports one (p4pc_movie_audio_played, mwply.h: video waits on audio as in Sofdec),
+ * the per-call tick under a virtual scheduler clock, or the monotonic clock.
  * Audio: the ADX track (stream 0xC0) is decoded to PCM as the demuxer reaches it and queued for the audio
  * lane, which has to pull it. */
 #define _GNU_SOURCE
@@ -214,6 +215,7 @@ static int tiled_buffers(void) {
 }
 static const P4Mpeg2Frame *stamp_resolve(const void *image);
 static int g_tick_clock = -1;
+static int g_tick_forced;
 const P4MovieReplay *p4pc_movie_replay;
 static MwPly *g_audio_ply;
 
@@ -359,7 +361,8 @@ void p4pc_movie_start(void *h, const char *path, int32_t loop) {
 
         /* A virtual scheduler clock (P4PC_TURBO / P4PC_VIRTUAL_CLOCK) runs flips faster or slower than real time, so a movie timed by
          * the monotonic clock would end at a host-dependent flip: the unattended runs use the per-update tick instead. */
-        g_tick_clock = (e && !strcmp(e, "tick")) || (t && (t[0] == '1' || t[0] == '2')) || (v && v[0] == '1');
+        g_tick_forced = e && !strcmp(e, "tick");
+        g_tick_clock = g_tick_forced || (t && (t[0] == '1' || t[0] == '2')) || (v && v[0] == '1');
     }
     p->stat = ply_open_stream(p) == 0 ? STAT_PREP : STAT_ERROR;
     if (p->stat == STAT_PREP) g_audio_ply = p;
@@ -423,6 +426,7 @@ static double fallback_clock(MwPly *p) {
 
 static double raw_clock(MwPly *p, int *src) {
     *src = 0;
+    if (g_tick_forced) return fallback_clock(p);
     if (p4_game_mode() == P4_GAME_MODE_GOLDEN) {
         GoldenPly *g = golden_slot(p);
         pthread_mutex_lock(&g_golden_audio_lock);
