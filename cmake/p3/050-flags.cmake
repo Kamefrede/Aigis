@@ -45,6 +45,8 @@ if(P4_WIN32 OR P4_WIN64)
   endif()
   # pthread_mutex_* (src/movie/adx_dec.c): llvm-mingw's winpthreads linked statically, so there is no libwinpthread-1.dll to ship.
   link_libraries(-Wl,-Bstatic winpthread -Wl,-Bdynamic)
+elseif(P4_VITA)
+  include("${CMAKE_SOURCE_DIR}/cmake/vita-flags.cmake")
 elseif(P4_ANDROID64)
   # Android arm64-v8a: the NDK's clang, bionic, position independent code (libmain.so is a shared library and Android refuses text relocations: the PS2 RAM and the retail data are not at
   # fixed addresses here, as in win64: the 64-bit guest-memory model). -fsigned-char: char is unsigned on AArch64 and MIPS's is signed, and the decomp is written for that.
@@ -96,6 +98,17 @@ else()
   set(P4_OS_SRC "${CMAKE_SOURCE_DIR}/src/platform/os/os_posix.c")
   set(P4_PS2RAM_LINK_FLAGS)
   set(P4_PS2RAM_SRC)
+  if(P4_GUEST_FIXED_BASE)
+    # The 64-bit guest-memory model at a fixed base (010-project.cmake): every unit sees the base (include/p4pc/guest.h), and P4_H2G faults on a host pointer that is not guest memory, as in
+    # the other 64-bit builds. The mirror is rewritten for i386 itself, with the mirror's -malign-double (the layout oracle's). The P4 RenderWare library's units are rewritten against
+    # Izanagi's include/, whose guest.h knows no fixed base: this tree's guest.h is included first, and the include guard they share keeps Izanagi's out.
+    list(APPEND P4_TARGET_FLAGS -DP4_GUEST_FIXED_BASE=${P4_GUEST_FIXED_BASE} -DP4_GUEST_CHECK=1)
+    set(P4_PORT64_OPT "O2" CACHE STRING "optimisation level of the rewritten mirror: O0 (a quick compile check), O1, O2, O3")
+    set(P4_PORT64_JOBS "2" CACHE STRING "parallel rewrites/compiles of the mirror (the build keeps at most two compiles at once)")
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS port64=${P4_PORT64_JOBS})
+    set(P4_X64_TARGET "--target=i386-linux-gnu -m32 -malign-double -mfpmath=sse -msse2 -DP4_GUEST_FIXED_BASE=${P4_GUEST_FIXED_BASE} -include ${CMAKE_SOURCE_DIR}/include/p4pc/guest.h")
+    set(P4_PORT64_ENV "${CMAKE_COMMAND}" -E env "PYTHONUTF8=1" "P4_PORT64_TARGET=${P4_X64_TARGET}")
+  endif()
 endif()
 option(P4PC_GLES "Default to the OpenGL ES 3.0 renderer path instead of desktop OpenGL 3.3 core" ON)
 if(P4PC_GLES)

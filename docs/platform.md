@@ -35,6 +35,7 @@ Repository-relative source paths in the pages identify the implementation owners
 - [Linux x86-64](platform/linux.md): the 64-bit Linux build (`-DP3_LINUX64=ON`, the main Linux package): why it is a PIE, its census, runtime requirements per distribution, how RecompLauncher chooses its file.
 - [macOS](platform/macos.md): the arm64 and x86_64 builds, ANGLE on Metal, the app bundle,
   Gatekeeper and what only real Macs can verify.
+- [Building through the shared cache](platform/building.md): `tools/p3vita/build.sh`, its compiler and generated-output caches, their caps.
 - [Testing and harnesses](platform/testing.md): headless tools, capture/debug controls and gates.
 
 Related contracts: [audio](audio.md), [renderer](renderer_port.md), [port compilation](porting.md),

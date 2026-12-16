@@ -266,7 +266,9 @@ taken.]
   is more than three ticks late (a hitch, a load, the app in the background) the anchor moves to now instead of replaying the lost
   time. The guest's sequence of VBLANK handlers, thread switches and timer callbacks is the one of a `P4PC_VIRTUAL_CLOCK=1` run,
   which the scene gates and lockstep already pin; only the real time between them changes. The audio device and movie clock are
-  the real ones in both modes. Practice speed (`p4.pace`) changes the anchor's rate.
+  the real ones in both modes. Practice speed (`p4.pace`) changes the anchor's rate. A device poll (a disc or ADXF status the game
+  spins on) advances the scheduler clock 1 us per poll, so on a host slower than that per poll (the Vita) a poll that finds the host
+  past the next timer's instant serves that timer: a polled wait never lasts longer than on the host clock.
 
 A virtual-clock or turbo run ignores the switch. Unset, a player run uses `carry` (on macOS too since the render thread went on there; test and harness runs
 (`p4cfg_player_run()` false) use `legacy`. `P4PC_PACE_LOG=1` adds a line with the carried time's sleeps, resyncs and lateness.

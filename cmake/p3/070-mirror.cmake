@@ -104,9 +104,9 @@ add_custom_command(
     "${CMAKE_SOURCE_DIR}/config/port_owned.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols.txt"
     "${CMAKE_SOURCE_DIR}/config/port_symbols_manual.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols_statics.txt"
     "${CMAKE_SOURCE_DIR}/config/mirror_fixes.txt" "${CMAKE_SOURCE_DIR}/config/vendor_drafts.txt" "${CMAKE_SOURCE_DIR}/config/vendor_decls.txt" "${CMAKE_SOURCE_DIR}/config/mirror_fixes_late.txt" "${CMAKE_SOURCE_DIR}/config/mirror_zero_init.txt" "${CMAKE_SOURCE_DIR}/config/widescreen_sites.tsv" "${CMAKE_SOURCE_DIR}/config/native_names.txt"
-    "${CMAKE_SOURCE_DIR}/config/mirror_contracts.json" "${CMAKE_SOURCE_DIR}/config/unbound_natives.txt"
+    "${CMAKE_SOURCE_DIR}/config/mirror_contracts.json" "${CMAKE_SOURCE_DIR}/config/unbound_natives.txt" "${CMAKE_SOURCE_DIR}/config/p3_thunk_arity.tsv"
     "${CMAKE_SOURCE_DIR}/tools/gen_port.py" "${CMAKE_SOURCE_DIR}/tools/p3/p3_widescreen.py" "${CMAKE_SOURCE_DIR}/tools/p3_mirror.py" "${CMAKE_SOURCE_DIR}/tools/p3_views.py" "${CMAKE_SOURCE_DIR}/tools/p3_placed.py" "${CMAKE_SOURCE_DIR}/tools/p3_narrow.py"
-    "${CMAKE_SOURCE_DIR}/tools/p3/data/function_state.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/commented_statics.py"
+    "${CMAKE_SOURCE_DIR}/tools/p3/data/function_state.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/commented_statics.py" "${CMAKE_SOURCE_DIR}/tools/p3/asm_vu.py"
     "${CMAKE_SOURCE_DIR}/include/p4pc/libc_rename.h"
   VERBATIM
   COMMENT "Mirroring the decomp (gen_port mirror)")
@@ -119,9 +119,10 @@ if(P4_PORT64)
   set_target_properties(p3decomp PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
 # m2c-typed pointers through integers, callbacks with a pointer parameter where the callee takes an int, bare `return;` in a
-# non-void function: accepted for the mirror only. -malign-double reproduces MWCC's struct layout.
+# non-void function: accepted for the mirror only. -malign-double reproduces MWCC's struct layout. -fno-delete-null-pointer-checks keeps the load that follows a
+# failed `K_ASSERT(p != NULL)`, which clang otherwise deletes so that the function runs on into the next one (tools/port64/unit64.py, issue 105).
 target_compile_options(p3decomp PRIVATE -malign-double -Wno-int-conversion -Wno-incompatible-function-pointer-types
-  -Wno-return-mismatch -DP4_DECOMP_UNIT=1 -mno-implicit-float)
+  -Wno-return-mismatch -DP4_DECOMP_UNIT=1 -mno-implicit-float -fno-delete-null-pointer-checks)
 # deterministic memory (050-flags.cmake, docs/p3/bug-classes.md class 25): every local of every i386 mirror unit starts as zero (-DP3_AUTO_INIT=none turns it off). The x64 build
 # rewrites the units instead (150-port64.cmake, --auto-init); p3decomp is not part of it.
 if(P3_AUTO_INIT_MODE)

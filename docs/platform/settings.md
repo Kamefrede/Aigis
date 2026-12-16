@@ -50,6 +50,10 @@ mapping. Other player keys are:
   otherwise and if it fails. `movie.hwverify` / `P4PC_MOVIE_HWVERIFY`: pictures compared with libavcodec at the start (default 1, `-1` all, `0` none).
   `movie.gpuscale` / `P4PC_MOVIE_GPUSCALE`: `auto` (on for Android), `on`, `off`; `movie.gpu` / `P4PC_MOVIE_GPU=0`: no GPU movie path at all.
   See [movie player](../movie_player.md#7-goldens-movies-on-android-hardware-decode-and-gpu-scaling).
+- `movie.thread` / `P4PC_MOVIE_THREAD`: `1` decodes the movie pictures on a thread of their own, a few pictures ahead of the player; every picture still
+  comes out, in order, and the log gets the decode time per picture (median, p95, max) every 300 pictures and per movie. Default `1` on the Vita, `0`
+  elsewhere. `movie.skip` / `P4PC_MOVIE_SKIP=1`: no movie plays (the decoder does not open, and the game goes on as after a movie that cannot play).
+  See [movies](movies.md#decode-thread).
 - `[textures] pack` / `P4PC_TEXTURE_PACK` / `p3pc --textures FOLDER` (that run only): an HD texture pack folder (a PCSX2 pack or an Orpheus native pack). Empty (the default): the game's own
   textures, pixel-identical. A PCSX2 pack is converted into `texture-cache/` in this folder. One of the mods gate's sources ([the player guide](../MODS.md)): `--safe-mode` turns it off.
 - `[textures] convert` / `P4PC_TEXTURE_CONVERT`: how a PCSX2 pack is converted. `used` (the default on desktops): each texture when the game first shows it,

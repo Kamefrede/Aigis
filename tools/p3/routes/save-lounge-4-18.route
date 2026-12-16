@@ -1,0 +1,16 @@
+# The 4/18 evening lounge fixture from New Game: newgame-to-lounge-4-18.route, then the sign-in sheet (hit box 3405 `save_point` of f007_002): Save -> slot 1.
+# The card is fresh, so slot 1 is empty and Cross saves at once (no "Overwrite?" question). Fixture `dorm-4-18-evening` (tools/p3vita/make-saves.sh).
+include newgame-to-lounge-4-18.route
+hold down 10                                               # the walk home ends beside the front desk (the 4/21 route's walk)
+hold right 3
+spam cross every=40 until choice_ready timeout=1500        # "What will you do?" Save / Go back to your room / Do nothing
+press cross                                                # Save
+sleep 150                                                  # "Checking memory card (8MB)": the card screens are no message windows, they run on flips
+shot sv-slots
+press cross                                                # slot 1, empty: saved at once
+sleep 200
+shot sv-saved
+press cross                                                # "Save successful."
+wait control timeout=600
+shot sv-end
+exit 0

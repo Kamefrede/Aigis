@@ -1,0 +1,39 @@
+# The Tartarus Entrance fixture of 4/20 night after the first visit, from tartarus-entrance-4-20 (the Entrance before it): the Clock gate, the tutorial floor (Thebel 2F, f051_001), its two
+# scripted fights (the boxes `tutorial_encount_1` 3402 and `tutorial_encount_2` 3404 send a Shadow; `tutorial_encount_3` / `_4` are only Mitsuru's lines and are not needed), the escape point
+# (3401 `tutorial_escape_point`, `mode 1`: he faces its middle walking -z = `up`), "So, how was it?", then the Entrance's save point: Save -> slot 1 (overwrite Yes). The fixture the
+# upstream chain starts from (save-lounge-4-21.route; docs/p3/M3-REPORT.md "Faithful first visit").
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0                     # the Clock gate (3401, prompt 6): "Are you ready?" Yes
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+teleport hit 3402 nudge=up post=3                        # tutorial_encount_1: Mitsuru's cut-ins are no message windows, so Cross is spammed
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+teleport hit 3404 nudge=up post=3                        # tutorial_encount_2: the All-Out Attack tutorial
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+teleport hit 3401 off=0,150 nudge=up post=3 press=cross  # the escape point: "Good, you found the Access Point.", "Alright.", the warp
+wait proc=tutorial_escape_point timeout=40
+talk until field=f032_002 control timeout=6000
+teleport -794 3 -300 nudge=down post=4 press=cross       # the save point (3404)
+sleep 150                                                  # "Checking memory card (8MB)"
+press cross                                                # slot 1
+sleep 80
+press left                                                 # "Save file already exists. Overwrite?": the cursor starts on No
+press cross
+sleep 200
+press cross                                                # "Save successful."
+sleep 100
+wait control timeout=600
+shot sv-end
+exit 0

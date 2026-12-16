@@ -41,7 +41,7 @@ static const struct {
     {"lockstep.directory", "P4PC_LOCKSTEP_DIR"}, {"lockstep.hotkey", "P4PC_LOCKSTEP_HOTKEY"}, {"lockstep.interval", "P4PC_LOCKSTEP_INTERVAL"},
     {"game.mode", "P4PC_MODE"},
     {"movie.hwdecode", "P4PC_MOVIE_HWDECODE"}, {"movie.hwverify", "P4PC_MOVIE_HWVERIFY"}, {"movie.gpuscale", "P4PC_MOVIE_GPUSCALE"},
-    {"movie.gpu", "P4PC_MOVIE_GPU"},
+    {"movie.gpu", "P4PC_MOVIE_GPU"}, {"movie.thread", "P4PC_MOVIE_THREAD"}, {"movie.skip", "P4PC_MOVIE_SKIP"},
     {"updates.check", "P4PC_UPDATE_CHECK"},
     {"mods.folder", "P4PC_MODS_DIR"}, {"mods.reloaded", "P4PC_RELOADED"}, {"mods.reloaded_app", "P4PC_RELOADED_APP"},
     {"textures.pack", "P4PC_TEXTURE_PACK"}, {"textures.convert", "P4PC_TEXTURE_CONVERT"},
@@ -625,6 +625,13 @@ static int resolutionEnd(const char *end)
  * a phone P4CFG_PHONE_RESOLUTION_CAP_STR, because the GPU is the budget (docs/platform/video_presentation.md has the measurements behind the numbers). */
 const char *p4cfg_default_resolution(int player, int device)
 {
+#ifdef __vita__
+    /* The Vita draws the original 640x448 and scales it on present: the old vitaGL renderer could not draw taller (research/vita-port-lessons.md), and the
+     * GPU is the budget. The GPU driver decides the resolution again. */
+    (void)player;
+    (void)device;
+    return NULL;
+#endif
     if (!player) return NULL;
     return device ? "native:" P4CFG_PHONE_RESOLUTION_CAP_STR : "native:" P4CFG_DESKTOP_RESOLUTION_CAP_STR;
 }
@@ -760,6 +767,9 @@ static void readVideo(P4CfgVideo *video, const char *resolution)
     video->feedbackNative = v == NULL || SDL_strcasecmp(v, "full") != 0;
     video->dynamic = boolValue(p4cfg_get("video.dynamic"), 0) && video->resolution == P4CFG_RESOLUTION_SCALE && video->scale >= 2;
     v = p4cfg_get("video.fit");
+#ifdef __vita__
+    device = 1; /* the 960x544 screen is fixed: the 4:3 picture is pillarboxed unless video.fit says stretch */
+#endif
     video->fit = device ? P4CFG_FIT_4_3 : P4CFG_FIT_STRETCH;
     if (v != NULL) {
         if (strcmp(v, "4:3") == 0) {

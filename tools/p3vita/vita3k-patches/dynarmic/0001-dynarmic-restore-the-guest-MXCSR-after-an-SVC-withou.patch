@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Fri, 11 Dec 2026 08:30:00 +0000
+Subject: [PATCH] dynarmic: restore the guest MXCSR after an SVC without cycle
+ counting
+
+EmitA32CallSupervisor and EmitA32ExceptionRaised leave the guest MXCSR
+for the HLE call and switch back only when cycle counting is on. Vita3K
+turns it off, so after the first SVC the guest's VFP code runs in the
+host's MXCSR (round to nearest, no flush to zero) whatever FPSCR says.
+When the block then halts, ReturnFromRunCode leaves the MXCSR a second
+time and stores the host's value as the guest's, so the wrong mode
+outlives the block. FPSCR still reads back the guest's mode, which
+hides it. Switch back after every SVC and exception.
+
+An app that sets FPSCR round toward zero (the PS2 EE float mode of
+Orpheus' Vita build) computed every multiply, divide and conversion
+round-to-nearest: 202.0f * 0.1f gave 0x41a1999a instead of 0x41a19999.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/dynarmic/backend/x64/a32_emit_x64.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/dynarmic/backend/x64/a32_emit_x64.cpp b/src/dynarmic/backend/x64/a32_emit_x64.cpp
+index fc8e8bae..4e89f5ba 100644
+--- a/src/dynarmic/backend/x64/a32_emit_x64.cpp
++++ b/src/dynarmic/backend/x64/a32_emit_x64.cpp
+@@ -755,8 +755,8 @@ void A32EmitX64::EmitA32CallSupervisor(A32EmitContext& ctx, IR::Inst* inst) {
+         Devirtualize<&A32::UserCallbacks::GetTicksRemaining>(conf.callbacks).EmitCall(code);
+         code.mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], code.ABI_RETURN);
+         code.mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], code.ABI_RETURN);
+-        code.SwitchMxcsrOnEntry();
+     }
++    code.SwitchMxcsrOnEntry();
+ }
+ 
+ void A32EmitX64::EmitA32ExceptionRaised(A32EmitContext& ctx, IR::Inst* inst) {
+@@ -783,8 +783,8 @@ void A32EmitX64::EmitA32ExceptionRaised(A32EmitContext& ctx, IR::Inst* inst) {
+         Devirtualize<&A32::UserCallbacks::GetTicksRemaining>(conf.callbacks).EmitCall(code);
+         code.mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], code.ABI_RETURN);
+         code.mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], code.ABI_RETURN);
+-        code.SwitchMxcsrOnEntry();
+     }
++    code.SwitchMxcsrOnEntry();
+ }
+ 
+ static u32 GetFpscrImpl(A32JitState* jit_state) {

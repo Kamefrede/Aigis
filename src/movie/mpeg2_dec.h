@@ -2,7 +2,13 @@
  *
  * Replaces the PS2 IPU's picture decode. Elementary-stream bytes go in as the demuxer produces
  * them (any split: the libavcodec parser finds the picture boundaries), decoded 4:2:0 pictures
- * come out in display order. */
+ * come out in display order.
+ *
+ * movie.thread / P4PC_MOVIE_THREAD=1 (the default on the Vita only) decodes on a thread of the decoder's own: p4mpeg2_feed and
+ * p4mpeg2_flush queue the bytes and return, the thread decodes them in order up to a few pictures ahead, and p4mpeg2_receive and
+ * p4mpeg2_pending wait for it until it has a picture or nothing left to decode. Every picture still comes out, in the same order. The
+ * decoder logs the decode time per picture (median, p95) when it closes. movie.skip / P4PC_MOVIE_SKIP=1 makes p4mpeg2_open fail, which
+ * the players take as a movie that cannot play: the game goes on without it. */
 #ifndef P4PC_MOVIE_MPEG2_DEC_H
 #define P4PC_MOVIE_MPEG2_DEC_H
 
@@ -28,7 +34,7 @@ P4Mpeg2 *p4mpeg2_open(void);
 void p4mpeg2_close(P4Mpeg2 *d);
 
 /* Appends elementary-stream bytes. `pts` is the PTS of the PES packet they came from, or
- * INT64_MIN. Decodes any pictures that complete. Returns 0, or -1 on a libavcodec error. */
+ * INT64_MIN. Decodes any pictures that complete (with the decode thread: queues them for it). Returns 0, or -1 on a libavcodec error. */
 int p4mpeg2_feed(P4Mpeg2 *d, const uint8_t *data, int size, int64_t pts);
 /* Drains the decoder at the end of the stream (call before the last p4mpeg2_receive loop). */
 int p4mpeg2_flush(P4Mpeg2 *d);
@@ -42,7 +48,7 @@ int p4mpeg2_frame_hold(const P4Mpeg2Frame *f, P4Mpeg2Frame *out);
 void p4mpeg2_frame_release(P4Mpeg2Frame *f);
 
 /* Frame rate libavcodec found in the sequence header, as num/den (0/0 before the first). */
-void p4mpeg2_frame_rate(const P4Mpeg2 *d, int *num, int *den);
+void p4mpeg2_frame_rate(P4Mpeg2 *d, int *num, int *den);
 
 /* Decodes one unit of elementary stream (optional sequence/GOP headers, one picture, its
  * slices) without the parser, which would hold the picture back until the next start code.
@@ -53,8 +59,8 @@ int p4mpeg2_send_unit(P4Mpeg2 *d, const uint8_t *data, int size);
 int p4mpeg2_end_sequence(P4Mpeg2 *d);
 /* Drops every queued picture and resets the decoder. */
 void p4mpeg2_reset(P4Mpeg2 *d);
-/* Pictures decoded and not yet received. */
-int p4mpeg2_pending(const P4Mpeg2 *d);
+/* Pictures decoded and not yet received (with the decode thread: once it has a picture or nothing left to decode). */
+int p4mpeg2_pending(P4Mpeg2 *d);
 
 /* The PS2 IPU's picture layouts, which CRI's libmpeg hands to the game. Both order the
  * macroblocks column by column (all rows of column 0, then column 1, ...), (width+15)/16 columns

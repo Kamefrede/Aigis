@@ -44,6 +44,12 @@ def enabled():
     return bool(os.environ.get("P4PC_BUILD_CACHE_DIR")) and os.environ.get("P4PC_BUILD_CACHE_DISABLE") != "1"
 
 
+def stored(kind):
+    """P4PC_BUILD_CACHE_SKIP names kinds (comma-separated) computed every time: an intermediate that a warm build never reads
+    (tools/p3vita/build.sh skips the AST dumps, 99% of the store's bytes) only crowds out the entries that it does."""
+    return enabled() and kind not in os.environ.get("P4PC_BUILD_CACHE_SKIP", "").split(",")
+
+
 def _usage():
     if resource is None:
         return {"self_cpu_seconds": time.process_time(), "child_cpu_seconds": None}
@@ -201,14 +207,18 @@ def lookup(kind, inputs):
     A caller with many requests finds its misses first, computes them
     concurrently and publishes each through run_bytes. A miss records nothing.
     """
-    if not enabled():
+    if not stored(kind):
         return None
     root, key, entry = _locate(kind, inputs)
     if not (entry.exists() or entry.is_symlink()):
         return None
-    with timed(kind, key=key, entry=str(entry), cache="hit"):
-        with timed("cache.verify", kind=kind, key=key):
-            return _read(entry, key)
+    # Under the key's lock, as run_bytes reads: tools/p3vita/build_cache_trim.py removes an entry only while that lock is free.
+    with _locked(root / "locks" / (key + ".lock")):
+        if not (entry.exists() or entry.is_symlink()):
+            return None
+        with timed(kind, key=key, entry=str(entry), cache="hit"):
+            with timed("cache.verify", kind=kind, key=key):
+                return _read(entry, key)
 
 
 def run_bytes(kind, inputs, producer):
@@ -219,7 +229,7 @@ def run_bytes(kind, inputs, producer):
     no PID guesses, lease daemon, result PASS reuse or scheduler authority.
     """
     with timed(kind) as trace:
-        if not enabled():
+        if not stored(kind):
             trace["cache"] = "disabled"
             return producer()
         root, key, entry = _locate(kind, inputs)

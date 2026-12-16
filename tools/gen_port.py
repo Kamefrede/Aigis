@@ -25,6 +25,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import sysconfig
 import tarfile
 from pathlib import Path, PurePosixPath
 import build_cache
@@ -4413,29 +4414,107 @@ def edit_facts_concurrently(pairs):
         return list(pool.map(_edit_facts_bytes, pairs))
 
 
+# The mirror cache (tools/build_cache.py, kind "mirror"): the key hashes every file of these trees, and MirrorReadGuard fails to
+# publish an entry when the passes read anything else. A key that missed an input would hand a fresh build directory a stale mirror.
+MIRROR_DECOMP_TREES = ("src", "include", "config")
+MIRROR_PORT_TREES = ("config", "overrides", "src", "include", "tools")
+MIRROR_ENV = ("P3_P4RW_BINDINGS", "P3_STANDIN_DIR", "P3_MIRROR_CONTRACTS")
+MIRROR_OUTPUTS = ("asm_blocks.txt", "prototype_report.txt", "stripped_functions.tsv")
+
+
+def mirror_build_inputs(build):
+    """The files outside the two trees that the passes read: the configure step's RenderWare plan and the environment's inputs."""
+    paths = [build / "rw_clean.json"]
+    if os.environ.get("P3_P4RW_BINDINGS"):
+        paths.append(Path(os.environ["P3_P4RW_BINDINGS"]))
+    standins = os.environ.get("P3_STANDIN_DIR")
+    if standins and Path(standins).is_dir():
+        paths += [p for p in Path(standins).rglob("*") if p.is_file()]
+    return paths
+
+
 def mirror_cache_inputs(decomp, build, mod_hooks):
-    """Conservative file inputs actually consumed by the mirror passes."""
-    decomp_paths = [p for tree in ("src", "include", "config")
-                    for p in (decomp / tree).rglob("*") if p.is_file()]
-    port_paths = [p for tree in ("config", "overrides")
-                  for p in (ROOT / tree).rglob("*") if p.is_file()]
-    port_paths += list((ROOT / "src").rglob("*.c")) + list((ROOT / "include").rglob("*.h"))
-    port_paths += list((ROOT / RW_CLEAN_DIR).rglob("*.h"))
-    return {"decomp": str(decomp.resolve()), "build": str(build.resolve()),
-            "mod_hooks": mod_hooks, "rw_clean": rw_clean_selected(build),
+    decomp_paths = [p for tree in MIRROR_DECOMP_TREES for p in (decomp / tree).rglob("*") if p.is_file()]
+    port_paths = [p for tree in MIRROR_PORT_TREES for p in (ROOT / tree).rglob("*")
+                  if p.is_file() and "__pycache__" not in p.parts]
+    return {"decomp": str(decomp.resolve()), "build": str(build.resolve()), "cwd": os.getcwd(),
+            "mod_hooks": mod_hooks, "env": {name: os.environ.get(name) for name in MIRROR_ENV},
             "decomp_files": build_cache.input_files(decomp_paths, root=decomp),
             "port_files": build_cache.input_files(port_paths, root=ROOT),
-            "versions": build_cache.versions(__file__, str(ROOT / "tools/mod_codegen.py"), str(ROOT / "tools/p3_mirror.py"), str(ROOT / "tools/p3_narrow.py"),
-                                            str(ROOT / "tools/p3/modapi_sites.py")),  # config/modapi/ is under config/ above; cmd_mirror bypasses this cache today
+            "build_files": build_cache.input_files(mirror_build_inputs(build), root=build),
             "toolchain": build_cache.compiler_identity(sys.executable)}
+
+
+class MirrorReadGuard:
+    """Records every file the mirror passes open or list outside the cache key's inputs, its own outputs and Python's library, and every
+    program they start other than the commented-statics check (whose verdict the key covers: it reads the decomp and config/) and
+    multiprocessing's helpers. Forked workers inherit the audit hook and append what they find to the same file."""
+
+    def __init__(self, decomp, build):
+        decomp, build = decomp.resolve(), build.resolve()
+        self.allowed = tuple(str(p) + os.sep for p in
+                             [decomp / t for t in MIRROR_DECOMP_TREES] + [ROOT / t for t in MIRROR_PORT_TREES] +
+                             [build / "decomp", build / "decomp.stage",
+                              Path(sysconfig.get_paths()["stdlib"]), Path(sysconfig.get_paths()["platstdlib"]),
+                              Path("/proc"), Path("/sys"), Path("/dev"), Path("/usr/share/locale"), Path("/usr/share/locale-langpack"),
+                              Path("/usr/lib/locale")] +
+                             [Path(os.environ[v]).resolve() for v in ("P4PC_BUILD_TRACE_DIR", "P4PC_BUILD_CACHE_DIR") if os.environ.get(v)])
+        self.files = {str(p.resolve()) for p in mirror_build_inputs(build)} | {str(build / n) for n in MIRROR_OUTPUTS}
+        self.report = build / "mirror-unkeyed-reads.txt"
+        self.report.unlink(missing_ok=True)
+        self.active = False
+
+    def _flag(self, what):
+        with open(os.open(self.report, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644), "a", encoding="utf-8") as out:
+            out.write(what + "\n")
+
+    def _hook(self, event, args):
+        if not self.active:
+            return
+        if event == "open" and not isinstance(args[0], int):
+            if not os.path.isabs(args[0]) and args[2] & (os.O_DIRECTORY | os.O_NONBLOCK):
+                return   # a walk by names relative to the parent's descriptor (glob, shutil.rmtree), which the event does not name; open() sets neither flag
+            path = os.path.abspath(os.fsdecode(args[0]))
+        elif event in ("os.listdir", "os.scandir") and args[0] is not None and not isinstance(args[0], int):
+            path = os.path.abspath(os.fsdecode(args[0]))
+        elif event in ("subprocess.Popen", "os.posix_spawn", "os.exec", "os.system"):
+            argv = args[0] if event == "os.system" else args[1]
+            command = os.fsdecode(argv) if isinstance(argv, (str, bytes)) else " ".join(os.fsdecode(a) for a in argv or [])
+            if "tools/p3/commented_statics.py" not in command and "from multiprocessing" not in command:
+                self.active = False
+                self._flag(f"started: {command[:300]}")
+                self.active = True
+            return
+        else:
+            return
+        if path in self.files or (path + os.sep).startswith(self.allowed) or path.startswith(self.allowed):
+            return
+        self.active = False
+        self._flag(f"read: {path}")
+        self.active = True
+
+    def __enter__(self):
+        sys.addaudithook(self._hook)
+        self.active = True
+        return self
+
+    def __exit__(self, *exc):
+        self.active = False
+        return False
+
+    def unkeyed(self):
+        return self.report.read_text(encoding="utf-8").splitlines() if self.report.exists() else []
+
+
+class MirrorNotCacheable(Exception):
+    pass
 
 
 def pack_mirror(build, actual, stdout, stderr):
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w") as archive:
         sources = [p for p in (build / "decomp").rglob("*") if p.is_file()]
-        sources += [build / "asm_blocks.txt", build / "prototype_report.txt",
-                    build / "mod_bridges.c", build / "mod_hooks.tsv"]
+        sources += [build / name for name in MIRROR_OUTPUTS]
         for path in sorted(sources):
             info = tarfile.TarInfo(path.relative_to(build).as_posix())
             info.size = path.stat().st_size
@@ -4461,12 +4540,10 @@ def restore_mirror(build, payload):
             if (member.name in names or not member.isfile() or name.is_absolute() or
                     ".." in name.parts or "\\" in member.name or
                     not (member.name.startswith(("decomp/src/", "decomp/include/")) or
-                         member.name in ("asm_blocks.txt", "prototype_report.txt", "mod_bridges.c",
-                                         "mod_hooks.tsv", "_contracts.json", "_stdout", "_stderr"))):
+                         member.name in MIRROR_OUTPUTS + ("_contracts.json", "_stdout", "_stderr"))):
                 raise build_cache.CacheCorruption(f"invalid cached mirror member {member.name}")
             names.add(member.name)
-        if not {"asm_blocks.txt", "prototype_report.txt", "mod_bridges.c", "mod_hooks.tsv",
-                "_contracts.json", "_stdout", "_stderr"} <= names:
+        if not set(MIRROR_OUTPUTS + ("_contracts.json", "_stdout", "_stderr")) <= names:
             raise build_cache.CacheCorruption("cached mirror is missing its reports/contracts/diagnostics")
         actual = json.loads(archive.extractfile("_contracts.json").read())
         contracts = MirrorContracts(stage)
@@ -4487,23 +4564,32 @@ def restore_mirror(build, payload):
 
 
 def cmd_mirror(a):
-    # Persona 3: the mirror cache of the P4 tree also carried the mod bridges; the P3 mirror has none, so it always runs.
-    with build_cache.timed("mirror"):
-        generate_mirror(a)
-    return
+    # An explicit reviewed refresh always computes its facts afresh.
+    if a.refresh_contracts or not build_cache.enabled():
+        with build_cache.timed("mirror"):
+            generate_mirror(a)
+        return
     decomp, build = Path(a.decomp), Path(a.build)
     generated = []
     def produce():
         stdout, stderr = io.StringIO(), io.StringIO()
         try:
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with MirrorReadGuard(decomp, build) as guard, contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 actual = generate_mirror(a)
         finally:
             sys.stdout.write(stdout.getvalue())
             sys.stderr.write(stderr.getvalue())
         generated.append(True)
+        unkeyed = guard.unkeyed()
+        if unkeyed:
+            raise MirrorNotCacheable("\n  ".join(unkeyed[:20]))
         return pack_mirror(build, actual, stdout.getvalue(), stderr.getvalue())
-    payload = build_cache.run_bytes("mirror", lambda: mirror_cache_inputs(decomp, build, a.mod_hooks), produce)
+    try:
+        payload = build_cache.run_bytes("mirror", lambda: mirror_cache_inputs(decomp, build, a.mod_hooks), produce)
+    except MirrorNotCacheable as error:
+        print(f"gen_port: mirror: not cached: the passes used inputs outside mirror_cache_inputs (add them to its trees):\n  {error}",
+              file=sys.stderr)
+        return
     if not generated:
         restore_mirror(build, payload)
 
@@ -4667,6 +4753,7 @@ class Tools:
     coff = False
     macho = False
     arm64 = False   # the objects are AArch64 ELF (--arm64): thunks are a branch, `%function`, the GNU assembler's comment character being `@`
+    arm = False     # the objects are 32-bit ARM ELF (--arm, the Vita build): thunks as AArch64's
     us = "_"        # the symbol prefix of C names in COFF objects: i686 has one, x86_64 does not (--coff64)
     nm = "nm"
     objdump = "objdump"
@@ -4731,8 +4818,8 @@ def project_symbols(paths, host):
 # (x86_64 COFF has one PC-relative relocation for calls and data alike, IMAGE_REL_AMD64_REL32; a 64-bit mirror reaches no retail data by
 # symbol -- that is an error below -- so what it references through one is a function.)
 CALL_RELOCS = {"R_386_PC32", "R_386_PLT32", "IMAGE_REL_I386_REL32", "R_X86_64_PLT32", "IMAGE_REL_AMD64_REL32", "R_AARCH64_CALL26", "R_AARCH64_JUMP26",
-               "ARM64_RELOC_BRANCH26", "X86_64_RELOC_BRANCH"}
-RELOC_RE = re.compile(r"^[0-9a-fA-F]+\s+(R_386_\w+|R_X86_64_\w+|R_AARCH64_\w+|IMAGE_REL_I386_\w+|IMAGE_REL_AMD64_\w+|ARM64_RELOC_\w+|X86_64_RELOC_\w+)"
+               "ARM64_RELOC_BRANCH26", "X86_64_RELOC_BRANCH", "R_ARM_CALL", "R_ARM_JUMP24", "R_ARM_THM_CALL", "R_ARM_THM_JUMP24"}
+RELOC_RE = re.compile(r"^[0-9a-fA-F]+\s+(R_386_\w+|R_X86_64_\w+|R_AARCH64_\w+|R_ARM_\w+|IMAGE_REL_I386_\w+|IMAGE_REL_AMD64_\w+|ARM64_RELOC_\w+|X86_64_RELOC_\w+)"
                       r"\s+(\S+?)(?:[+-]0x[0-9a-fA-F]+)?$")
 # Mach-O objects are read with `objdump --macho -r`, every relocation entry as stored: the generic `-r` listing hides some x86_64
 # X86_64_RELOC_UNSIGNED entries of a data section (thousands of the tables object's function-table pointers, LLVM 21 and 23).
@@ -5125,6 +5212,7 @@ def cmd_tables(a):
     Tools.coff, Tools.nm, Tools.objdump, Tools.pic = a.coff or a.coff64, a.nm, a.objdump, a.pic
     Tools.us = "" if a.coff64 else "_"
     Tools.arm64 = a.arm64
+    Tools.arm = a.arm
     Tools.macho = a.macho
     syms = read_symbols(decomp)
     port = read_port_symbols()
@@ -5251,9 +5339,8 @@ def cmd_tables(a):
     fn_starts = set(func_names) | set(marker_names)
     host_thunk_names = {n for n in host_data if syms[n][0] in fn_starts}
     host_data -= host_thunk_names
-    # symbols the linker itself defines (the executable's own extent, for p4_os_image_range)
-    # and libc_nonshared.a (atexit and friends are linked into the executable, not exported by libc.so.6)
-    linker_defined = {"__ehdr_start", "_end", "_edata", "__bss_start", "_etext", "etext", "edata", "end",
+    # symbols the linker itself defines (the executable's own extent, for p4_os_image_range) and libc_nonshared.a (atexit and friends are linked into the executable, not exported by libc.so.6)
+    linker_defined = {"__ehdr_start", "__executable_start", "_end", "_edata", "__bss_start", "_etext", "etext", "edata", "end",
                       "atexit", "at_quick_exit", "pthread_atfork"}
     candidates = sorted(n for n in unresolved - (host - host_data) - linker_defined
                         if not n.startswith(("_GLOBAL_", "p4pc_", "p4_")) and n not in lib["handled"])
@@ -5515,14 +5602,14 @@ def cmd_tables(a):
     lines.append("")
     if a.ptr64:
         # A trap has no signature: an argument is a 32-bit integer or a host pointer into the guest block (a native passes pointers as they
-        # are), which is logged as its guest address, not as the low half of a host address.
-        lines.append("extern unsigned char *p4_guest_base;")
-        lines.append("static inline unsigned p4trapw(unsigned long long v) { unsigned long long d = v - (unsigned long long)(size_t)p4_guest_base; "
-                     "return v > 0xFFFFFFFFull && d <= 0xFFFFFFFFull ? (unsigned)d : (unsigned)v; }")
+        # are), which is logged as its guest address, not as the low half of a host address. (p4_guest_base is declared by p4pc/guest.h, which
+        # every unit includes: a fixed-base build defines it as a constant.)
+        lines.append("static inline unsigned p4trapw(uintptr_t v) { uintptr_t d = v - (uintptr_t)p4_guest_base; "
+                     "return d < P4_GUEST_SIZE ? (unsigned)d : (unsigned)v; }")
     for name in sorted(traps):
         # The first four argument slots go to p4pc_trap so a differential harness (tools/mipsdiff) can log them.
         if a.ptr64:
-            lines.append(f'int {name}(unsigned long long a0, unsigned long long a1, unsigned long long a2, unsigned long long a3) '
+            lines.append(f'int {name}(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) '
                          f'{{ unsigned a[4] = {{ p4trapw(a0), p4trapw(a1), p4trapw(a2), p4trapw(a3) }}; '
                          f'return p4pc_trap_args("{name}", 0x{traps[name]:08x}, __builtin_return_address(0), a); }}')
         elif name.startswith("__"):
@@ -5550,7 +5637,7 @@ def cmd_tables(a):
         if Tools.macho:
             return macho_thunk(f"_{name}", f"_{target}", hidden)
         hide = f".hidden {name}\\n" if hidden else ""
-        if Tools.arm64:
+        if Tools.arm64 or Tools.arm:
             return f'__asm__("{hide}.globl {name}\\n.type {name},%function\\n{name}:\\n\\tb {target}\\n");'
         # a position-independent shared object (Android) cannot jump to a host function with a plain PC-relative relocation
         return f'__asm__("{hide}.globl {name}\\n.type {name},@function\\n{name}:\\n\\tjmp {target}{"@PLT" if Tools.pic else ""}\\n");'
@@ -5599,6 +5686,14 @@ def cmd_tables(a):
         for name in sorted(abi):
             sg = sig_c(name)
             if sg != "0" and name in defined and name not in have and name not in hosts and name not in traps and re.fullmatch(r"[A-Za-z_]\w*", name):
+                host_rows.append((name, sg))
+        # A thunk whose name is no retail address of this game (the P4 RenderWare library's `p4rw_func_003bcbc0`, which jumps to p4rw_UserDataObjectConstruct) is
+        # reached by its own host address when the library stores it as a callback: it is called with its target's register classes, so it gets the target's row.
+        # (Without one an indirect call through it is not adapted; on a 64-bit host whose block sits at a multiple of 4 GB the truncated host pointer happened to
+        # be the guest address, the fixed-base build is where the unconverted pointer shows.)
+        for name in sorted(aliases):
+            sg = sig_c(aliases[name])
+            if sg != "0" and not FUNC_NAME_RE.match(name) and name not in have:
                 host_rows.append((name, sg))
     # (declared as data under another name: a name's own prototype may be in a header this file includes)
     lines.append("/* Functions with no retail address, by symbol. */")
@@ -5660,6 +5755,7 @@ def main():
                    "a linker symbol, so a reference to it is an error")
     t.add_argument("--host-name", action="append", help="a host function that no --host-lib exports: bionic's libc_nonshared.a supplies atexit, at_quick_exit and pthread_atfork statically")
     t.add_argument("--arm64", action="store_true", help="the objects are AArch64 ELF: host thunks branch, the type directive is %%function")
+    t.add_argument("--arm", action="store_true", help="the objects are 32-bit ARM ELF (the Vita build): host thunks branch, the type directive is %%function")
     t.add_argument("--macho", action="store_true", help="the objects are Mach-O (macOS): C names carry an underscore, asm labels get thunks, "
                    "host names come from dylibs and the SDK's .tbd stubs; with --arm64 for Apple silicon")
     t.add_argument("--pic", action="store_true", help="the objects are position independent (the Android shared library): host thunks go through the PLT")

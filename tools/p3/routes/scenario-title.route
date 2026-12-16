@@ -1,0 +1,14 @@
+# Scenario `title` (tools/p3vita/scenario.sh, no save): boot, the opening movie skipped, the title's first menu measured, then the second list (The Journey).
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+measure
+sleep 300
+shot menu
+press cross                                              # The Journey: the second list (NEW GAME on an empty card)
+wait title=9 title_ready stable=3
+sleep 300
+shot journey
+exit 0

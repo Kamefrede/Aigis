@@ -1,0 +1,15 @@
+P3Pmu:
+  attributes: 0
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    P3PmuForUser:
+      syscall: true
+      functions:
+        - p3pmuInfo
+        - p3pmuConfigure
+        - p3pmuRead

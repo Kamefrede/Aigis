@@ -612,3 +612,25 @@ takes longer, and the flip lands nearer the tick. Touching the screen makes the 
 frame waits in `src/platform/kernel_thread.c` (only those of up to 40 ms) are spun instead of slept, so the core is busy all the time and gets the clock the work needs. It is released after ten seconds in which
 that stopped being so; a phone whose flips take 4 to 8 ms never starts it. `P4PC_CLOCK_HOLD=0` turns it off, `=1` holds always. The log says `clock hold on/off` when it changes and, every ten seconds,
 `cores flip N: game cpuX at M MHz mean (lowest, max); render ...`, which shows whether the game and render threads sat on a slow core at a low clock.
+
+## Block counts in Vita3K (F5, 2026-12-14)
+
+Vita3K's JIT can count every guest instruction, newlib, SDL and the RenderWare library included, with no change to the game's build.
+`tools/p3vita/vita3k-block-counts.patch` (Vita3K and its dynarmic, on top of the series in `tools/p3vita/vita3k-patches/`) gives each JIT
+block a counter that its entry increments. Build a Vita3K with it in your own work folder, never in the shared one. Then run a normal
+`--vita` scenario on it:
+
+    VITA3K_APPRUN=<the patched Vita3K> VITA3K_BLOCK_COUNTS=$PWD/battle.bin \
+    VITA3K_BLOCK_COUNTS_FLIP_ADDR=0x$(arm-vita-eabi-nm build-vita/p3pc | awk '$3=="kt_flips"{print $1}') \
+    tools/p3vita/scenario.sh battle --vita
+
+A thread of the patched Vita3K reads the game's flip counter (`kt_flips`). Each time the counter passes a multiple of
+`VITA3K_BLOCK_COUNTS_EVERY` (default 64), it writes every block's count to the file. `tools/p3vita/blockprof.py COUNTS ELF FIRST LAST`
+prints the instructions per flip of the thread that flips, between two flips. It gives each function's exclusive and gprof-style
+inclusive counts, its calls and its callers. `--lines FUNCTION` splits one function by source line, and `--json` keeps the table.
+`python3 tools/p3vita/blockprof_test.py` checks the reader and the call graph on a small object.
+
+The counts are guest instructions as Vita3K runs them, and Vita3K's own versions of system modules (HLE) are not counted.
+`memcpy` is `sceClibMemcpy`, so its bytes are missing. The game thread's totals still land on p3pmu's hardware range of 16.4-18.4 M a
+flip: battle 16.37 M, boss 17.84 M. `~/.cache/p3vita/evidence/f5-battle-owners/` has the runs, the tables and the owners of the battles'
+game thread.

@@ -688,7 +688,7 @@ static int read_slot(slot_t *s, void *dst, int n)
 {
     long long left;
     uint64_t trace_start, trace_end;
-    off_t offset;
+    long long offset; /* not off_t: newlib's (the Vita) is 32-bit, and the disc image is 4.6 GB */
     left = s->size - s->pos;
     if (left <= 0) {
         return 0;
@@ -696,11 +696,11 @@ static int read_slot(slot_t *s, void *dst, int n)
     if ((long long)n > left) {
         n = (int)left;
     }
-    offset = (off_t)(s->base + s->pos);
+    offset = s->base + s->pos;
     trace_start = p4pc_prof_span_begin();
     if ((s->virtual_handle && virtual_source.read(virtual_source.user, s->virtual_handle,
                                                    (size_t)s->pos, dst, (size_t)n)) ||
-        (!s->virtual_handle && iso_read_at(s->fp, (long long)offset, dst, (size_t)n) != 0)) {
+        (!s->virtual_handle && iso_read_at(s->fp, offset, dst, (size_t)n) != 0)) {
         trace_read(s, trace_start, p4pc_prof_span_stop(trace_start), (uint64_t)n, -1, (uint64_t)offset);
         return -1;
     }

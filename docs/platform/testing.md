@@ -41,3 +41,107 @@ These controls are intended for bounded automated runs, not normal play.
 For mod testing, [`p4mod test`](https://github.com/Raikaru/Izanagi/blob/main/docs/modding/p4mod.md) provides boot, new-game and
 battle scenarios. The [native battle simulator](battle_sim.md) describes the
 worker and its limits; a simulator result alone does not establish PS2 parity.
+
+## Fps per area
+
+`tools/p3vita/perf-areas.py ORPHEUS_LOG` turns the `p4diag: perf` lines of a `P4PC_DIAG=1` run into one table: total flips, wall seconds
+and fps, then flips, wall seconds, fps and game-thread busy ms per flip for every area, in the order the run reached them. Fps is flips over
+wall seconds, so a long area weighs more than a short one. The table is printed and saved as `perf-areas.txt` beside the log. The Vita3K
+harness and `scenario.sh` both run it at the end, so their numbers line up. Windows under 30 flips print no perf line and are not counted.
+
+## Disk layout
+
+Everything a run or build writes lives under `~/.cache/p3vita/`, on one disk the whole machine shares; running it full has crashed
+the host before. Shared once, never copied:
+
+- Vita3K: our fork's build from `tools/p3vita/build-vita3k.sh`, the default `VITA3K_APPRUN`. It lives outside this folder, in
+  `~/.cache/vita-shared/vita3k/` (clone, Qt and build), shared with the other Vita projects on the machine.
+- The toolchain prefixes: `ffmpeg/`, `pcsx2/`, `retail/`.
+- The retail ISO: symlink it into a Vita3K root or a run folder, never copy it (4.6 GB).
+
+A task (one issue) gets one folder, `~/.cache/p3vita/work/<issue>/`, for its build directories, Vita3K roots
+(`P3VITA_VITA3K`) and runs. When the task ends, it copies what the issue needs as proof (the logs and screenshots it cites) to
+`~/.cache/p3vita/evidence/<issue>/`, then deletes its work folder and its worktree. A build directory is cheap to recreate,
+so nothing keeps one past its task.
+
+Our fixes to Vita3K and Vita3K's dynarmic are patch series in `tools/p3vita/vita3k-patches/` (`vita3k/` on the upstream commit
+`build-vita3k.sh` pins, `dynarmic/` on the `external/dynarmic` commit it pins), one patch per fix. `build-vita3k.sh` fetches the upstream
+commit and applies them. A fix changes as a patch: make it in a clone of that commit, `git format-patch` it into the series.
+
+## Vita3K harness
+
+`tools/p3vita/vita3k-headless.sh` drives Vita3K on Xvfb; its header lists the commands and settings. Vita3K renders on the host GPU
+through Mesa's D3D12 driver (`GALLIUM_DRIVER=d3d12`), still on Xvfb with no window on the desktop. The harness names the driver
+because Mesa otherwise picks one by itself. The harness logs the GPU from the Vita3K log (`GPU = ...`) when the session ends. It then
+copies that session's `orpheus.log` beside `vita3k.log` in the Vita3K root and prints its fps per area.
+
+The harness needs the system Mesa at 26.2.6 or newer. Older Mesa deadlocks Vita3K's render thread on a mutex inside the
+d3d12 driver (#64): `d3d12_bo_new()` reclaims retired buffers while the slab manager holds its mutex, and freeing a retired slab
+takes the same mutex again. Mesa 26.2.6 fixed it. On an RTX 3060 the full smoke route runs about six times faster than on llvmpipe,
+Mesa's CPU rasteriser, with the same exit flip, audio hash and checkpoints.
+
+Vita3K's OpenGL backend mirrored a scissor (the GXM region clip) inside a render target drawn with a positive viewport y scale: it
+clipped rows `[H - max - 1, H - min - 1]` instead of `[min, max]`. The Vulkan backend and the GL viewport both use the region's own rows.
+A patch of the series fixes it. The region clip names surface rows, so the hardware needs no change.
+
+### Checkpoint reference set
+
+The reference set is one host-GPU run of the smoke route, `tools/p3/routes/newgame-4-18-exit.route`, flattened with
+`tools/p3/routes/flatten.py`. It lives in `~/.cache/p3vita/evidence/71/reference/`: `shot_<flip>.png` for each checkpoint, `audio.txt`,
+`env.txt` (the game's settings of the run), `run.sh` (the script that made it), `orpheus.log.gz` and `perf-areas.txt`. The run sets `P4PC_TURBO=1`, `P4PC_TRAP_CONTINUE=1`,
+`P4PC_INPUT_STATE_LOG=1`, `P4PC_DIAG=1`, `P4PC_AUDIO_HASH`, `P4PC_CAPTURE_PNG=.../shot_%d.png` and
+`P4PC_CAPTURE_FRAMES=400,2400,11900,16554,21323,21429,27000,37731,45994,47150,53528`.
+
+To check a change, run the route the same way and compare its captures against the set:
+
+    tools/p3vita/shots-cmp.py ~/.cache/p3vita/evidence/71/reference RUN_DIR
+
+It prints the differing pixels and the largest channel difference per checkpoint, and compares the audio hash. When a change moves the
+picture on purpose, a new run replaces the set.
+
+The Linux build renders on llvmpipe, as its 32-bit Mesa has no d3d12 driver. Against the reference set, its captures differ by
+rounding: most pixels by at most 8 levels, at most 180 per capture by more, on edges. Flip 45994 is the exception: the set's Vita run lost the
+bodies of the two Cowardly Maya over their pools, which the Vita's shadow draws no longer do since they stopped copying the target (#63). `~/.cache/p3vita/evidence/71/linux-compare/` holds that run and its table.
+
+## Scenarios
+
+`tools/p3vita/scenario.sh NAME [--vita] [--record]` loads a game save, reaches one scene and measures it. The run goes under
+`P4PC_TURBO=2`, which draws nothing, to the route's `measure` step. From there every frame is drawn, unpaced, until the route's `exit 0`.
+The scene comes after a few seconds of game time. The summary, at most 40 lines, gives pass or fail, the fps per area and the costs after
+`measure` (`perf-areas.py`, the slow and hitch counts of the `p4diag: perf` lines), the shots against the scenario's reference
+(`shots-cmp.py`) and the run's folder. PASS needs the route's `exit 0`, no `TRAP` line and a clean exit. The game is killed after 10 minutes.
+`--record` makes the run's shots the reference. `--vita` runs the VPK in the headless Vita3K on the host GPU, with the save copied into its root; the Vita build makes no VPK until it has its GPU driver ([BUILDING.md](../../BUILDING.md)). `P3VITA_SCENARIO_ENV` adds
+`NAME=VALUE` lines, space separated, to a `--vita` run's `env.txt`, such as `P3VITA_DIAG=heartbeat,memory` ([diagnostics](diagnostics.md#ps-vita-development-diagnostics));
+the run's `heartbeat.log` is copied beside its `orpheus.log`.
+
+| Scenario | Save | Scene |
+|---|---|---|
+| `title` | none | the title menu and The Journey list |
+| `dorm` | `dorm-4-18-evening` | the 1F Lounge, 4/18 Evening, the hero walking |
+| `tartarus` | `tartarus-entrance-4-20` | the tutorial floor, Thebel 2F |
+| `battle` | `tartarus-entrance-4-20` | the tutorial floor's first fight, start to end |
+| `sheet` | `dorm-4-7-evening` | the 1F Lounge, 4/7 Evening, and the sign-in sheet's menu (the smoke route's flip 21429 checkpoint, #63) |
+| `rooftop` | `dorm-4-7-evening` | the first fight, two Cowardly Maya on the roof in the 4/9 Dark Hour, start to end; its `maya` shot is the smoke route's flip 45994 checkpoint (#63) |
+| `town` | `dorm-4-21-evening` | Paulownia Mall, 4/21 Evening, the hero walking |
+| `boss` | `tartarus-entrance-4-30` | the Thebel 5F guardian of 4/30, the fight's first 900 flips after the first wheel |
+| `date94` | `entrance-1-31` | an Adamah fight, 1/31 Dark Hour: the hero's wheel and a Morning Star cast (`wheel`, `cast45`, `cast75`: the DATE shadows, the crystals and the cast's swirl, #94) |
+
+`tools/p3vita/make-saves.sh [NAME...]` makes the saves from New Game by the repo's routes, each from the one before it (`--list` shows the
+chain): `dorm-4-7-evening` (the first sign-in sheet, from New Game in about 30 s), `dorm-4-18-evening`, `tartarus-entrance-4-20` (before the tutorial floor), `tartarus-entrance-4-20-return` (after it:
+`save-entrance-4-20-return.route` plays its two scripted fights and the escape point), then the upstream routes `save-lounge-4-21.route`,
+`save-lounge-4-25.route` and `save-entrance-4-30.route`. The whole chain takes about a minute and a half. They live in
+`~/.cache/p3vita/saves/<name>/mc0/` (`P3VITA_SAVES`). Rebuild them after a change to the game's logic. Never commit them. The reference shots
+live in `~/.cache/p3vita/scenario-ref/<name>/<linux|vita>/` and the runs in `~/.cache/p3vita/work/scenarios/`.
+A run's folder is `<name>-<linux|vita>-<date>-<time>-<pid>`, so two runs of one scenario never share a folder. Each run starts its own Xvfb
+display: `P3VITA_DISPLAY` picks it, for Linux runs (default `:93`) and `--vita` runs (default `:97`) alike. Runs that overlap, such as two
+agents' runs, each need their own display, for example `P3VITA_DISPLAY=:94 tools/p3vita/scenario.sh dorm`. `make-saves.sh` honours it too.
+
+## PS Vita hardware runs
+
+`tools/p3vita/run-vita-hw.sh OUT ROUTE [ENV_LINE...]` runs the port once on a real Vita through vita-agent-use; its header lists the inputs
+and the evidence it collects. A crash is a result, not a failure: the dump path is in `run.json`. A run never uses `screen capture` (#43),
+and it ends by its route, a crash or vita-agent's own timeout.
+
+`tools/p3vita/hw-suite/fake-agent/vita-agent` stands in for the console: `FAKE_VITA_ROOT=$(mktemp -d)
+VITA_AGENT_USE=tools/p3vita/hw-suite/fake-agent tools/p3vita/run-vita-hw.sh OUT ROUTE` runs with generated logs, to test hardware code
+without a Vita.

@@ -54,8 +54,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
   endif()
   set(P4_ANDROID64 TRUE)
 endif()
+# The PS Vita build (-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-vita.cmake): the fixed-base model below on armv7-a, the guest block reserved through kubridge.
+set(P4_VITA FALSE)
+if(VITA)
+  set(P4_VITA TRUE)
+endif()
+# The Linux i386 build with a fixed guest base (docs/port64.md): -DP4_GUEST_FIXED_BASE=0x98000000 runs the 64-bit guest-memory model on the 32-bit host, with the guest block at
+# that address and the base a compile-time constant (include/p4pc/guest.h): the address model of the Vita build, debuggable on the desktop. Empty: the identity model.
+set(P4_GUEST_FIXED_BASE "" CACHE STRING "guest base address of the Linux i386 build's 64-bit guest-memory model (e.g. 0x98000000); empty = the identity model")
+if(P4_GUEST_FIXED_BASE AND (P4_WIN32 OR P4_WIN64 OR P4_ANDROID OR P3_LINUX64))
+  message(FATAL_ERROR "P4_GUEST_FIXED_BASE is for the Linux i386 and Vita builds only")
+endif()
+if(P4_VITA AND NOT P4_GUEST_FIXED_BASE)
+  # the Vita has only this model; 0xA0000000 is the fallback base when 0x98000000 is taken (research/vita-port-lessons.md)
+  set(P4_GUEST_FIXED_BASE "0x98000000")
+endif()
 # The 64-bit guest-memory model: the rewritten mirror (cmake/p3/150-port64.cmake). Its object directory under the generated tree names the target, because the tools that read
-# the objects find them by it (tools/gen_port.py tables, tools/p3/p4rw_bind.py): obj64w for x86_64 Windows, obj64a for Android, obj64l for x86_64 Linux.
+# the objects find them by it (tools/gen_port.py tables, tools/p3/p4rw_bind.py): obj64w for x86_64 Windows, obj64a for Android, obj64l for x86_64 Linux, obj64 for the fixed-base Linux i386 build.
 # The Linux x86-64 build (docs/platform/linux.md): -DP3_LINUX64=ON on a Linux x86-64 host. System V x86-64 (LP64) through the same 64-bit model: the mirror is rewritten per unit, the tables are
 # generated with --ptr64 (ELF x86-64 objects), the executable is p3pc as for Linux i386 (a dynamic glibc program linking the host's SDL3 and FFmpeg) and needs no 32-bit libraries.
 option(P3_LINUX64 "build the Linux x86-64 executable (the 64-bit guest-memory model, cmake/p3/150-port64.cmake) instead of the i386 one" OFF)
@@ -77,4 +92,7 @@ elseif(P4_ANDROID64)
 elseif(P4_LINUX64)
   set(P4_PORT64 TRUE)
   set(P4_OBJ64 "obj64l")
+elseif(P4_GUEST_FIXED_BASE)
+  set(P4_PORT64 TRUE)
+  set(P4_OBJ64 "obj64")
 endif()

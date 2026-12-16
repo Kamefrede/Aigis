@@ -1,0 +1,10 @@
+# The 4/7 evening lounge fixture from New Game: newgame-to-lounge-4-7.route ends on the sign-in sheet's "What will you do?" with the cursor on Save,
+# the first point of the game that can save. Save -> slot 1 of a fresh card, as save-lounge-4-18.route. Fixture `dorm-4-7-evening` (tools/p3vita/make-saves.sh).
+include newgame-to-lounge-4-7.route
+press cross                                                # Save
+sleep 150                                                  # "Checking memory card (8MB)"
+press cross                                                # slot 1, empty: saved at once
+sleep 200
+press cross                                                # "Save successful."
+wait control timeout=600
+exit 0

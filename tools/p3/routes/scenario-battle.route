@@ -1,0 +1,21 @@
+# Scenario `battle` (tools/p3vita/scenario.sh, save tartarus-entrance-4-20): the tutorial floor's first encounter (box 3402, `tutorial_encount_1`: Mitsuru's cut-ins are no
+# message windows, so Cross is spammed), the Shadow touched, the fight measured from its start to control on the floor (Attack every turn).
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+teleport hit 3402 nudge=up post=3
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+measure
+talk idle=60 until battle=command timeout=3000
+shot wheel
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+shot after
+exit 0

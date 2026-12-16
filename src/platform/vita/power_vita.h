@@ -1,0 +1,15 @@
+/* The clocks and the power state of a development run on hardware (docs/platform/diagnostics.md, "PS Vita development diagnostics"):
+ *   P3VITA_CLOCKS=arm,bus,gpu,xbar in env.txt sets those clocks in MHz at the start (0 or a missing value leaves one as it is) and logs them before and after;
+ *   P3VITA_DIAG=powertick calls sceKernelPowerTick once a second, so a run with no input does not reach auto-suspend.
+ * Without either nothing runs. */
+#ifndef P4PC_VITA_POWER_VITA_H
+#define P4PC_VITA_POWER_VITA_H
+
+#include <stddef.h>
+
+void p3vita_power_start(void);
+
+/* "arm=333 bus=222 gpu=111 xbar=166 battery=80% battery-temp=31.20C": the clocks in MHz and the battery now. */
+void p3vita_power_context(char *out, size_t size);
+
+#endif

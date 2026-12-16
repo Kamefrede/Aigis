@@ -136,8 +136,9 @@ PRINTF_FAMILY = {
 # plain native cannot tell from a host pointer. (The i386 pass of printf_rewrite.py keeps PRINTF_FAMILY: guest words are host pointers there.)
 # A retail tail-call thunk (tail_thunk_target) becomes a naked `jmp` on x86-64: a K&R call `g();` to a function the same translation unit defines is specialised by the
 # compiler with the arguments it sees (none: it zeroes rcx and rdx before the jump, so `ACSSND_SetOutVol(handle, volume)` through its thunk got (0, 0)), and the thunk
-# must forward the argument registers untouched. Other targets keep the call (the register files of AArch64 are not touched by a tail call either, but its jump is `b`).
-THUNK_ASM = "x86_64" in os.environ.get("P4_PORT64_TARGET", "--target=x86_64-linux-gnu")
+# must forward the argument registers untouched. On i386 (the fixed-base build) the arguments are on the stack, where only a jump leaves them for the target. Other
+# targets keep the call (the register files of AArch64 are not touched by a tail call either, but its jump is `b`).
+THUNK_ASM = any(w in os.environ.get("P4_PORT64_TARGET", "--target=x86_64-linux-gnu") for w in ("x86_64", "--target=i386", "--target=i686"))
 # A by-value struct of two floats is one integer register on Windows x64 and two floating-point registers on System V x86-64 and AAPCS64 (a homogeneous float aggregate).
 # The definitions take it as an integer on every target (v_FunctionDecl); a call through a function pointer TYPE that still says `struct` (a typedef, a member) leaves the
 # struct to the target's convention, which is the integer register only on Windows x64: indirect_float_struct_args packs those arguments everywhere else.

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sun, 13 Dec 2026 03:30:38 +0000
+Subject: [PATCH 11/14] Sample a depth stencil surface only from a depth format
+
+sync_texture in the OpenGL backend looked every texture that matched no colour surface up in the depth
+stencil cache, whatever its format. A guest that frees a render target with a depth buffer and allocates a
+colour texture at the depth buffer's address got the depth surface bound in place of its texture: the depth
+values read as red, so an RGBA glyph atlas drew solid red blocks.
+
+The Vulkan backend reads a depth stencil surface only from a texture whose format can hold depth
+(retrieve_depth_stencil_as_texture in vulkan/surface_cache.cpp). The OpenGL backend now checks the same
+formats: U16, X8U24, F32 and F32M. Stencil sampling stays unsupported in OpenGL, as before.
+
+Written by Marie (Kamefrede/Marie, patches/vita3k-gl-depth-sampling-format).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/renderer/src/gl/sync_state.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/vita3k/renderer/src/gl/sync_state.cpp b/vita3k/renderer/src/gl/sync_state.cpp
+index 066eec53..0529bd75 100644
+--- a/vita3k/renderer/src/gl/sync_state.cpp
++++ b/vita3k/renderer/src/gl/sync_state.cpp
+@@ -323,6 +323,18 @@ void sync_depth_bias(GLState &state, const int factor, const int unit, const boo
+     }
+ }
+ 
++static bool is_depth_texture_format(const SceGxmTextureBaseFormat format) {
++    switch (format) {
++    case SCE_GXM_TEXTURE_BASE_FORMAT_U16:
++    case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
++    case SCE_GXM_TEXTURE_BASE_FORMAT_F32:
++    case SCE_GXM_TEXTURE_BASE_FORMAT_F32M:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t index, SceGxmTexture texture,
+     const Config &config) {
+     Address data_addr = texture.data_addr << 2;
+@@ -432,8 +444,9 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
+             }
+         }
+ 
+-        // Try to retrieve S24D8 texture
+-        if (!texture_as_surface) {
++        // Only a format that can hold depth reads a depth stencil surface, as in the Vulkan backend
++        // (retrieve_depth_stencil_as_texture): the guest may reuse the memory of a freed depth buffer for a colour texture
++        if (!texture_as_surface && is_depth_texture_format(base_format)) {
+             SceGxmDepthStencilSurface lookup_temp;
+             lookup_temp.depth_data = data_addr;
+             lookup_temp.stencil_data.reset();

@@ -38,6 +38,8 @@
 /* Port-owned guest storage, 16-byte aligned or better, zeroed, never freed. Returns the guest
  * address, or 0 when the port half is exhausted. (src/platform/gport.c) */
 uint32_t p4_gport_alloc(uint32_t size, uint32_t align);
+/* Bytes p4_gport_alloc has handed out of its 16 MB (64-bit model; memory diagnostics). */
+uint32_t p4_gport_used(void);
 
 /* The guest address of a copy of the string s in port-owned guest memory (interned by the address of s: pass
  * string literals or other storage that outlives the call). For a string the game reads through a pointer

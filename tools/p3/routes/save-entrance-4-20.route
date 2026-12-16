@@ -1,0 +1,47 @@
+# The Tartarus Entrance fixture of 4/20 night from dorm-4-18-evening (the 1F Lounge, 4/18 Evening): the 4F meeting the hero was told to come to (the stairs boxes of
+# newgame-to-lounge-4-18.route), then the days by the control each leaves, to the Entrance with control, then its save point: Save -> slot 1 (overwrite Yes).
+include lib/load_slot1.route
+assert field=f007_002 control
+teleport -664 85 -2523 nudge=up post=3                   # the lounge's stairs -> the 2F hallway
+wait field=f007_003 control timeout=600
+hold up 6
+teleport hit 3402 nudge=up post=3                        # 2F -> 3F
+wait field=f007_004 control timeout=3000
+hold up 6
+teleport hit 3400 nudge=up post=3                        # 3F -> 4F: the meeting in the Command Room (f007_006)
+talk idle=60 until control timeout=60000
+label top
+log STATE
+goto entrance if field=f032_002 control
+goto freeday if field=f007_001 control
+goto school if field=f006_003 control
+goto lounge if field=f007_002 control
+dump unknown
+exit 3
+label lounge
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until control timeout=20000
+goto top
+label freeday
+include lib/free_day.route
+goto top
+label school
+include lib/school_to_lounge.route
+goto top
+label entrance
+teleport -794 3 -300 nudge=down post=4 press=cross
+sleep 150                                                  # "Checking memory card (8MB)"
+press cross                                                # slot 1
+sleep 80
+press left                                                 # "Save file already exists. Overwrite?": the cursor starts on No
+press cross
+sleep 200
+press cross                                                # "Save successful."
+sleep 100
+wait control timeout=600
+shot sv-end
+exit 0

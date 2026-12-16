@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sun, 13 Dec 2026 02:53:52 +0000
+Subject: [PATCH 10/14] Trap guest writes to OpenGL surface memory
+
+The OpenGL surface cache never noticed that a cached colour surface's memory had been written by something
+other than a draw. GLSurfaceCacheInfo::FLAG_DIRTY was checked before sampling but set nowhere. A guest
+that frees a render target and allocates a texture in the same memory got the stale surface instead of its
+texture: sync_texture finds the surface at the texture's address and binds it, and the texture cache is
+never asked.
+
+Like the Vulkan backend (protect_surface in vulkan/surface_cache.cpp), the surface memory is now
+write-protected when a scene renders to it. A write marks the surface dirty, and sampling then returns 0
+so the texture cache reads the memory. The next scene rendering to the surface protects it again.
+Readbacks of the renderer write the memory too: they re-protect the surface afterwards, so surface sync
+does not mark every synced surface dirty. A surface smaller than a page is not tracked. Reads for a
+readback ignore the flag: the surface is then the source of truth.
+
+Written by Marie (Kamefrede/Marie, patches/vita3k-gl-surface-dirty-tracking).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../renderer/include/renderer/gl/functions.h  |  2 +-
+ .../include/renderer/gl/surface_cache.h       |  8 +++-
+ vita3k/renderer/src/gl/renderer.cpp           |  4 +-
+ vita3k/renderer/src/gl/surface_cache.cpp      | 38 +++++++++++++++++--
+ 4 files changed, 45 insertions(+), 7 deletions(-)
+
+diff --git a/vita3k/renderer/include/renderer/gl/functions.h b/vita3k/renderer/include/renderer/gl/functions.h
+index fafb7348..7beae8c9 100644
+--- a/vita3k/renderer/include/renderer/gl/functions.h
++++ b/vita3k/renderer/include/renderer/gl/functions.h
+@@ -45,7 +45,7 @@ bool create(std::unique_ptr<Context> &context);
+ bool create(GLState &state, std::unique_ptr<RenderTarget> &rt, const SceGxmRenderTargetParams &params, const FeatureState &features);
+ bool create(std::unique_ptr<FragmentProgram> &fp, GLState &state, const SceGxmProgram &program, const SceGxmBlendInfo *blend);
+ bool create(std::unique_ptr<VertexProgram> &vp, GLState &state, const SceGxmProgram &program);
+-void set_context(GLState &state, GLContext &ctx, const MemState &mem, const GLRenderTarget *rt, const FeatureState &features);
++void set_context(GLState &state, GLContext &ctx, MemState &mem, const GLRenderTarget *rt, const FeatureState &features);
+ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, SceGxmColorSurface &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification);
+ void lookup_and_get_surface_data(GLState &renderer, MemState &mem, SceGxmColorSurface &surface);
+ void draw(GLState &renderer, GLContext &context, const FeatureState &features, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+diff --git a/vita3k/renderer/include/renderer/gl/surface_cache.h b/vita3k/renderer/include/renderer/gl/surface_cache.h
+index b1530d35..89c724c1 100644
+--- a/vita3k/renderer/include/renderer/gl/surface_cache.h
++++ b/vita3k/renderer/include/renderer/gl/surface_cache.h
+@@ -46,7 +46,6 @@ enum SurfaceTextureRetrievePurpose {
+ 
+ struct GLSurfaceCacheInfo {
+     enum {
+-        FLAG_DIRTY = 1 << 0,
+         FLAG_FREE = 1 << 1
+     };
+ 
+@@ -75,6 +74,9 @@ struct GLColorSurfaceCacheInfo : public GLSurfaceCacheInfo {
+     std::uint32_t swizzle;
+ 
+     Ptr<void> data;
++    // set when something other than a draw wrote the memory of the surface since it was last rendered to,
++    // the guest reusing freed surface memory for a texture for example: the memory is then newer than the surface
++    std::shared_ptr<bool> dirty = std::make_shared<bool>(true);
+     bool is_ping_pong_dirty;
+     // written with gamma correction, stored as sRGB
+     bool srgb = false;
+@@ -176,7 +178,9 @@ public:
+     // We really can't sample this around... The only usage of this function is interally load/store from this texture.
+     GLuint retrieve_depth_stencil_texture_handle(const State &state, const MemState &mem, const SceGxmDepthStencilSurface &surface, std::int32_t force_width = -1,
+         std::int32_t force_height = -1, const bool is_reading = false);
+-    GLuint retrieve_framebuffer_handle(const State &state, const MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
++    // the surface stored at this address now matches its memory, which the renderer has just written
++    void mark_surface_synced(MemState &mem, Address address);
++    GLuint retrieve_framebuffer_handle(const State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
+         GLuint *color_texture_handle = nullptr, GLuint *ds_texture_handle = nullptr,
+         std::uint16_t *stored_height = nullptr);
+ 
+diff --git a/vita3k/renderer/src/gl/renderer.cpp b/vita3k/renderer/src/gl/renderer.cpp
+index dc4d3081..25fe4387 100644
+--- a/vita3k/renderer/src/gl/renderer.cpp
++++ b/vita3k/renderer/src/gl/renderer.cpp
+@@ -410,7 +410,7 @@ bool create(std::unique_ptr<VertexProgram> &vp, GLState &state, const SceGxmProg
+     return true;
+ }
+ 
+-void set_context(GLState &state, GLContext &context, const MemState &mem, const GLRenderTarget *rt, const FeatureState &features) {
++void set_context(GLState &state, GLContext &context, MemState &mem, const GLRenderTarget *rt, const FeatureState &features) {
+     R_PROFILE(__func__);
+ 
+     bind_fundamental(context);
+@@ -662,6 +662,7 @@ void lookup_and_get_surface_data(GLState &renderer, MemState &mem, SceGxmColorSu
+ 
+     post_process_pixels_data(static_cast<int>(renderer.res_multiplier), pixels, temp_store, width, height, surface.strideInPixels, surface);
+     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++    renderer.surface_cache.mark_surface_synced(mem, surface.data.address());
+ }
+ 
+ void queue_surface_data(GLState &renderer, GLContext &context, MemState &mem, SceGxmColorSurface &surface, const SceGxmNotification &vertex_notification, const SceGxmNotification &fragment_notification) {
+@@ -843,6 +844,7 @@ void GLState::complete_readbacks(MemState &mem, bool wait) {
+                 }
+                 post_process_pixels_data(readback.multiplier, pixels, reinterpret_cast<uint8_t *>(pixels), readback.width, readback.height, surface.strideInPixels, surface);
+             }
++            surface_cache.mark_surface_synced(mem, surface.data.address());
+         }
+         if (mapped)
+             glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+diff --git a/vita3k/renderer/src/gl/surface_cache.cpp b/vita3k/renderer/src/gl/surface_cache.cpp
+index f4c99149..7fcbf5a6 100644
+--- a/vita3k/renderer/src/gl/surface_cache.cpp
++++ b/vita3k/renderer/src/gl/surface_cache.cpp
+@@ -19,6 +19,8 @@
+ #include <renderer/gl/functions.h>
+ #include <renderer/gl/surface_cache.h>
+ #include <renderer/gl/types.h>
++#include <mem/functions.h>
++#include <util/align.h>
+ #include <util/log.h>
+ 
+ #include <chrono>
+@@ -346,8 +348,8 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(const State &state,
+ 
+             last_use_color_surface_index.push_back(ite->first);
+ 
+-            if (info.flags & GLSurfaceCacheInfo::FLAG_DIRTY) {
+-                // We can't use this texture sadly :( If it uses for writing of course it will be gud gud
++            if ((purpose == SurfaceTextureRetrievePurpose::SAMPLING) && *info.dirty) {
++                // the memory is newer than the surface, let the texture cache read it
+                 return 0;
+             }
+ 
+@@ -1172,7 +1174,32 @@ GLuint GLSurfaceCache::retrieve_depth_stencil_texture_handle(const State &state,
+     return depth_stencil_textures[found_index].gl_texture[0];
+ }
+ 
+-GLuint GLSurfaceCache::retrieve_framebuffer_handle(const State &state, const MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
++// Like the Vulkan backend, trap writes to the surface memory: the guest may free a surface and put a texture
++// in its memory, which must then be sampled from memory and not from the stale surface.
++static void protect_surface(MemState &mem, GLColorSurfaceCacheInfo &info) {
++    *info.dirty = false;
++
++    const Address addr_start = align(info.data.address(), mem.host_page_size);
++    const Address addr_end = align_down(info.data.address() + info.total_bytes, mem.host_page_size);
++    // a surface smaller than a page is not tracked, writes to its neighbours would mark it dirty
++    if (addr_start >= addr_end)
++        return;
++
++    add_protect(mem, addr_start, addr_end - addr_start, MemPerm::ReadOnly, [dirty = info.dirty](Address, bool write) {
++        if (write)
++            *dirty = true;
++        return true;
++    });
++}
++
++void GLSurfaceCache::mark_surface_synced(MemState &mem, Address address) {
++    // the write of the renderer marked the surface dirty and lifted the protection
++    const auto ite = color_surface_textures.find(address);
++    if (ite != color_surface_textures.end() && *ite->second->dirty)
++        protect_surface(mem, *ite->second);
++}
++
++GLuint GLSurfaceCache::retrieve_framebuffer_handle(const State &state, MemState &mem, SceGxmColorSurface *color, SceGxmDepthStencilSurface *depth_stencil,
+     GLuint *color_texture_handle, GLuint *ds_texture_handle, std::uint16_t *stored_height) {
+     if (!target) {
+         LOG_ERROR("Unable to retrieve framebuffer with no active render target!");
+@@ -1192,6 +1219,11 @@ GLuint GLSurfaceCache::retrieve_framebuffer_handle(const State &state, const Mem
+         color_handle = retrieve_color_surface_texture_handle(state, color->width,
+             color->height, color->strideInPixels, gxm::get_base_format(color->colorFormat), color->data,
+             SurfaceTextureRetrievePurpose::WRITING, swizzle_set, stored_height, nullptr, color->gamma != 0);
++
++        // the draws of this scene make the surface newer than its memory again
++        const auto surface = color_surface_textures.find(color->data.address());
++        if (surface != color_surface_textures.end() && *surface->second->dirty)
++            protect_surface(mem, *surface->second);
+     } else {
+         color_handle = target->attachments[0];
+     }

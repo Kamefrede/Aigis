@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Fri, 11 Dec 2026 11:20:00 +0000
+Subject: [PATCH 06/14] renderer: sample a surface with the texture's
+ addressing
+
+When a texture's data is a colour surface the GL renderer binds the
+surface's own GL texture and sets its swizzle, but never the texture's
+U and V address modes. The surface keeps GL's default GL_REPEAT, so a
+clamped render target repeats outside its image. A texture read from
+memory gets its modes in apply_sampler_state. Set them on the surface
+too.
+---
+ vita3k/renderer/src/gl/sync_state.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/vita3k/renderer/src/gl/sync_state.cpp b/vita3k/renderer/src/gl/sync_state.cpp
+index f4a914d3..066eec53 100644
+--- a/vita3k/renderer/src/gl/sync_state.cpp
++++ b/vita3k/renderer/src/gl/sync_state.cpp
+@@ -475,6 +475,9 @@ void sync_texture(GLState &state, GLContext &context, MemState &mem, std::size_t
+         if (state.surface_cache.support_srgb_decode)
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SRGB_DECODE_EXT, texture.gamma_mode ? GL_DECODE_EXT : GL_SKIP_DECODE_EXT);
+ 
++        // a surface is sampled with the texture's own addressing, as a texture read from memory is (apply_sampler_state in texture.cpp)
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.uaddr_mode)));
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texture::translate_wrap_mode(static_cast<SceGxmTextureAddrMode>(texture.vaddr_mode)));
+         if (only_nearest) {
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);

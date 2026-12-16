@@ -28,10 +28,22 @@
 
 #define ELF_NAME P4_GAME_ELF
 
+/* The disc is 4.6 GB: its size and its reads go through the OS layer's 64-bit calls, as vfs.c's mount does (the Vita's stdio offsets are 32-bit). */
+static long long disc_size(FILE *fp)
+{
+    P4OSFileIdentity identity;
+
+    return p4_os_file_identity(fp, &identity) == 0 ? (long long)identity.size : -1;
+}
+
 int p4iso_check(const char *iso, P4DiscReport *report)
 {
-    FILE *fp = p4_host_fopen(iso, "rb");
-    int rc = p4_disc_check(fp, report);
+    FILE *fp = p4_os_fopen_rb(iso);
+    int rc;
+
+    iso_set_pread(p4_os_pread);
+    p4_disc_set_size(disc_size);
+    rc = p4_disc_check(fp, report);
 
     if (fp != NULL) {
         fclose(fp);
@@ -136,6 +148,19 @@ static int ask(char *out, size_t cap)
     }
 }
 
+/* The disc is larger than 2 GB and the executable is near its end: a positioned read with a 64-bit offset (the Vita's stdio offsets are
+ * 32-bit). */
+static int read_disc(const char *iso, long long offset, void *dst, size_t n)
+{
+    FILE *in = p4_os_fopen_rb(iso);
+    const int rc = in != NULL && p4_os_pread(in, dst, n, offset) == 0 ? 0 : -1;
+
+    if (in != NULL) {
+        fclose(in);
+    }
+    return rc;
+}
+
 static int extract_elf(const char *iso, char *elf, size_t cap)
 {
     char dir[1024], digest[P4_CONTENT_DIGEST_HEX + 1], *slash;
@@ -165,6 +190,7 @@ static int extract_elf(const char *iso, char *elf, size_t cap)
     }
     snprintf(elf, cap, "%s%s", dir, ELF_NAME);
     /* The copy beside the settings is the one of this disc when its bytes are the disc's (the size alone does not say: see p4elf_cache.h). */
+    p4elf_cache_set_disc_read(read_disc);
     rc = p4elf_cache_sync(iso, off, size, elf, digest, &rewrote);
     if (rc == P4ELF_CACHE_READ_ERROR) {
         show_problem("The game's executable could not be read from the disc image.");
@@ -286,15 +312,24 @@ void p4iso_player_log(void)
 #endif
     /* The previous run's log is kept as orpheus.prev.log (and orpheus.unclean.log when it did not end by itself); when that fails the log is truncated as before. */
     (void)p4iso_rotate_log(path);
+#ifdef __vita__
+    /* newlib on the Vita has no dup2: the log is emptied, then stdout and stderr each append to it, so their lines land in order */
+    if (p4_host_freopen(path, "w", stdout) == NULL || p4_host_freopen(path, "a", stdout) == NULL || p4_host_freopen(path, "a", stderr) == NULL) {
+        return;
+    }
+    setvbuf(stdout, NULL, _IOLBF, 4096);
+    setvbuf(stderr, NULL, _IONBF, 0);
+#else
     if (p4_host_freopen(path, "w", stdout) == NULL) {
         return;
     }
     setvbuf(stdout, NULL, _IOLBF, 4096);
+#endif
 #ifdef _WIN32
     _dup2(_fileno(stdout), _fileno(stderr));
     setvbuf(stderr, NULL, _IONBF, 0);
     FreeConsole();
-#else
+#elif !defined(__vita__)
     dup2(fileno(stdout), fileno(stderr));
     setvbuf(stderr, NULL, _IONBF, 0);
 #endif

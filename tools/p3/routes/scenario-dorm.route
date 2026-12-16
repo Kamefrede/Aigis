@@ -1,0 +1,13 @@
+# Scenario `dorm` (tools/p3vita/scenario.sh, save dorm-4-18-evening): the 1F Lounge of 4/18 Evening, measured while the hero walks a loop of the room.
+include lib/load_slot1.route
+assert field=f007_002 control
+measure
+sleep 60
+shot lounge
+hold left 120
+hold up 120
+shot walk
+hold right 120
+hold down 120
+shot back
+exit 0

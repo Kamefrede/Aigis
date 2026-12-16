@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sat, 12 Dec 2026 21:22:43 +0000
+Subject: [PATCH 09/14] renderer: convert pixel formats in sceGxmTransferCopy
+
+handle_transfer_copy returned without copying whenever the source and destination formats differed, so a
+copy such as U8U8U8_BGR to U8U8U8U8_ABGR left the destination untouched. vitaGL's glReadPixels issues that
+copy when it reads a GL_RGB framebuffer as GL_RGBA, and the caller got back whatever the buffer held before.
+
+Copies between the colour formats (U8_R, U4U4U4U4_ABGR, U1U5U5U5_ABGR, U5U6U5_BGR, U8U8_GR, U8U8U8_BGR,
+U8U8U8U8_ABGR, U2U10U10U10_ABGR) now decode each source pixel to 8-bit RGBA and encode it in the
+destination format. A channel the source lacks reads as 0, a missing alpha as 255. The YUV and RAW formats
+still log the unhandled conversion. Same-format copies keep their existing path.
+
+Written by Marie (Kamefrede/Marie ad63c82, patches/vita3k-transfer-format-conversion).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/renderer/src/transfer.cpp | 126 ++++++++++++++++++++++++++++++-
+ 1 file changed, 123 insertions(+), 3 deletions(-)
+
+diff --git a/vita3k/renderer/src/transfer.cpp b/vita3k/renderer/src/transfer.cpp
+index 5e22b70b..91c80ca0 100644
+--- a/vita3k/renderer/src/transfer.cpp
++++ b/vita3k/renderer/src/transfer.cpp
+@@ -195,6 +195,120 @@ static void perform_transfer_copy_mode(MemState &mem, const SceGxmTransferImage
+     }
+ }
+ 
++// Copies between colour formats go through 8-bit RGBA: a channel the source lacks reads as 0, a missing alpha as 255.
++struct TransferPixel {
++    uint8_t r, g, b, a;
++};
++
++static bool is_convertible_transfer_format(SceGxmTransferFormat format) {
++    switch (format) {
++    case SCE_GXM_TRANSFER_FORMAT_U8_R:
++    case SCE_GXM_TRANSFER_FORMAT_U4U4U4U4_ABGR:
++    case SCE_GXM_TRANSFER_FORMAT_U1U5U5U5_ABGR:
++    case SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR:
++    case SCE_GXM_TRANSFER_FORMAT_U8U8_GR:
++    case SCE_GXM_TRANSFER_FORMAT_U8U8U8_BGR:
++    case SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR:
++    case SCE_GXM_TRANSFER_FORMAT_U2U10U10U10_ABGR:
++        return true;
++    default:
++        return false;
++    }
++}
++
++static uint8_t widen_channel(uint32_t value, uint32_t bits) {
++    const uint32_t max = (1U << bits) - 1;
++    return static_cast<uint8_t>(((value & max) * 255 + max / 2) / max);
++}
++
++static uint32_t narrow_channel(uint8_t value, uint32_t bits) {
++    const uint32_t max = (1U << bits) - 1;
++    return (value * max + 127) / 255;
++}
++
++static TransferPixel decode_transfer_pixel(SceGxmTransferFormat format, const uint8_t *src) {
++    uint32_t v = 0;
++    memcpy(&v, src, gxm::get_bits_per_pixel(format) / 8);
++    switch (format) {
++    case SCE_GXM_TRANSFER_FORMAT_U8_R:
++        return { widen_channel(v, 8), 0, 0, 255 };
++    case SCE_GXM_TRANSFER_FORMAT_U4U4U4U4_ABGR:
++        return { widen_channel(v, 4), widen_channel(v >> 4, 4), widen_channel(v >> 8, 4), widen_channel(v >> 12, 4) };
++    case SCE_GXM_TRANSFER_FORMAT_U1U5U5U5_ABGR:
++        return { widen_channel(v, 5), widen_channel(v >> 5, 5), widen_channel(v >> 10, 5), widen_channel(v >> 15, 1) };
++    case SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR:
++        return { widen_channel(v, 5), widen_channel(v >> 5, 6), widen_channel(v >> 11, 5), 255 };
++    case SCE_GXM_TRANSFER_FORMAT_U8U8_GR:
++        return { widen_channel(v, 8), widen_channel(v >> 8, 8), 0, 255 };
++    case SCE_GXM_TRANSFER_FORMAT_U8U8U8_BGR:
++        return { widen_channel(v, 8), widen_channel(v >> 8, 8), widen_channel(v >> 16, 8), 255 };
++    case SCE_GXM_TRANSFER_FORMAT_U2U10U10U10_ABGR:
++        return { widen_channel(v >> 2, 8), widen_channel(v >> 12, 8), widen_channel(v >> 22, 8), widen_channel(v >> 30, 2) };
++    default:
++        return { widen_channel(v, 8), widen_channel(v >> 8, 8), widen_channel(v >> 16, 8), widen_channel(v >> 24, 8) };
++    }
++}
++
++static void encode_transfer_pixel(SceGxmTransferFormat format, uint8_t *dst, TransferPixel px) {
++    uint32_t v = 0;
++    switch (format) {
++    case SCE_GXM_TRANSFER_FORMAT_U8_R:
++        v = px.r;
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U4U4U4U4_ABGR:
++        v = narrow_channel(px.r, 4) | (narrow_channel(px.g, 4) << 4) | (narrow_channel(px.b, 4) << 8) | (narrow_channel(px.a, 4) << 12);
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U1U5U5U5_ABGR:
++        v = narrow_channel(px.r, 5) | (narrow_channel(px.g, 5) << 5) | (narrow_channel(px.b, 5) << 10) | (narrow_channel(px.a, 1) << 15);
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR:
++        v = narrow_channel(px.r, 5) | (narrow_channel(px.g, 6) << 5) | (narrow_channel(px.b, 5) << 11);
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U8U8_GR:
++        v = px.r | (px.g << 8);
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U8U8U8_BGR:
++        v = px.r | (px.g << 8) | (px.b << 16);
++        break;
++    case SCE_GXM_TRANSFER_FORMAT_U2U10U10U10_ABGR:
++        v = narrow_channel(px.r, 10) | (narrow_channel(px.g, 10) << 10) | (narrow_channel(px.b, 10) << 20) | (narrow_channel(px.a, 2) << 30);
++        break;
++    default:
++        v = px.r | (px.g << 8) | (px.b << 16) | (static_cast<uint32_t>(px.a) << 24);
++        break;
++    }
++    memcpy(dst, &v, gxm::get_bits_per_pixel(format) / 8);
++}
++
++static int64_t transfer_pixel_offset(const SceGxmTransferImage &img, SceGxmTransferType type, uint32_t x, uint32_t y) {
++    const int64_t pixel_bytes = gxm::get_bits_per_pixel(img.format) / 8;
++    if (type == SCE_GXM_TRANSFER_LINEAR)
++        return y * static_cast<int64_t>(img.stride) + x * pixel_bytes;
++    if (type == SCE_GXM_TRANSFER_TILED) {
++        const int64_t stride_pixel = img.stride / pixel_bytes;
++        const uint32_t texel_offset_in_tile = ((y % 32) * 32) + (x % 32);
++        const int64_t tile_address = (stride_pixel / 32) * (y / 32) + (x / 32);
++        return (tile_address * 1024 + texel_offset_in_tile) * pixel_bytes;
++    }
++    return texture::encode_morton(x, y, img.width, img.height) * pixel_bytes;
++}
++
++static void perform_transfer_convert(MemState &mem, const SceGxmTransferImage &src, const SceGxmTransferImage &dst, SceGxmTransferType src_type, SceGxmTransferType dst_type) {
++    const uint8_t *src_ptr = src.address.cast<uint8_t>().get(mem);
++    uint8_t *dst_ptr = dst.address.cast<uint8_t>().get(mem);
++
++    // Decode the whole source first so an overlapping destination never feeds back into the read.
++    std::vector<TransferPixel> pixels(static_cast<size_t>(src.width) * src.height);
++    for (uint32_t dy = 0; dy < src.height; dy++) {
++        for (uint32_t dx = 0; dx < src.width; dx++)
++            pixels[static_cast<size_t>(dy) * src.width + dx] = decode_transfer_pixel(src.format, src_ptr + transfer_pixel_offset(src, src_type, src.x + dx, src.y + dy));
++    }
++    for (uint32_t dy = 0; dy < src.height; dy++) {
++        for (uint32_t dx = 0; dx < src.width; dx++)
++            encode_transfer_pixel(dst.format, dst_ptr + transfer_pixel_offset(dst, dst_type, dst.x + dx, dst.y + dy), pixels[static_cast<size_t>(dy) * src.width + dx]);
++    }
++}
++
+ COMMAND(handle_transfer_copy) {
+     TRACY_FUNC_COMMANDS(handle_transfer_copy);
+     const uint32_t colorKeyValue = helper.pop<uint32_t>();
+@@ -206,19 +320,25 @@ COMMAND(handle_transfer_copy) {
+     SceGxmTransferType src_type = helper.pop<SceGxmTransferType>();
+     SceGxmTransferType dst_type = helper.pop<SceGxmTransferType>();
+ 
+-    if (src_fmt != dst_fmt) {
++    const bool converts = src_fmt != dst_fmt;
++    if (converts && !(is_convertible_transfer_format(src_fmt) && is_convertible_transfer_format(dst_fmt))) {
+         LOG_ERROR_ONCE("Unhandled format conversion from 0x{:0X} to 0x{:0X}", fmt::underlying(src_fmt), fmt::underlying(dst_fmt));
+         return;
+     }
+ 
+-    if (colorKeyMode != SCE_GXM_TRANSFER_COLORKEY_NONE && src_fmt != SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR) {
+-        LOG_ERROR_ONCE("Transfer copy with non-zero key mask not handled for format 0x{:0X}", fmt::underlying(src_fmt));
++    if (colorKeyMode != SCE_GXM_TRANSFER_COLORKEY_NONE && (converts || src_fmt != SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR)) {
++        LOG_ERROR_ONCE("Transfer copy with non-zero key mask not handled from format 0x{:0X} to 0x{:0X}", fmt::underlying(src_fmt), fmt::underlying(dst_fmt));
+     }
+ 
+     vulkan::CallbackRequestFunction copy_operation = [=, &mem]() {
+         const SceGxmTransferImage &src = images[0];
+         const SceGxmTransferImage &dst = images[1];
+ 
++        if (converts) {
++            perform_transfer_convert(mem, src, dst, src_type, dst_type);
++            return;
++        }
++
+         // Get bits per pixel of the image
+         const uint32_t bpp = gxm::get_bits_per_pixel(src.format);
+ 

@@ -56,10 +56,20 @@ for test in ee_add_inline ee_libm_p3 ee_div; do
     fi
     "$cc" "${flags[@]}" "$tests/${test}_test.c" "$platform/ee_float.c" "${objects[@]}" -lm -o "$build/$test.exe"
 done
+# the perf lines' frame-time histogram (src/platform/diag/p4diag_stats.c)
+"$cc" "${flags[@]}" -I"$platform/diag" "$tests/p4diag_hist_test.c" "$platform/diag/p4diag_stats.c" -o "$build/p4diag_hist.exe"
+host_tests=()
+if [[ $TARGET == linux-* ]]; then
+    # the 64-bit model's indirect-call adapters (src/platform/guest.c), and the kernel's carried pacing with polled waits (src/platform/kernel_thread.c),
+    # whose test is written for the i386 identity model
+    "$cc" "${flags[@]}" -DP4_PC=1 -I"$platform" "$tests/fn_adapt_clamp_test.c" "$platform/guest.c" "$platform/os/$os" "${libs[@]}" -o "$build/fn_adapt_clamp.exe"
+    "$cc" "${flags[@]}" --target=i386-linux-gnu -m32 -DP4_PC=1 -I"$platform" "$tests/kt_carry_poll_test.c" "$platform/kernel_thread.c" -o "$build/kt_carry_poll.exe"
+    host_tests=(fn_adapt_clamp kt_carry_poll)
+fi
 cd "$build"
 "${run[@]}" "./$exe" --version | tee version.txt
 grep -F "(commit ${P4PC_CHECK_SHA:0:12})" version.txt
-for test in cache disc managed cbs mods_folder reloaded texpack lodepng ee_libm_p3 ee_div ee_add_inline; do
+for test in cache disc managed cbs mods_folder reloaded texpack lodepng ee_libm_p3 ee_div ee_add_inline p4diag_hist "${host_tests[@]}"; do
     timeout 300 "${run[@]}" "./$test.exe"
 done
 timeout 300 "${run[@]}" ./modplan.exe /orpheus/src/tools/p3/tests/modplan/*.plan

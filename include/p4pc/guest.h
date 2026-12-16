@@ -9,6 +9,9 @@
  *                     host = base + guest, guest 0 is NULL. Guest code addresses are not host
  *                     addresses: P4_FN_G2H looks the retail address up in the function table
  *                     (src/platform/guest.c), P4_FN_H2G is the reverse.
+ *   fixed base        the 64-bit model on a 32-bit host (-DP4_GUEST_FIXED_BASE=<address>, the Linux i386
+ *                     debug build of the Vita's address model): the block sits at that address, and
+ *                     p4_guest_base is the constant, so every translation folds it.
  *
  * Rules for port code (CONTRIBUTING.md): never assume sizeof(void *) == 4; a seam that takes guest memory
  * takes a u32 guest address and converts it here; never store a host pointer into guest memory (the
@@ -22,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if __SIZEOF_POINTER__ == 8
+#if __SIZEOF_POINTER__ == 8 || defined(P4_GUEST_FIXED_BASE)
 #define P4_GUEST64 1
 #endif
 
@@ -35,7 +38,11 @@
 
 #ifdef P4_GUEST64
 
+#ifdef P4_GUEST_FIXED_BASE
+#define p4_guest_base ((uint8_t *)(uintptr_t)(P4_GUEST_FIXED_BASE))
+#else
 extern uint8_t *p4_guest_base;
+#endif
 
 /* Reserves and zero-fills the block (mmap / VirtualAlloc). Returns 0, or -1. Idempotent. */
 int p4_guest_init(void);
@@ -66,6 +73,8 @@ extern size_t p4_guest_image_size;
 #define P4_GUEST_STACKS_SIZE 0x01000000u
 void *p4_guest_stack_alloc(size_t size);
 void p4_guest_stack_free(void *p);
+/* The highest end the arena has handed out, as an offset from P4_GUEST_STACKS: its high-water mark (memory diagnostics). 64-bit model only. */
+uint32_t p4_guest_stack_arena_peak(void);
 
 /* Adds a window (guest base, host memory, size). p4_guest_init adds the three above; at most 8 windows. */
 void p4_guest_window(uint32_t guest, void *host, size_t size);

@@ -30,6 +30,17 @@ time. Tick mode advances one 1/29.97-second step per GetCurFrm, not per host sec
 Audio is decoded/queued as demux reaches it. After audio ends, fallback time continues
 from its endpoint. Loops restart until `mwPlyReleaseLp`.
 
+## Decode thread
+
+`movie.thread` / `P4PC_MOVIE_THREAD=1` (the default on the Vita only) moves the picture decode in `mpeg2_dec.c` to a thread of its own.
+`p4mpeg2_feed` queues the demuxed bytes and returns; the thread decodes them in order, at most 8 pictures ahead. `p4mpeg2_receive` and
+`p4mpeg2_pending` wait for it until it has a picture or nothing left to decode, so the player sees the same pictures in the same order as
+without it, and the frame schedule above is unchanged. The decoder gets ahead because the audio clock's one second of queued PCM makes the
+player demux about a second ahead. The thread logs `p4mpeg2: decode thread: ...` lines with the decode time per picture.
+`movie.skip` / `P4PC_MOVIE_SKIP=1` makes the decoder fail to open, which ends every movie at once.
+
+The Vita links its own FFmpeg build (`tools/p3vita/build-ffmpeg.sh`): the 8.0.1 decoders and libswscale with FFmpeg's NEON assembly off.
+
 ## Upload and invariants
 
 The player normally supplies a 16-byte stamped buffer identifying its held decoded

@@ -1,0 +1,15 @@
+# Scenario `town` (tools/p3vita/scenario.sh, save dorm-4-21-evening): the lounge's front door, the street's Town Map, Paulownia Mall (f008_001) on 4/21 Evening, measured while the hero
+# stands and walks the mall's square.
+include lib/load_slot1.route
+include lib/w4_to_place.route SLOT=1
+assert field=f008_001 control
+measure
+sleep 60
+shot mall
+hold up 90
+shot walk
+hold left 90
+shot side
+sleep 120
+shot idle
+exit 0

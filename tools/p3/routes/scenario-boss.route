@@ -1,0 +1,31 @@
+# Scenario `boss` (tools/p3vita/scenario.sh, save tartarus-entrance-4-30): the forced night of 4/30, the Clock gate, Thebel 2F-4F by their stairs (3400), Thebel 5F (f051_004) and its
+# guardian (3401: 3 Venus Eagles), measured from the fight's start for its first 900 flips after the first wheel (Cross at every wheel and page: Attack; the hero falls
+# about 1,300 flips after it, so the window ends before the Game Over).
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0                      # the Clock gate (3401, prompt 6): "Are you ready?" Yes
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=3000
+hold up 6
+label climb
+goto floor5 if field=f051_004
+teleport hit 3400 nudge=up post=3 press=cross             # the stairs of this floor
+talk idle=60 until control timeout=3000
+hold up 6
+goto climb
+label floor5
+teleport hit 3401 nudge=up post=3                         # the guardian: an auto box, the fight starts
+talk idle=60 until battle timeout=900
+measure
+talk idle=60 until battle=command timeout=3000
+shot wheel
+talk idle=40 until nobattle timeout=900 else=held
+log the fight ended before 900 flips
+exit 6
+label held
+shot fight
+assert battle
+exit 0

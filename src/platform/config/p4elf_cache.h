@@ -14,6 +14,11 @@
 #define P4ELF_CACHE_READ_ERROR (-1)  /* the executable could not be read from the disc image */
 #define P4ELF_CACHE_WRITE_ERROR (-2) /* the copy could not be written */
 
+/* Installs the disc read p4elf_cache_sync uses: 0 when all n bytes at offset were read, -1 otherwise. Without one it reads through stdio,
+ * whose offsets are 32-bit on the Vita while the executable sits past 2 GB there. A hook, not a call, because the cache's unit test links
+ * this file without the OS layer. */
+void p4elf_cache_set_disc_read(int (*read_fn)(const char *iso, long long offset, void *dst, size_t n));
+
 /* Makes the file at `cache` hold the `size` bytes at byte `offset` of the disc image `iso` (p4iso_locate_elf gives both). Returns 0 with `digest` set to the
  * SHA-256 (lowercase hex) of those bytes, and *rewrote (when not NULL) set to 1 when the file was written and 0 when the copy there already had exactly those
  * bytes; or a P4ELF_CACHE_* error (the copy may then be absent or incomplete; the next start compares it again and rewrites it). */

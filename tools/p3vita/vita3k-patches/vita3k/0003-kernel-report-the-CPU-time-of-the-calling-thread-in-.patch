@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Fri, 11 Dec 2026 06:26:00 +0000
+Subject: [PATCH 03/14] kernel: report the CPU time of the calling thread in
+ runClocks
+
+sceKernelGetThreadInfo left runClocks at zero, so a game reading its
+own thread's CPU load (Orpheus' frame hitch report, the Vita heartbeat)
+always saw none. Fill it for the calling thread with the CPU time of
+its host thread, in microseconds as on the console. The other threads
+stay at zero: Vita3K cannot ask for another host thread's CPU time.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../SceKernelThreadMgr/SceThreadmgr.cpp       | 26 ++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/vita3k/modules/SceKernelThreadMgr/SceThreadmgr.cpp b/vita3k/modules/SceKernelThreadMgr/SceThreadmgr.cpp
+index 6d0e9a33..43d35b7d 100644
+--- a/vita3k/modules/SceKernelThreadMgr/SceThreadmgr.cpp
++++ b/vita3k/modules/SceKernelThreadMgr/SceThreadmgr.cpp
+@@ -31,6 +31,12 @@
+ #include <utility>
+ 
+ #include <util/tracy.h>
++
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <time.h>
++#endif
+ TRACY_MODULE_NAME(SceThreadmgr);
+ 
+ inline static uint64_t get_current_time() {
+@@ -840,6 +846,20 @@ EXPORT(int, _sceKernelGetThreadExitStatus, SceUID thid, Ptr<SceInt32> pExitStatu
+     return 0;
+ }
+ 
++// The CPU time the calling host thread has used, in microseconds, which is the unit of runClocks.
++static SceUInt64 host_thread_cpu_us() {
++#ifdef _WIN32
++    FILETIME creation, exit, kernel, user;
++    GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user);
++    const auto to_us = [](const FILETIME &time) { return ((static_cast<SceUInt64>(time.dwHighDateTime) << 32) | time.dwLowDateTime) / 10; };
++    return to_us(kernel) + to_us(user);
++#else
++    timespec time{};
++    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
++    return static_cast<SceUInt64>(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
++#endif
++}
++
+ EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadInfo> pInfo) {
+     TRACY_FUNC(_sceKernelGetThreadInfo, threadId, pInfo);
+     STUBBED("STUB");
+@@ -860,7 +880,11 @@ EXPORT(SceInt32, _sceKernelGetThreadInfo, SceUID threadId, Ptr<SceKernelThreadIn
+ 
+     // TODO: SCE_KERNEL_ERROR_ILLEGAL_CONTEXT check
+ 
+-    if (!write_info(emuenv.mem, pInfo, thread->info(), size))
++    SceKernelThreadInfo full = thread->info();
++    // Only the calling thread's host thread can be asked for its CPU time, which is what a game measures its own load with.
++    if (thread->id == thread_id)
++        full.runClocks = host_thread_cpu_us();
++    if (!write_info(emuenv.mem, pInfo, full, size))
+         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_MEMORY_ACCESS);
+     return SCE_KERNEL_OK;
+ }

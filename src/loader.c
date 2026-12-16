@@ -21,7 +21,7 @@
 #include "platform/files/reloaded.h"
 #include "platform/mod/modgate.h"
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__vita__)
 #include "platform/config/p4iso.h"
 #define P4PC_PLAYER_DISC 1
 #endif

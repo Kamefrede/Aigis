@@ -131,4 +131,31 @@ static inline void p3a_get_bits(void *p, size_t n, const P4Mmi128 *g)
     }
 }
 
+/* An "r" operand that is a C pointer (is_ptr: __builtin_classify_type of it is 5): its register holds the guest address, as the EE's did, and a written one is read
+ * back as one. The bits of a host pointer are that address only in the identity model (and in the low half of a 64-bit host's pointer when the block happens to sit
+ * at a multiple of 4 GB); the fixed-base build's are not. Any other operand is its bits. */
+static inline void p3a_set_operand(P4Mmi128 *g, const void *p, size_t n, int is_ptr)
+{
+    const void *q;
+
+    if (!is_ptr) {
+        p3a_set_bits(g, p, n);
+        return;
+    }
+    __builtin_memcpy(&q, p, sizeof q);
+    p3a_li(g, P4_H2G(q));
+}
+
+static inline void p3a_get_operand(void *p, size_t n, const P4Mmi128 *g, int is_ptr)
+{
+    void *q;
+
+    if (!is_ptr) {
+        p3a_get_bits(p, n, g);
+        return;
+    }
+    q = P4_G2H(g->w[0]);
+    __builtin_memcpy(p, &q, sizeof q);
+}
+
 #endif /* P4PC_P3_VU_ASM_H */

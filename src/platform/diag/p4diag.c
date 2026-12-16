@@ -41,12 +41,12 @@ struct SDL_Window *p4pc_pad_sdl_window(void); /* src/platform/pad/pad_sdl.c */
 /* Called by the kernel after every flip's wait with the flip count, when set (src/platform/kernel_thread.c). Declared here, not in p4pc/platform.h: the
  * decomp's translation units include that header, and a new declaration there changed the 64-bit rewriter's census of a kernel file. */
 extern void (*p4pc_frame_hook)(unsigned flip);
+void (*p4diag_pmu_flip_hook)(void);
+void (*p4diag_window_hook)(const char *keys);
 
 /* ------------------------------------------------------------------ state */
 
 enum {
-    SLOW_NS = 42000000,         /* 2.5 ticks of 60 Hz */
-    HITCH_NS = 100000000,
     WINDOW_NS = 10000000000ll,  /* one perf line per ten seconds of play ... */
     MIN_LINE_FRAMES = 30,       /* ... or per area change, when at least this many flips are in it */
     AREA_EVERY = 15,            /* flips between area samples */
@@ -115,46 +115,6 @@ int p4diag_active(void)
         }
     }
     return D.active;
-}
-
-/* ------------------------------------------------------------------ statistics */
-
-void p4diag_stats_add(P4DiagStats *s, uint64_t frame_ns, uint64_t busy_ns)
-{
-    uint64_t ms = frame_ns / 1000000u, ticks = (frame_ns * 60u + 500000000u) / 1000000000u;
-
-    s->frames++;
-    s->sum_ns += frame_ns;
-    s->busy_ns += busy_ns;
-    if (frame_ns > s->max_ns) {
-        s->max_ns = frame_ns;
-    }
-    s->hist[ms < P4DIAG_HIST ? ms : P4DIAG_HIST - 1]++;
-    if (frame_ns >= SLOW_NS) {
-        s->slow++;
-    }
-    if (frame_ns >= HITCH_NS) {
-        s->hitch++;
-    }
-    s->cadence[ticks < 1 ? 0 : ticks > 4 ? 3 : ticks - 1]++;
-}
-
-unsigned p4diag_stats_percentile_ms(const P4DiagStats *s, unsigned percent)
-{
-    uint64_t want, seen = 0;
-    unsigned i;
-
-    if (s->frames == 0) {
-        return 0;
-    }
-    want = ((uint64_t)s->frames * percent + 99u) / 100u;
-    for (i = 0; i < P4DIAG_HIST; i++) {
-        seen += s->hist[i];
-        if (seen >= want) {
-            return i + 1;
-        }
-    }
-    return P4DIAG_HIST;
 }
 
 /* ------------------------------------------------------------------ the area */
@@ -362,6 +322,8 @@ static const char *arch_name(void)
     return "arm64";
 #elif defined(__i386__) || defined(_M_IX86)
     return "x86";
+#elif defined(__arm__)
+    return "arm";
 #else
     return "unknown-arch";
 #endif
@@ -387,6 +349,8 @@ static int program_path(char *out, size_t cap)
     (void)out;
     (void)cap;
     return 0;
+#elif defined(__vita__)
+    snprintf(out, cap, "app0:eboot.bin");
 #else
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
 
@@ -475,6 +439,17 @@ static void print_program(void)
     slash = last_separator(path);
     utc_text((time_t)(info.modify_time / 1000000000ll), date, sizeof date);
     say("program: %s, %llu bytes, modified %s", slash != NULL ? slash + 1 : path, (unsigned long long)info.size, date);
+}
+
+/* SDL3's SDL_GetSystemRAM is documented in MiB, but its Vita backend returns the byte count (the log read "memory 536870912 MiB"). */
+static int system_ram_mib(void)
+{
+    const int ram = SDL_GetSystemRAM();
+#ifdef __vita__
+    return ram >> 20;
+#else
+    return ram;
+#endif
 }
 
 static void cpu_name(char *out, size_t cap)
@@ -672,7 +647,7 @@ static void print_system(void)
     os_text(os, sizeof os);
     say("os: %s, %s, SDL platform %s", os[0] != '\0' ? os : "unknown", arch_name(), SDL_GetPlatform());
     cpu_name(cpu, sizeof cpu);
-    say("cpu: %s, %d logical cores; memory %d MiB", cpu, SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
+    say("cpu: %s, %d logical cores; memory %d MiB", cpu, SDL_GetNumLogicalCPUCores(), system_ram_mib());
 #ifdef __ANDROID__
     {
         char a[PROP_VALUE_MAX], b[PROP_VALUE_MAX], c[PROP_VALUE_MAX], d[PROP_VALUE_MAX], e[PROP_VALUE_MAX], f[PROP_VALUE_MAX], g[PROP_VALUE_MAX],
@@ -968,10 +943,18 @@ static void flush_window(uint64_t now)
         snprintf(label, sizeof label, "perf t=%.0fs area=\"%s\" fps=%.1f", seconds(now), area, span > 0.0 ? (double)D.window.frames / span : 0.0);
         cpu_text(cpu, sizeof cpu);
         print_stats_line(label, &D.window, cpu);
+        if (p4diag_window_hook != NULL) {
+            char keys[160];
+
+            snprintf(keys, sizeof keys, "t=%.0fs area=\"%s\"", seconds(now), area);
+            p4diag_window_hook(keys);
+        }
         D.perf_lines++;
         if (D.perf_lines == MAX_PERF_LINES) {
             say("perf lines stop here (%d): the summary at exit still counts everything", MAX_PERF_LINES);
         }
+    } else if (p4diag_window_hook != NULL) {
+        p4diag_window_hook(NULL);
     }
     memset(&D.window, 0, sizeof D.window);
     memset(D.cpu_hits, 0, sizeof D.cpu_hits);
@@ -1104,6 +1087,9 @@ static void on_frame(unsigned flip)
     uint64_t cpu = 0;
     const int have_cpu = p4_os_thread_cpu_ns(&cpu) == 0;
 
+    if (p4diag_pmu_flip_hook != NULL) {
+        p4diag_pmu_flip_hook();
+    }
     if (!D.display_done) {
         print_display();
     }
@@ -1164,6 +1150,17 @@ static void on_frame(unsigned flip)
     if (flip % AUDIO_EVERY == 0) {
         poll_audio(now);
     }
+}
+
+void p4diag_restart_window(void)
+{
+    const uint64_t now = p4_os_now_ns();
+
+    if (!D.started) {
+        return;
+    }
+    flush_window(now);
+    say("window restarted t=%.1fs", seconds(now));
 }
 
 /* ------------------------------------------------------------------ exit */

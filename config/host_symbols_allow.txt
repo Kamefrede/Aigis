@@ -25,6 +25,17 @@ __strlen_chk Bionic bounded strlen returns the same first-NUL count on valid str
 __divdi3 Compiler ABI signed 64-bit integer quotient, not host long; valid generated C divide operands have the same truncation-toward-zero result.
 __udivdi3 Compiler ABI unsigned 64-bit integer quotient, not host long; exact binary integer operation.
 __moddi3 Compiler ABI signed 64-bit remainder, not host long; the movie ring uses positive initialized byte/chunk capacities as divisors, with the same exact truncating integer remainder on every target.
+__aeabi_idiv ARM EABI compiler helper for signed 32-bit division (no hardware divider on Cortex-A9); exact truncating integer quotient, the same as the generated C divide.
+__aeabi_idivmod ARM EABI compiler helper for the signed 32-bit quotient and remainder; exact truncating integer operation.
+__aeabi_uidiv ARM EABI compiler helper for unsigned 32-bit division; exact binary integer operation.
+__aeabi_uidivmod ARM EABI compiler helper for the unsigned 32-bit quotient and remainder; exact binary integer operation.
+__aeabi_ldivmod ARM EABI compiler helper for the signed 64-bit quotient and remainder (__divdi3/__moddi3 elsewhere); exact truncating integer operation.
+__aeabi_memcpy ARM EABI compiler helper the compiler emits for aggregate copies; memcpy's byte contract on nonoverlapping valid ranges.
+__aeabi_memcpy4 ARM EABI memcpy for 4-byte aligned ranges; memcpy's byte contract.
+__aeabi_memcpy8 ARM EABI memcpy for 8-byte aligned ranges; memcpy's byte contract.
+__aeabi_memclr ARM EABI compiler helper that zeroes n bytes (memset with 0, arguments swapped); exact byte operation.
+__aeabi_memclr4 ARM EABI zeroing for 4-byte aligned ranges; exact byte operation.
+__aeabi_memclr8 ARM EABI zeroing for 8-byte aligned ranges; exact byte operation.
 __stack_chk_fail Compiler-generated fatal stack-corruption handler; no successful execution returns a value or writes guest state.
 ___chkstk_ms Compiler-generated MinGW stack probe; touches native stack pages only, never allocates guest memory or returns a game value.
 __chkstk_ms Same MinGW native stack probe after 32-bit COFF decoration normalization.

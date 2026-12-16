@@ -42,8 +42,9 @@ NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 FUSED = re.compile(
     r'^(?:fmadd|fmsub|fnmadd|fnmsub|fmla|fmls|fmlal2?|fmlsl2?|fmad|fmsb|fnmad|fnmsb|fnmla|fnmls'
-    r'|vfmadd\w*|vfmsub\w*|vfnmadd\w*|vfnmsub\w*|vfmaddsub\w*|vfmsubadd\w*)$')
-FLOAT = re.compile(r'^(?:f(?:add|sub|mul|div|sqrt)|v?(?:add|sub|mul|div|sqrt)(?:ss|sd|ps|pd))$')
+    r'|vfmadd\w*|vfmsub\w*|vfnmadd\w*|vfnmsub\w*|vfmaddsub\w*|vfmsubadd\w*'
+    r'|vfma\.f\d+|vfms\.f\d+|vfnma\.f\d+|vfnms\.f\d+)$')   # (32-bit ARM VFPv4/NEON; the Vita's VFPv3 has none: vmla/vmls are not fused)
+FLOAT = re.compile(r'^(?:f(?:add|sub|mul|div|sqrt)|v?(?:add|sub|mul|div|sqrt)(?:ss|sd|ps|pd)|v(?:add|sub|mul|div|sqrt)\.f(?:32|64))$')
 INSN = re.compile(r'^\s*[0-9a-f]+:\s*\t([^\s]+)(?:\s+(.*))?$')
 SYMBOL = re.compile(r'^[0-9a-f]+ <(.+)>:$')
 FILE_FORMAT = re.compile(r'file format (\S+)')

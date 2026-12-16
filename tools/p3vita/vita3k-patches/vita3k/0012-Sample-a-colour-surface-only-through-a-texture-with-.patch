@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sun, 13 Dec 2026 07:01:45 +0000
+Subject: [PATCH 12/14] Sample a colour surface only through a texture with its
+ stride
+
+sync_texture in the OpenGL backend bound the cached colour surface at a texture's address whatever the texture's rows. A
+guest that renders to a small target, frees it and allocates a larger texture at the same address got the old surface,
+grown to the texture's size and mostly blank, in place of the texture's memory. The write tracking cannot see this
+reuse: a surface smaller than a page is not protected, so it is never marked dirty.
+
+Persona 3 FES's port draws its start-up probes into 4x4 targets (32-byte rows) and deletes them. A 32x32 texture
+(128-byte rows) of the late-game Adamah crystals later landed at one probe target's address and sampled the stale
+surface, so the crystals drew grey instead of white, on every start that measured the probes.
+
+The Vulkan backend never matches a surface whose byte stride differs from the texture's
+(retrieve_color_surface_as_texture in vulkan/surface_cache.cpp). The OpenGL backend now returns 0 for a sampling lookup
+whose stride differs, and the texture cache reads the memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/renderer/src/gl/surface_cache.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/vita3k/renderer/src/gl/surface_cache.cpp b/vita3k/renderer/src/gl/surface_cache.cpp
+index 7fcbf5a6..8aabf0a3 100644
+--- a/vita3k/renderer/src/gl/surface_cache.cpp
++++ b/vita3k/renderer/src/gl/surface_cache.cpp
+@@ -197,6 +197,11 @@ GLuint GLSurfaceCache::retrieve_color_surface_texture_handle(const State &state,
+             // don't even try to match u8u8u8 with something else
+             return 0;
+ 
++        // A texture with other rows than the surface's is not this surface, as in the Vulkan backend (retrieve_color_surface_as_texture):
++        // the guest may put a texture where it freed a surface smaller than a page, whose memory writes are not tracked
++        if ((purpose == SurfaceTextureRetrievePurpose::SAMPLING) && (bytes_per_stride != info.pixel_stride * color::bytes_per_pixel(info.format)))
++            return 0;
++
+         // There are four situations I think of:
+         // 1. Different base address, lookup for write, in this case, if the cached surface range contains the given address, then
+         // probably this cached surface has already been freed GPU-wise. So erase.

@@ -17,6 +17,29 @@ static int seek64(FILE *f, long long off)
 #endif
 }
 
+static int (*disc_read)(const char *iso, long long offset, void *dst, size_t n);
+
+void p4elf_cache_set_disc_read(int (*read_fn)(const char *iso, long long offset, void *dst, size_t n))
+{
+    disc_read = read_fn;
+}
+
+static int read_disc(const char *iso, long long offset, void *dst, size_t n)
+{
+    FILE *in;
+    int rc;
+
+    if (disc_read != NULL) {
+        return disc_read(iso, offset, dst, n);
+    }
+    in = p4_host_fopen(iso, "rb");
+    rc = in != NULL && seek64(in, offset) == 0 && fread(dst, 1, n, in) == n ? 0 : -1;
+    if (in != NULL) {
+        fclose(in);
+    }
+    return rc;
+}
+
 /* True when the file at `path` has exactly `size` bytes and their SHA-256 is `digest`. */
 static int copy_matches(const char *path, long long size, const char *digest)
 {
@@ -51,22 +74,17 @@ static int copy_matches(const char *path, long long size, const char *digest)
 
 int p4elf_cache_sync(const char *iso, long long offset, long long size, const char *cache, char digest[P4_CONTENT_DIGEST_HEX + 1], int *rewrote)
 {
-    FILE *in, *out;
+    FILE *out;
     char *buf;
 
     if (rewrote != NULL) {
         *rewrote = 0;
     }
-    in = p4_host_fopen(iso, "rb");
     buf = size > 0 ? malloc((size_t)size) : NULL;
-    if (in == NULL || buf == NULL || seek64(in, offset) != 0 || fread(buf, 1, (size_t)size, in) != (size_t)size) {
-        if (in != NULL) {
-            fclose(in);
-        }
+    if (buf == NULL || read_disc(iso, offset, buf, (size_t)size) != 0) {
         free(buf);
         return P4ELF_CACHE_READ_ERROR;
     }
-    fclose(in);
     p4_content_digest(buf, (size_t)size, digest);
     if (copy_matches(cache, size, digest)) {
         free(buf);

@@ -60,7 +60,8 @@ p4diag: perf t=212s area="f12:r3 ev 176.1.0" fps=29.8 n=298 avg=33.5ms p50=34 p9
 
 - `area` is the field and room (`f12:r3`), the running event's three ids when a cutscene or event task is running (`ev 176.1.0`) and
   `battle` during a battle. `no-scene` is the title or a load.
-- `n` flips took `avg`; `p50`, `p95`, `p99` are the flip time that share of flips did not exceed (to the millisecond); `max`.
+- `n` flips took `avg`; `p50`, `p95`, `p99` are the flip time that share of flips did not exceed (to the millisecond below 100 ms, to 10 ms
+  from 100 ms to 2 s, never above `max`); `max`. The histogram is `src/platform/diag/p4diag_stats.c`, tested by `tools/p3/tests/p4diag_hist_test.c`.
   A 30 Hz game flips every 33 ms: `slow` counts flips of 42 ms or more (a missed tick), `hitch` 100 ms or more; `cad` counts flips of
   1, 2, 3 and 4 or more 60 Hz ticks.
 - `busy` is the game thread's CPU time per flip and its share of the flip. **A share near 100% means the CPU is the limit** (the game
@@ -159,6 +160,96 @@ The game can tell you when a newer release is out; there is no store that would.
 The GitHub issue form asks for the package or app version (the `build:` line, or `report.txt`), the platform, what happened, where and when,
 the settings that matter (Resolution, in particular), and the files above or the crash-report zip. Do not attach the disc image, the game executable, extracted
 game files, or save/memory-card files (unless a maintainer asks and you chose **INCLUDE MY SAVES**).
+
+## PS Vita development diagnostics
+
+A hardware run of the Vita build can turn on development diagnostics with one line in `env.txt` beside the ISO (`ux0:data/Orpheus/Persona3FES/`):
+`P3VITA_DIAG=` and a comma separated list. A player never has the file, so none of them runs. `tools/p3vita/run-vita-hw.sh` takes the line as an
+`ENV_LINE` and collects the files.
+
+| Name | What it writes |
+|---|---|
+| `heartbeat` | `heartbeat.log` beside `orpheus.log`: one line a second (phase, free memory, battery, each thread's CPU), synced to the card, so a run that dies without a log line or a dump still shows its last second (#43) |
+| `memory` | `p3vita: memory` lines in `orpheus.log`: the high-water marks of every pool of the 256 MiB budget, when a peak grows by 1 MiB, once a minute and at exit (#55) |
+| `powertick` | `sceKernelPowerTick` once a second, so a run with no input never reaches auto-suspend |
+| `pmu` | `p3vita: pmu` lines in `orpheus.log`: the Cortex-A9 counters (cycles, instructions, cache refills, stalls, mispredicts) of the game thread and the render thread, one line each after every `perf` line; needs `P4PC_DIAG=1` and the `p3pmu.skprx` plugin (#79, below) |
+
+For example `P3VITA_DIAG=heartbeat,memory`. The code is `src/platform/vita/diag_vita.c` and the files it names. Two more `env.txt` lines go with them:
+
+- `P3VITA_CLOCKS=arm,bus,gpu,xbar` sets those clocks in MHz at the start, for a measurement only (0 or a missing value leaves a clock as it is). One line
+  logs what was asked, the results and the clocks before and after: `p3vita: clocks: asked arm=444 bus=0 gpu=0 xbar=0 (0 leaves one), results 0x0 0x0 0x0 0x0;
+  before arm=333 ...; after arm=444 ...` (`src/platform/vita/power_vita.c`).
+
+None of them costs anything when it is not named: the hooks stay NULL.
+
+### `heartbeat.log`
+
+`HH:MM:SS.mmm uptime_ms phase P (ms in it) | userRW … KiB | battery …% …mV temp … charging … ac … | "thread name" 12ms 1% st1 …`. Each thread is its name in
+quotes, the milliseconds of CPU it used since the last line, that as a share of the time since the last line, and its kernel status. The threads are the
+main thread (the game's) and every thread made since the start: the render thread, the movie decode thread and SDL's audio thread among them. A thread
+that ends leaves the line. The kernel's current-CPU field is not printed: for a waiting thread it reads `-1` or `32767`, not where the thread ran.
+
+### CPU counters (`pmu`)
+
+The counters are per core, and only kernel code may set them up, so they come from a kernel plugin, `p3pmu.skprx` (`src/platform/vita/p3pmu/`). The
+VPK carries it beside the eboot. The eboot is a safe self, and taiHEN lets only unsafe selfs load kernel modules, so the plugin goes in `ux0:tai/config.txt`
+the way kubridge does, followed by a reboot:
+
+```
+*KERNEL
+ux0:app/P3VT00001/p3pmu.skprx
+```
+
+At start the game asks the resident plugin. When none answers, it tries to load the plugin itself; that fails for the safe eboot. A plugin that a crash
+left loaded answers on the next launch. Without the counters the run prints one line and is otherwise unchanged:
+
+```
+p3vita: pmu: off: cannot load ux0:app/P3VT00001/p3pmu.skprx: 0x90010009 (a safe self may not load kernel modules); list it under *KERNEL in ux0:tai/config.txt and reboot
+```
+
+With them, the self-test lines come first. The first two give the counts for code of known cost. A loop of 10 million instructions should give
+`ev68` near 10000000. Four walks over 1 MiB, 32 bytes apart, should give `ev03` near 131072. The third line shows each core's PMU state from before the
+plugin first touched it, and how often the plugin found its setup gone since (`rearms`). An odd `pmcr` (bit 0 set), nonzero `cnten` or `inten`, or
+any `rearms` mean other code uses the PMU too:
+
+```
+p3vita: pmu self-test loop: expect ev68=10000000 got ev68=... cycles=... cpi=... ratio=...
+p3vita: pmu self-test walk: expect ev03=131072 got ev03=... cycles=... cycles/refill=... ratio=...
+p3vita: pmu: midr=... pmcr=... core0=armed/pmcr=.../cnten=.../userenr=.../inten=.../rearms=0 core1=... core2=... core3=...
+```
+
+After each `perf` line comes one line a counted thread, with the same `t=` and `area=` keys:
+
+```
+p3vita: pmu t=40s area="..." thread=game spans=1210 clean=1100 moved=4 reset=0 clock=0 long=0 shared=106 cover=91.2% cpu_ms=36000.0 ratio=1.012 cycles=... ev68=... ev03=... ev01=... ev61=... ev60=... ev10=...
+```
+
+- **Spans.** A thread reads a point after every flip's wait, around every host sleep, and, for the render thread, around every buffer swap. A span
+  runs between two points. It counts only when it is clean (`src/platform/vita/pmu_span.h`). A clean span stays on one core, with no counter reset
+  and no clock change, lasts under 4 s, and has core cycles of 0.9 to 1.05 times the thread's own CPU time at the clock.
+- **The keys.** `moved`, `reset`, `clock`, `long` and `shared` count the dropped spans by reason. `cover` is the share of the thread's CPU time that clean
+  spans hold. `cpu_ms` is that CPU time. `ratio` is the core's cycles over the thread's own cycles in the clean spans, so the rest is interrupts and the
+  kernel. `cycles` and the `evNN` keys are sums over the clean spans, one key per event number.
+- **The events.** `ev68` counts instructions out of the rename stage, the A9's count of instructions. `ev03` and `ev01` count L1 data and instruction
+  refills. `ev61` and `ev60` count data-side and instruction-side stall cycles. `ev10` counts mispredicted branches. CPI is `cycles / ev68`.
+- **Low cover.** When another thread shares the game thread's core during a wait that is not a host sleep, the span is `shared` and drops out. One case
+  is the wait for the render thread. The window's counts then rest on fewer spans.
+
+The plugin's `p3pmuConfigure` syscall picks other events. Vita3K loads the plugin, but it has no PMU, so the plugin reports none there. `tools/p3vita/pmu-test/run.sh`
+tests the span logic on the host. `tools/p3vita/scenario.sh` takes `P3VITA_SCENARIO_ENV="P3VITA_DIAG=pmu"` for a Vita3K run.
+
+### Per-draw counters in Vita3K (#83)
+
+Our Vita3K (a patch of `tools/p3vita/vita3k-patches/`, built by `tools/p3vita/build-vita3k.sh`) writes one CSV line per GXM draw when `VITA3K_DRAW_COUNTERS`
+names the file; without it nothing is counted.
+
+- **D lines.** The frame (display queue entries before the draw), the draw's rank in it, the scene (BeginScene count), the vertex and fragment GXP
+  hashes, index count and instances, each program's primary instruction count and branches (static: a program with branches may run fewer or more),
+  the fragment program's SMP texture reads and iterated (non-dependent) reads, discard, depth replace, mask update, blend (the raw `SceGxmBlendInfo`,
+  0 without blending), depth function and write, stencil function, colour format, whether the host drew it, and two fragment counts from the host
+  GPU: `samples_passed` (after the depth and stencil tests and discard, in submission order: no hidden-surface removal) and
+  `fragment_invocations` (fragment shader runs, before discard).
+- **S lines.** Each scene's render target size, multisample mode, colour and depth formats.
 
 ## Tests
 

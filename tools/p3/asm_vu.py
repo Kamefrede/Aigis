@@ -289,9 +289,10 @@ def translate(body):
             elif kind == "f":
                 pre.append("float _p3t%d = (float)(%s); P4Mmi128 _p3o%d; __builtin_memset(&_p3o%d, 0, sizeof _p3o%d); p3a_set_bits(&_p3o%d, &_p3t%d, sizeof _p3t%d);" % (k, expr, k, k, k, k, k, k))
             else:
-                pre.append("__typeof__(0 ? (%s) : (%s)) _p3t%d = (%s); P4Mmi128 _p3o%d; __builtin_memset(&_p3o%d, 0, sizeof _p3o%d); p3a_set_bits(&_p3o%d, &_p3t%d, sizeof _p3t%d);" % (expr, expr, k, expr, k, k, k, k, k, k))
+                pre.append("__typeof__(0 ? (%s) : (%s)) _p3t%d = (%s); P4Mmi128 _p3o%d; __builtin_memset(&_p3o%d, 0, sizeof _p3o%d); "
+                           "p3a_set_operand(&_p3o%d, &_p3t%d, sizeof _p3t%d, __builtin_classify_type(_p3t%d) == 5);" % (expr, expr, k, expr, k, k, k, k, k, k, k))
             if is_out:
-                post.append("p3a_get_bits(&(%s), sizeof(%s), &_p3o%d);" % (expr, expr, k))
+                post.append("p3a_get_operand(&(%s), sizeof(%s), &_p3o%d, __builtin_classify_type(%s) == 5);" % (expr, expr, k, expr))
         else:
             return None
     decl = "".join("P4Mmi128 _p3g%d; __builtin_memset(&_p3g%d, 0, sizeof _p3g%d); " % (n, n, n) for n in sorted(em.gprs))

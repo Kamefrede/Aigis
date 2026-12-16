@@ -24,23 +24,38 @@ void p4diag_startup(const char *executable, const char *mods);
 /* Prints the summary and the clean-exit line, once. Runs from atexit; Android's exit wrapper calls it first, as the log thread stops draining soon after. */
 void p4diag_shutdown(void);
 
+/* Ends the current perf window here (its line is printed when it holds enough flips), starts the next and prints "p4diag: window restarted t=<s>": the input
+ * script's `measure` step, after which the perf lines are the scene's (tools/p3vita/scenario.sh). */
+void p4diag_restart_window(void);
+
+/* Set by the Vita's CPU counters (src/platform/vita/pmu_diag_vita.c), NULL elsewhere: after every flip's wait, and at the end of every perf window with
+ * its line's keys ("t=12s area=\"...\"", NULL for a window too short for a line). Both run on the game thread. */
+extern void (*p4diag_pmu_flip_hook)(void);
+extern void (*p4diag_window_hook)(const char *keys);
+
 /* ---- the parts the test drives ---- */
 
-enum { P4DIAG_HIST = 256 }; /* 1 ms bins up to 255 ms; the last bin holds everything slower */
+enum { P4DIAG_HIST = 291 }; /* 1 ms bins up to 100 ms, 10 ms bins up to 2 s; the last bin holds everything slower */
 
 typedef struct P4DiagStats {
     uint32_t frames;
     uint32_t slow;       /* flips that took 42 ms or more: a 30 Hz game missed a tick */
     uint32_t hitch;      /* 100 ms or more */
     uint32_t cadence[4]; /* flips that took 1, 2, 3 and 4 or more 60 Hz ticks */
-    uint64_t sum_ns, busy_ns, max_ns;
+    uint64_t sum_ns, busy_ns, max_ns, busy_max_ns;
     uint32_t hist[P4DIAG_HIST];
+    uint32_t busy_hist[P4DIAG_HIST]; /* the same bins over `busy_ns` */
 } P4DiagStats;
 
 /* Adds one flip: `frame_ns` from the last flip to this one, `busy_ns` of the game thread's CPU time in it (0 when unknown). */
 void p4diag_stats_add(P4DiagStats *s, uint64_t frame_ns, uint64_t busy_ns);
-/* The smallest millisecond value that `percent` (1..100) of the flips did not exceed, to the bin: 34 means "at most 34 ms". 0 for no flips. */
+/* The histogram bin of a flip that took `frame_ns`. */
+unsigned p4diag_hist_bin(uint64_t frame_ns);
+/* The smallest millisecond value that `percent` (1..100) of the flips did not exceed, to the bin (1 ms below 100 ms, 10 ms below 2 s), never above the
+ * slowest flip: 34 means "at most 34 ms". 0 for no flips. */
 unsigned p4diag_stats_percentile_ms(const P4DiagStats *s, unsigned percent);
+/* The same over the game thread's CPU time per flip (`busy_ns`). */
+unsigned p4diag_stats_busy_percentile_ms(const P4DiagStats *s, unsigned percent);
 
 typedef struct P4DiagArea {
     int scene, event, battle;

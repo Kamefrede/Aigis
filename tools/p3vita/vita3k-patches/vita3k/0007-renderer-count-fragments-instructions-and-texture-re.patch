@@ -1,0 +1,628 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sat, 12 Dec 2026 12:33:35 +0000
+Subject: [PATCH 07/14] renderer: count fragments, instructions and texture
+ reads per draw
+
+With VITA3K_DRAW_COUNTERS naming a CSV, every GXM draw gets one line: its
+frame (display queue entries before it), scene and rank in the frame,
+the static counts of its vertex and fragment programs (primary
+instructions, branches, SMP texture reads, iterated non-dependent reads,
+discard, depth replace), its index count and instances, blend, depth,
+stencil and mask update state and its colour format. Every scene gets
+one line with its render target size. The OpenGL backend wraps each
+draw in a GL_SAMPLES_PASSED query, plus a GL_FRAGMENT_SHADER_INVOCATIONS
+one on GL 4.6, read back without stalling, so lines come a few frames
+late. Without the variable no command is added and nothing is counted.
+---
+ vita3k/modules/SceGxm/SceGxm.cpp              |  21 ++
+ vita3k/renderer/CMakeLists.txt                |   1 +
+ vita3k/renderer/include/renderer/commands.h   |   8 +-
+ .../renderer/include/renderer/draw_counters.h | 105 +++++++++
+ .../include/renderer/driver_functions.h       |   2 +
+ vita3k/renderer/include/renderer/state.h      |   4 +
+ vita3k/renderer/include/renderer/types.h      |   1 +
+ vita3k/renderer/src/batch.cpp                 |   8 +-
+ vita3k/renderer/src/creation.cpp              |  11 +
+ vita3k/renderer/src/draw_counters.cpp         | 220 ++++++++++++++++++
+ vita3k/renderer/src/gl/draw.cpp               |   6 +
+ vita3k/renderer/src/scene.cpp                 |  18 ++
+ 12 files changed, 402 insertions(+), 3 deletions(-)
+ create mode 100644 vita3k/renderer/include/renderer/draw_counters.h
+ create mode 100644 vita3k/renderer/src/draw_counters.cpp
+
+diff --git a/vita3k/modules/SceGxm/SceGxm.cpp b/vita3k/modules/SceGxm/SceGxm.cpp
+index f41f9b6c..b7339bad 100644
+--- a/vita3k/modules/SceGxm/SceGxm.cpp
++++ b/vita3k/modules/SceGxm/SceGxm.cpp
+@@ -1770,6 +1770,12 @@ EXPORT(int, sceGxmBeginScene, SceGxmContext *context, uint32_t flags, const SceG
+     renderer::set_context(*emuenv.renderer, context->renderer.get(), renderTarget->renderer.get(), color_surface_copy,
+         depth_stencil_surface_copy);
+ 
++    if (renderer::DrawCounters *counters = emuenv.renderer->draw_counters.get()) {
++        const renderer::SceneCounterInfo info{ counters->frame, ++counters->scene, renderTarget->width, renderTarget->height,
++            static_cast<uint32_t>(renderTarget->renderer->multisample_mode) };
++        renderer::add_command(context->renderer.get(), renderer::CommandOpcode::CountScene, nullptr, info);
++    }
++
+     const std::uint32_t xmax = (validRegion ? validRegion->xMax : renderTarget->width - 1);
+     const std::uint32_t ymax = (validRegion ? validRegion->yMax : renderTarget->height - 1);
+ 
+@@ -2392,6 +2398,11 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
+ 
+     renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context);
+ 
++    if (renderer::DrawCounters *counters = emuenv.renderer->draw_counters.get()) {
++        counters->frame++;
++        counters->draw = 0;
++    }
++
+     return 0;
+ }
+ 
+@@ -2469,6 +2480,14 @@ static void gxmSetUniformBuffers(renderer::State &state, GxmState &gxm, SceGxmCo
+     }
+ }
+ 
++static void count_draw(EmuEnvState &emuenv, SceGxmContext *context, SceGxmPrimitiveType type, uint32_t count, uint32_t instances) {
++    renderer::DrawCounters *counters = emuenv.renderer->draw_counters.get();
++    if (!counters)
++        return;
++    const renderer::DrawCounterKey key{ counters->frame, counters->scene, counters->draw++ };
++    renderer::add_command(context->renderer.get(), renderer::CommandOpcode::CountDraw, nullptr, key, type, count, instances);
++}
++
+ static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, const SceUID thread_id, SceGxmContext *context, SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, Ptr<const void> indexData, uint32_t indexCount, uint32_t instanceCount) {
+     if (!context || !indexData)
+         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+@@ -2573,6 +2592,7 @@ static int gxmDrawElementGeneral(EmuEnvState &emuenv, const char *export_name, c
+         }
+     }
+ 
++    count_draw(emuenv, context, primType, indexCount, instanceCount);
+     renderer::draw(*emuenv.renderer, context->renderer.get(), primType, actual_index_type, indexData, indexCount, instanceCount, base_vertex);
+ 
+     // increase the ringbuffer position if a default vertex or fragment buffer was reserved, we know the new position will fit in the ringbuffer
+@@ -2716,6 +2736,7 @@ EXPORT(int, sceGxmDrawPrecomputed, SceGxmContext *context, SceGxmPrecomputedDraw
+         }
+     }
+ 
++    count_draw(emuenv, context, draw->type, draw->vertex_count, draw->instance_count);
+     renderer::draw(*emuenv.renderer, context->renderer.get(), draw->type, draw->index_format, draw->index_data, draw->vertex_count, draw->instance_count, draw->base_vertex);
+ 
+     // increase the ringbuffer position if a default vertex or fragment buffer was reserved, we know the new position will fit in the ringbuffer
+diff --git a/vita3k/renderer/CMakeLists.txt b/vita3k/renderer/CMakeLists.txt
+index 3b7f40f1..1a1c79b1 100644
+--- a/vita3k/renderer/CMakeLists.txt
++++ b/vita3k/renderer/CMakeLists.txt
+@@ -40,6 +40,7 @@ add_library(
+ 
+ 	src/batch.cpp
+ 	src/creation.cpp
++	src/draw_counters.cpp
+ 	src/renderer.cpp
+ 	src/scene.cpp
+ 	src/shaders.cpp
+diff --git a/vita3k/renderer/include/renderer/commands.h b/vita3k/renderer/include/renderer/commands.h
+index e00782c0..4787e55c 100644
+--- a/vita3k/renderer/include/renderer/commands.h
++++ b/vita3k/renderer/include/renderer/commands.h
+@@ -84,7 +84,13 @@ enum class CommandOpcode : std::uint8_t {
+     NewFrame,
+ 
+     DestroyRenderTarget,
+-    DestroyContext
++    DestroyContext,
++
++    /**
++     * Key the next scene or draw for the per-draw counters (draw_counters.h).
++     */
++    CountScene,
++    CountDraw
+ };
+ 
+ enum CommandErrorCode {
+diff --git a/vita3k/renderer/include/renderer/draw_counters.h b/vita3k/renderer/include/renderer/draw_counters.h
+new file mode 100644
+index 00000000..af47bb21
+--- /dev/null
++++ b/vita3k/renderer/include/renderer/draw_counters.h
+@@ -0,0 +1,105 @@
++// Vita3K emulator project
++// Copyright (C) 2026 Vita3K team
++//
++// This program is free software; you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation; either version 2 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License along
++// with this program; if not, write to the Free Software Foundation, Inc.,
++// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++
++#pragma once
++
++#include <util/hash.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <deque>
++#include <map>
++#include <memory>
++
++struct MemState;
++struct SceGxmProgram;
++
++namespace renderer {
++
++struct GxmRecordState;
++
++// What a draw is keyed by: the guest's display queue entries before it, its BeginScene count since boot and its
++// rank among the frame's draws. Taken on the guest thread at the draw, carried to the render thread by a command.
++struct DrawCounterKey {
++    uint32_t frame;
++    uint32_t scene;
++    uint32_t draw;
++};
++
++struct SceneCounterInfo {
++    uint32_t frame;
++    uint32_t scene;
++    uint16_t width;
++    uint16_t height;
++    uint32_t multisample;
++};
++
++// A static look at a GXP program's primary (per vertex or per fragment) program.
++struct ProgramCounts {
++    uint32_t instructions = 0;
++    uint32_t secondary_instructions = 0;
++    uint32_t branches = 0;
++    uint32_t texture_reads = 0; // SMP instructions: dependent reads
++    uint32_t iterated_texture_reads = 0; // non-dependent reads the iterators do before the program runs
++    bool discard = false;
++    bool depth_replace = false;
++};
++
++ProgramCounts count_program(const SceGxmProgram &program);
++
++// Per-draw counters for performance models, on when VITA3K_DRAW_COUNTERS names the CSV to write.
++// The guest side (frame, scene, draw) is only touched by the threads issuing GXM calls; the rest by the render thread.
++// With the OpenGL backend each draw is wrapped in a GL_SAMPLES_PASSED query (and a fragment shader invocation query
++// where the driver has one); their results are read without stalling, so rows come out a few frames late.
++struct DrawCounters {
++    uint32_t frame = 0;
++    uint32_t scene = 0;
++    uint32_t draw = 0;
++
++    static std::unique_ptr<DrawCounters> from_environment();
++    ~DrawCounters();
++
++    void begin_scene(const GxmRecordState &record, const SceneCounterInfo &scene);
++    void begin_draw(const GxmRecordState &record, const MemState &mem, const DrawCounterKey &key, uint32_t primitive, uint32_t index_count, uint32_t instances);
++    // around the host draw call of the draw begin_draw opened, if it is not dropped
++    void begin_host_draw();
++    void end_host_draw();
++    void end_draw();
++    void flush(bool wait);
++
++    bool count_fragments = false;
++    bool count_invocations = false;
++
++private:
++    struct Row {
++        char text[384];
++        uint32_t queries[2] = {};
++        bool drawn = false;
++    };
++
++    explicit DrawCounters(FILE *file);
++    uint32_t take_query();
++
++    FILE *file;
++    std::deque<Row> rows;
++    Row *open_row = nullptr;
++    std::deque<uint32_t> free_queries;
++    std::map<Sha256Hash, ProgramCounts> programs;
++    const ProgramCounts &counts(const Sha256Hash &hash, const SceGxmProgram &program);
++};
++
++} // namespace renderer
+diff --git a/vita3k/renderer/include/renderer/driver_functions.h b/vita3k/renderer/include/renderer/driver_functions.h
+index ee0d4f52..2136eac4 100644
+--- a/vita3k/renderer/include/renderer/driver_functions.h
++++ b/vita3k/renderer/include/renderer/driver_functions.h
+@@ -76,5 +76,7 @@ COMMAND(handle_wait_sync_object);
+ COMMAND(handle_notification);
+ COMMAND(handle_set_screen_filter);
+ COMMAND(new_frame);
++COMMAND(handle_count_scene);
++COMMAND(handle_count_draw);
+ 
+ } // namespace renderer
+diff --git a/vita3k/renderer/include/renderer/state.h b/vita3k/renderer/include/renderer/state.h
+index b0268d3a..95fabeb4 100644
+--- a/vita3k/renderer/include/renderer/state.h
++++ b/vita3k/renderer/include/renderer/state.h
+@@ -19,6 +19,7 @@
+ 
+ #include <features/state.h>
+ #include <renderer/commands.h>
++#include <renderer/draw_counters.h>
+ #include <renderer/frame_host.h>
+ #include <renderer/types.h>
+ #include <threads/queue.h>
+@@ -123,6 +124,9 @@ struct State {
+ 
+     int last_scene_id = 0;
+ 
++    // null unless VITA3K_DRAW_COUNTERS is set
++    std::unique_ptr<DrawCounters> draw_counters;
++
+     // on Vulkan, this is actually the number of pipelines compiled
+     uint32_t shaders_count_compiled = 0;
+     uint32_t programs_count_pre_compiled = 0;
+diff --git a/vita3k/renderer/include/renderer/types.h b/vita3k/renderer/include/renderer/types.h
+index e9b8bc1b..71b03554 100644
+--- a/vita3k/renderer/include/renderer/types.h
++++ b/vita3k/renderer/include/renderer/types.h
+@@ -229,6 +229,7 @@ struct ShaderProgram {
+ };
+ 
+ struct FragmentProgram : ShaderProgram {
++    uint32_t blend_info = 0; // the SceGxmBlendInfo the program was patched with, 0 without blending
+ };
+ 
+ struct VertexProgram : ShaderProgram {
+diff --git a/vita3k/renderer/src/batch.cpp b/vita3k/renderer/src/batch.cpp
+index 49866572..669a2239 100644
+--- a/vita3k/renderer/src/batch.cpp
++++ b/vita3k/renderer/src/batch.cpp
+@@ -88,6 +88,8 @@ static bool can_run_before_readbacks(CommandOpcode opcode) {
+     case CommandOpcode::SyncSurfaceData:
+     case CommandOpcode::WaitSyncObject:
+     case CommandOpcode::NewFrame:
++    case CommandOpcode::CountScene:
++    case CommandOpcode::CountDraw:
+         return true;
+     default:
+         return false;
+@@ -128,7 +130,9 @@ static void process_batch(renderer::State &state, const FeatureState &features,
+         { CommandOpcode::SetScreenFilter, cmd_handle_set_screen_filter },
+         { CommandOpcode::NewFrame, cmd_new_frame },
+         { CommandOpcode::DestroyRenderTarget, cmd_handle_destroy_render_target },
+-        { CommandOpcode::DestroyContext, cmd_handle_destroy_context }
++        { CommandOpcode::DestroyContext, cmd_handle_destroy_context },
++        { CommandOpcode::CountScene, cmd_handle_count_scene },
++        { CommandOpcode::CountDraw, cmd_handle_count_draw }
+     };
+ 
+     // the guest may have written textures since the previous command list
+@@ -149,7 +153,7 @@ static void process_batch(renderer::State &state, const FeatureState &features,
+             state.complete_readbacks(mem, true);
+ 
+         // draws and state changes neither write guest memory nor let the guest write it in between
+-        if (cmd->opcode != CommandOpcode::Draw && cmd->opcode != CommandOpcode::SetState)
++        if (cmd->opcode != CommandOpcode::Draw && cmd->opcode != CommandOpcode::SetState && cmd->opcode != CommandOpcode::CountScene && cmd->opcode != CommandOpcode::CountDraw)
+             state.get_texture_cache()->invalidate_hashes();
+ 
+         auto handler = handlers.find(cmd->opcode);
+diff --git a/vita3k/renderer/src/creation.cpp b/vita3k/renderer/src/creation.cpp
+index 21bf1615..c482f4ef 100644
+--- a/vita3k/renderer/src/creation.cpp
++++ b/vita3k/renderer/src/creation.cpp
+@@ -32,6 +32,8 @@
+ #include <util/log.h>
+ #include <util/tracy.h>
+ 
++#include <bit>
++
+ namespace renderer {
+ 
+ static void layout_ssbo_offset_from_uniform_buffer_sizes(UniformBufferSizes &sizes, UniformBufferSizes &offsets, std::size_t &total_hold) {
+@@ -193,6 +195,9 @@ bool create(std::unique_ptr<FragmentProgram> &fp, State &state, const SceGxmProg
+         return false;
+     }
+ 
++    if (blend)
++        fp->blend_info = std::bit_cast<uint32_t>(*blend);
++
+     // Try to hash this shader
+     fp->hash = sha256(&program, program.size);
+     gxp_ptr_map.emplace(fp->hash, &program);
+@@ -281,6 +286,12 @@ bool init(FrameHost &frame, std::unique_ptr<State> &state, Backend backend, cons
+ 
+     state->current_backend = backend;
+ 
++    state->draw_counters = DrawCounters::from_environment();
++    if (state->draw_counters && backend == Backend::OpenGL) {
++        state->draw_counters->count_fragments = true;
++        state->draw_counters->count_invocations = GLAD_GL_VERSION_4_6;
++    }
++
+     // Can change this
+     state->command_buffer_queue.maxPendingCount_ = 30;
+ 
+diff --git a/vita3k/renderer/src/draw_counters.cpp b/vita3k/renderer/src/draw_counters.cpp
+new file mode 100644
+index 00000000..58c0cd1c
+--- /dev/null
++++ b/vita3k/renderer/src/draw_counters.cpp
+@@ -0,0 +1,220 @@
++// Vita3K emulator project
++// Copyright (C) 2026 Vita3K team
++//
++// This program is free software; you can redistribute it and/or modify
++// it under the terms of the GNU General Public License as published by
++// the Free Software Foundation; either version 2 of the License, or
++// (at your option) any later version.
++//
++// This program is distributed in the hope that it will be useful,
++// but WITHOUT ANY WARRANTY; without even the implied warranty of
++// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++// GNU General Public License for more details.
++//
++// You should have received a copy of the GNU General Public License along
++// with this program; if not, write to the Free Software Foundation, Inc.,
++// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++
++#include <renderer/draw_counters.h>
++
++#include <renderer/types.h>
++#include <shader/usse_program_analyzer.h>
++#include <util/log.h>
++
++#include <glad/glad.h>
++
++#include <cstdlib>
++
++namespace renderer {
++
++// Unread queries past this many draws are waited for: a run without frames would otherwise grow the queue without end.
++static constexpr size_t MAX_ROWS_IN_FLIGHT = 16384;
++
++static bool is_texture_sample(const uint64_t instruction) {
++    return (instruction >> 59) == 0b11100;
++}
++
++ProgramCounts count_program(const SceGxmProgram &program) {
++    ProgramCounts counts;
++    counts.instructions = program.primary_program_instr_count;
++    if (program.is_secondary_program_available())
++        counts.secondary_instructions = static_cast<uint32_t>(program.secondary_program_end() - program.secondary_program_start());
++    counts.discard = program.is_discard_used();
++    counts.depth_replace = program.is_depth_replace_used();
++
++    const uint64_t *code = program.primary_program_start();
++    for (uint32_t i = 0; i < counts.instructions; i++) {
++        uint8_t predicate;
++        int32_t offset;
++        if (shader::usse::is_branch(code[i], predicate, offset))
++            counts.branches++;
++        if (is_texture_sample(code[i]))
++            counts.texture_reads++;
++    }
++
++    if (program.is_fragment()) {
++        const SceGxmProgramVertexVaryings *varyings = program.vertex_varyings();
++        const SceGxmProgramAttributeDescriptor *descriptor = varyings->frag_attribute_descriptor();
++        for (uint32_t i = 0; i < varyings->varyings_count; i++) {
++            if ((descriptor[i].attribute_info & 0x40F) != 0xF)
++                counts.iterated_texture_reads++;
++        }
++    }
++    return counts;
++}
++
++std::unique_ptr<DrawCounters> DrawCounters::from_environment() {
++    const char *path = std::getenv("VITA3K_DRAW_COUNTERS");
++    if (!path || !*path)
++        return nullptr;
++    FILE *file = std::fopen(path, "w");
++    if (!file) {
++        LOG_ERROR("Cannot open the draw counters file {}", path);
++        return nullptr;
++    }
++    LOG_INFO("Per-draw counters in {}", path);
++    return std::unique_ptr<DrawCounters>(new DrawCounters(file));
++}
++
++DrawCounters::DrawCounters(FILE *file)
++    : file(file) {
++    std::setvbuf(file, nullptr, _IOFBF, 1 << 16);
++    std::fputs("# VITA3K_DRAW_COUNTERS\n"
++               "# S,frame,scene,width,height,multisample,color_format,color_width,color_height,depth_format\n"
++               "# D,frame,draw,scene,vertex_hash,fragment_hash,primitive,indices,instances,vertex_instructions,vertex_branches,"
++               "fragment_instructions,fragment_secondary_instructions,fragment_branches,texture_reads,iterated_texture_reads,discard,depth_replace,"
++               "fragment_program_mode,mask_update,blend,depth_func,depth_write,stencil_func,color_format,drawn,samples_passed,fragment_invocations\n",
++        file);
++}
++
++DrawCounters::~DrawCounters() {
++    // The GL context is gone by now: the draws whose queries were still unread keep -1.
++    for (const Row &row : rows) {
++        if (row.text[0] == 'D')
++            std::fprintf(file, "%s,%d,-1,-1\n", row.text, row.drawn);
++        else
++            std::fprintf(file, "%s\n", row.text);
++    }
++    std::fclose(file);
++}
++
++const ProgramCounts &DrawCounters::counts(const Sha256Hash &hash, const SceGxmProgram &program) {
++    auto found = programs.find(hash);
++    if (found == programs.end())
++        found = programs.emplace(hash, count_program(program)).first;
++    return found->second;
++}
++
++uint32_t DrawCounters::take_query() {
++    if (free_queries.empty()) {
++        GLuint query;
++        glGenQueries(1, &query);
++        return query;
++    }
++    const uint32_t query = free_queries.front();
++    free_queries.pop_front();
++    return query;
++}
++
++void DrawCounters::begin_scene(const GxmRecordState &record, const SceneCounterInfo &info) {
++    Row &row = rows.emplace_back();
++    const bool has_color = static_cast<bool>(record.color_surface.data);
++    const bool has_depth = static_cast<bool>(record.depth_stencil_surface.depth_data) || static_cast<bool>(record.depth_stencil_surface.stencil_data);
++    std::snprintf(row.text, sizeof(row.text), "S,%u,%u,%u,%u,%u,%x,%u,%u,%x", info.frame, info.scene, info.width, info.height, info.multisample,
++        has_color ? static_cast<uint32_t>(record.color_surface.colorFormat) : 0u, has_color ? record.color_surface.width : 0u,
++        has_color ? record.color_surface.height : 0u, has_depth ? static_cast<uint32_t>(record.depth_stencil_surface.get_format()) : 0u);
++    flush(false);
++}
++
++static uint64_t hash_prefix(const Sha256Hash &hash) {
++    uint64_t prefix = 0;
++    for (int i = 0; i < 8; i++)
++        prefix = (prefix << 8) | hash[i];
++    return prefix;
++}
++
++void DrawCounters::begin_draw(const GxmRecordState &record, const MemState &mem, const DrawCounterKey &key, uint32_t primitive, uint32_t index_count, uint32_t instances) {
++    const SceGxmVertexProgram &vertex_program = *record.vertex_program.get(mem);
++    const SceGxmFragmentProgram &fragment_program = *record.fragment_program.get(mem);
++    const ProgramCounts &vertex = counts(vertex_program.renderer_data->hash, *vertex_program.program.get(mem));
++    const ProgramCounts &fragment = counts(fragment_program.renderer_data->hash, *fragment_program.program.get(mem));
++    const bool has_color = static_cast<bool>(record.color_surface.data);
++
++    Row &row = rows.emplace_back();
++    std::snprintf(row.text, sizeof(row.text), "D,%u,%u,%u,%016llx,%016llx,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%u,%d,%08x,%u,%u,%u,%x", key.frame, key.draw, key.scene,
++        static_cast<unsigned long long>(hash_prefix(vertex_program.renderer_data->hash)),
++        static_cast<unsigned long long>(hash_prefix(fragment_program.renderer_data->hash)), primitive, index_count, instances, vertex.instructions,
++        vertex.branches, fragment.instructions, fragment.secondary_instructions, fragment.branches, fragment.texture_reads, fragment.iterated_texture_reads,
++        fragment.discard, fragment.depth_replace, static_cast<uint32_t>(record.front_side_fragment_program_mode), fragment_program.is_maskupdate, fragment_program.renderer_data->blend_info,
++        static_cast<uint32_t>(record.front_depth_func), static_cast<uint32_t>(record.front_depth_write_mode),
++        static_cast<uint32_t>(record.front_stencil_state_op.func), has_color ? static_cast<uint32_t>(record.color_surface.colorFormat) : 0u);
++    open_row = &row;
++}
++
++void DrawCounters::begin_host_draw() {
++    if (!open_row)
++        return;
++    open_row->drawn = true;
++    if (!count_fragments)
++        return;
++    open_row->queries[0] = take_query();
++    glBeginQuery(GL_SAMPLES_PASSED, open_row->queries[0]);
++    if (count_invocations) {
++        open_row->queries[1] = take_query();
++        glBeginQuery(GL_FRAGMENT_SHADER_INVOCATIONS, open_row->queries[1]);
++    }
++}
++
++void DrawCounters::end_host_draw() {
++    if (!open_row || !open_row->queries[0])
++        return;
++    glEndQuery(GL_SAMPLES_PASSED);
++    if (open_row->queries[1])
++        glEndQuery(GL_FRAGMENT_SHADER_INVOCATIONS);
++}
++
++void DrawCounters::end_draw() {
++    open_row = nullptr;
++    if (rows.size() > MAX_ROWS_IN_FLIGHT)
++        flush(true);
++}
++
++// Writes the rows whose queries are done, in order: a row waits for every row before it.
++void DrawCounters::flush(bool wait) {
++    if (open_row)
++        return;
++    bool wrote = false;
++    while (!rows.empty()) {
++        Row &row = rows.front();
++        GLuint samples = 0;
++        GLuint invocations = 0;
++        if (row.queries[0]) {
++            if (!wait) {
++                GLuint available = GL_FALSE;
++                glGetQueryObjectuiv(row.queries[0], GL_QUERY_RESULT_AVAILABLE, &available);
++                if (!available)
++                    break;
++            }
++            glGetQueryObjectuiv(row.queries[0], GL_QUERY_RESULT, &samples);
++            free_queries.push_back(row.queries[0]);
++            if (row.queries[1]) {
++                glGetQueryObjectuiv(row.queries[1], GL_QUERY_RESULT, &invocations);
++                free_queries.push_back(row.queries[1]);
++            }
++        }
++        if (row.text[0] == 'D')
++            std::fprintf(file, "%s,%d,%lld,%lld\n", row.text, row.drawn, count_fragments ? static_cast<long long>(samples) : -1LL,
++                count_invocations ? static_cast<long long>(invocations) : -1LL);
++        else
++            std::fprintf(file, "%s\n", row.text);
++        rows.pop_front();
++        wrote = true;
++        // a full queue is drained to half, not one row at a time
++        if (wait && rows.size() < MAX_ROWS_IN_FLIGHT / 2)
++            break;
++    }
++    if (wrote)
++        std::fflush(file);
++}
++
++} // namespace renderer
+diff --git a/vita3k/renderer/src/gl/draw.cpp b/vita3k/renderer/src/gl/draw.cpp
+index f9f3b92e..1a99f299 100644
+--- a/vita3k/renderer/src/gl/draw.cpp
++++ b/vita3k/renderer/src/gl/draw.cpp
+@@ -360,6 +360,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
+         }
+     }
+ 
++    if (renderer.draw_counters)
++        renderer.draw_counters->begin_host_draw();
++
+     // Draw.
+     if (order_primitives) {
+         const std::size_t per_primitive = mode == GL_POINTS ? 1 : (mode == GL_LINES ? 2 : 3);
+@@ -375,6 +378,9 @@ void draw(GLState &renderer, GLContext &context, const FeatureState &features, S
+         glDrawElementsInstancedBaseVertex(mode, static_cast<GLsizei>(count), gl_type, reinterpret_cast<const void *>(index_gpu_ptr.second), instance_count, base_vertex);
+     }
+ 
++    if (renderer.draw_counters)
++        renderer.draw_counters->end_host_draw();
++
+     restore_state();
+ 
+     context.vertex_stream_ring_buffer.draw_call_done();
+diff --git a/vita3k/renderer/src/scene.cpp b/vita3k/renderer/src/scene.cpp
+index 55881e54..43653696 100644
+--- a/vita3k/renderer/src/scene.cpp
++++ b/vita3k/renderer/src/scene.cpp
+@@ -304,5 +304,23 @@ COMMAND(handle_draw) {
+         REPORT_MISSING(renderer.current_backend);
+         break;
+     }
++
++    if (renderer.draw_counters)
++        renderer.draw_counters->end_draw();
++}
++
++COMMAND(handle_count_scene) {
++    const SceneCounterInfo info = helper.pop<SceneCounterInfo>();
++    if (renderer.draw_counters)
++        renderer.draw_counters->begin_scene(render_context->record, info);
++}
++
++COMMAND(handle_count_draw) {
++    const DrawCounterKey key = helper.pop<DrawCounterKey>();
++    const SceGxmPrimitiveType type = helper.pop<SceGxmPrimitiveType>();
++    const std::uint32_t count = helper.pop<const std::uint32_t>();
++    const std::uint32_t instance_count = helper.pop<const std::uint32_t>();
++    if (renderer.draw_counters)
++        renderer.draw_counters->begin_draw(render_context->record, mem, key, type, count, instance_count);
+ }
+ } // namespace renderer

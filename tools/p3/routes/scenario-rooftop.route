@@ -1,0 +1,30 @@
+# Scenario `rooftop` (tools/p3vita/scenario.sh, save dorm-4-7-evening): the first fight, two Cowardly Maya on the dorm's roof in the 4/9 Dark Hour, from its
+# start to the end of the result pages. The `maya` shot is the smoke route's flip 45994 checkpoint (#63): each Maya's body rises from a pool, and the
+# Vita lost the body when its shadow draws copied the target (P4PC_DATE_NATIVE=0). From the save the sign-in sheet's "Go back to your room", then
+# newgame-to-lounge-4-18.route's steps from 4/8 to the fight.
+include lib/load_slot1.route
+assert field=f007_002 control
+hold down 10                                               # the load leaves him mid-lounge: to the front desk (save-lounge-4-18.route's walk)
+hold right 3
+spam cross every=40 until choice_ready timeout=1500        # the sheet: Save / Go back to your room / Do nothing
+press down
+wait choice_cursor=1
+press cross                                                # Go back to your room
+talk idle=60 until field=f009_001 timeout=20000            # 4/8: the gate, class, the Bookworms street
+talk idle=60 until field=f007_002 timeout=6000
+talk idle=60 until choice_ready timeout=6000               # Ikutsuki's welcome
+spam up every=15 hold=1 until choice_cursor=3 timeout=200
+press cross
+talk idle=60 until control timeout=60000                   # the Command Room, the Dark Hour, 4/9, the Dark Hour again, "Wake up!!"
+assert field=f007_003 control
+hold up 6
+teleport hit 3402 nudge=up post=3                          # 2F -> 3F landing
+talk idle=60 until field=f007_004 control timeout=3000
+hold up 6
+teleport hit 3400 nudge=up post=3                          # 3F -> the 4F landing, the movies, the roof
+talk idle=60 until battle timeout=40000
+measure
+sleep 150
+shot maya
+talk idle=40 until nobattle timeout=12000                  # Attack; the result pages
+exit 0

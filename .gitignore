@@ -5,6 +5,7 @@
 /disc/
 /.ccache/
 __pycache__/
+/.p3vita-mtimes
 
 # Game data, saves, captures and keys never belong in this repository.
 *.iso

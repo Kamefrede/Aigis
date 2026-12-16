@@ -1,0 +1,19 @@
+# Scenario `tartarus` (tools/p3vita/scenario.sh, save tartarus-entrance-4-20): the Entrance of 4/20, the Clock gate, the tutorial floor (Thebel 2F, f051_001) measured
+# while the hero stands and walks (no encounter box is touched).
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+measure
+sleep 60
+shot floor
+hold down 90
+shot walk
+sleep 300
+shot idle
+assert nobattle
+exit 0

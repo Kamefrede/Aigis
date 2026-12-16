@@ -690,7 +690,7 @@ int p4_os_image_range(uintptr_t *lo, uintptr_t *hi) {
     *hi = top;
     return top > *lo ? 0 : -1;
 }
-#elif __SIZEOF_POINTER__ == 8
+#elif __SIZEOF_POINTER__ == 8 || defined(P4_GUEST_FIXED_BASE)
 extern char __ehdr_start[], _end[];
 
 int p4_os_image_range(uintptr_t *lo, uintptr_t *hi) {
@@ -699,7 +699,7 @@ int p4_os_image_range(uintptr_t *lo, uintptr_t *hi) {
     return 0;
 }
 #else
-/* a 32-bit host has no guest window to give: a guest address is a host address */
+/* a 32-bit host has no guest window to give: a guest address is a host address (unless the build has a fixed guest base, above) */
 int p4_os_image_range(uintptr_t *lo, uintptr_t *hi) {
     *lo = *hi = 0;
     return -1;

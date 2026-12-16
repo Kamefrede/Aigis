@@ -335,8 +335,11 @@ def cmd_build(a):
     write_if_changed(a.out + ".census", rewritten["census"])
     if a.generate_only:
         return
+    # -fno-delete-null-pointer-checks: the decomp's `K_ASSERT(p != NULL); p->field` runs on past the stub K_Assert, as retail does. With a constant guest
+    # base clang knows p is NULL on that path, treats the load as undefined and deletes the path: the function then ends in its K_Assert call and runs on
+    # into the next function (issue 105). With the flag the load stays and a NULL object faults where it is read.
     cc = [w for w in a.launcher.split("|") if w] + [a.clang] + T64 + ["-w", "-fPIC" if os.environ.get("P4_PORT64_PIC") else "-fno-pic", "-ffp-contract=off", "-mno-implicit-float"] + PTRINT_ERRORS + \
-        [f"-{a.opt}", "-fno-strict-aliasing", "-fwrapv", "-" + os.environ.get("P4_PORT64_DEBUG", "g1"), "-fno-omit-frame-pointer"] + \
+        [f"-{a.opt}", "-fno-strict-aliasing", "-fwrapv", "-fno-delete-null-pointer-checks", "-" + os.environ.get("P4_PORT64_DEBUG", "g1"), "-fno-omit-frame-pointer"] + \
         gr.stage2_flags(base) + ["-x", "cpp-output", "-c", out_i, "-o", a.out]
     # -w silences warnings, so the -Werror categories are enabled explicitly
     cc = [x for x in cc if x != "-w"] + ["-Wno-everything", "-Wpointer-to-int-cast", "-Wint-to-pointer-cast", "-Wint-conversion",

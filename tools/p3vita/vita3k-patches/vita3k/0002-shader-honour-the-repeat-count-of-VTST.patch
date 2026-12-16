@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Fri, 11 Dec 2026 05:38:47 +0000
+Subject: [PATCH 02/14] shader: honour the repeat count of VTST
+
+vtst ignored rpt_count, like vtstmsk before it: a repeated test ran
+once on the first operands and wrote one predicate. Run the test
+rpt_count + 1 times with the SLMSI increments on the sources, and write
+each result to the next predicate (the SLMSI predicate increment was
+already scaled for the PREDICATE bank, but nothing used it for vtst).
+Bump the shader cache version so cached shaders are regenerated.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../shader/include/shader/spirv_recompiler.h  |  2 +-
+ vita3k/shader/src/translator/branch_cond.cpp  | 23 ++++++++++++++++---
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/vita3k/shader/include/shader/spirv_recompiler.h b/vita3k/shader/include/shader/spirv_recompiler.h
+index d9bc5cfe..8ec40f4c 100644
+--- a/vita3k/shader/include/shader/spirv_recompiler.h
++++ b/vita3k/shader/include/shader/spirv_recompiler.h
+@@ -33,7 +33,7 @@ static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
+ static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
+ // texture unit of the mask in OpenGL SPIR-V shaders, after the fragment and vertex textures
+ static constexpr int MASK_TEXTURE_SLOT_SAMPLER = 32;
+-static constexpr uint32_t CURRENT_VERSION = 24;
++static constexpr uint32_t CURRENT_VERSION = 25;
+ // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
+ // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
+ // Setting this constant to true performs gamma correction in the shader
+diff --git a/vita3k/shader/src/translator/branch_cond.cpp b/vita3k/shader/src/translator/branch_cond.cpp
+index 7159d7cb..9fdd25eb 100644
+--- a/vita3k/shader/src/translator/branch_cond.cpp
++++ b/vita3k/shader/src/translator/branch_cond.cpp
+@@ -288,7 +288,7 @@ spv::Id USSETranslatorVisitor::vtst_impl(Instruction inst, ExtPredicate pred, in
+                 disasm::operand_to_str(inst.opr.src2, load_mask, src2_repeat_offset));
+         } else {
+             LOG_DISASM("{:016x}: {}{}.{}.{} p{} {} {}", m_instr, disasm::e_predicate_str(pred), "CMP", used_comp_str, disasm::data_type_str(load_data_type),
+-                inst.opr.dest.num, disasm::operand_to_str(inst.opr.src1, load_mask), disasm::operand_to_str(inst.opr.src2, load_mask));
++                inst.opr.dest.num, disasm::operand_to_str(inst.opr.src1, load_mask, src1_repeat_offset), disasm::operand_to_str(inst.opr.src2, load_mask, src2_repeat_offset));
+         }
+ 
+         lhs = load(inst.opr.src1, load_mask, src1_repeat_offset);
+@@ -400,9 +400,26 @@ bool USSETranslatorVisitor::vtst(
+     pred_op.num = pdst_n;
+     inst.opr.dest = pred_op;
+ 
+-    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, load_mask, false);
++    // The test runs rpt_count + 1 times with the operands stepped by the last SMLSI increments, as for the
++    // other ALU ops, and each run writes the next predicate.
++    const bool use_double_reg_src = alu_sel == 0;
++    set_repeat_multiplier(1, 1, use_double_reg_src ? 2 : 1, use_double_reg_src ? 2 : 1);
++
++    const Operand first_dest = inst.opr.dest;
++
++    BEGIN_REPEAT(rpt_count)
++    GET_REPEAT(inst, RepeatMode::SLMSI);
++
++    const spv::Id pred_result = vtst_impl(inst, pred, zero_test, sign_test, load_mask, false, src1_repeat_offset, src2_repeat_offset);
++
++    Operand dest = first_dest;
++    dest.num += dest_repeat_offset;
++    store(dest, pred_result);
++
++    END_REPEAT()
++
++    reset_repeat_multiplier();
+ 
+-    store(inst.opr.dest, pred_result);
+     return true;
+ }
+ 

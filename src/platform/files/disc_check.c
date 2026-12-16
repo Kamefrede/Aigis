@@ -168,10 +168,20 @@ static void note_size(P4DiscReport *r)
     }
 }
 
+static long long (*sSize)(FILE *);
+
+void p4_disc_set_size(long long (*size_fn)(FILE *fp))
+{
+    sSize = size_fn;
+}
+
 static long long stream_size(FILE *fp)
 {
     off_t end;
 
+    if (sSize != NULL) {
+        return sSize(fp);
+    }
     if (fseeko(fp, 0, SEEK_END) != 0) {
         return -1;
     }

@@ -17,7 +17,7 @@
  *   sleep N                                   N flips
  *   teleport X Y Z [nudge=BTN] [post=N] [press=BTN]       the party is put there at the next hero update (debug only). The hero's controller updates only while he moves, so BTN
  *                                             (up) is held until it happened and for post (4) flips after: he faces that way (hit boxes with mode 1 want that)
-  *   teleport enemy [N] [maxgroup=G] [nudge=BTN] [post=N]   onto the nearest living enemy (with at most G in its encounter group) of the field (gFldUnitsEc) or onto enemy N: contact starts the fight (P4PC_INPUT_STATE_LOG=3 lists them)
+  *   teleport enemy [N] [maxgroup=G] [mingroup=G] [nudge=BTN] [post=N]   onto the nearest living enemy (with at most / at least G in its encounter group) of the field (gFldUnitsEc) or onto enemy N: contact starts the fight (P4PC_INPUT_STATE_LOG=3 lists them)
  *   teleport hit ID [off=X,Z] [nudge=BTN] [post=N] [press=BTN]   onto the middle (off: this far from it) of the scene's hit box ID (hex; a Tartarus floor: 3400 the stairs up, 3401 the Access Point when the floor has one)
  *   assert COND...                            fail now unless the COND holds
  *   rngarm                                    DEV ONLY: the route's `rng` lines load immediately before the next datCalcRand call (a battle's set-up rolls), from inside the game
@@ -25,6 +25,7 @@
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   log TEXT...                               a line "[input_script] log: TEXT" on stderr
  *   shot NAME                                 a screenshot of the next presented frame (shot_NAME.png beside P4PC_CAPTURE_PNG)
+ *   measure                                   every frame is drawn from here on (P4PC_TURBO=2 drew none before) and a new perf window starts (P4PC_DIAG): a scenario's scene
  *   exit [CODE]                               leave the process (after a pending shot)
  * COND: field=f007_009 | control | nocontrol | msg_open | msg_closed | msg_ready | choice | nochoice | choice_ready | choice_cursor=N |
  *       proc=NAME | proc_end=NAME | log=TEXT | task=NAME | notask=NAME | menu=townmap | cursor=N | slot=N | battle | battle=command (the player's COMMAND wheel) | battle=target |
@@ -55,6 +56,8 @@ extern uint8_t datGetTime(void);            /* the time of day: 1 early morning 
 extern uint32_t K_FldDungeon_GetCurrentFloor(void);   /* the Tartarus floor (0 outside a dungeon) */
 extern uint16_t datGetItemCount(int16_t pcId, int16_t index);   /* g_data.c: the equipment / item counts of pc 1 (the bag): index 4000 + n is consumable n of sDatConsumableNames */
 extern void p4gl_context_capture_next(const char *path);
+extern void p4gl_context_draw_between(unsigned delay, unsigned count);
+extern void p4diag_restart_window(void);
 extern int p4gl_context_capture_written(void);
 extern uint32_t p4pc_flip_count(void);
 extern void p4pc_rng_log_set(int on);                  /* kernel_init.c: the RpRandom / effMiscRand draw log (P4PC_LOG_RNG), the `rnglog` step */
@@ -121,8 +124,8 @@ static int rd8s(uint32_t a)
 
 /* ---- the script ---- */
 enum { C_FIELD = 1, C_CONTROL, C_NOCONTROL, C_MSG, C_NOMSG, C_CHOICE, C_NOCHOICE, C_CCURSOR, C_LOG, C_TASK, C_NOTASK, C_TOWNMAP, C_CURSOR, C_SLOT,
-       C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
-       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW };
+       C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_ENEMYBIG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
+       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS };
 
 typedef struct {
     int kind;
@@ -134,7 +137,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE };
 
 #define MAX_CONDS 12
 typedef struct {
@@ -144,6 +147,7 @@ typedef struct {
     int timeout, stable;
     float f[3];
     int maxgrp;            /* teleport enemy maxgroup=N: only a Shadow whose encounter group has at most N members (0: any) */
+    int mingrp;            /* teleport enemy mingroup=N: only a Shadow whose encounter group has at least N members (0: any) */
     int hitid;             /* teleport hit ID: the hit box (type 13 id 0x3400 + n) of the scene to stand on */
     int elsepc;            /* wait/spam/talk/hold until ... else=LABEL: where a timeout goes instead of failing (-1: fail) */
     char elsename[48];
@@ -153,12 +157,14 @@ typedef struct {
     /* run state */
     int begun;
     unsigned t0, stable_count, last_press;
+    uint64_t ms0;          /* SDL_GetTicks() when the step began: the `ms=N` condition */
     int navsig, navready;   /* nav: the menu's signature at the last press, flips the UI has been ready */
 } Step;
 
 #define MAX_STEPS 20000
 static Step *sSteps;
 static int sNSteps, sPc;
+static uint64_t sStepMs;   /* milliseconds since the running step began (`ms=N`) */
 static int sMode = -1;        /* -1 unknown, 0 off, 1 on */
 static int sMacro;            /* the running script is a macro of the port (p4pc_input_macro), started over whatever script there was */
 static struct { Step *steps; int nsteps, pc, done, mode; unsigned start; } sSaved;   /* the script a macro interrupted */
@@ -589,6 +595,10 @@ static int parseCond1(const char *tok, Cond *c, int line)
             c->kind = C_ENEMYG; c->a = atoi(lt + 1);
             return 0;
         }
+        if (strncmp(tok, "enemy>", 6) == 0) {   /* enemy>N: a living Shadow whose encounter group has more than N members (`enemy>2`: a fight of three or more) */
+            c->kind = C_ENEMYBIG; c->a = atoi(tok + 6);
+            return 0;
+        }
         if (strcmp(tok, "enemy") == 0) {   /* a living Shadow on the field (gFldUnitsEc): `teleport enemy` has a target */
             c->kind = C_ENEMY;
             return 0;
@@ -787,6 +797,8 @@ static int parseCond1(const char *tok, Cond *c, int line)
         c->kind = C_FLOOR; c->a = atoi(v);                        /* K_FldDungeon_GetCurrentFloor() */
     } else if (IS("flip") && v != NULL) {
         c->kind = C_FLIP; c->a = atoi(v);
+    } else if (IS("ms") && v != NULL) {
+        c->kind = C_MS; c->a = atoi(v);                           /* host time since the step began: `hold l1 until ms=2000` turns for the same time at any frame rate */
     } else if (IS("event") && v != NULL) {
         c->kind = C_EVENT; c->a = atoi(v);
     } else if (IS("near") && v != NULL) {
@@ -848,9 +860,13 @@ static int tokenize(char *line, char **tok, int max)
 static void parseScript(const char *text)
 {
     char *copy = strdup(text), *save = copy;
-    int line = 0;
+    int line = 0, lines = 1;
 
-    sSteps = (Step *)calloc(MAX_STEPS, sizeof(Step));
+    /* A step is one line: a table for MAX_STEPS (about 40 MB) would weigh on the Vita's heap in every scripted run (#55). */
+    for (const char *c = text; *c != '\0'; c++) {
+        lines += *c == '\n';
+    }
+    sSteps = (Step *)calloc(lines < MAX_STEPS ? (size_t)lines : MAX_STEPS, sizeof(Step));
     while (save != NULL && *save != '\0') {
         char *nl = strchr(save, '\n'), *tok[40];
         int nt, i;
@@ -1085,6 +1101,8 @@ static void parseScript(const char *text)
                     st->timeout = atoi(tok[i] + 8);
                 } else if (strncmp(tok[i], "maxgroup=", 9) == 0) {
                     st->maxgrp = atoi(tok[i] + 9);   /* teleport enemy: the nearest Shadow whose encounter group has at most N members */
+                } else if (strncmp(tok[i], "mingroup=", 9) == 0) {
+                    st->mingrp = atoi(tok[i] + 9);   /* teleport enemy: the nearest Shadow whose encounter group has at least N members */
                 } else if (strncmp(tok[i], "off=", 4) == 0) {
                     const char *p = tok[i] + 4;
 
@@ -1100,11 +1118,14 @@ static void parseScript(const char *text)
             if (st->timeout == 6000) {
                 st->timeout = 600;
             }
-        } else if (strcmp(tok[0], "foehp") == 0) {
+        } else if (strcmp(tok[0], "foehp") == 0 || strcmp(tok[0], "partyhp") == 0) {
             /* foehp N: DEBUG ONLY (like teleport): every foe of the running battle gets N hit points (the foes' list at gBtl+0x158, DatUnit +8 low half), so a fight the
-             * route's party cannot win yet ends and the scenes after it can be looked at; a route that uses it says so and its fixture is not a played one */
+             * route's party cannot win yet ends and the scenes after it can be looked at; a route that uses it says so and its fixture is not a played one.
+             * partyhp N: the same for the living party (gBtl+0x150). The game cuts an HP above the unit's maximum down to it at the next hit, so N above the maximum,
+             * given again before every hit, keeps a fight going for as long as a measurement needs */
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
+            st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
         } else if (strcmp(tok[0], "log") == 0) {
             st->kind = S_LOG;
             st->text[0] = '\0';
@@ -1157,6 +1178,11 @@ static void parseScript(const char *text)
                 die("line %d: shot NAME", line);
             }
             snprintf(st->text, sizeof st->text, "%s", tok[1]);
+        } else if (strcmp(tok[0], "measure") == 0) {
+            st->kind = S_MEASURE;
+            if (nt != 1) {
+                die("line %d: measure takes no argument", line);
+            }
         } else if (strcmp(tok[0], "key") == 0) {
             /* key NAME: a keyboard key (SDL's scancode name: Escape, F1, Z, "Left Shift") pressed and released, as the settings test device (P4PC_SETTINGS_TEST=1): it reaches the
              * settings code only, never the game's pad */
@@ -1814,6 +1840,7 @@ static int condTrue1(const Cond *c, const State *s)
         return c->b == 1 ? v != 0 : v == c->b;
     }
     case C_FLIP: return s->flip >= (unsigned)c->a;
+    case C_MS: return sStepMs >= (uint64_t)c->a;
     case C_HIT: {
         float p[3];
 
@@ -1835,6 +1862,16 @@ static int condTrue1(const Cond *c, const State *s)
 
         for (k = 0; k < sNEnemy; k++) {
             if (sEnemy[k].alive && sEnemy[k].grp < c->a) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    case C_ENEMYBIG: {
+        int k;
+
+        for (k = 0; k < sNEnemy; k++) {
+            if (sEnemy[k].alive && sEnemy[k].grp > c->a) {
                 return 1;
             }
         }
@@ -2426,6 +2463,7 @@ static void run(const State *s)
         if (!st->begun) {
             st->begun = 1;
             st->t0 = flip;
+            st->ms0 = SDL_GetTicks();
             st->stable_count = 0;
             if (st->kind == S_NAV) {
                 st->last_press = 0;
@@ -2433,6 +2471,7 @@ static void run(const State *s)
                 st->navsig = -1;
             }
         }
+        sStepMs = SDL_GetTicks() - st->ms0;
         switch (st->kind) {
         case S_WAIT:
         case S_ASSERT: {
@@ -2636,7 +2675,7 @@ static void run(const State *s)
                     for (k = 0; k < sNEnemy; k++) {
                         const float dx = sEnemy[k].p[0] - sHero[0], dz = sEnemy[k].p[2] - sHero[2], d = dx * dx + dz * dz;
 
-                        if (st->n2 > 1 ? k == st->n2 - 2 : (sEnemy[k].alive && (st->maxgrp == 0 || sEnemy[k].grp <= st->maxgrp) && d < bd)) {
+                        if (st->n2 > 1 ? k == st->n2 - 2 : (sEnemy[k].alive && (st->maxgrp == 0 || sEnemy[k].grp <= st->maxgrp) && sEnemy[k].grp >= st->mingrp && d < bd)) {
                             best = k;
                             bd = d;
                         }
@@ -2700,13 +2739,13 @@ static void run(const State *s)
             if (rd32(A_BTL) == 0) {
                 return;   /* waits for a battle */
             } else {
-                uint32_t u = rd32(rd32(A_BTL) + 0x158u);
+                uint32_t u = rd32(rd32(A_BTL) + (uint32_t)st->n2);
                 int i, n = 0;
 
                 for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
                     const uint32_t d = rd32(u + 0xa2cu);
 
-                    if (d != 0) {
+                    if (d != 0 && (st->n2 == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {   /* a fallen member stays down */
                         uint32_t v = rd32(d + 8u);
 
                         v = (v & 0xffff0000u) | ((uint32_t)st->n1 & 0xffffu);
@@ -2714,7 +2753,7 @@ static void run(const State *s)
                         n++;
                     }
                 }
-                fprintf(stderr, "[input_script] debug foehp %d: %d foes at flip=%u\n", st->n1, n, flip);
+                fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, n, flip);
             }
             stepOk(st, s, 0);
             sPc++;
@@ -2782,6 +2821,13 @@ static void run(const State *s)
             sPc++;
             return;   /* the settings code reads the event at the next pad poll */
         }
+        case S_MEASURE:
+            /* tools/p3vita/scenario.sh reaches the scene under P4PC_TURBO=2 and measures from here: the perf lines after this step's line are the scene's */
+            p4gl_context_draw_between(0, 0x7fffffffu);
+            p4diag_restart_window();
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
         case S_SHOT:
             doShot(st, s);
             stepOk(st, s, 0);

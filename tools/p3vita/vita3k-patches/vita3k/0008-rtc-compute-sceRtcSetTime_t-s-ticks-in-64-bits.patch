@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sat, 12 Dec 2026 20:39:14 +0000
+Subject: [PATCH 08/14] rtc: compute sceRtcSetTime_t's ticks in 64 bits
+
+iTime is a uint32_t and VITA_CLOCKS_PER_SEC an int, so the product
+wrapped every 4,295 s and every time newlib's localtime_r converted
+landed in the first hour of 1970. sceRtcSetTime64_t and the
+sceRtcTickAdd functions already compute in 64 bits.
+
+Found by Marie (save slots dated 1970/01/01 00:36 for a save at
+20:18 UTC).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/modules/SceDriverUser/SceRtcUser.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vita3k/modules/SceDriverUser/SceRtcUser.cpp b/vita3k/modules/SceDriverUser/SceRtcUser.cpp
+index 4f8f5bfa..32e3cd9a 100644
+--- a/vita3k/modules/SceDriverUser/SceRtcUser.cpp
++++ b/vita3k/modules/SceDriverUser/SceRtcUser.cpp
+@@ -437,7 +437,7 @@ EXPORT(int, sceRtcSetTime_t, SceDateTime *datePtr, uint32_t iTime) {
+         return RET_ERROR(SCE_RTC_ERROR_INVALID_POINTER);
+     }
+ 
+-    uint64_t ticks = RTC_OFFSET + iTime * VITA_CLOCKS_PER_SEC;
++    uint64_t ticks = RTC_OFFSET + static_cast<uint64_t>(iTime) * VITA_CLOCKS_PER_SEC;
+     __RtcTicksToPspTime(datePtr, ticks);
+     return 0;
+ }

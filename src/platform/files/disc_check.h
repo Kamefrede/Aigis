@@ -42,6 +42,10 @@ typedef struct {
 /* Checks the disc image open as `fp` (read-only, seekable). Returns 0 when it is usable (`report->warning` may carry a note), else -1. Always fills `report`. `fp` is not closed, and its position is not kept. */
 int p4_disc_check(FILE *fp, P4DiscReport *report);
 
+/* How p4_disc_check sizes the file: `size_fn` returns its length in bytes, or -1. NULL (the default) seeks to the end with fseeko, which is
+ * 32-bit on the Vita (newlib's off_t is long), where the game's start passes the OS layer's 64-bit size instead (p4iso.c). */
+void p4_disc_set_size(long long (*size_fn)(FILE *fp));
+
 /* "unreadable", "too-small", "not-iso", "incomplete", "bad-sectors", "damaged", "wrong-disc", "bad-exe" or "ok": for logs and the Java side. */
 const char *p4_disc_status_name(P4DiscStatus status);
 

@@ -13,9 +13,12 @@
 
 #define GPORT_BASE 0x03000000u
 
+static uint32_t next = GPORT_BASE;
+
+uint32_t p4_gport_used(void) { return next - GPORT_BASE; }
+
 uint32_t p4_gport_alloc(uint32_t size, uint32_t align)
 {
-    static uint32_t next = GPORT_BASE;
     uint32_t at;
 
     if (align < 16u) {

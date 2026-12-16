@@ -11,16 +11,21 @@ a defect when
     ret/retaa/retab, an unconditional `b`, br*, brk, udf, hlt, eret or bl/blr* (AArch64: `b.cond`, `cbz`, `tbz` fall through);
   * its whole body is one trap behind the prologue (`brk #1`, `ud2`): what Apple clang leaves for a deleted body on arm64, and a
     function that can never return anything useful;
-  * it ends in a call to a function that does not return (the body was deleted down to its last call and the call is the end of the
-    function; DCT_AcInit was one): the callee is named by the call's relocation in an object and must be one of the known noreturn
-    functions (NORETURN below, config/fall_off_noreturn.txt for the rest);
+  * it ends in a call (the body was deleted down to its last call and the call is the end of the function; DCT_AcInit was one): the
+    callee is named by the call's relocation in an object and must be one of the known noreturn functions (NORETURN below,
+    config/fall_off_noreturn.txt for the rest), whether or not other paths of the function return: one deleted path is enough
+    (issue 105: 25 functions ended in a call of the stub K_Assert after a deleted `K_ASSERT(p != NULL); p->field`);
   * (ELF) its symbol has size 0 in a text section: the compiler emitted nothing at all, the next function starts at its address and
     `objdump -d` shows only that one (this is what the NDK clang leaves on arm64 Linux/Android).
 
 The last two rules judge compiled C and run on object files (`.o`, `.obj`: the mirror's units); a linked executable also holds libc and
 Zig runtime stubs, assembler aliases of size 0 and the port's own noreturn helpers, so it gets the first two only.
 
-The same source is built by the NDK clang for Android arm64 and by Apple clang for macOS arm64, so every rule reads AArch64 text too.
+The same source is built by the NDK clang for Android arm64 and by Apple clang for macOS arm64, so every rule reads AArch64 text too, and by clang
+for the Vita's 32-bit ARM: there a function also ends in a `pop`/`ldm` or `ldr` that loads pc, or a `bx` (`bx lr` returns, another register is a
+tail jump), and `blx` calls; a conditional branch (`bne`, ...) is a mnemonic of its own and falls through. clang for 32-bit ARM also spells a
+call as `mov lr, pc` then `b callee`: lr is the address after the `b`, so the callee returns behind it, and the pair is judged as one call
+(issue 105: itfMesCmdWindowClose ended in `mov lr, pc; b K_Assert` and ran on into itfMesCmdWindowSetValue on the Vita).
 Data words the compiler leaves in the text section (Mach-O jump tables: `.long`, `.word`) and ELF mapping symbols (`$x`, `$d`) are
 neither instructions nor function boundaries.
 
@@ -42,11 +47,13 @@ RELOC = re.compile(r"^\s+[0-9a-fA-F]+:\s+(R_[A-Z0-9_]+|IMAGE_REL_[A-Z0-9_]+|ARM6
 CALLEE = re.compile(r"<([^>+]+)(?:\+0x[0-9a-fA-F]+)?>")
 # x86: ret*, jmp*, ud1/ud2, hlt, call*. AArch64: ret/retaa/retab, b (the unconditional one; conditional branches print as `b.eq`), br/braa/brab/blr*
 # (call or tail jump), bl, brk, udf, hlt, eret*.
-ENDS_FLOW = re.compile(r"^(ret[a-z]*|jmp[a-z]*|ud1|ud2|hlt|call[a-z]*|b|bl|br[a-z]*|blr[a-z]*|brk|udf|eret[a-z]*)$")
-CALLS = re.compile(r"^(call[a-z]*|bl|blr[a-z]*)$")
-RETURNS = re.compile(r"^(ret[a-z]*|eret[a-z]*)$")
+ENDS_FLOW = re.compile(r"^(ret[a-z]*|jmp[a-z]*|ud1|ud2|hlt|call[a-z]*|b|b\.w|bl|blx|bx|br[a-z]*|blr[a-z]*|brk|udf|eret[a-z]*)$")
+CALLS = re.compile(r"^(call[a-z]*|bl|blx|blr[a-z]*)$")
 JUMPS = re.compile(r"^(jmp[a-z]*|b|br[a-z]*|j[a-z]+)$")
-CONDITIONAL = re.compile(r"^(j(?!mp)[a-z]+|b\.[a-z]+)$")
+# 32-bit ARM: an instruction that loads pc (`pop {r4, r11, pc}`, `ldm sp!, {..., pc}`, `ldr pc, [sp], #4`) returns
+LOADS_PC = re.compile(r"^(pop|ldm[a-z]*|ldr)(\.w)?$")
+# 32-bit ARM: a literal-pool word in the text section, which llvm-objdump prints with its bytes even under --no-show-raw-insn
+ARM_DATA = re.compile(r"^\s+[0-9a-fA-F]+:\s+(?:[0-9a-fA-F]{2} )+\s*\.[a-z]+\b")
 TRAPS = ("ud1", "ud2", "hlt", "brk", "udf")
 # Words the compiler leaves between instructions: Mach-O arm64 jump tables are `.long` entries after the function's last instruction.
 DATA = re.compile(r"^(\.[a-z0-9_]+|<unknown>|\(bad\))$")
@@ -111,7 +118,7 @@ def verdict(name, insns, extra, check_calls):
     if not insns:
         return None
     mnemonic, operands, callee = insns[-1]
-    if not ENDS_FLOW.match(mnemonic):
+    if not ENDS_FLOW.match(mnemonic) and not loads_pc(mnemonic, operands):
         return mnemonic + " " + operands
     body = [i for i in insns if not is_prologue(i[0], i[1])]
     if len(body) == 1 and body[0][0] in TRAPS:
@@ -122,22 +129,16 @@ def verdict(name, insns, extra, check_calls):
             found = CALLEE.search(operands)
             target = found.group(1) if found else None
         # an unresolved target in an object points into the function itself (`<name+0x5>`): nothing to judge
-        if target is not None and target != name and not noreturn_callee(target, extra) and not leaves_function(name, insns):
-            return "%s %s (the function has no return and ends in a call to %s, which is not a noreturn function)" % (mnemonic, operands, target)
+        if target is not None and target != name and not noreturn_callee(target, extra):
+            return "%s %s (the function ends in a call to %s, which is not a noreturn function: its return runs into the next function)" % (mnemonic, operands, target)
     return None
 
 
-def leaves_function(name, insns):
-    """True when the function has a way out other than falling off its end: a return, or a jump to another function (a tail call)."""
-    for mnemonic, operands, target in insns:
-        if RETURNS.match(mnemonic):
-            return True
-        if JUMPS.match(mnemonic) and not CONDITIONAL.match(mnemonic):
-            found = CALLEE.search(operands)
-            destination = target or (found.group(1) if found else None)
-            if destination is not None and destination != name:
-                return True
-    return False
+def loads_pc(mnemonic, operands):
+    if not LOADS_PC.match(mnemonic):
+        return False
+    destination = operands.split("[")[0] if mnemonic.startswith("ldr") else operands
+    return re.search(r"\bpc\b", destination) is not None
 
 
 def scan(lines, check_calls=True, extra_noreturn=None):
@@ -169,12 +170,17 @@ def scan(lines, check_calls=True, extra_noreturn=None):
             if insns and (CALLS.match(insns[-1][0]) or JUMPS.match(insns[-1][0])) and insns[-1][2] is None:
                 insns[-1] = (insns[-1][0], insns[-1][1], m.group(2))
             continue
+        if ARM_DATA.match(line):
+            continue
         m = INSN.match(line)
         if not m:
             continue
         mnemonic, operands = m.group(2), m.group(3).strip()
-        if not is_padding(mnemonic, operands):
-            insns.append((mnemonic, operands, None))
+        if is_padding(mnemonic, operands):
+            continue
+        if mnemonic in ("b", "b.w") and insns and insns[-1][0] == "mov" and re.fullmatch(r"lr,\s*pc", insns[-1][1]):
+            mnemonic = "bl"
+        insns.append((mnemonic, operands, None))
     finish()
     return defects
 

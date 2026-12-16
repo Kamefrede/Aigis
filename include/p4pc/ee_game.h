@@ -105,8 +105,9 @@ static inline float ee_fabs(float v)
 
 /* A retail tail-call thunk (`addiu sp,-16; sd ra; ld ra; j target; addiu sp,16`) forwards every argument untouched. On the Linux i386 host it is a naked `jmp`:
  * a K&R call `target()` to a function the same translation unit defines is specialised by the compiler with the arguments it sees (none, so zero), and the callee
- * got (0, 0) from `func_0054d1a8(handle, value)`. Elsewhere it is the K&R tail call. */
-#if defined(__i386__) && defined(__linux__)
+ * got (0, 0) from `func_0054d1a8(handle, value)`. Elsewhere it is the K&R tail call, and so in every 64-bit-model build (the fixed-base i386 one too): the rewriter
+ * finds the thunk by that call, gives it its target's ABI row and makes the jump itself (tools/port64/gptr_rewrite.py tail_thunk_target). */
+#if defined(__i386__) && defined(__linux__) && !defined(P4_GUEST64)
 #define P3_NAKED __attribute__((naked))
 #define P3_TAIL_JMP(sym, call) __asm__ volatile ("jmp " #sym)
 #else

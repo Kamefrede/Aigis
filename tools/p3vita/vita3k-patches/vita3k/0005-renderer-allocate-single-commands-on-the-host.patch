@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Fri, 11 Dec 2026 12:00:00 +0000
+Subject: [PATCH 05/14] renderer: allocate single commands on the host
+
+An immediate context hands out its commands from a ring in the VDM
+buffer and counts them back as they are freed, assuming they come back
+in the order they were handed out. send_single_command took its command
+from the context's ring too, but submits it on its own, ahead of the
+commands the context has recorded and not submitted yet. sceGxmFinish
+inside a scene (vitaGL does it when it reads back the target it draws
+to, deletes a program or runs out of GPU memory) frees that Nop before
+the scene's earlier commands. The ring then counts a free slot that is
+still in use, and a scene with more commands than the ring holds
+overwrites a command it has not run yet: the renderer runs garbage
+("Unimplemented command opcode"), then crashes on a bad next pointer or
+frees a guest address ("double free or corruption").
+
+Allocate single commands on the host whatever the context; the context
+only says which context the renderer switches to.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/renderer/include/renderer/functions.h | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/vita3k/renderer/include/renderer/functions.h b/vita3k/renderer/include/renderer/functions.h
+index 19e7cc84..96d6e78d 100644
+--- a/vita3k/renderer/include/renderer/functions.h
++++ b/vita3k/renderer/include/renderer/functions.h
+@@ -143,12 +143,14 @@ template <typename... Args>
+ int send_single_command(State &state, Context *ctx, const CommandOpcode opcode, bool wait, Args... arguments) {
+     // Make a temporary command list
+     int status = CommandErrorCodePending; // Pending.
+-    auto cmd = make_command(ctx ? ctx->alloc_func : generic_command_allocate, ctx ? ctx->free_func : generic_command_free,
+-        opcode, wait ? &status : nullptr, arguments...);
++    // Allocated on the host even when there is a context: an immediate context hands out its commands in order and needs them back in
++    // that order, but this command is processed before the commands the context has not submitted yet
++    auto cmd = make_command(generic_command_allocate, generic_command_free, opcode, wait ? &status : nullptr, arguments...);
+ 
+     if (!cmd) {
+         return CommandErrorArgumentsTooLarge;
+     }
++    cmd->flags |= Command::FLAG_FROM_HOST;
+ 
+     CommandList list;
+     list.first = cmd;

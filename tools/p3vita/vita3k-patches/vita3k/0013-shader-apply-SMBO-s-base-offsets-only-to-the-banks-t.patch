@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Sun, 13 Dec 2026 08:51:04 +0000
+Subject: [PATCH 13/14] shader: apply SMBO's base offsets only to the banks
+ they move
+
+SMBO's base offsets were folded into the SMLSI increment table, so every
+operand of a later SLMSI-repeat instruction got them, whatever its bank.
+SceShaccCg emits SMBO to reach high secondary attributes and leaves the
+offset set across instructions whose operand is an internal register: a
+CMPMSK after SMBO 0, 0, 45, 0 read i45 instead of i0. The OpenGL backend
+then failed to compile the GLSL (array index must be < 3) and dropped
+every draw with the program.
+
+Keep the base offset apart and add it to the temporary, primary
+attribute, output and secondary attribute banks only. SMBO still resets
+the increments and SMLSI still clears the offsets, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ vita3k/shader/include/shader/usse_translator.h | 8 +++++++-
+ vita3k/shader/src/translator/special.cpp       | 4 +++-
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/vita3k/shader/include/shader/usse_translator.h b/vita3k/shader/include/shader/usse_translator.h
+index 0f892916..b5bb8d23 100644
+--- a/vita3k/shader/include/shader/usse_translator.h
++++ b/vita3k/shader/include/shader/usse_translator.h
+@@ -58,6 +58,8 @@ public:
+ 
+     // Contains repeat increasement offset
+     int repeat_increase[4][17];
++    // SMBO's base offset of each operand: it moves only the temporary, primary attribute, output and secondary attribute banks
++    int base_offset[4];
+     int repeat_multiplier[4];
+ 
+     void do_texture_queries(const NonDependentTextureQueryCallInfos &texture_queries);
+@@ -175,9 +177,12 @@ private:
+             }
+         }
+         if (repeat_mode == RepeatMode::SLMSI) {
++            const bool base_offset_bank = (bank >= RegisterBank::TEMP) && (bank <= RegisterBank::SECATTR);
+             auto inc = repeat_increase[op.index][repeat_index];
++            if (base_offset_bank)
++                inc += base_offset[op.index];
+ 
+-            if (((bank >= RegisterBank::TEMP) && (bank <= RegisterBank::SECATTR))
++            if (base_offset_bank
+                 || bank == RegisterBank::PREDICATE
+                 || bank == RegisterBank::INDEXED1
+                 || bank == RegisterBank::INDEXED2)
+@@ -205,6 +210,7 @@ private:
+                 repeat_increase[i][j] = j;
+             }
+         }
++        std::fill(base_offset, base_offset + 4, 0);
+     }
+ 
+     void store(Operand dest, spv::Id source, std::uint8_t dest_mask = 0xFF, int shift_offset = 0);
+diff --git a/vita3k/shader/src/translator/special.cpp b/vita3k/shader/src/translator/special.cpp
+index 982fab90..de63d3d0 100644
+--- a/vita3k/shader/src/translator/special.cpp
++++ b/vita3k/shader/src/translator/special.cpp
+@@ -116,6 +116,7 @@ bool USSETranslatorVisitor::smlsi(
+     std::string disasm_str = fmt::format("{:016x}: SMLSI ", m_instr);
+ 
+     auto parse_increment = [&](const int idx, const Imm1 inc_mode, const Imm8 inc_value) {
++        base_offset[idx] = 0;
+         if (inc_mode) {
+             disasm_str += "swizz.(";
+ 
+@@ -157,8 +158,9 @@ bool USSETranslatorVisitor::smbo(Imm1 nosched,
+ 
+     auto parse_offset = [&](const int idx, Imm12 offset) {
+         for (int i = 0; i < 17; i++) {
+-            repeat_increase[idx][i] = i + offset;
++            repeat_increase[idx][i] = i;
+         }
++        base_offset[idx] = offset;
+     };
+     parse_offset(3, dest_offset);
+     parse_offset(0, src0_offset);

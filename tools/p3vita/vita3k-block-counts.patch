@@ -1,0 +1,197 @@
+diff --git a/vita3k/cpu/src/dynarmic_cpu.cpp b/vita3k/cpu/src/dynarmic_cpu.cpp
+index aed4eda..d473b31 100644
+--- a/vita3k/cpu/src/dynarmic_cpu.cpp
++++ b/vita3k/cpu/src/dynarmic_cpu.cpp
+@@ -27,10 +27,143 @@
+ #include <dynarmic/interface/A32/coprocessor.h>
+ #include <dynarmic/interface/exclusive_monitor.h>
+ 
++#include <array>
++#include <atomic>
+ #include <bit>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
+ #include <memory>
++#include <mutex>
+ #include <optional>
+ #include <string>
++#include <thread>
++#include <vector>
++
++// VITA3K_BLOCK_COUNTS=FILE counts every JIT block's executions per guest thread (p3vita F5). A dumper thread polls the guest word at
++// VITA3K_BLOCK_COUNTS_FLIP_ADDR (the game's flip counter) and writes every block's count to FILE each time it passes a multiple of
++// VITA3K_BLOCK_COUNTS_EVERY (default 64), so a reader takes the difference of two snapshots over a range of flips.
++// Records: 'B' u32 thread u32 pc u8 thumb u32 instructions (one per new block, in index order), then 'S' f64 seconds u32 flip u32 n u64 count[n].
++namespace block_counts {
++struct Entry {
++    uint64_t count;
++    uint32_t thread;
++    uint32_t pc;
++    uint32_t instructions;
++    bool thumb;
++};
++constexpr size_t CHUNK = 4096;
++using Chunk = std::array<Entry, CHUNK>;
++
++struct Registry {
++    std::mutex lock;
++    std::vector<std::unique_ptr<Chunk>> chunks;
++    size_t size = 0;
++    size_t written = 0;
++    FILE *out = nullptr;
++    MemState *mem = nullptr;
++    uint32_t flip_addr = 0;
++    uint32_t every = 64;
++    std::atomic<bool> stop{ false };
++    std::thread dumper;
++    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
++
++    Registry() {
++        chunks.reserve(1 << 16);
++    }
++
++    void snapshot(uint32_t flip) {
++        size_t n;
++        std::vector<Chunk *> view;
++        {
++            std::lock_guard<std::mutex> guard(lock);
++            n = size;
++            for (auto &c : chunks)
++                view.push_back(c.get());
++        }
++        for (size_t i = written; i < n; i++) {
++            const Entry &e = (*view[i / CHUNK])[i % CHUNK];
++            fputc('B', out);
++            fwrite(&e.thread, 4, 1, out);
++            fwrite(&e.pc, 4, 1, out);
++            const uint8_t thumb = e.thumb;
++            fwrite(&thumb, 1, 1, out);
++            fwrite(&e.instructions, 4, 1, out);
++        }
++        written = n;
++        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
++        const uint32_t count = static_cast<uint32_t>(n);
++        fputc('S', out);
++        fwrite(&seconds, 8, 1, out);
++        fwrite(&flip, 4, 1, out);
++        fwrite(&count, 4, 1, out);
++        for (size_t i = 0; i < n; i++)
++            fwrite(&(*view[i / CHUNK])[i % CHUNK].count, 8, 1, out);
++        fflush(out);
++    }
++
++    void poll() {
++        uint32_t last = UINT32_MAX;
++        while (!stop.load()) {
++            const uint32_t flip = *Ptr<uint32_t>(flip_addr).get(*mem);
++            if (flip / every != last / every || last == UINT32_MAX) {
++                if (flip / every != last / every)
++                    snapshot(flip);
++                last = flip;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(2));
++        }
++    }
++
++    ~Registry() {
++        if (!out)
++            return;
++        stop = true;
++        if (dumper.joinable())
++            dumper.join();
++        snapshot(mem && flip_addr ? *Ptr<uint32_t>(flip_addr).get(*mem) : 0);
++        fclose(out);
++    }
++};
++
++Registry &registry() {
++    static Registry r;
++    return r;
++}
++
++bool enabled() {
++    static const bool on = std::getenv("VITA3K_BLOCK_COUNTS") != nullptr;
++    return on;
++}
++
++struct ThreadUser {
++    uint32_t thread;
++    MemState *mem;
++};
++
++uint64_t *add_block(void *user, uint32_t pc, bool thumb, size_t instructions) {
++    const ThreadUser *u = static_cast<ThreadUser *>(user);
++    Registry &r = registry();
++    std::lock_guard<std::mutex> guard(r.lock);
++    if (!r.out) {
++        r.out = fopen(std::getenv("VITA3K_BLOCK_COUNTS"), "wb");
++        r.mem = u->mem;
++        if (const char *a = std::getenv("VITA3K_BLOCK_COUNTS_FLIP_ADDR"))
++            r.flip_addr = static_cast<uint32_t>(std::strtoul(a, nullptr, 0));
++        if (const char *e = std::getenv("VITA3K_BLOCK_COUNTS_EVERY"))
++            r.every = static_cast<uint32_t>(std::strtoul(e, nullptr, 0));
++        LOG_INFO("block counts to {}, flip counter at {}", std::getenv("VITA3K_BLOCK_COUNTS"), log_hex(r.flip_addr));
++        if (r.flip_addr)
++            r.dumper = std::thread([&r] { r.poll(); });
++    }
++    if (r.size % CHUNK == 0)
++        r.chunks.push_back(std::make_unique<Chunk>());
++    Entry &e = (*r.chunks[r.size / CHUNK])[r.size % CHUNK];
++    e = { 0, u->thread, pc, static_cast<uint32_t>(instructions), thumb };
++    r.size++;
++    return &e.count;
++}
++} // namespace block_counts
+ 
+ class ArmDynarmicCP15 : public Dynarmic::A32::Coprocessor {
+ public:
+@@ -299,6 +432,14 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+     config.processor_id = processor_id;
+     config.optimizations = cpu_opt ? Dynarmic::all_safe_optimizations : Dynarmic::no_optimizations;
+     config.enable_cycle_counting = false;
++    if (block_counts::enabled()) {
++        static std::mutex users_lock;
++        static std::vector<std::unique_ptr<block_counts::ThreadUser>> users;
++        std::lock_guard<std::mutex> guard(users_lock);
++        users.push_back(std::make_unique<block_counts::ThreadUser>(block_counts::ThreadUser{ static_cast<uint32_t>(thread_id), &mem }));
++        config.block_counter = block_counts::add_block;
++        config.block_counter_user = users.back().get();
++    }
+ 
+     return std::make_unique<Dynarmic::A32::Jit>(config);
+ }
+diff --git a/external/dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp b/external/dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp
+index 4e89f5b..ac98f83 100644
+--- a/external/dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp
++++ b/external/dynarmic/src/dynarmic/backend/x64/a32_emit_x64.cpp
+@@ -121,6 +121,13 @@ A32EmitX64::BlockDescriptor A32EmitX64::Emit(IR::Block& block) {
+     code.align();
+     const u8* const entrypoint = code.getCurr();
+ 
++    if (conf.block_counter) {
++        const auto location = ctx.Location();
++        std::uint64_t* const counter = conf.block_counter(conf.block_counter_user, location.PC(), location.TFlag(), block.CycleCount());
++        code.mov(code.rax, reinterpret_cast<u64>(counter));
++        code.inc(code.qword[code.rax]);
++    }
++
+     EmitCondPrelude(ctx);
+ 
+     for (auto iter = block.begin(); iter != block.end(); ++iter) {
+diff --git a/external/dynarmic/src/dynarmic/interface/A32/config.h b/external/dynarmic/src/dynarmic/interface/A32/config.h
+index 360df06..a58b0aa 100644
+--- a/external/dynarmic/src/dynarmic/interface/A32/config.h
++++ b/external/dynarmic/src/dynarmic/interface/A32/config.h
+@@ -228,6 +228,11 @@ struct UserConfig {
+     /// AddTicks and GetTicksRemaining are never called, and no cycle counting is done.
+     bool enable_cycle_counting = true;
+ 
++    /// When set, called once per compiled block with the block's PC, Thumb flag and guest instruction count. The block's
++    /// entry increments the returned counter, so the counters hold each block's executions on this JIT.
++    std::uint64_t* (*block_counter)(void* user, std::uint32_t pc, bool thumb, std::size_t instructions) = nullptr;
++    void* block_counter_user = nullptr;
++
+     /// This option relates to the CPSR.E flag. Enabling this option disables modification
+     /// of CPSR.E by the emulated program, forcing it to 0.
+     /// NOTE: Calling Jit::SetCpsr with CPSR.E=1 while this option is enabled may result

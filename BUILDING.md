@@ -116,6 +116,24 @@ APK_VARIANT=release ORPHEUS_VERSION_NAME=v0.2.0 ORPHEUS_VERSION_CODE=2 sh tools/
 
 The release APK is signed with the maintainer's key outside the repository ([docs/platform/android.md](docs/platform/android.md) "Releasing"); a debug APK (`APK_VARIANT=debug`, the default) is signed with Gradle's debug key.
 
+## PS Vita
+
+VitaSDK (`VITASDK` set to its prefix) with SDL3 and kubridge from vdpm (`vdpm sdl3 kubridge`), clang 21, and the same two inputs as above. The game code is compiled by clang for armv7-a
+with 4-byte enums, the platform layer (`p3port`, `src/platform/vita`) by VitaSDK's GCC with the SDK's short enums, and GCC links. The address model is the fixed-base one
+(`P4_GUEST_FIXED_BASE` below, `0x98000000` unless given), its block mapped through kubridge, which the Vita needs installed (`kubridge.skprx` under `*KERNEL` in `config.txt`).
+The floats are native: `-DP4_EE_FLOAT=OFF`. FFmpeg with the movie decoders comes from `tools/p3vita/build-ffmpeg.sh`, which prints its prefix.
+The Vita build makes no eboot yet: it compiles the game into a static archive, `libp3pc.a`, until the GXM driver and the root fix for the loader's conditional-`bl` relocations ([docs/p3/bug-classes.md](docs/p3/bug-classes.md) class 31) exist.
+
+```sh
+export VITASDK=/usr/local/vitasdk
+cmake -S . -B build-vita -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-vita.cmake -DP3_P4RW_DECOMP=/path/to/p4pin -DP3_P4RW_IZANAGI=/path/to/izroot -DP4_PORT64_JOBS=6 \
+    -DP4_EE_FLOAT=OFF -DP4_FFMPEG_PREFIX="$(tools/p3vita/build-ffmpeg.sh)"
+ninja -C build-vita                                                  # libp3pc.a
+```
+
+On the maintainers' machine, build through `tools/p3vita/build.sh`: a fresh worktree then reuses every earlier build's compiles and
+generated outputs ([docs/platform/building.md](docs/platform/building.md)).
+
 ## Release builds
 
 A release package is built from a clean clone of the commit that is tagged, the same way, with the release named at configure time: `P4PC_BUILD_VERSION=v0.1.0 cmake ...` (the other
@@ -134,6 +152,9 @@ without the option a build has it, hard off unless a rules package is named. [do
 - `-DP4_RETAIL=/path/to/SLUS_216.21` additionally checks your executable against `config/retail_fnptr_words.txt` (SHA-256 `d1b163eb...`; only addresses are in
   that file).
 - `-DP3_RW_CLEAN=none` builds without Izanagi's clean RenderWare layer (the Persona 4 library keeps the math).
+- `-DP4_GUEST_FIXED_BASE=0x98000000` (Linux i386 and the Vita; on Linux the default is empty, the identity model; the Vita's fallback when its default `0x98000000` is taken is `0xA0000000`): the 64-bit guest-memory model of [docs/port64.md](docs/port64.md) on the 32-bit host, with the
+  64 MiB guest block mapped at that address and the base a compile-time constant. The mirror is rewritten as in the x64 build (use a build directory of its own; the rewrite is
+  slower than the plain mirror, `-DP4_PORT64_JOBS=N` sets its parallel jobs).
 
 ## Regenerating inputs
 

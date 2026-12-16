@@ -1,0 +1,14 @@
+# Scenario `sheet` (tools/p3vita/scenario.sh, save dorm-4-7-evening): the 1F Lounge of 4/7 Evening, the walk to the front desk and the sign-in sheet's
+# "What will you do?" (the smoke route's flip 21429 and ng-sheet checkpoints, #63).
+include lib/load_slot1.route
+assert field=f007_002 control
+measure
+sleep 30
+shot lounge
+hold down 10                                               # the load leaves him mid-lounge: to the front desk (save-lounge-4-18.route's walk)
+hold right 3
+spam cross every=40 until choice_ready timeout=1500        # Save / Go back to your room / Do nothing
+shot sheet
+sleep 30
+shot menu
+exit 0

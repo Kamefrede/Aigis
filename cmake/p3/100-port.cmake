@@ -25,6 +25,7 @@ add_library(p3port OBJECT
   src/platform/config/game_profile.c
   src/platform/config/p4settings.c
   src/platform/diag/p4diag.c
+  src/platform/diag/p4diag_stats.c
   src/platform/diag/p4latency.c
   src/platform/diag/p4latency_install.c
   src/platform/diag/p4report.c
@@ -194,4 +195,7 @@ target_compile_definitions(p3portee PRIVATE ${P4_PORT_DEFINES})
 target_include_directories(p3portee PRIVATE src/movie src/render src/platform/files "${P4_FFMPEG_INC}" "${CMAKE_SOURCE_DIR}/third_party")
 if(P4_EE_FLOAT)
   set_target_properties(p3portee PROPERTIES C_COMPILER_LAUNCHER "${P4_PYTHON};${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py;--modes=${P4_EE_FLOAT_OPS}")
+endif()
+if(P4_VITA)
+  include("${CMAKE_SOURCE_DIR}/cmake/vita-port.cmake")
 endif()

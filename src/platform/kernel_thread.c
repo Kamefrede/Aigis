@@ -501,19 +501,24 @@ static void kt_host_sleep(uint64_t ns) {
         p4_os_sleep_ns(ns);
 }
 
-/* Carried time: the host serves the scheduler time `due` at its anchored instant, and no earlier. Late by more than
- * KT_CARRY_MAX_NS, or the first wait: anchor here. */
-static void kt_carry_wait(uint64_t due) {
-    uint64_t spin = kt_spin_ns();
+/* The host instant at which carried scheduler time `due` is served. The first call anchors at `host`. */
+static uint64_t kt_carry_target(uint64_t due, uint64_t host) {
     const uint64_t rate = kt_pace_quarters ? kt_pace_quarters : 4u;
-    uint64_t host = kt_host_now();
-    uint64_t target;
 
     if (kt_cy_host == 0) {
         kt_cy_host = host;
         kt_cy_sched = kt_virtual_ns;
     }
-    target = kt_cy_host + (due - kt_cy_sched) * 4u / rate;
+    return kt_cy_host + (due - kt_cy_sched) * 4u / rate;
+}
+
+/* Carried time: the host serves the scheduler time `due` at its anchored instant, and no earlier. Late by more than
+ * KT_CARRY_MAX_NS, or the first wait: anchor here. */
+static void kt_carry_wait(uint64_t due) {
+    uint64_t spin = kt_spin_ns();
+    uint64_t host = kt_host_now();
+    const uint64_t target = kt_carry_target(due, host);
+
     if (host < target) {
         spin = kt_wait_spin(target - host);
         if (target - host > spin) {
@@ -744,6 +749,21 @@ static void kt_leave(void) {
 
 void p4pc_kt_dump(void);
 
+/* A device poll (sceCdSync, an ADXF status) waits for a transfer that completes at a timer, and each poll advances the scheduler
+ * clock by 1 us. Carried, that made a polled wait last as many host polls as it has microseconds: a host pass over 1 us (the
+ * Vita's) stretched the ~5 s of polled disc waits before the first flip to 13 minutes. A poll that finds the host past the next
+ * timer's instant serves that timer, so a polled wait never lasts longer than it does on the host clock. */
+static void kt_carry_poll(void) {
+    uint64_t due;
+    uint64_t host;
+
+    if (!kt_next_due(&due) || due <= kt_virtual_ns)
+        return;
+    host = kt_host_now();
+    if (host >= kt_carry_target(due, host))
+        kt_carry_wait(due);
+}
+
 void p4pc_poll_devices(void) {
     static unsigned polls;
     kt_init();
@@ -751,6 +771,8 @@ void p4pc_poll_devices(void) {
         p4pc_kt_dump();
     if (kt_vtime())
         kt_virtual_ns += 1000u;
+    if (kt_carry())
+        kt_carry_poll();
     kt_service_timers();
     if (p4pc_frame_alarm_seam)
         p4pc_frame_alarm_seam->poll();
