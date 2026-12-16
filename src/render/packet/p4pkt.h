@@ -12,6 +12,10 @@
 #define P4PKT_VERSION 5u
 #define P4PKT_NONE 0xffffffffu
 
+/* Records sit on 4-byte boundaries. A plain uint64_t field lets the compiler assume 8 and emit an aligned NEON store, which faults on the
+ * Vita's CPU (Vita3K and x86 let it pass). Every 64-bit field in a record is this type. */
+typedef uint64_t P4PktU64 __attribute__((aligned(4)));
+
 enum P4PktTag {
     P4PKT_FILE = 1,      /* P4PktFile */
     P4PKT_FRAME_BEGIN,   /* P4PktFrameBegin */
@@ -133,7 +137,7 @@ typedef struct {
 
 /* The front half's cost on the captured frame, split: all of it, and the part spent on first-sight assets (digest and copy), which
  * a frame whose assets were all seen before does not pay. */
-typedef struct { uint32_t records, draws, bytes, assets; uint64_t ns, instructions, assetNs, assetInstructions; } P4PktFrameEnd;
+typedef struct { uint32_t records, draws, bytes, assets; P4PktU64 ns, instructions, assetNs, assetInstructions; } P4PktFrameEnd;
 
 /* The front half. Every call is a no-op unless p4pkt_begin made a stream current. */
 typedef struct {
