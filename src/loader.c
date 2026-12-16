@@ -20,6 +20,9 @@
 #include "platform/files/mods_folder.h"
 #include "platform/files/reloaded.h"
 #include "platform/mod/modgate.h"
+#ifdef __vita__
+#include "platform/vita/env_vita.h"
+#endif
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__vita__)
 #include "platform/config/p4iso.h"
@@ -160,6 +163,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && is_help(argv[1])) return usage(argv[0]);
     if (argc > 1 && is_version(argv[1])) return print_version();
     if (p4_os_restart_init(argc, argv) != 0) return 1;
+#ifdef __vita__
+    p3vita_env_load(); /* before the first setting, log or video policy is read */
+#endif
     p4_os_crash_build_set(p4_build_id()); /* the native crash report names the build */
     int import_status = p4save_import_cli(argc, argv);
     if (import_status >= 0) return import_status;

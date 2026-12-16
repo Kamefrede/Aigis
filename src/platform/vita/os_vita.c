@@ -20,6 +20,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include "env_vita.h"
 #include "heartbeat_vita.h"
 #include "memory_vita.h"
 #include "p4pc/os.h"
@@ -31,11 +32,12 @@
 
 void (*p4_os_fault_note)(uintptr_t addr);
 
-/* No crash handler yet: kubridge's exception handlers would give one. */
 /* The Vita has no environment: the P4PC_* switches of a development run (docs/platform/settings.md) come from env.txt beside orpheus.ini, one
  * NAME=VALUE a line. A player never has the file. SDL_getenv reads SDL's copy of the environment, taken before main, which a plain setenv does not
- * reach (P4PC_RENDER_THREAD=0 had no effect, #43): SDL_setenv_unsafe sets both. */
-void p4_os_init(void)
+ * reach (P4PC_RENDER_THREAD=0 had no effect, #43): SDL_setenv_unsafe sets both. main calls this first: the settings, the log and the video
+ * policy are read before p4_os_init runs (P4PC_ASPECT=16:9 left the video policy at 4:3). Its lines reach the tty, not orpheus.log, which
+ * opens later: the log's p4diag "environment:" line lists the switches. */
+void p3vita_env_load(void)
 {
     char line[512];
     FILE *file = fopen("ux0:data/Orpheus/Persona3FES/env.txt", "r");
@@ -55,6 +57,11 @@ void p4_os_init(void)
         fprintf(stderr, "p3vita: env.txt: %s=%s\n", line, equals + 1);
     }
     fclose(file);
+}
+
+/* No crash handler yet: kubridge's exception handlers would give one. */
+void p4_os_init(void)
+{
     p3vita_heartbeat_start(); /* first: it learns the threads the others make */
     p3vita_power_start();
     p3vita_memory_start();
@@ -131,9 +138,12 @@ extern char __executable_start[], _end[];
 const SceSize sceUserMainThreadStackSize = 1024 * 1024;
 
 /* newlib's heap, taken before main, from the same 256 MiB budget as the executable, the stacks, the guest block and the GPU's pools
- * (research/vita-port-lessons.md). 72 MiB was sized for the old vitaGL renderer, whose shader compiler allocated here (sbrk peak 26.3-28.3 MiB in
- * Vita3K, #59): the GPU driver re-measures it. */
-int _newlib_heap_size_user = 72 * 1024 * 1024;
+ * (research/vita-port-lessons.md). It holds the game's state only: movie pictures live in mpeg2_dec.c's frame pool (a memblock) and
+ * geometry copies in gxm.c's blocks. Measured on rooftop in Vita3K (P3VITA_DIAG=memory, slice 21, to t=246): sbrk peak 15,784 KiB, set
+ * by the t=80 loads, not by a movie (a movie now moves the heap by about 0.2 MiB). The earlier run's 4/9 movie, less its 4.5 MiB of
+ * FFmpeg frames, comes to the same 15.6-15.8 MiB. 18 MiB leaves 2.6 MiB (17%) for scenes not measured. When it runs out, memory_vita.c
+ * stops the game with a line (the _sbrk_r wrap). */
+int _newlib_heap_size_user = 18 * 1024 * 1024;
 
 static unsigned free_user_kib(void) {
     SceKernelFreeMemorySizeInfo info = {.size = sizeof info};

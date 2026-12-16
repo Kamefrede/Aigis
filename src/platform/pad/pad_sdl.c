@@ -40,6 +40,10 @@
 #include "p4pc/walk_script.h"
 #include "../../render/p4gl_api.h"
 #include "../../render/p4gl_win.h"
+
+#ifndef P4_RENDER_PACKET
+#define P4_RENDER_PACKET 0
+#endif
 #include "p4pc/settings.h"
 #include "p4pc/p3_addr.h"
 #ifdef P4_MOD_GAME_BINDINGS
@@ -291,8 +295,8 @@ int p4pc_pad_sdl_init(void)
     if (sInitState != 0) {
         return sInitState > 0 ? 0 : -1;
     }
-    if (p4_battle_sim_renderless) {
-        /* No video/gamepad subsystem, window or physical input in a CPU case.
+    if (p4_battle_sim_renderless || P4_RENDER_PACKET) {
+        /* No video/gamepad subsystem, window or physical input in a CPU case or a packet build (P3_RENDER=packet, which has no window).
          * Script injection and the ordinary pad packet/update owner stay real. */
         sInputMode = 1;
         if (!SDL_Init(SDL_INIT_EVENTS)) {

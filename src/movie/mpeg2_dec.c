@@ -18,6 +18,10 @@
 
 #include "p4pc/os.h"
 #include "../platform/config/p4cfg.h"
+#ifdef __vita__
+#include <psp2/kernel/sysmem.h>
+#include "../platform/vita/memory_vita.h"
+#endif
 
 /* Pictures the decode thread keeps ready ahead of the player (about 430 KiB each at 640x448). */
 #define AHEAD 8
@@ -52,11 +56,129 @@ struct P4Mpeg2 {
     Chunk *chunks;
     int nchunks, chunks_cap;
     int busy;               /* the thread is decoding a chunk it took */
+    size_t chunk_bytes, chunk_peak; /* stream bytes queued for the thread, now and at most (the log at close) */
     int quit, failed;
     AVRational framerate;   /* the codec's, as of the last queued picture */
     uint64_t *decode_ns;    /* time to decode each picture, for the log at close */
     int ndecode, decode_cap;
 };
+
+/* ---- The frame pool: the decode thread's pictures live outside newlib's heap -------------------------------------------------------------
+ * A movie used to take its pictures from FFmpeg's own buffer pool in newlib's heap: about 4.8 MiB that came and went with each movie and
+ * pushed the heap to 19.9 of 20 MiB on rooftop's 4/9 movie. With the decode thread the pictures alive at once are bounded: AHEAD queued,
+ * the one p4mpeg2_receive handed out, the one mwply.c holds on screen, the decoder's three (forward and backward reference, the picture
+ * being decoded), and one more for a chunk that completes two pictures. So the pool is POOL_SLOTS slots of the largest picture the game
+ * plays (640x448, docs/platform/movies.md), taken once at the first movie and kept: one block, no churn, no fragmentation. A picture that
+ * does not fit, or a full pool, is a bug in that count: the line says so and the movie stops (the game goes on, as with a broken movie). */
+#define POOL_W 640
+#define POOL_H 448
+#define POOL_SLOTS (AHEAD + 6)
+#define POOL_ALIGN 64   /* plane and row alignment: libavcodec asks for at most 64 (STRIDE_ALIGN with AVX-512) */
+#define POOL_PAD 64     /* bytes after each plane that SIMD loops may read past the last row */
+
+typedef struct {
+    uint8_t *base;
+    size_t slot_size;
+    unsigned char used[POOL_SLOTS];
+    int in_use, peak;
+    SDL_Mutex *lock;      /* the decode thread takes slots, the game thread gives them back (av_frame_free) */
+} FramePool;
+
+static FramePool g_pool;
+
+static size_t align_up(size_t v, size_t a) { return (v + a - 1) / a * a; }
+
+/* Plane strides and offsets of a w x h (already aligned) 4:2:0 picture in a slot. Returns the bytes it takes. */
+static size_t pool_layout(int w, int h, int stride[3], size_t off[3]) {
+    stride[0] = (int)align_up((size_t)w, POOL_ALIGN);
+    stride[1] = stride[2] = (int)align_up((size_t)(w + 1) / 2, POOL_ALIGN);
+    off[0] = 0;
+    off[1] = align_up(off[0] + (size_t)stride[0] * h + POOL_PAD, POOL_ALIGN);
+    off[2] = align_up(off[1] + (size_t)stride[1] * ((h + 1) / 2) + POOL_PAD, POOL_ALIGN);
+    return off[2] + (size_t)stride[2] * ((h + 1) / 2) + POOL_PAD;
+}
+
+static int pool_init(void) {
+    if (g_pool.base) return 0;
+    int stride[3];
+    size_t off[3];
+    const size_t slot = align_up(pool_layout(POOL_W, POOL_H, stride, off), POOL_ALIGN);
+    const size_t total = align_up(slot * POOL_SLOTS, 4096);
+    g_pool.lock = SDL_CreateMutex();
+    if (!g_pool.lock) return -1;
+#ifdef __vita__
+    const SceUID block = sceKernelAllocMemBlock("p4 movie frames", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, total, NULL);
+    void *base = NULL;
+    if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+        fprintf(stderr, "p4mpeg2: frame pool: no %zu KiB memblock (0x%08x): movies cannot play\n", total / 1024, (unsigned)block);
+        SDL_DestroyMutex(g_pool.lock);
+        g_pool.lock = NULL;
+        return -1;
+    }
+    g_pool.base = base;
+#else
+    g_pool.base = av_malloc(total);
+    if (!g_pool.base) {
+        SDL_DestroyMutex(g_pool.lock);
+        g_pool.lock = NULL;
+        return -1;
+    }
+#endif
+    g_pool.slot_size = slot;
+    fprintf(stderr, "p4mpeg2: frame pool: %d slots of %zu KiB (%dx%d 4:2:0), %zu KiB\n", POOL_SLOTS, slot / 1024, POOL_W, POOL_H, total / 1024);
+    return 0;
+}
+
+static void pool_put(void *opaque, uint8_t *data) {
+    (void)data;
+    const int i = (int)(intptr_t)opaque;
+    SDL_LockMutex(g_pool.lock);
+    g_pool.used[i] = 0;
+    g_pool.in_use--;
+    SDL_UnlockMutex(g_pool.lock);
+}
+
+static int pool_get_buffer(AVCodecContext *ctx, AVFrame *f, int flags) {
+    (void)flags;
+    if (f->format != AV_PIX_FMT_YUV420P) {
+        fprintf(stderr, "p4mpeg2: frame pool: picture format %s, the pool holds yuv420p: the movie stops\n", av_get_pix_fmt_name(f->format));
+        return AVERROR(EINVAL);
+    }
+    int w = f->width, h = f->height, align[AV_NUM_DATA_POINTERS];
+    avcodec_align_dimensions2(ctx, &w, &h, align);
+    int stride[3];
+    size_t off[3];
+    const size_t need = pool_layout(w, h, stride, off);
+    if (need > g_pool.slot_size) {
+        fprintf(stderr, "p4mpeg2: frame pool: a %dx%d picture needs %zu bytes, a slot holds %zu (POOL_W x POOL_H): the movie stops\n", f->width,
+                f->height, need, g_pool.slot_size);
+        return AVERROR(EINVAL);
+    }
+    int slot = -1;
+    SDL_LockMutex(g_pool.lock);
+    for (int i = 0; i < POOL_SLOTS && slot < 0; i++)
+        if (!g_pool.used[i]) slot = i;
+    if (slot >= 0) {
+        g_pool.used[slot] = 1;
+        if (++g_pool.in_use > g_pool.peak) g_pool.peak = g_pool.in_use;
+    }
+    SDL_UnlockMutex(g_pool.lock);
+    if (slot < 0) {
+        fprintf(stderr, "p4mpeg2: frame pool: all %d slots in use (POOL_SLOTS): the movie stops\n", POOL_SLOTS);
+        return AVERROR(ENOMEM);
+    }
+    uint8_t *const base = g_pool.base + (size_t)slot * g_pool.slot_size;
+    f->buf[0] = av_buffer_create(base, (size_t)g_pool.slot_size, pool_put, (void *)(intptr_t)slot, 0);
+    if (!f->buf[0]) {
+        pool_put((void *)(intptr_t)slot, base);
+        return AVERROR(ENOMEM);
+    }
+    for (int i = 0; i < 3; i++) {
+        f->data[i] = base + off[i];
+        f->linesize[i] = stride[i];
+    }
+    return 0;
+}
 
 static int enqueue(P4Mpeg2 *d, AVFrame *f) {
     if (d->qlen == d->qcap) {
@@ -180,6 +302,7 @@ static int decode_thread(void *arg) {
         if (d->quit) break;
         Chunk c = d->chunks[0];
         memmove(d->chunks, d->chunks + 1, (--d->nchunks) * sizeof *d->chunks);
+        d->chunk_bytes -= c.data ? (size_t)c.size : 0;
         d->busy = 1;
         const int failed = d->failed;
         SDL_UnlockMutex(d->lock);
@@ -216,6 +339,8 @@ static int push_chunk(P4Mpeg2 *d, const uint8_t *data, int size, int64_t pts) {
         d->chunks_cap = ncap;
     }
     d->chunks[d->nchunks++] = c;
+    d->chunk_bytes += c.data ? (size_t)size : 0;
+    if (d->chunk_bytes > d->chunk_peak) d->chunk_peak = d->chunk_bytes;
     const int failed = d->failed;
     SDL_BroadcastCondition(d->cond);
     SDL_UnlockMutex(d->lock);
@@ -269,13 +394,19 @@ P4Mpeg2 *p4mpeg2_open(void) {
     if (!d->ctx || !d->parser || !d->pkt || !d->scratch) goto fail;
     d->ctx->thread_count = 1;
     d->ctx->pkt_timebase = (AVRational){1, 90000};
-    if (avcodec_open2(d->ctx, d->codec, NULL) < 0) goto fail;
 #ifdef __vita__
     const int thread_default = 1;   /* the Vita decodes slower than a frame on the game thread; it has three cores */
 #else
     const int thread_default = 0;
 #endif
-    if (p4cfg_int("movie.thread", thread_default)) {
+    const int threaded = p4cfg_int("movie.thread", thread_default);
+    /* Only the decode thread bounds the pictures alive at once (AHEAD); the caller's-thread path keeps FFmpeg's own buffers. */
+    if (threaded) {
+        if (pool_init() < 0) goto fail;
+        d->ctx->get_buffer2 = pool_get_buffer;
+    }
+    if (avcodec_open2(d->ctx, d->codec, NULL) < 0) goto fail;
+    if (threaded) {
         /* An explicit stack: SDL gives a Vita thread 64 KiB. */
         const SDL_PropertiesID props = SDL_CreateProperties();
 
@@ -303,6 +434,9 @@ fail:
 
 void p4mpeg2_close(P4Mpeg2 *d) {
     if (!d) return;
+#ifdef __vita__
+    p3vita_memory_mark("movie closing");
+#endif
     if (d->threaded) {
         SDL_LockMutex(d->lock);
         d->quit = 1;
@@ -315,6 +449,8 @@ void p4mpeg2_close(P4Mpeg2 *d) {
         SDL_DestroyMutex(d->lock);
         if (d->ndecode > 0) log_decode_times("movie", d->decode_ns, d->ndecode);
         free(d->decode_ns);
+        fprintf(stderr, "p4mpeg2: frame pool: peak %d of %d slots; stream bytes queued for the decode thread: peak %zu KiB\n", g_pool.peak, POOL_SLOTS,
+                d->chunk_peak / 1024);
     }
     for (int i = 0; i < d->qlen; i++) av_frame_free(&d->queue[i]);
     free(d->queue);
@@ -326,6 +462,9 @@ void p4mpeg2_close(P4Mpeg2 *d) {
     if (d->parser) av_parser_close(d->parser);
     avcodec_free_context(&d->ctx);
     free(d);
+#ifdef __vita__
+    p3vita_memory_mark("movie closed");
+#endif
 }
 
 int p4mpeg2_feed(P4Mpeg2 *d, const uint8_t *data, int size, int64_t pts) {

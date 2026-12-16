@@ -1,4 +1,5 @@
 # Exact surviving addressless call/address traps (tools/gen_port.py tables): Persona 4 names the port code uses that Persona 3 has no function
+# (every build; a trap whose only callers are files one renderer build links goes in that build's list: config/call_traps_gl.txt).
 # for. Each is a logged trap until M2 binds it to a P3 equivalent or the port code that uses it is rewritten for P3.
 p4only_func_004db430
 p4only_func_004de290
@@ -24,6 +25,5 @@ RwFreeListForAllUsed
 SFTIM_GetVideoStartSample
 SFTIM_SetStartTime
 calGetDayEntryByPhase
-shdSpriteDrawNow
 # Persona 4-only functions of the port's CRI/RenderWare translations (no P3 twin; the retargeter renamed them p4only_*):
 p4only_func_005125f8

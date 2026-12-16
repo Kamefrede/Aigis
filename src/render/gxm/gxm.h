@@ -1,0 +1,36 @@
+/* The GXM back half's entry points (gxm.c): the replay app and, from slice 8, the game's packet sink call these. */
+#ifndef P3_GXM_H
+#define P3_GXM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One sceIoWrite per line to the kernel's stdout. */
+void p3gxm_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+/* Compiles one named mesh shader variant on its own and prints the result (the compiler bisect). */
+void p3gxm_compile_variant(const char *name);
+/* Replays one flip's packet stream (format 4) through GXM: the timed frames, the per-kind split and the PNGs under ux0:data/p3replay.
+ * source names the stream in the log. 1 when the stream held nothing to replay. */
+int p3gxm_replay(const uint8_t *data, size_t size, const char *source);
+
+/* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
+ * surface as a PNG (0 on success). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
+ * frames (GPU and render-thread times). */
+int p3gxm_live_open(int gpuTiming);
+void p3gxm_live_frame(const uint8_t *data, size_t size);
+int p3gxm_live_shot(const char *path);
+
+/* The game's side (live.c): hand a finished flip's stream to the render thread; ask for and poll a shot of the next presented frame. */
+void p3gxm_submit(const uint8_t *data, size_t size);
+void p3gxm_shot_request(const char *path);
+int p3gxm_shot_written(void);
+
+/* P3VITA_DIAG=memory: the back half's holdings in bytes. Geometry copies sit in geometry blocks (geometryBlocks bytes, part of gpuBlocks),
+ * GPU blocks in their own memblocks; none of it is in the newlib heap. */
+typedef struct {
+    size_t geometryCopies, geometryCopiesPeak, geometryBlocks, gpuBlocks, gpuBlocksPeak;
+    uint32_t rastersReleased, geometriesReleased, assetsReplaced;
+} P3GxmMemory;
+P3GxmMemory p3gxm_memory(void);
+
+#endif

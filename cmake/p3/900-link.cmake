@@ -1,5 +1,14 @@
 # The tables (tools/gen_port.py tables): the function-pointer patch table, a logged trap stub for every function with no native body,
 # the absolute definitions of retail data symbols, and the game entry. Then the executable.
+# The reviewed addressless call traps: the list every build has, plus the GL renderer's (its only callers are GL-only files).
+set(P4_CALL_TRAP_FILES "${CMAKE_SOURCE_DIR}/config/call_traps.txt")
+if(P3_RENDER STREQUAL "gl")
+  list(APPEND P4_CALL_TRAP_FILES "${CMAKE_SOURCE_DIR}/config/call_traps_gl.txt")
+endif()
+set(P4_CALL_TRAP_ARGS "")
+foreach(_traps IN LISTS P4_CALL_TRAP_FILES)
+  list(APPEND P4_CALL_TRAP_ARGS --call-traps "${_traps}")
+endforeach()
 if(P4_PORT64)
   # The 64-bit tables (--ptr64 --coff64 for win64, --ptr64 --arm64 --pic for Android, --ptr64 --pic for Linux x86-64: 060-libraries.cmake): the function table, the traps, the retail data that is reached through p4_g2h instead of by absolute symbols; the objects
   # are the rewritten mirror (150-port64.cmake) and the port sources compiled for x64.
@@ -10,13 +19,13 @@ if(P4_PORT64)
     OUTPUT "${P4_TABLES}"
     COMMAND "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_port.py" tables
             --decomp "${P4_DECOMP}" --build "${P4_GEN}" --objects-file "${P4_GEN}/objects64.txt" --abi "${P4_G64}/abi.json"
-            ${P4_RETAIL_ARGS} --p4rw-bindings "${P4RW_BINDINGS}" --out "${P4_TABLES}" ${P4_GEN_TOOL_ARGS} ${P4_HOST_LIB_ARGS}
+            ${P4_RETAIL_ARGS} ${P4_CALL_TRAP_ARGS} --p4rw-bindings "${P4RW_BINDINGS}" --out "${P4_TABLES}" ${P4_GEN_TOOL_ARGS} ${P4_HOST_LIB_ARGS}
     DEPENDS p3decomp64 p3port p3portee ${P4RW_OBJECTS} ${P4RW_BINDINGS} ${P4_PORT64_OBJS} $<TARGET_OBJECTS:p3port> $<TARGET_OBJECTS:p3portee> "${P4_G64}/abi.json"
       "${P4_GEN}/units.txt" "${P4_GEN}/objects64.txt" "${CMAKE_SOURCE_DIR}/tools/gen_port.py"
       "${CMAKE_SOURCE_DIR}/config/port_symbols.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols_manual.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols_statics.txt"
       "${CMAKE_SOURCE_DIR}/config/port_owned.txt" "${CMAKE_SOURCE_DIR}/config/native_names.txt"
       "${CMAKE_SOURCE_DIR}/config/unbound_natives.txt" "${CMAKE_SOURCE_DIR}/include/p4pc/libc_rename.h"
-      "${CMAKE_SOURCE_DIR}/config/call_traps.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_words.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_starts.txt"
+      ${P4_CALL_TRAP_FILES} "${CMAKE_SOURCE_DIR}/config/retail_fnptr_words.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_starts.txt"
       "${CMAKE_SOURCE_DIR}/config/host_symbols_allow.txt"
     VERBATIM
     COMMENT "Generating the 64-bit port tables")
@@ -100,13 +109,13 @@ else()
     OUTPUT "${P4_TABLES}"
     COMMAND "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/gen_port.py" tables
             --decomp "${P4_DECOMP}" --build "${P4_GEN}" --objects-file "${P4_GEN}/objects.txt"
-            ${P4_RETAIL_ARGS} --p4rw-bindings "${P4RW_BINDINGS}" --out "${P4_TABLES}" ${P4_GEN_TOOL_ARGS} ${P4_HOST_LIB_ARGS}
+            ${P4_RETAIL_ARGS} ${P4_CALL_TRAP_ARGS} --p4rw-bindings "${P4RW_BINDINGS}" --out "${P4_TABLES}" ${P4_GEN_TOOL_ARGS} ${P4_HOST_LIB_ARGS}
     DEPENDS p3decomp p3port p3portee ${P4RW_OBJECTS} ${P4RW_BINDINGS} $<TARGET_OBJECTS:p3decomp> $<TARGET_OBJECTS:p3port> $<TARGET_OBJECTS:p3portee>
       "${P4_GEN}/units.txt" "${P4_GEN}/objects.txt" "${CMAKE_SOURCE_DIR}/tools/gen_port.py"
       "${CMAKE_SOURCE_DIR}/config/port_symbols.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols_manual.txt" "${CMAKE_SOURCE_DIR}/config/port_symbols_statics.txt"
       "${CMAKE_SOURCE_DIR}/config/port_owned.txt" "${CMAKE_SOURCE_DIR}/config/native_names.txt"
       "${CMAKE_SOURCE_DIR}/config/unbound_natives.txt" "${CMAKE_SOURCE_DIR}/include/p4pc/libc_rename.h"
-      "${CMAKE_SOURCE_DIR}/config/call_traps.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_words.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_starts.txt"
+      ${P4_CALL_TRAP_FILES} "${CMAKE_SOURCE_DIR}/config/retail_fnptr_words.txt" "${CMAKE_SOURCE_DIR}/config/retail_fnptr_starts.txt"
       "${CMAKE_SOURCE_DIR}/config/host_symbols_allow.txt"
     VERBATIM
     COMMENT "Generating port tables")

@@ -7,6 +7,8 @@
  * high-water mark of the heap's sbrk: the heap must be at least that big. A thread stack's peak counts the bytes below its top that no longer hold the fill the
  * kernel gave the stack (Vita3K fills with 0xcc; the bottom word is read as the fill). */
 #include <malloc.h>
+#include <reent.h>
+#include <stddef.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -22,6 +24,7 @@
 #include "heartbeat_vita.h"
 #include "memory_vita.h"
 #include "p4pc/gmem.h"
+#include "../../render/gxm/gxm.h"
 
 #define SAMPLE_US 100000
 #define REPORT_EVERY_US 60000000ull
@@ -127,6 +130,26 @@ int __wrap_sceKernelExitDeleteThread(int status)
     return __real_sceKernelExitDeleteThread(status);
 }
 
+/* newlib's malloc grows its heap only through _sbrk_r (the link wraps it), and returns NULL when that fails. The heap is sized for the
+ * game's state from a measurement (os_vita.c), and movie pictures live in their own pool (src/movie/mpeg2_dec.c), so a failed grow is a
+ * sizing bug: the game stops here with the line, instead of going on with a NULL that a caller may not check. Inside malloc's lock: no
+ * allocation here. */
+void *__real__sbrk_r(struct _reent *reent, ptrdiff_t increment);
+extern int _newlib_heap_size_user;
+
+void *__wrap__sbrk_r(struct _reent *reent, ptrdiff_t increment)
+{
+    void *const old = __real__sbrk_r(reent, increment);
+    if (old == (void *)-1) {
+        char line[160];
+        snprintf(line, sizeof line, "p3vita: newlib heap exhausted: sbrk(%d) failed, heap %u KiB (_newlib_heap_size_user, os_vita.c): stopping\n",
+                 (int)increment, (unsigned)_newlib_heap_size_user / 1024u);
+        fputs(line, stderr);
+        abort();
+    }
+    return old;
+}
+
 static unsigned free_user(void)
 {
     SceKernelFreeMemorySizeInfo info = {.size = sizeof info};
@@ -174,6 +197,13 @@ static void report(const char *why)
         n += snprintf(line + n, sizeof line - (size_t)n, " | guest stack arena %u of %u, port storage %u of %u |", p4_guest_stack_arena_peak() / 1024u,
                       P4_GUEST_STACKS_SIZE / 1024u, p4_gport_used() / 1024u, (P4_GUEST_SIZE - P4_GUEST_STACKS - P4_GUEST_STACKS_SIZE) / 1024u);
     }
+    if (n < (int)sizeof line) {
+        const P3GxmMemory gxm = p3gxm_memory();
+        n += snprintf(line + n, sizeof line - (size_t)n, " gxm geometry copies %u/%u in blocks %u, gpu blocks %u/%u, released %u rasters %u geometries, replaced %u |",
+                      (unsigned)(gxm.geometryCopies / 1024u), (unsigned)(gxm.geometryCopiesPeak / 1024u), (unsigned)(gxm.geometryBlocks / 1024u),
+                      (unsigned)(gxm.gpuBlocks / 1024u),
+                      (unsigned)(gxm.gpuBlocksPeak / 1024u), (unsigned)gxm.rastersReleased, (unsigned)gxm.geometriesReleased, (unsigned)gxm.assetsReplaced);
+    }
     pthread_mutex_lock(&sThreadLock);
     for (int i = 0; i < sThreadCount && n < (int)sizeof line; i++) {
         if (!sThreads[i].gone) {
@@ -211,6 +241,13 @@ static void report_at_exit(void)
     sample();
     report("exit");
     malloc_stats();
+}
+
+void p3vita_memory_mark(const char *why)
+{
+    if (atomic_load(&sOn)) {
+        report(why);
+    }
 }
 
 void p3vita_memory_start(void)

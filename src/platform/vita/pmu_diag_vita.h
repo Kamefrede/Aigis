@@ -14,7 +14,7 @@ void p3vita_pmu_start(void);
 /* A point for the calling thread when it is already counted: around the host sleeps (os_vita.c). */
 void p3vita_pmu_mark(void);
 
-/* A point for the calling thread, counted from now on as the render thread unless it is the game thread. For the renderer's swap: nothing calls it until the GPU driver exists. */
+/* A point for the calling thread, counted from now on as the render thread unless it is the game thread. The live render thread (src/render/gxm/live.c) marks around each frame. */
 void p3vita_pmu_mark_render(void);
 
 #endif

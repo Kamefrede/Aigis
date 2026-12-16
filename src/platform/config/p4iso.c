@@ -294,9 +294,12 @@ void p4iso_player_log(void)
 {
     char path[1024], *slash;
 
+#ifndef __vita__
+    /* a test run's stderr goes to its harness; the Vita's goes nowhere a run can read, so every Vita run keeps orpheus.log */
     if (!p4cfg_player_run()) {
         return;
     }
+#endif
     p4cfg_load();
     settings_path(path, sizeof path);
     slash = strrchr(path, '/');

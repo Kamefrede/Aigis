@@ -9,7 +9,7 @@
 # PASS needs the route's `exit 0` after `measure` (every state word on the way held), no TRAP line and a clean exit. The fps per area and the
 # costs count only the flips after `measure`. The route's `shot` steps are compared with the scenario's reference shots; --record makes this
 # run's shots the reference. --vita runs the VPK in the headless Vita3K on the host GPU (tools/p3vita/vita3k-headless.sh) instead of the Linux
-# build. The Vita build makes no VPK until it has its GPU driver (BUILDING.md), so --vita stops there. The game is killed after 10 minutes.
+# build. The Vita build has no GPU driver yet (BUILDING.md): its frames go to the counting sink and its shots have no pixels. The game is killed after 10 minutes.
 #
 # Environment: P3VITA_CACHE (default ~/.cache/p3vita), P3VITA_SAVES (the saves of tools/p3vita/make-saves.sh, default $P3VITA_CACHE/saves),
 # P3VITA_SCENARIO_REF (the reference shots, default $P3VITA_CACHE/scenario-ref), P3VITA_SCENARIO_RUNS (the runs, default
@@ -19,6 +19,9 @@
 # variables of vita3k-headless.sh (P3VITA_VITA3K: its root, default $P3VITA_CACHE/vita3k). P3VITA_SCENARIO_ENV adds NAME=VALUE lines, space separated, to a
 # --vita run's env.txt (P3VITA_DIAG and the like, docs/platform/diagnostics.md).
 set -euo pipefail
+# Bash reads a script as it runs it: an edit to this file during a 10-minute run used to resume it mid-line ("log: unbound variable").
+# The braces make bash read the whole script first.
+{
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -91,7 +94,7 @@ run_vita() {
     ffmpeg="$(P3VITA_CACHE="$cache" "$here/build-ffmpeg.sh")"
     vita_options "$ffmpeg"
     "$here/build.sh" "$build" "${options[@]}" >"$out/build.log" 2>&1 || { echo "build failed: $out/build.log" >&2; exit 1; }
-    [[ -f "$build/p3pc.vpk" ]] || { echo "no $build/p3pc.vpk: the Vita build makes no eboot yet (BUILDING.md)" >&2; exit 2; }
+    [[ -f "$build/p3pc.vpk" ]] || { echo "no $build/p3pc.vpk: the build made no VPK" >&2; exit 2; }
     "$harness" install "$build/p3pc.vpk" 2>>"$out/vita3k-harness.log"
     mkdir -p "$root/pref/ur0/data" "$data"
     ln -sf "$iso" "$data/p3fes.iso"
@@ -168,3 +171,5 @@ fi
     echo "run $out (orpheus.log, scene.log, shot_*.png, route.flat)"
 } | tee "$out/summary.txt"
 [[ "$verdict" == PASS ]]
+exit
+}

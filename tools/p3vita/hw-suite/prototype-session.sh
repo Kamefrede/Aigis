@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The new renderer's hardware session: each scene and DATE route once on a real PS Vita at stock clocks, through run-vita-hw.sh, then one
+# table (session-table.py). Saves come from make-saves.sh; each run's save is uploaded beside the ISO first, as scenario.sh copies it.
+#
+#   tools/p3vita/hw-suite/prototype-session.sh OUT [RUN...]
+#
+#   OUT   a new PC directory: one SCENE-ROUTE folder a run (run-vita-hw.sh's evidence) and table.txt
+#   RUN   SCENE-ROUTE, default all: date94-stencil date94-native battle-stencil town-stencil
+#
+# Every run writes P4PC_DIAG=1 (perf lines), P3VITA_DIAG=gpu,pmu,heartbeat, 16:9 at 960x544 and P4PC_GXM_DATE=stencil|native. Install the VPK
+# first (P3VITA_HW_VPK=... P3VITA_HW_INSTALL_ONLY=1 tools/p3vita/run-vita-hw.sh OUT x). A crash or timeout is a row, not a stop.
+# Environment: as run-vita-hw.sh (VITA_AGENT_USE, ...); P3VITA_SAVES (default ~/.cache/p3vita/saves).
+set -euo pipefail
+
+[[ $# -ge 1 ]] || { sed -n '2,13p' "$0" >&2; exit 2; }
+out="$1"; shift
+runs=("$@")
+(( ${#runs[@]} )) || runs=(date94-stencil date94-native battle-stencil town-stencil)
+here="$(cd "$(dirname "$0")/.." && pwd)"
+saves="${P3VITA_SAVES:-$HOME/.cache/p3vita/saves}"
+agent="${VITA_AGENT_USE:-$HOME/tools/vita-agent-use}/vita-agent"
+data=ux0:data/Orpheus/Persona3FES
+declare -A save=([date94]=entrance-1-31 [battle]=tartarus-entrance-4-20 [town]=dorm-4-21-evening)
+
+va_ok() { "$agent" "$@" | tail -n 1 | jq -e 'if has("status") then .status | IN("ok", "accepted") else (.code // 0) == 0 end' >/dev/null || { echo "vita-agent $* failed" >&2; exit 1; }; }
+exists() { [[ "$("$agent" fs stat "$1" | tail -n 1 | jq -r .status)" == ok ]]; }
+# The save's files under $data/save/, as scenario.sh lays them out (P4PC_SAVE_DIR); a file already there is replaced.
+upload_save() {
+    local dir="$saves/$1" file path
+    [[ -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }
+    for path in ux0:data/Orpheus "$data" "$data/save" $(cd "$dir" && find . -mindepth 1 -type d | sed "s|^\./|$data/save/|"); do
+        exists "$path" || va_ok fs mkdir "$path"
+    done
+    while IFS= read -r file; do
+        if exists "$data/save/$file"; then va_ok fs upload "$dir/$file" "$data/save/$file" --overwrite --yes; else va_ok fs upload "$dir/$file" "$data/save/$file"; fi
+    done < <(cd "$dir" && find . -type f | sed 's|^\./||')
+}
+
+mkdir -p "$out"
+dirs=()
+for run in "${runs[@]}"; do
+    scene="${run%%-*}" route="${run#*-}"
+    [[ -n "${save[$scene]:-}" && "$route" =~ ^(stencil|native)$ ]] || { echo "unknown run $run" >&2; exit 2; }
+    echo "== $run: save ${save[$scene]}, $(date +%T)"
+    upload_save "${save[$scene]}"
+    "$here/run-vita-hw.sh" "$out/$run" "$here/../p3/routes/scenario-$scene.route" \
+        P4PC_DIAG=1 P3VITA_DIAG=gpu,pmu,heartbeat P4PC_TURBO=2 "P4PC_SAVE_DIR=$data/save" P4PC_ASPECT=16:9 P4PC_RESOLUTION=960x544 \
+        "P4PC_GXM_DATE=$route" || echo "$run: run-vita-hw.sh failed (exit $?)"
+    [[ -f "$out/$run/outcome" ]] || echo error >"$out/$run/outcome"
+    dirs+=("$out/$run")
+done
+python3 "$here/hw-suite/session-table.py" "${dirs[@]}" | tee "$out/table.txt"

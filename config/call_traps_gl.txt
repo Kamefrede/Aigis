@@ -1,0 +1,4 @@
+# Addressless call traps of the GL renderer build only (P3_RENDER=gl, cmake/p3/900-link.cmake): their only callers are files the packet
+# build does not link (cmake/p3/100-port.cmake), so there the name is never called. Format as config/call_traps.txt.
+# Persona 4 RenderWare name the port's glue calls whose Persona 3 twin is absent or not unique (caller: src/render/p4gl_im2d.c):
+shdSpriteDrawNow

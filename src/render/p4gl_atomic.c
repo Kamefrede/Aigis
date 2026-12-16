@@ -15,6 +15,8 @@
 #include <string.h>
 
 #include "p4gl.h"
+#include "p4rw_atomic.h"
+#include "packet/p4pkt.h"
 #include "p4gl_date_rect.h"
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
@@ -25,37 +27,11 @@
 #include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
 
-/* RwObject.type of an atomic (rpATOMIC in decomp/include/rw/sky2/rpworld.h). */
-#define P4_OBJECT_ATOMIC 1u
-
-/* Retail layout offsets (decomp/include/rw/sky2/rpworld.h, rwcore.h, rwplcore.h). */
-#define P4_ATOMIC_PARENT 4         /* RwObject.parent: the RwFrame */
-#define P4_ATOMIC_GEOMETRY 24      /* RpAtomic.geometry */
-#define P4_FRAME_LTM 80            /* RwFrame.ltm (RwMatrix) */
-#define P4_GEOM_FLAGS 8           /* RpGeometry.flags: rpGEOMETRYLIGHT 0x20, rpGEOMETRYNORMALS 0x10 */
-#define P4_GEOM_LOCKED 12          /* RpGeometry.lockedSinceLastInst (u16) */
-#define P4_GEOM_NUMTRIANGLES 16    /* RpGeometry.numTriangles */
-#define P4_GEOM_NUMVERTICES 20     /* RpGeometry.numVertices */
-#define P4_GEOM_MATERIALS 32       /* RpGeometry.matList.materials (RpMaterial **) */
-#define P4_GEOM_NUMMATERIALS 36    /* RpGeometry.matList.numMaterials */
-#define P4_GEOM_TRIANGLES 44       /* RpGeometry.triangles (RpTriangle *) */
-#define P4_GEOM_PRELIT 48          /* RpGeometry.preLitLum (RwRGBA *) */
-#define P4_GEOM_TEXCOORDS 52       /* RpGeometry.texCoords[0] (RwTexCoords *) */
-#define P4_GEOM_MORPHTARGET 92     /* RpGeometry.morphTarget[0] (RpMorphTarget *) */
-#define P4_MORPH_VERTS 20          /* RpMorphTarget.verts (RwV3d *) */
-#define P4_MORPH_NORMALS 24        /* RpMorphTarget.normals (RwV3d *) */
-#define P4_MATERIAL_TEXTURE 0      /* RpMaterial.texture (RwTexture *) */
-#define P4_MATERIAL_COLOR 4        /* RpMaterial.color (RwRGBA) */
-#define P4_TEXTURE_RASTER 0        /* RwTexture.raster (RwRaster *) */
-#define P4_TEXTURE_SAMPLER 80      /* RwTexture.filterAddressing */
-#define P4_TRIANGLE_SIZE 8         /* RpTriangle: vertIndex[3] u16, matIndex i16 */
-#define P4_TRIANGLE_MAT 6
 #define P4_CAMERA_NEAR 128         /* RwCamera.nearPlane */
 #define P4_CAMERA_FAR 132          /* RwCamera.farPlane */
 #define P4_CAMERA_FOGPLANE 136     /* RwCamera.fogPlane */
 
 #define P4_ATOMIC_CACHE_SIZE 512
-#define P4_ATOMIC_MAX_MATERIALS 4096
 
 typedef struct P4AtomicVertex {
     float pos[3];
@@ -421,39 +397,6 @@ void p4gl_atomic_model_scope_begin(void)
 {
     sModelAnchorValid = 0;
 }
-/* Retail structs are read at byte offsets through memcpy: the offsets are not all aligned to the host type,
- * and a pointer field is a 4-byte guest address that P4_G2H turns into a host pointer. */
-static const void *ptr_at(const void *base, size_t off)
-{
-    uint32_t value;
-
-    memcpy(&value, (const uint8_t *)base + off, sizeof value);
-    return P4_G2H(value);
-}
-
-static int32_t i32_at(const void *base, size_t off)
-{
-    int32_t value;
-
-    memcpy(&value, (const uint8_t *)base + off, sizeof value);
-    return value;
-}
-
-static uint16_t u16_at(const void *base, size_t off)
-{
-    uint16_t value;
-
-    memcpy(&value, (const uint8_t *)base + off, sizeof value);
-    return value;
-}
-
-static float f32_at(const void *base, size_t off)
-{
-    float value;
-
-    memcpy(&value, (const uint8_t *)base + off, sizeof value);
-    return value;
-}
 
 /* Builds (once) and uses the program of a draw state (variant_key). The defines go to the compiler as separate pieces of source: no text is joined here. */
 static int program_select(int index)
@@ -677,98 +620,6 @@ void p4gl_atomic_context_lost(void)
 /* Build the vertex and per-material index buffers for one geometry. Triangles whose vertex
  * indices fall outside numVertices are dropped. A triangle whose matIndex is outside the
  * material list goes into the trailing bucket, drawn untextured and white. */
-/* What the cache and the draw read of an RpGeometry (with its morph target 0) or of an RpWorldSector. A world sector holds the same
- * arrays (vertices, normals, texCoords[0], preLitLum) but no triangle list worth bucketing by material: its RpMeshHeader groups the
- * strips (rpMESHHEADERTRISTRIP) or lists per material, and the RpMesh entries carry the RpMaterial. */
-typedef struct {
-    int32_t numVertices;
-    int32_t numTriangles;
-    int32_t numMaterials;  /* RpGeometry.matList.numMaterials, or the number of meshes of a sector */
-    const void *triangles; /* RpGeometry.triangles; for a sector the mesh header, the cache key */
-    const void *mesh;      /* the sector's RpMeshHeader, NULL for a geometry */
-    const void *prelit;
-    const void *uv;
-    const void *uv2;
-    const void *verts;
-    const void *normals;
-    int32_t flags;
-    uint32_t locked;
-    uint16_t *lockedAddr; /* RpGeometry.lockedSinceLastInst of a geometry (NULL for a sector), cleared once the cache entry has taken the vertices */
-    const void *matBase; /* material k is the guest pointer at matBase + matStride * k + matOff */
-    size_t matStride;
-    size_t matOff;
-} P4GeomView;
-
-#define P4_SECTOR_TYPE_ATOMIC 0xFF /* RpWorldSector.type = -1 (a leaf), the first byte of the object */
-#define P4_SECTOR_VERTICES 8
-#define P4_SECTOR_NORMALS 12
-#define P4_SECTOR_TEXCOORDS 16
-#define P4_SECTOR_PRELIT 48
-#define P4_SECTOR_MESH 120
-#define P4_SECTOR_NUMVERTICES 130
-#define P4_SECTOR_NUMTRIANGLES 132
-#define P4_MESHHEADER_FLAGS 0
-#define P4_MESHHEADER_NUMMESHES 4
-#define P4_MESHHEADER_FIRSTMESH 12
-#define P4_MESHHEADER_SIZE 16
-#define P4_MESH_INDICES 0
-#define P4_MESH_NUMINDICES 4
-#define P4_MESH_MATERIAL 8
-#define P4_MESH_SIZE 12
-#define P4_MESHHEADER_TRISTRIP 1
-#define P4_MESHHEADER_TRIFAN 2
-
-static void view_of_geometry(P4GeomView *v, const void *geometry, const void *morph)
-{
-    memset(v, 0, sizeof *v);
-    v->numVertices = i32_at(geometry, P4_GEOM_NUMVERTICES);
-    v->numTriangles = i32_at(geometry, P4_GEOM_NUMTRIANGLES);
-    v->numMaterials = i32_at(geometry, P4_GEOM_NUMMATERIALS);
-    v->triangles = ptr_at(geometry, P4_GEOM_TRIANGLES);
-    v->prelit = ptr_at(geometry, P4_GEOM_PRELIT);
-    v->uv = ptr_at(geometry, P4_GEOM_TEXCOORDS);
-    v->uv2 = ptr_at(geometry, P4_GEOM_TEXCOORDS + 4);
-    v->verts = ptr_at(morph, P4_MORPH_VERTS);
-    v->normals = ptr_at(morph, P4_MORPH_NORMALS);
-    v->flags = i32_at(geometry, P4_GEOM_FLAGS);
-    v->locked = u16_at(geometry, P4_GEOM_LOCKED);
-    v->lockedAddr = (uint16_t *)(uintptr_t)((const uint8_t *)geometry + P4_GEOM_LOCKED);
-    v->matBase = ptr_at(geometry, P4_GEOM_MATERIALS);
-    v->matStride = sizeof(uint32_t);
-}
-
-/* Returns 0 when the sector has no vertices or no mesh header to draw from. */
-static int view_of_sector(P4GeomView *v, const void *sector)
-{
-    const uint8_t *mesh = ptr_at(sector, P4_SECTOR_MESH);
-
-    memset(v, 0, sizeof *v);
-    v->numVertices = u16_at(sector, P4_SECTOR_NUMVERTICES);
-    v->numTriangles = u16_at(sector, P4_SECTOR_NUMTRIANGLES);
-    v->verts = ptr_at(sector, P4_SECTOR_VERTICES);
-    v->normals = ptr_at(sector, P4_SECTOR_NORMALS);
-    v->uv = ptr_at(sector, P4_SECTOR_TEXCOORDS);
-    v->uv2 = ptr_at(sector, P4_SECTOR_TEXCOORDS + 4);
-    v->prelit = ptr_at(sector, P4_SECTOR_PRELIT);
-    if (mesh == NULL || v->numVertices <= 0 || v->verts == NULL) {
-        return 0;
-    }
-    v->mesh = mesh;
-    v->triangles = mesh;
-    v->numMaterials = u16_at(mesh, P4_MESHHEADER_NUMMESHES);
-    v->matBase = mesh + P4_MESHHEADER_SIZE + i32_at(mesh, P4_MESHHEADER_FIRSTMESH);
-    v->matStride = P4_MESH_SIZE;
-    v->matOff = P4_MESH_MATERIAL;
-    return v->numMaterials > 0;
-}
-
-static const void *view_material(const P4GeomView *v, uint32_t b)
-{
-    if (v->matBase == NULL) {
-        return NULL;
-    }
-    return ptr_at(v->matBase, v->matStride * b + v->matOff);
-}
 
 /* A prelit colour is a GS vertex colour: a textured GS draw computes texel * colour / 128, so the byte 0x80 is 1.0 and 0xFF is
  * 2.0 (the GS dump of the Dojima room: its vertex colours peak at 0x80 after the game's lighting). The shader's vertex colours
@@ -802,113 +653,6 @@ static void vertex_colour(uint8_t out[4], const uint8_t *prelit, int32_t i, int 
     }
 }
 
-typedef struct {
-    uint32_t idx[3];
-    uint32_t bucket;
-} P4Tri;
-
-/* The triangles of a geometry, each with its material bucket (a matIndex outside the list goes to the trailing bucket, drawn
- * untextured and white). Triangles whose vertex indices fall outside numVertices are dropped. Returns the count, or -1. */
-static inline __attribute__((always_inline)) int32_t gather_triangles_geometry(const P4GeomView *g, P4Tri **out)
-{
-    int32_t n = 0;
-    int32_t t;
-    P4Tri *tris = malloc((size_t)g->numTriangles * sizeof *tris);
-
-    if (tris == NULL) {
-        return -1;
-    }
-    for (t = 0; t < g->numTriangles; t++) {
-        const uint8_t *tri = (const uint8_t *)g->triangles + (size_t)t * P4_TRIANGLE_SIZE;
-        uint16_t a;
-        uint16_t bv;
-        uint16_t c;
-        int16_t mat;
-
-        memcpy(&a, tri, 2);
-        memcpy(&bv, tri + 2, 2);
-        memcpy(&c, tri + 4, 2);
-        memcpy(&mat, tri + P4_TRIANGLE_MAT, 2);
-        if (a >= g->numVertices || bv >= g->numVertices || c >= g->numVertices) {
-            continue;
-        }
-        tris[n].idx[0] = a;
-        tris[n].idx[1] = bv;
-        tris[n].idx[2] = c;
-        tris[n].bucket = (mat >= 0 && mat < g->numMaterials) ? (uint32_t)mat : (uint32_t)g->numMaterials;
-        n++;
-    }
-    *out = tris;
-    return n;
-}
-
-/* The triangles of a sector's meshes: lists, strips (a strip's odd triangles flip their winding; the strippers join strips with
- * repeated indices, so a triangle with two equal indices is dropped) or fans. The bucket is the mesh number. */
-static inline __attribute__((always_inline)) int32_t gather_triangles_sector(const P4GeomView *g, P4Tri **out)
-{
-    const uint32_t flags = (uint32_t)i32_at(g->mesh, P4_MESHHEADER_FLAGS);
-    const uint8_t *meshes = g->matBase;
-    size_t cap = 0;
-    int32_t n = 0;
-    int32_t k;
-    P4Tri *tris;
-
-    for (k = 0; k < g->numMaterials; k++) {
-        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
-        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
-
-        if (ni > 2) {
-            cap += (size_t)ni;
-        }
-    }
-    tris = malloc((cap + 1u) * sizeof *tris);
-    if (tris == NULL) {
-        return -1;
-    }
-    for (k = 0; k < g->numMaterials; k++) {
-        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
-        const uint8_t *ix = ptr_at(m, P4_MESH_INDICES);
-        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
-        int32_t i;
-
-        if (ix == NULL || ni < 3) {
-            continue;
-        }
-        for (i = 0; i + 2 < ni; i += (flags & (P4_MESHHEADER_TRISTRIP | P4_MESHHEADER_TRIFAN)) ? 1 : 3) {
-            uint16_t w[3];
-            uint32_t a;
-            uint32_t b;
-            uint32_t c;
-
-            if (flags & P4_MESHHEADER_TRIFAN) {
-                memcpy(&w[0], ix, 2);
-                memcpy(&w[1], ix + 2u * (size_t)(i + 1), 2);
-                memcpy(&w[2], ix + 2u * (size_t)(i + 2), 2);
-            } else {
-                memcpy(w, ix + 2u * (size_t)i, 6);
-            }
-            a = w[0];
-            b = w[1];
-            c = w[2];
-            if ((flags & P4_MESHHEADER_TRISTRIP) && (i & 1)) {
-                uint32_t tmp = b;
-
-                b = c;
-                c = tmp;
-            }
-            if (a == b || b == c || a == c || a >= (uint32_t)g->numVertices || b >= (uint32_t)g->numVertices || c >= (uint32_t)g->numVertices) {
-                continue;
-            }
-            tris[n].idx[0] = a;
-            tris[n].idx[1] = b;
-            tris[n].idx[2] = c;
-            tris[n].bucket = (uint32_t)k;
-            n++;
-        }
-    }
-    *out = tris;
-    return n;
-}
 
 /* The vertices of a geometry or sector as the shaders read them (position, normal, UV sets, colour), and the bounds of their positions. */
 static inline __attribute__((always_inline)) void fill_vertices(const P4GeomView *g, P4AtomicVertex *vertices, float bmin[3], float bmax[3])
@@ -969,7 +713,7 @@ static int build_entry(P4AtomicCacheEntry *e, const P4GeomView *g)
         (g->mesh == NULL && (g->numTriangles <= 0 || g->triangles == NULL))) {
         return 0;
     }
-    numTris = g->mesh != NULL ? gather_triangles_sector(g, &tris) : gather_triangles_geometry(g, &tris);
+    numTris = p4rw_gather_triangles(g, &tris);
     if (numTris < 0) {
         return 0;
     }
@@ -1209,7 +953,7 @@ static inline __attribute__((always_inline)) int clip_near_prepare(P4AtomicCache
     uint32_t total = 0;
     float bmin[3], bmax[3];
 
-    numTris = g->mesh != NULL ? gather_triangles_sector(g, &tris) : gather_triangles_geometry(g, &tris);
+    numTris = p4rw_gather_triangles(g, &tris);
     if (numTris < 0) {
         return 0;
     }
@@ -1401,38 +1145,7 @@ static P4AtomicCacheEntry *cache_lookup_or_build(const P4GeomView *g)
     return e;
 }
 
-/* CPU skinning (the skin plugin 0x116 and the HAnim hierarchy). The skin of a geometry is the pointer at
- * geometry + the plugin offset the retail registration stored at 0x0095DE18; the hierarchy of an atomic is
- * the pointer at atomic + the offset at 0x0095DE14. RpSkin: +0 numBones, +0x0C the skin-to-bone matrices
- * (RwMatrix, 64 bytes each), +0x14 the vertex bone index words (four bytes), +0x18 the vertex weights (four
- * floats; the sky preparation, func_0048a4b0, put a matrix-cache offset in the low ten bits of each, which is an
- * error of about 1e-4). RpHAnimHierarchy: +4 numNodes, +8 the node matrices (world space: the game sets the
- * update-LTMs flag and not the local-space one). A bone index is a node index. A vertex is the weighted sum of
- * pos * skinToBone[i] * node[i] (row vectors), so the skinned geometry is in world space and is drawn with an
- * identity object matrix. */
-#define P4_SKIN_PLUGIN_GEOM_ADDR 0x0095DE18u
-#define P4_SKIN_PLUGIN_ATOMIC_ADDR 0x0095DE14u
-#define P4_SKIN_NUMBONES 0
-#define P4_SKIN_MATRICES 0x0C
-#define P4_SKIN_INDICES 0x14
-#define P4_SKIN_WEIGHTS 0x18
-#define P4_HANIM_NUMNODES 4
-#define P4_HANIM_MATRICES 8
-#define P4_MAX_BONES 256
 
-static const void *skin_of(const void *geometry)
-{
-    uint32_t off = *(const uint32_t *)P4_G2H(P4_SKIN_PLUGIN_GEOM_ADDR);
-
-    return off != 0 ? ptr_at(geometry, off) : NULL;
-}
-
-static const void *hierarchy_of(const void *atomic)
-{
-    uint32_t off = *(const uint32_t *)P4_G2H(P4_SKIN_PLUGIN_ATOMIC_ADDR);
-
-    return off != 0 ? ptr_at(atomic, off) : NULL;
-}
 
 static int sSkinDirty = -1; /* P4PC_SKIN_DIRTY=1: track palette changes at the matrix stores */
 static inline __attribute__((always_inline)) int bytes_equal(const uint8_t *a, const uint8_t *b, size_t n)
@@ -1545,7 +1258,7 @@ static int skin_upload(P4AtomicCacheEntry *e, const void *geometry, const void *
     int lit, useStatic, haveNormals;
     P4GeomView gv;
 
-    view_of_geometry(&gv, geometry, morph);
+    p4rw_view_geometry(&gv, geometry, morph);
     uv2 = gv.uv2;
     if (numBones <= 0 || numNodes <= 0 || skinToBone == NULL || indices == NULL || weights == NULL || nodes == NULL ||
         verts == NULL || numVertices <= 0) {
@@ -1859,7 +1572,7 @@ static __attribute__((noinline)) int skin_gpu_prepare(P4AtomicCacheEntry *e, con
     if (!sGpuSkin || !sVaoOn) {
         return 0;
     }
-    view_of_geometry(&gv, geometry, morph);
+    p4rw_view_geometry(&gv, geometry, morph);
     uv2 = gv.uv2;
     if (numBones <= 0 || numNodes <= 0 || skinToBone == NULL || indices == NULL || weights == NULL || nodes == NULL || verts == NULL || numVertices <= 0 ||
         numVertices != e->numVertices) {
@@ -2186,182 +1899,9 @@ static int model_portrait_uv(P4AtomicCacheEntry *e, const float xy[8],
     return 1;
 }
 
-/* The lights of the scene: the game's ambient light and up to two directional lights (kwlnGetAmbientLight and the two directional lights, added to the world
- * by the field loader). RpLight: type 3 at +0, subtype at +1 (1 directional, 2 ambient), flags at +2 (bit 0 lights atomics),
- * parent frame at +4, colour (r, g, b) floats at +24. A directional light shines along its frame's at vector. */
-/* Persona 3 has no K_Clump_GetLight*: its field lights are the kwln renderer's own (kwln.c: the ambient light, the directional light, and the
- * secondary directional light that the character lighting of k_sceneDraw.c colours); the gatherer below sorts them by subtype. */
-extern uint8_t *kwlnGetAmbientLight(void);
-extern uint8_t *kwlnGetDirectionalLight(void);
-extern uint8_t *kwlnGetSecondaryLight(void);
-
-typedef struct P4Lights {
-    float amb[3];
-    int numDir;
-    float at[2][3];
-    float col[2][3];
-} P4Lights;
-
-static P4Lights sLights;
 static int sPrelitUnlit; /* the geometry being drawn has prelit colours and is not RenderWare-lit: a TEXTURED draw of it scales them (uPrelitScale) */
 
-static void gather_lights(void)
-{
-    uint8_t *(*const get[3])(void) = { kwlnGetAmbientLight, kwlnGetDirectionalLight, kwlnGetSecondaryLight };
-    int i;
-
-    memset(&sLights, 0, sizeof sLights);
-    for (i = 0; i < 3; i++) {
-        const uint8_t *light = get[i]();
-        float c[3];
-
-        if (light == NULL || light[0] != 3 || (light[2] & 1) == 0) {
-            continue;
-        }
-        {
-            /* A light counts only while it is linked into the world's light list (RpWorldAddLight / RpWorldRemoveLight leave the
-             * light's own link pointers stale after a removal): its neighbours must point back at its link. */
-            uint32_t link = P4_H2G(light) + 52u;
-            uint32_t nx;
-            uint32_t pv;
-            uint32_t back;
-            uint32_t fwd;
-
-            memcpy(&nx, light + 52, 4);
-            memcpy(&pv, light + 56, 4);
-            if (nx == 0 || pv == 0) {
-                continue;
-            }
-            memcpy(&back, (const uint8_t *)P4_G2H(nx) + 4, 4);
-            memcpy(&fwd, (const uint8_t *)P4_G2H(pv), 4);
-            if (back != link || fwd != link) {
-                continue;
-            }
-        }
-        memcpy(c, light + 24, sizeof c);
-        if (light[1] == 2) {
-            sLights.amb[0] += c[0];
-            sLights.amb[1] += c[1];
-            sLights.amb[2] += c[2];
-        } else if (light[1] == 1 && sLights.numDir < 2) {
-            const void *frame = ptr_at(light, 4);
-            float at[3];
-
-            if (frame == NULL) {
-                continue;
-            }
-            memcpy(at, (const uint8_t *)frame + P4_FRAME_LTM + 32, sizeof at);
-            memcpy(sLights.at[sLights.numDir], at, sizeof at);
-            memcpy(sLights.col[sLights.numDir], c, sizeof c);
-            sLights.numDir++;
-        }
-    }
-}
-
-
-/* RpMatFX material data (RpMatFXMaterialGetEffects 0x00469030 and the slot-search family at 0x0039a0xx): the record is the pointer at
- * material + the plugin offset the retail registration stored at 0x007CE738. Its effect kind is the word at +0x80 (1 bump, 2 env map,
- * 3 bump env, 4 dual texture, 5 UV transform, 6 dual UV transform) and two 0x40-byte slots hold the effect data, each tagged by an effect
- * type word at +0x20. The UV transform slot (type 5) holds the base RwMatrix pointer at +0 and the dual one at +4: the game's UVAnim
- * interpolators (mdlSetAnimControlTime, rpuvanim.c) rewrite those matrices every frame, which is how retail blinks, scrolls the TV
- * portal and moves the arena backdrops. The GS pipe applies a texture matrix to the vertex UVs before it draws:
- * u' = u * right.x + v * up.x + pos.x, v' = u * right.y + v * up.y + pos.y. */
-#define P4_MATFX_PLUGIN_ADDR 0x007CE738u
-#define P4_MATFX_SLOT_SIZE 0x40
-#define P4_MATFX_SLOT_TYPE 0x20
-#define P4_MATFX_EFFECTS 0x80
-#define P4_MATFX_UVTRANSFORM 5
-#define P4_MATFX_DUALUVTRANSFORM 6
-
-static const uint8_t *matfx_record(const void *mat)
-{
-    const uint32_t off = *(const uint32_t *)P4_G2H(P4_MATFX_PLUGIN_ADDR);
-
-    return mat != NULL && off != 0 ? ptr_at(mat, off) : NULL;
-}
-
-/* The material's base UV transform as the three columns of a mat3 (applied to (u, v, 1)) in the packed rows 20-22; identity when it has none. */
-static void matfx_uv_columns(const void *mat)
-{
-    const uint8_t *rec = matfx_record(mat);
-    int slot;
-
-    sD[20][0] = 1.0f; sD[20][1] = 0.0f;
-    sD[21][0] = 0.0f; sD[21][1] = 1.0f;
-    sD[22][0] = 0.0f; sD[22][1] = 0.0f;
-    if (rec == NULL) {
-        return;
-    }
-    {
-        const int32_t effects = i32_at(rec, P4_MATFX_EFFECTS);
-
-        if (effects != P4_MATFX_UVTRANSFORM && effects != P4_MATFX_DUALUVTRANSFORM) {
-            return;
-        }
-    }
-    for (slot = 0; slot < 2; slot++) {
-        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
-
-        if (i32_at(entry, P4_MATFX_SLOT_TYPE) == P4_MATFX_UVTRANSFORM) {
-            const uint8_t *m = ptr_at(entry, 0);
-
-            if (m == NULL) {
-                return;
-            }
-            sD[20][0] = f32_at(m, 0);   sD[20][1] = f32_at(m, 4);
-            sD[21][0] = f32_at(m, 16);  sD[21][1] = f32_at(m, 20);
-            sD[22][0] = f32_at(m, 48);  sD[22][1] = f32_at(m, 52);
-            return;
-        }
-    }
-}
-
-/* The dual-texture effect of RpMatFX (effect kinds 4 and 6): the material draws its triangles a second time with another texture, over the first. The slot
- * tagged type 4 holds the RwTexture at +0 and the RwBlendFunction pair at +4 and +8 (the game's walls use SRCALPHA / INVSRCALPHA); kind 6 keeps the second
- * texture's own UV transform in the UV-transform slot at +4. The retail pipe emits it as a second batch of the same triangles (GS draws 2674 and 2689 of
- * the Dojima living room): the shared 128x128 wall-shadow texture over every wall. uv holds that transform as the packed columns (rows 20-22 of sD). */
-#define P4_MATFX_DUALTEXTURE 4
-
 static void bind_material(const void *mat);
-
-static int matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32_t *dst, float uv[3][2])
-{
-    const uint8_t *rec = matfx_record(mat);
-    int32_t effects;
-    int slot;
-    int found = 0;
-
-    if (rec == NULL) {
-        return 0;
-    }
-    effects = i32_at(rec, P4_MATFX_EFFECTS);
-    if (effects != P4_MATFX_DUALTEXTURE && effects != P4_MATFX_DUALUVTRANSFORM) {
-        return 0;
-    }
-    uv[0][0] = 1.0f; uv[0][1] = 0.0f;
-    uv[1][0] = 0.0f; uv[1][1] = 1.0f;
-    uv[2][0] = 0.0f; uv[2][1] = 0.0f;
-    for (slot = 0; slot < 2; slot++) {
-        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
-        const int32_t type = i32_at(entry, P4_MATFX_SLOT_TYPE);
-
-        if (type == P4_MATFX_DUALTEXTURE) {
-            *texture = ptr_at(entry, 0);
-            *src = (uint32_t)i32_at(entry, 4);
-            *dst = (uint32_t)i32_at(entry, 8);
-            found = *texture != NULL;
-        } else if (type == P4_MATFX_UVTRANSFORM && effects == P4_MATFX_DUALUVTRANSFORM) {
-            const uint8_t *m = ptr_at(entry, 4);
-
-            if (m != NULL) {
-                uv[0][0] = f32_at(m, 0);  uv[0][1] = f32_at(m, 4);
-                uv[1][0] = f32_at(m, 16); uv[1][1] = f32_at(m, 20);
-                uv[2][0] = f32_at(m, 48); uv[2][1] = f32_at(m, 52);
-            }
-        }
-    }
-    return found;
-}
 
 /* RwBlendFunction (rwplcore.h) to a GL factor. */
 static GLenum rw_blend_factor(uint32_t f)
@@ -2392,7 +1932,7 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
     float saved[3][4];
     float savedFlags[4];
 
-    if (!matfx_dual(mat, &dualTexture, &dualSrc, &dualDst, dualUv)) {
+    if (!p4rw_matfx_dual(mat, &dualTexture, &dualSrc, &dualDst, dualUv)) {
         return;
     }
     dualRaster = ptr_at(dualTexture, P4_TEXTURE_RASTER);
@@ -2432,37 +1972,6 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
     p4gl_glDepthMask(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u ? GL_TRUE : GL_FALSE);
 }
 
-/* The environment-map effect of RpMatFX (effect kind 2): the material draws its triangles a second time with the environment texture, added to the frame
- * (ALPHA (Cs - 0) * FIX + Cd, FIX 0x80), no alpha test, fog to black, the texture looked up by the camera-space normal and tinted by the effect's coefficient. The
- * record's slot tagged type 2 holds the frame at +0 (none here), the texture at +4, the coefficient at +8, and the GS ALPHA register and FIX the pipe uses at +0x28
- * and +0x2C. The pass matters less for its colour than for its depth: it has no alpha test, so it writes depth over every pixel of the triangles, which the first
- * pass does not when its fragments fail the test under AFAIL FB_ONLY / RGB_ONLY. The rainy-morning umbrella canopies (GEQUAL 0x5f over alpha 0x39, RGB_ONLY, coefficient
- * 0.1; GS draws 10568 and 10588 of the 04/28 road) are drawn that way, and the walls drawn after them painted over them without it. */
-#define P4_MATFX_ENVMAP 2
-#define P4_MATFX_ENV_ALPHA 0x28
-#define P4_MATFX_ENV_FIX 0x2C
-#define P4_GS_ALPHA_ADD_FIX 0x68u
-
-static int matfx_env(const void *mat, const void **texture, float *coefficient)
-{
-    const uint8_t *rec = matfx_record(mat);
-    int slot;
-
-    if (rec == NULL || i32_at(rec, P4_MATFX_EFFECTS) != P4_MATFX_ENVMAP) {
-        return 0;
-    }
-    for (slot = 0; slot < 2; slot++) {
-        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
-
-        if (i32_at(entry, P4_MATFX_SLOT_TYPE) == P4_MATFX_ENVMAP) {
-            *texture = ptr_at(entry, 4);
-            *coefficient = f32_at(entry, 8);
-            /* only the additive pass the game's materials use: ALPHA (Cs - 0) * FIX + Cd with FIX 0x80 */
-            return *texture != NULL && ((uint32_t)i32_at(entry, P4_MATFX_ENV_ALPHA) & 0xFFu) == P4_GS_ALPHA_ADD_FIX && i32_at(entry, P4_MATFX_ENV_FIX) == 0x80;
-        }
-    }
-    return 0;
-}
 
 static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32_t alphaFunc)
 {
@@ -2472,7 +1981,7 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     float savedFog[3];
     float savedBlended;
 
-    if (!matfx_env(mat, &envTexture, &coefficient)) {
+    if (!p4rw_matfx_env(mat, &envTexture, &coefficient)) {
         return;
     }
     envRaster = ptr_at(envTexture, P4_TEXTURE_RASTER);
@@ -2570,6 +2079,7 @@ static unsigned replaced_alpha_test(const P4AtomicCacheEntry *e, uint32_t bucket
                                 ((const uint8_t *)mat)[P4_MATERIAL_COLOR + 3] / 255.0f, tlo, thi);
 }
 
+
 static void bind_material(const void *mat)
 {
     const int logWanted = p4gl_drawlog_wanted();
@@ -2603,7 +2113,14 @@ static void bind_material(const void *mat)
             }
         }
     }
-    matfx_uv_columns(mat);
+    {
+        float uv[3][2];
+        p4rw_matfx_uv(mat, uv);
+        for (int c = 0; c < 3; c++) {
+            sD[20 + c][0] = uv[c][0];
+            sD[20 + c][1] = uv[c][1];
+        }
+    }
     memcpy(sD[16], color, sizeof color);
     sD[11][3] = (float)textured;
     sD[23][2] = (float)(sPrelitUnlit && textured);
@@ -2620,11 +2137,11 @@ static void bind_material(const void *mat)
             memcpy(sp, (const uint8_t *)mat + 12, sizeof sp);
         }
         for (k = 0; k < 3; k++) {
-            amb[k] = sLights.amb[k] * sp[0];
-            col[0][k] = sLights.col[0][k] * sp[2];
-            col[1][k] = sLights.col[1][k] * sp[2];
+            amb[k] = p4rw_lights.amb[k] * sp[0];
+            col[0][k] = p4rw_lights.col[0][k] * sp[2];
+            col[1][k] = p4rw_lights.col[1][k] * sp[2];
         }
-        for (d = sLights.numDir; d < 2; d++) {
+        for (d = p4rw_lights.numDir; d < 2; d++) {
             col[d][0] = col[d][1] = col[d][2] = 0.0f;
         }
         memcpy(sD[11], amb, sizeof amb);
@@ -2744,7 +2261,7 @@ int p4gl_atomic_draw(void *atomic)
         }
     }
     if (sector) {
-        if (!view_of_sector(&gv, atomic)) {
+        if (!p4rw_view_sector(&gv, atomic)) {
             return 0;
         }
     } else {
@@ -2756,7 +2273,7 @@ int p4gl_atomic_draw(void *atomic)
         if (morph == NULL) {
             return 0;
         }
-        view_of_geometry(&gv, geometry, morph);
+        p4rw_view_geometry(&gv, geometry, morph);
     }
     camera = p4gl_camera_current();
     if (camera == NULL) {
@@ -2797,8 +2314,8 @@ int p4gl_atomic_draw(void *atomic)
     if (sector) {
         frame = NULL; /* a world sector's vertices are in world space */
     } else {
-        const void *skin = skin_of(geometry);
-        const void *hier = hierarchy_of(atomic);
+        const void *skin = p4rw_skin_of(geometry);
+        const void *hier = p4rw_hierarchy_of(atomic);
 
         frame = ptr_at(atomic, P4_ATOMIC_PARENT);
         sSkinWantBounds = p4gl_sky_date() && sDateRect != 0;
@@ -2825,11 +2342,20 @@ int p4gl_atomic_draw(void *atomic)
     p4gl_glUseProgram(sProgram);
     memcpy(sD[18], kLightDir, sizeof kLightDir);
     sD[13][3] = (float)(sViewerLight && gv.normals != NULL);
-    gather_lights();
+    p4rw_gather_lights();
+    if (p4pkt_active()) {
+        P4PktLights lights;
+        memset(&lights, 0, sizeof lights);
+        memcpy(lights.ambient, p4rw_lights.amb, sizeof lights.ambient);
+        lights.directionalCount = (uint32_t)p4rw_lights.numDir;
+        memcpy(lights.at, p4rw_lights.at, sizeof lights.at);
+        memcpy(lights.colour, p4rw_lights.col, sizeof lights.colour);
+        p4pkt_lights(&lights);
+    }
     sD[10][3] = (float)geometry_lit(&gv);
     sPrelitUnlit = gv.prelit != NULL && !geometry_lit(&gv);
-    memcpy(sD[12], sLights.at[0], sizeof sLights.at[0]);
-    memcpy(sD[13], sLights.at[1], sizeof sLights.at[1]);
+    memcpy(sD[12], p4rw_lights.at[0], sizeof p4rw_lights.at[0]);
+    memcpy(sD[13], p4rw_lights.at[1], sizeof p4rw_lights.at[1]);
 
     /* Depth, blending and fog follow the render state the game set. Derived from sky2hook
      * src/render_queue.cpp (readRenderStateInto) and src/device.cpp (captureCameraState),
@@ -2889,7 +2415,7 @@ int p4gl_atomic_draw(void *atomic)
             continue;
         }
         if (b < (uint32_t)numMaterials) {
-            mat = view_material(&gv, b); /* a guest array of 4-byte material addresses, or the meshes of a sector */
+            mat = p4rw_view_material(&gv, b); /* a guest array of 4-byte material addresses, or the meshes of a sector */
         }
         const int policy = modelCanvas ? p4gl_layout_model_material(mat) : P4GL_MODEL_FIT;
         const int portrait = policy >= P4GL_MODEL_PORTRAIT_A && policy <= P4GL_MODEL_PORTRAIT_D;
@@ -2935,6 +2461,34 @@ int p4gl_atomic_draw(void *atomic)
         {
             int skipped = !p4gl_drawlog("atomic", 4, (int)count, NULL, NULL, sLogMat);
 
+            if (p4pkt_active()) {
+                const void *skin = skinned ? p4rw_skin_of(geometry) : NULL;
+                const void *hier = skinned ? p4rw_hierarchy_of(atomic) : NULL;
+                const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles,
+                                                skin ? ptr_at(skin, P4_SKIN_MATRICES) : NULL, skin ? ptr_at(skin, P4_SKIN_INDICES) : NULL,
+                                                skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
+                                                skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};
+                P4PktState state;
+                const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;
+
+                p4pkt_state_now(&state);
+                if (sD[11][3] != 0.0f) { /* bind_material bound the material's texture */
+                    const uint32_t sampler = p4gl_texture_bound_sampler();
+
+                    state.texture = p4rw_raster_guest_of(texture);
+                    state.filter = sampler & 255u;
+                    state.addressU = (sampler >> 8) & 15u;
+                    state.addressV = (sampler >> 12) & 15u;
+                } else {
+                    state.texture = 0u;
+                }
+                if (mat != NULL) memcpy(&state.materialColour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
+                p4rw_packet_material(mat);
+                p4pkt_draw_mesh(&state, &source, (uint32_t)(uintptr_t)mat, b, count,
+                                frame != NULL ? (const uint8_t *)frame + P4_FRAME_LTM : NULL,
+                                hier ? ptr_at(hier, P4_HANIM_MATRICES) : NULL, hier ? (uint32_t)i32_at(hier, P4_HANIM_NUMNODES) : 0u);
+            }
+
             if (p4gl_gs_log_on()) {
                 atomic_gs_log(frame, camera, morph, skinned, mat, count, (uint32_t)gv.flags);
                 skipped |= p4gl_gs_skip();
@@ -2957,7 +2511,7 @@ int p4gl_atomic_draw(void *atomic)
                 p4gl_frame_mask_get() == 0 && p4gl_sky_alpha_raw() == 0x44u &&
                 p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) == 0 &&
                 sD[16][0] == 0 && sD[16][1] == 0 && sD[16][2] == 0 && sD[16][3] <= 0.63f &&
-                mat && !matfx_record(mat)) {
+                mat && !p4rw_matfx_record(mat)) {
                 shadowTag = p4gl_date_stencil_begin(width, height);
             } else if (sDateRect && e != &clipped && (!skinned || e->skinBounds) && p4gl_gl_viewport(vp) &&
                 p4gl_date_rect(&sD[0][0], skinned ? e->skinMin : e->bmin, skinned ? e->skinMax : e->bmax, vp[0], vp[1], vp[2], vp[3], width, height, rect)) {

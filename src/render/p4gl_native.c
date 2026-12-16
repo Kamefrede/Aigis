@@ -105,16 +105,13 @@ extern uint8_t *RwRasterLockPalette(void *raster, int32_t lockMode);
 extern void *RwRasterUnlockPalette(void *raster);
 #define P4_RASTERLOCKWRITE 0x01
 
+/* A texture the game cannot read leaves its dictionary half built, and the game then walks it without end: stop here, loudly. */
 static void *rasterFail(void *raster, int32_t errorCode)
 {
-    fprintf(stderr, "p4gl_native: native texture read failed (error %d)\n", (int)errorCode);
-    if (raster != NULL) {
-        func_004cde90(raster);
-    }
-    if (errorCode != 0) {
-        raiseStreamError();
-    }
-    return NULL;
+    (void)raster;
+    fprintf(stderr, "p4gl_native: native texture read failed (error %d): stopping, the texture dictionary would be left unloaded\n", (int)errorCode);
+    fflush(stderr);
+    abort();
 }
 
 

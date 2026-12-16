@@ -38,7 +38,7 @@ int p4_content_dump_start(const char *root)
     if (!root || !*root) return 0;
     if (active) return -1;
     if (p4_content_sources_enable(1,p4_guest_asset_buffer_contains)!=0) goto fail;
-    if (p4pc_heap_observer(p4_content_source_forget)!=0) goto source_fail;
+    if (p4pc_heap_observer_add(p4_content_source_forget)!=0) goto source_fail;
     if (vfs_read_observer_register(observe_read,NULL)!=0) goto heap_fail;
     if (p4_texture_dump_start(root,0)!=0) goto observer_fail;
     if (!exit_registered) {
@@ -53,7 +53,7 @@ int p4_content_dump_start(const char *root)
 observer_fail:
     vfs_read_observer_remove(observe_read,NULL);
 heap_fail:
-    p4pc_heap_observer(NULL);
+    p4pc_heap_observer_remove(p4_content_source_forget);
 source_fail:
     p4_content_sources_enable(0,NULL);
 fail:
@@ -72,7 +72,7 @@ int p4_content_finish(void)
     if (!active) return result;
     result=p4_texture_dump_finish();
     if (vfs_read_observer_remove(observe_read,NULL)!=0) result=-1;
-    if (p4pc_heap_observer(NULL)!=0) result=-1;
+    if (p4pc_heap_observer_remove(p4_content_source_forget)!=0) result=-1;
     p4gl_raster_content_reset();
     p4_content_sources_enable(0,NULL);
     active=0;

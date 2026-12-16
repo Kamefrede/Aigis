@@ -29,21 +29,13 @@
 #include <string.h>
 
 #include "p4gl.h"
+#include "p4rw_im.h"
 #include "p4gl_gl.h"
 #include "p4gl_profile.h"
 #include "p4gl_date_rect.h"
 #include "p4gl_gsblend.h"
 
-#define P4_IM3D_VERTEX_BYTES 36u
-#define P4_IM3D_OFF_COLOR 12u
-#define P4_IM3D_OFF_UV 28u
 
-/* RwPrimitiveType (decomp/include/rw/sky2/rwplcore.h). */
-#define P4_PRIM_LINELIST 1
-#define P4_PRIM_POLYLINE 2
-#define P4_PRIM_TRILIST 3
-#define P4_PRIM_TRISTRIP 4
-#define P4_PRIM_TRIFAN 5
 
 static const char kIm3DVertexSource[] =
     "layout(location = 0) in vec4 aPos;\n"
@@ -171,10 +163,6 @@ static const char kIm3DBiasFragmentSource[] =
     "    fragColor = c;\n"
     "}\n";
 
-static P4ClipVertex *sClip;   /* transformed vertices of the open Transform/End pair */
-static uint32_t sCount;           /* vertices in sClip */
-static uint32_t sCapacity;        /* allocated vertices in sClip */
-static int sUploaded;             /* sVbo holds sClip */
 
 static int sReady;
 static int sFailed;
@@ -198,72 +186,6 @@ static uint32_t *sLineIndices;
 static uint32_t sLineCapacity; /* segments; scratch and immutable quad index pattern */
 static GLuint sLineEbo;
 static uint32_t sLineGpuCapacity;
-
-static float f32_at(const uint8_t *base, size_t off)
-{
-    float value;
-
-    memcpy(&value, base + off, sizeof value);
-    return value;
-}
-
-/* Copies numVerts vertices and moves them to clip space. numVerts is the 16-bit count the retail
- * transform node reads, so the caller passes the truncated value. */
-int p4gl_im3d_transform(const void *verts, uint32_t numVerts, const void *ltm, uint32_t flags)
-{
-    const uint8_t *src = verts;
-    const void *camera = p4gl_camera_current();
-    float m[4][4];
-    float mvp[16];
-    uint32_t i;
-
-    (void)flags; /* the Transform flags carry nothing the clip-space copy needs (ALLOPAQUE leaves the alpha alone, see the header) */
-    sCount = 0;
-    sUploaded = 0;
-    if (camera == NULL) {
-        fprintf(stderr, "p4gl_im3d: RwIm3DTransform outside a camera update\n");
-        return 0;
-    }
-    if (!p4gl_camera_object_matrix(ltm, camera, m, mvp)) {
-        return 0;
-    }
-    if (numVerts > sCapacity) {
-        P4ClipVertex *grown = realloc(sClip, (size_t)numVerts * sizeof *grown);
-
-        if (grown == NULL) {
-            fprintf(stderr, "p4gl_im3d: cannot allocate %u vertices\n", (unsigned)numVerts);
-            return 0;
-        }
-        sClip = grown;
-        sCapacity = numVerts;
-    }
-    for (i = 0; i < numVerts; i++) {
-        const uint8_t *v = src + (size_t)i * P4_IM3D_VERTEX_BYTES;
-        P4ClipVertex *out = &sClip[i];
-        const float x = f32_at(v, 0);
-        const float y = f32_at(v, 4);
-        const float z = f32_at(v, 8);
-        int r;
-
-        for (r = 0; r < 4; r++) {
-            out->pos[r] = mvp[r] * x + mvp[4 + r] * y + mvp[8 + r] * z + mvp[12 + r];
-        }
-        out->col[0] = v[P4_IM3D_OFF_COLOR + 0] / 255.0f;
-        out->col[1] = v[P4_IM3D_OFF_COLOR + 1] / 255.0f;
-        out->col[2] = v[P4_IM3D_OFF_COLOR + 2] / 255.0f;
-        out->col[3] = v[P4_IM3D_OFF_COLOR + 3] / 255.0f;
-        out->uv[0] = f32_at(v, P4_IM3D_OFF_UV);
-        out->uv[1] = f32_at(v, P4_IM3D_OFF_UV + 4);
-    }
-    sCount = numVerts;
-    return 1;
-}
-
-void p4gl_im3d_end(void)
-{
-    sCount = 0;
-    sUploaded = 0;
-}
 
 static void im3d_locations(GLuint program, Im3DLocs *lo)
 {
@@ -313,24 +235,6 @@ static int ensure_ready(void)
     p4gl_glUniform1i(sPlainLocs.tex, 0);
     sReady = 1;
     return 1;
-}
-
-static GLenum prim_mode(int32_t primType)
-{
-    switch (primType) {
-    case P4_PRIM_LINELIST:
-        return GL_LINES;
-    case P4_PRIM_POLYLINE:
-        return GL_LINE_STRIP;
-    case P4_PRIM_TRILIST:
-        return GL_TRIANGLES;
-    case P4_PRIM_TRISTRIP:
-        return GL_TRIANGLE_STRIP;
-    case P4_PRIM_TRIFAN:
-        return GL_TRIANGLE_FAN;
-    default:
-        return 0;
-    }
 }
 
 /* P4PC_GS_LOG (docs/renderer_port.md 11): the clip-space vertices' screen box, the draw's texture and ALPHA / TEST (its own for PTank, the game's otherwise), and for
@@ -615,6 +519,7 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
     int never;
     const int exact = sExactMode != 0 && sExactState > 0;
     const Im3DLocs *lo = exact ? &sExactLocs : &sPlainLocs;
+    int textured;
 
     /* ATST NEVER with a failure mode that writes colour: the first draw discards every fragment, so only the second one is drawn, and its test (inverted NEVER) cannot
      * discard anything, so it runs with the alpha function off (the same exact shortcut as the atomic and Im2D draws; P4PC_PASSCULL=0 keeps both). */
@@ -647,9 +552,8 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
     }
     p4gl_glUseProgram(exact ? sExactProgram : sProgram);
 
+    textured = dp->raster != 0 && p4gl_texture_bind(dp->raster);
     {
-        const int textured = dp->raster != 0 && p4gl_texture_bind(dp->raster);
-
         p4gl_glUniform1i(lo->textured, textured);
         p4gl_glUniform1i(lo->border, textured ? p4gl_texture_border_mode() : 0);
     }
@@ -692,6 +596,13 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
     }
 
     skipped = !p4gl_drawlog("im3d", (int)mode, indices != NULL ? (int)count : (int)numVerts, NULL, NULL, NULL);
+    if (textured) {
+        const uint32_t sampler = p4gl_texture_bound_sampler();
+
+        p4rw_im3d_record((uint32_t)mode, verts, numVerts, indices, indexSize, count, dp, dp->raster, &sampler);
+    } else {
+        p4rw_im3d_record((uint32_t)mode, verts, numVerts, indices, indexSize, count, dp, 0u, NULL);
+    }
     if (p4gl_gs_log_on()) {
         im3d_gs_log(verts, numVerts, dp, mode, indices != NULL ? count : (int32_t)numVerts);
         skipped |= p4gl_gs_skip();
@@ -774,36 +685,6 @@ static __attribute__((noinline)) int draw_cut_common(GLenum mode, const P4ClipVe
         }
     }
     return draw_common(mode, verts, numVerts, uploaded, indices, indexType, indexSize, count, dp);
-}
-
-int p4gl_im3d_draw(int32_t primType, const uint16_t *indices, int32_t numIndices)
-{
-    const GLenum mode = prim_mode(primType);
-    P4ClipDrawParams dp;
-    int32_t i;
-
-    if (mode == 0) {
-        return 0;
-    }
-    if (indices != NULL) {
-        if (numIndices <= 0) {
-            return 1;
-        }
-        for (i = 0; i < numIndices; i++) {
-            if ((uint32_t)indices[i] >= sCount) {
-                fprintf(stderr, "p4gl_im3d: index %u out of range (%u vertices)\n",
-                        (unsigned)indices[i], (unsigned)sCount);
-                return 0;
-            }
-        }
-    } else if (sCount == 0) {
-        return 1;
-    }
-    memset(&dp, 0, sizeof dp);
-    dp.raster = p4gl_render_state(P4GL_RS_TEXTURERASTER);
-    dp.color[0] = dp.color[1] = dp.color[2] = dp.color[3] = 1.0f;
-    return draw_cut_common(mode, sClip, sCount, &sUploaded, indices, GL_UNSIGNED_SHORT,
-                       (uint32_t)sizeof(uint16_t), numIndices, &dp);
 }
 
 /* Whether the PTank blend takes its cheap form (kIm3DBiasFragmentSource) instead of reading the destination: on an ES context that has the frame buffer fetch (a phone: the exact form costs 18 to
@@ -939,7 +820,6 @@ static int clip_draw_exact(const P4ClipVertex *verts, uint32_t numVerts, const u
         sExactMode = 1;
         result = draw_cut_common(GL_TRIANGLES, verts, numVerts, &uploaded, indices, GL_UNSIGNED_INT, (uint32_t)sizeof(uint32_t), (int32_t)numIndices, params);
         sExactMode = 0;
-        sUploaded = 0;
         return result;
     }
     if (numIndices % 6u != 0u || !p4gl_target_pixel_size(&width, &height)) {
@@ -1069,48 +949,22 @@ static int clip_draw_exact(const P4ClipVertex *verts, uint32_t numVerts, const u
                                  (int32_t)(sLayerStart[k + 1u] - sLayerStart[k]), params) && result;
     }
     sExactMode = 0;
-    sUploaded = 0;
     return result;
 }
 
-int p4gl_clip_draw_triangles(const P4ClipVertex *verts, uint32_t numVerts, const uint32_t *indices,
-                             uint32_t numIndices, const P4ClipDrawParams *params)
+int p4gl_im3d_submit(uint32_t mode, const P4ClipVertex *verts, uint32_t numVerts, int *uploaded, const void *indices, uint32_t indexSize,
+                     int32_t count, const P4ClipDrawParams *dp)
 {
-    int uploaded = 0;
-    uint32_t i;
-
-    if (numIndices == 0 || numVerts == 0) {
-        return 1;
-    }
-    for (i = 0; i < numIndices; i++) {
-        if (indices[i] >= numVerts) {
-            fprintf(stderr, "p4gl_clip_draw: index %u out of range (%u vertices)\n",
-                    (unsigned)indices[i], (unsigned)numVerts);
-            return 0;
-        }
-    }
-    if (params->own && params->blend && (params->alpha & 0xffu) == 0x44u && exact_over_on() && ((params->test >> 14) & 1u) == 0u) {
-        const int r = clip_draw_exact(verts, numVerts, indices, numIndices, params);
+    if (mode == GL_TRIANGLES && indexSize == sizeof(uint32_t) && dp->own && dp->blend && (dp->alpha & 0xffu) == 0x44u && exact_over_on() &&
+        ((dp->test >> 14) & 1u) == 0u) {
+        const int r = clip_draw_exact(verts, numVerts, indices, (uint32_t)count, dp);
 
         if (r >= 0) {
             return r;
         }
     }
-    sUploaded = 0;   /* the draw replaced the shared vertex buffer */
-    return draw_cut_common(GL_TRIANGLES, verts, numVerts, &uploaded, indices, GL_UNSIGNED_INT,
-                       (uint32_t)sizeof(uint32_t), (int32_t)numIndices, params);
-}
-
-/* func_0049c8c0 (retail 0x0049C8C0), the RwIm3D platform pipeline setup that func_0049c6c0 calls.
- * Retail builds the fast-transform pipe (func_0049c810) and takes the Im3D render pipes from the
- * RpPDS registry (RpPDSGetPipe ids 4, 6, 5 and 7), stores them at +0x1c..+0x3c of the Im3D state
- * block (0x8872E0 + *(gp-18000)) and registers them (0x410a40, 0x410ab0). The GL Im3D entry points
- * (overrides/00410420.c and the other five) never execute those pipelines, so nothing reads them and
- * the setup is a success without building them. The decomp's copy of this function is in the
- * excluded code1_003c_cw119.c, so this is a port-owned definition. */
-int32_t func_0049c8c0(void)
-{
-    return 1;
+    return draw_cut_common((GLenum)mode, verts, numVerts, uploaded, indices, indexSize == sizeof(uint16_t) ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+                           indexSize, count, dp);
 }
 
 void p4gl_im3d_context_lost(void)
@@ -1122,6 +976,6 @@ void p4gl_im3d_context_lost(void)
     sVao = sVbo = sEbo = 0;
     sLineEbo = 0;
     sLineGpuCapacity = 0;
-    sUploaded = 0;
+    p4rw_im3d_context_lost();
     sReady = sFailed = 0;
 }

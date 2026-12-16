@@ -55,6 +55,7 @@
 #include <string.h>
 
 #include "p4gl.h"
+#include "packet/p4pkt.h"
 #include "p4pc/gmem.h"
 
 /* Retail PTank rotation: jal 003abdac -> sinf, 003abdb8 -> cosf, both
@@ -281,6 +282,9 @@ int p4gl_ptank_draw(void *atomic)
     count = i32_at(record, PT_ACTCOUNT);
     if (count <= 0 || count > i32_at(record, PT_MAXCOUNT)) {
         return 1;
+    }
+    if (p4pkt_rec_traced()) {
+        fprintf(stderr, "p4pkt: ptank draw on the captured flip, %d particles (recorded as Im3D)\n", (int)count); /* the replay's PTank gap check */
     }
     platFlags = (uint32_t)i32_at(record, PT_PLATFLAGS);
     camera = p4gl_camera_current();

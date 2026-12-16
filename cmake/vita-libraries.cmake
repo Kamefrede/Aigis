@@ -27,7 +27,9 @@ execute_process(COMMAND "${VITASDK}/bin/arm-vita-eabi-gcc" -print-libgcc-file-na
 set(P4_HOST_LIB_ARGS --host-lib "${P4_VITA_LIB}/libc.a" --host-lib "${P4_VITA_LIB}/libm.a" --host-lib "${P4_VITA_LIB}/libpthread.a" --host-lib "${P4_BUILTINS_LIB}"
   --host-lib "${P4_SDL3_LIB}" --host-lib "${P4_KUBRIDGE_LIB}" --host-lib "${P4_VITA_LIB}/libstdc++.a" --host-lib "${P4_AVCODEC_LIB}"
   --host-lib "${P4_SWSCALE_LIB}" --host-lib "${P4_AVUTIL_LIB}")
-set(_p4_vita_stubs ${P4_VITA_SDL3_STUBS} ${P4_VITA_SPEC_STUBS} ${P4_VITA_PMU_STUBS})
+# The GXM back half (src/render/gxm/): GXM, the display, the runtime shader compiler and its taiHEN extension patch.
+set(P4_VITA_GXM_STUBS SceGxm_stub SceDisplay_stub SceShaccCgExt SceShaccCg_stub SceSysmodule_stub taihen_stub SceKernelModulemgr_stub)
+set(_p4_vita_stubs ${P4_VITA_SDL3_STUBS} ${P4_VITA_SPEC_STUBS} ${P4_VITA_PMU_STUBS} ${P4_VITA_GXM_STUBS})
 list(REMOVE_DUPLICATES _p4_vita_stubs)
 foreach(_p4_stub IN LISTS _p4_vita_stubs)
   list(APPEND P4_HOST_LIB_ARGS --host-lib "${P4_VITA_LIB}/lib${_p4_stub}.a")
@@ -37,7 +39,7 @@ foreach(_p4_pmu IN ITEMS p3pmuInfo p3pmuConfigure p3pmuRead)
   list(APPEND P4_HOST_LIB_ARGS --host-name "${_p4_pmu}")
 endforeach()
 # The linker supplies the real calls behind memory_vita.c's thread wrappers (--wrap).
-foreach(_p4_real IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKernelExitDeleteThread)
+foreach(_p4_real IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKernelExitDeleteThread _sbrk_r)
   list(APPEND P4_HOST_LIB_ARGS --host-name "__real_${_p4_real}")
 endforeach()
 set(P4_CLANG "${CMAKE_C_COMPILER}" CACHE FILEPATH "clang the 64-bit mirror's rewrite and layout oracle run (tools/port64/unit64.py)")

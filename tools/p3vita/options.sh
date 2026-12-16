@@ -8,6 +8,7 @@ linux_options() { # [guest fixed base]
     # P4_EE_FLOAT=OFF as on the Vita, so the Linux build is the Vita's visual and gameplay reference.
     options=(-DCMAKE_C_COMPILER=clang -DP3_P4RW_DECOMP="$cache/p4pin" -DP3_P4RW_IZANAGI="$cache/izroot" -DP4_EE_FLOAT=OFF)
     [[ -z "${1:-}" ]] || options+=(-DP4_GUEST_FIXED_BASE="$1")
+    [[ -z "${P3VITA_RENDER:-}" ]] || options+=(-DP3_RENDER="$P3VITA_RENDER") # packet: the headless counting-sink build
 }
 
 vita_options() { # <FFmpeg prefix>

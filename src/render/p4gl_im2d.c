@@ -21,6 +21,8 @@
 #include "../platform/pad/pad_sdl.h"
 #include "../platform/config/p4cfg.h"
 #include "p4gl.h"
+#include "packet/p4pkt.h"
+#include "p4rw_im.h"
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
 #include "p4gl_gsblend.h"
@@ -34,13 +36,6 @@
 #include "p4pc/battle_sim.h"
 #include "p4pc/p3_addr.h"
 #include "p4pc/p3_widescreen.h"
-
-/* RwPrimitiveType values used by the Im2D primitive entry points. */
-#define P4GL_PRIM_LINELIST 1
-#define P4GL_PRIM_POLYLINE 2
-#define P4GL_PRIM_TRILIST 3
-#define P4GL_PRIM_TRISTRIP 4
-#define P4GL_PRIM_TRIFAN 5
 
 static const char kImVertexSource[] =
     "layout(location = 0) in vec3 aPos;\n"
@@ -1316,36 +1311,6 @@ static int im2d_init(void)
 
 /* Maps an RwPrimitiveType to a GL mode. Returns 0 for types Im2D does not draw here
  * (POINTLIST and NAPRIMTYPE). */
-static GLenum im2d_mode(int32_t primType)
-{
-    switch (primType) {
-    case P4GL_PRIM_LINELIST:
-        return GL_LINES;
-    case P4GL_PRIM_POLYLINE:
-        return GL_LINE_STRIP;
-    case P4GL_PRIM_TRILIST:
-        return GL_TRIANGLES;
-    case P4GL_PRIM_TRISTRIP:
-        return GL_TRIANGLE_STRIP;
-    case P4GL_PRIM_TRIFAN:
-        return GL_TRIANGLE_FAN;
-    default:
-        fprintf(stderr, "p4gl: Im2D primitive type %d not supported\n", (int)primType);
-        return 0;
-    }
-}
-
-/* Vertex count valid for a u16 index buffer: 1..65536. */
-static int vertex_count_ok(int32_t numVertices)
-{
-    return numVertices > 0 && numVertices <= 0x10000;
-}
-
-static int index_ok(int32_t index, int32_t numVertices)
-{
-    return index >= 0 && index < numVertices;
-}
-
 /* RwTextureAddressMode (decomp/include/rw/sky2/rwplcore.h:5385-5393) to a GL wrap mode.
  * Unset (native, 0) is wrap, the RenderWare default. The border colour is not set, so border
  * takes GL's default transparent black. A context with no GL_CLAMP_TO_BORDER (OpenGL ES 3.0 without
@@ -1382,6 +1347,7 @@ static int tex_exact_on(void)
 
 static int sBorderMode;
 static int sBorderAddressing; /* the bound texture reads transparent black outside its image (hardware or emulated border addressing) */
+static uint32_t sBoundSampler; /* the filter and address modes the last bind set, packed as RwTexture.filterAddressing */
 
 /* Wrap code of a RwTextureAddressMode for p4SampleBorder: 0 repeat, 1 mirror, 2 clamp to edge, 3 border. */
 static int border_code(uint32_t mode)
@@ -1400,13 +1366,19 @@ int p4gl_texture_samples_border(void)
     return sBorderAddressing;
 }
 
+uint32_t p4gl_texture_bound_sampler(void)
+{
+    return sBoundSampler;
+}
+
 /* Atomics take the sampler from RwTexture.filterAddressing, not the immediate-mode
  * render states left by a previous sprite. Both paths share the GL/border setup. */
 int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler)
 {
-    uint32_t addressU = (sampler >> 8) & 15u;
-    uint32_t addressV = (sampler >> 12) & 15u;
-    const uint32_t filter = sampler & 255u;
+    const uint32_t resolved = p4gl_texture_sampler(rasterValue, sampler);
+    const uint32_t addressU = (resolved >> 8) & 15u;
+    const uint32_t addressV = (resolved >> 12) & 15u;
+    const uint32_t filter = resolved & 255u;
     GLuint texture;
 
     texture = p4gl_raster_texture((const P4RwRaster *)P4_G2H(rasterValue));
@@ -1414,27 +1386,9 @@ int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler)
         return 0;
     }
 
-
-    /* A camera-texture raster (the shadow map the floor quad samples) is clamped: its surroundings are not the picture. */
-    if ((((const P4RwRaster *)P4_G2H(rasterValue))->cType & 0x0Fu) == 5u) {
-        addressU = 3u;
-        addressV = 3u;
-    }
-
-    /* A GS CLAMP_1 the game wrote itself (mdlEffect) replaces the render-state addressing. GS modes
-     * 1 (clamp) and 2 (region clamp) are RenderWare clamp (3); 0 and 3 repeat (1). */
-    {
-        uint32_t wms;
-        uint32_t wmt;
-
-        if (p4gl_gs_clamp_get(&wms, &wmt)) {
-            addressU = (wms == 1u || wms == 2u) ? 3u : 1u;
-            addressV = (wmt == 1u || wmt == 2u) ? 3u : 1u;
-        }
-    }
-
     sBorderMode = 0;
     sBorderAddressing = addressU == 4u || addressV == 4u;
+    sBoundSampler = filter | (addressU << 8) | (addressV << 12);
     p4gl_glBindTexture(GL_TEXTURE_2D, texture);
     {
         const int exact = tex_exact_on() && filter_mode(filter) == GL_LINEAR;
@@ -2475,14 +2429,6 @@ static int im2d_material(int width, int height, int pw, int ph, int nw, int nh, 
 }
 
 /* Whether every vertex has alpha 0 (the Z-only clip quads of the dungeon map: see the alpha test comment in im2d_draw). */
-static int im2d_alpha_all_zero(const P4Sky2Vertex *vertices, int32_t numVertices)
-{
-    for (int32_t i = 0; i < numVertices; i++) {
-        if (vertices[i].a >= 0.5f) return 0;
-    }
-    return numVertices > 0;
-}
-
 /* Alpha-test pass culling for UI draws (p4gl_passcull.h; the atomic draw does the same in p4gl_atomic.c). Under AFAIL = FB_ONLY / RGB_ONLY a draw is two draws: the
  * passing fragments and the failing ones. Most of the game's HUD sprites use ATST NEVER, so their first draw discards every fragment; others have vertex and texture
  * alpha that cannot reach the threshold or cannot fall below it. Returns bit 0: the first draw covers nothing, bit 1: the second covers nothing. When one is left,
@@ -2635,6 +2581,7 @@ static int32_t im2d_draw(GLenum mode, const P4Sky2Vertex *vertices, int32_t numV
     const int line = mode == GL_LINES || mode == GL_LINE_STRIP;
     const int32_t count = indices != NULL ? numIndices : numVertices;
     const int32_t lineCount = line ? (mode == GL_LINES ? count / 2 : count - 1) : 0;
+    const P4Sky2Vertex *const gameVertices = vertices; /* before the layout warps: what the packet records */
     const P4Sky2Vertex *uploadVertices = vertices;
     int32_t uploadCount = numVertices;
     float canvas[4], bounds[4];
@@ -2750,11 +2697,19 @@ static int32_t im2d_draw(GLenum mode, const P4Sky2Vertex *vertices, int32_t numV
      * writes its colour and no Z) over the whole page, and the text, boxes and model drawn after it must not fail the depth test against it; with the
      * test off the panel wrote Z and hid the page. */
     zWrite = !line && p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u;
-    ateOff = !texture.textured && zWrite && p4gl_frame_mask_get() == 0u && im2d_alpha_all_zero(vertices, numVertices);
+    ateOff = !texture.textured && zWrite && p4gl_frame_mask_get() == 0u && p4rw_im2d_alpha_all_zero(vertices, numVertices);
     fbOnly = ateOff ? 0 : p4gl_gs_alpha_color_fail(p4gl_sky_test_raw(), &fbFunc, &fbRef);
     p4gl_depth_apply_values(p4gl_render_state_or(P4GL_RS_ZTESTENABLE, 1u) != 0u, zWrite);
     p4gl_glDisable(GL_CULL_FACE);
     p4gl_frame_mask_apply();
+    if (texture.textured) {
+        const uint32_t sampler = p4gl_texture_bound_sampler();
+
+        p4rw_im2d_record((uint32_t)mode, gameVertices, numVertices, indices, numIndices, p4gl_render_state(P4GL_RS_TEXTURERASTER), &sampler,
+                         ateOff, zWrite);
+    } else {
+        p4rw_im2d_record((uint32_t)mode, gameVertices, numVertices, indices, numIndices, 0u, NULL, ateOff, zWrite);
+    }
     cull = fbOnly ? im2d_pass_cull(fbFunc, fbRef, line, cells, vertices, numVertices, indices, numIndices, &texture, 0) : 0u;
     if (p4gl_texpack_on && texture.textured && !ateOff && (fbOnly || p4gl_sky_alpha_func() != 0)) {
         /* a texture pack image: the alpha test as PCSX2 runs it (p4gl_texpack.h); a pass it leaves is drawn without the test */
@@ -3080,48 +3035,14 @@ static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t nu
     return im2d_draw(mode, vertices, numVertices, indices, numIndices);
 }
 
+_Static_assert(P4_IM_LINES == GL_LINES && P4_IM_LINE_STRIP == GL_LINE_STRIP && P4_IM_TRIANGLES == GL_TRIANGLES &&
+               P4_IM_TRIANGLE_STRIP == GL_TRIANGLE_STRIP && P4_IM_TRIANGLE_FAN == GL_TRIANGLE_FAN, "P4_IM_* are GL's primitive enums");
 
-/* RwIm2DRenderLine (SkyIm2DRenderLine, FUN_004ECA60): one line between two vertices. */
-int32_t func_004eca60(uint8_t *vertices, int32_t numVertices, int32_t vert1, int32_t vert2)
+int32_t p4gl_im2d_submit(uint32_t mode, const P4Sky2Vertex *vertices, int32_t numVertices, const uint16_t *indices, int32_t numIndices)
 {
-    uint16_t indices[2];
-
-    if (vertices == NULL || !vertex_count_ok(numVertices)
-        || !index_ok(vert1, numVertices) || !index_ok(vert2, numVertices)) {
-        return 0;
-    }
-    indices[0] = (uint16_t)vert1;
-    indices[1] = (uint16_t)vert2;
-    return im2d_submit(GL_LINES, (const P4Sky2Vertex *)vertices, numVertices, indices, 2);
+    return im2d_submit((GLenum)mode, vertices, numVertices, indices, numIndices);
 }
 
-/* RwIm2DRenderTriangle (SkyIm2DRenderTriangle, FUN_004ECCE0): one triangle. */
-int32_t func_004ecce0(uint8_t *vertices, int32_t numVertices, int32_t vert1, int32_t vert2,
-                      int32_t vert3)
-{
-    uint16_t indices[3];
-
-    if (vertices == NULL || !vertex_count_ok(numVertices)
-        || !index_ok(vert1, numVertices) || !index_ok(vert2, numVertices)
-        || !index_ok(vert3, numVertices)) {
-        return 0;
-    }
-    indices[0] = (uint16_t)vert1;
-    indices[1] = (uint16_t)vert2;
-    indices[2] = (uint16_t)vert3;
-    return im2d_submit(GL_TRIANGLES, (const P4Sky2Vertex *)vertices, numVertices, indices, 3);
-}
-
-/* RwIm2DRenderPrimitive (SkyIm2DRenderPrimitive, FUN_004EDBA0): unindexed primitive list. */
-int32_t func_004edba0(int32_t primType, uint8_t *vertices, int32_t numVertices)
-{
-    GLenum mode = im2d_mode(primType);
-
-    if (mode == 0 || vertices == NULL || numVertices <= 0) {
-        return 0;
-    }
-    return im2d_submit(mode, (const P4Sky2Vertex *)vertices, numVertices, NULL, 0);
-}
 
 /* The Sofdec task submits through this seam, so movie policy cannot affect
  * dialogue portraits, event letterboxes or an unrelated 640-wide texture. */
@@ -3136,38 +3057,6 @@ int32_t p4gl_movie_draw(int32_t primitive, uint8_t *vertices, int32_t count)
     sLayout = oldLayout;
     sModelFit = oldModelFit;
     return result;
-}
-
-/* RwIm2DRenderIndexedPrimitive (SkyIm2DRenderIndexedPrimitive, FUN_004EEB50): indexed
- * primitive list. Indices are u16 (RwImVertexIndex); every index must be below numVertices. */
-int32_t func_004eeb50(int32_t primType, uint8_t *vertices, int32_t numVertices,
-                      uint16_t *indices, int32_t numIndices)
-{
-    GLenum mode = im2d_mode(primType);
-    int32_t i;
-
-    if (mode == 0 || vertices == NULL || indices == NULL || numIndices <= 0
-        || !vertex_count_ok(numVertices)) {
-        return 0;
-    }
-    for (i = 0; i < numIndices; ++i) {
-        if (!index_ok((int32_t)indices[i], numVertices)) {
-            fprintf(stderr, "p4gl: Im2D index %u out of range (%d vertices)\n",
-                    (unsigned)indices[i], (int)numVertices);
-            return 0;
-        }
-    }
-    return im2d_submit(mode, (const P4Sky2Vertex *)vertices, numVertices, indices, numIndices);
-}
-
-/* Writes the Im2D entry points into a device block. The core reads them from the block
- * REGISTER copies (see p4gl_device.c), so this runs before every copy. */
-void p4gl_im2d_install(P4RwDevice *device)
-{
-    device->fpIm2DRenderLine = P4_FN_H2G(func_004eca60);
-    device->fpIm2DRenderTriangle = P4_FN_H2G(func_004ecce0);
-    device->fpIm2DRenderPrimitive = P4_FN_H2G(func_004edba0);
-    device->fpIm2DRenderIndexedPrimitive = P4_FN_H2G(func_004eeb50);
 }
 
 void p4gl_im2d_context_lost(void)

@@ -117,15 +117,41 @@ add_library(p3port OBJECT
   src/platform/dt.c
   # renderer
   src/viewer/p4png.c third_party/miniz/miniz.c third_party/miniz/miniz_tdef.c
-  src/render/p4gl_atomic.c src/render/p4gl_camera.c src/render/p4gl_context.c src/render/p4gl_device.c src/render/p4gl_gl.c
-  src/render/p4gl_rt.c src/render/p4gl_fence.c src/render/p4gl_ring.c src/render/p4gl_profile.c src/render/p4gl_im2d.c src/render/p4gl_image.c src/render/p4gl_im3d.c
-  src/render/p4gl_mdleffect.c src/render/p4gl_native.c src/render/p4gl_nativetex.c src/render/p4gl_ptank.c src/render/p4gl_raster.c
-  src/render/p4gl_yuv.c src/render/p4gl_readback.c src/render/p4gl_state.c src/render/p4gl_rt2d.c src/render/p4tmx.c
+  src/render/p4rw_state.c src/render/p4rw_camera.c src/render/p4rw_raster.c src/render/p4rw_atomic.c src/render/p4rw_im.c
+  src/render/p4gl_device.c src/render/packet/p4pkt_front.c src/render/p4gl_image.c
+  src/render/p4gl_mdleffect.c src/render/p4gl_native.c src/render/p4gl_nativetex.c src/render/p4gl_ptank.c src/render/p4gl_rt2d.c src/render/p4tmx.c
   src/render/p4texture_key.c src/platform/p4texture_dump.c src/platform/p4content_source.c src/platform/p4content.c
-  # Texture packs (off unless [textures] pack / P4PC_TEXTURE_PACK is set: docs/p3/TEXTURE-REPLACE.md): the runtime, the PCSX2 names, the converter
-  src/render/p4gl_texpack.c src/render/p4gl_texreplace.c src/render/p4texconv.c src/render/p4content_mips.c
+  # Texture packs (off unless [textures] pack / P4PC_TEXTURE_PACK is set: docs/p3/TEXTURE-REPLACE.md): the PCSX2 names, the converter
+  src/render/p4gl_texreplace.c src/render/p4texconv.c src/render/p4content_mips.c
   third_party/lodepng/lodepng.c third_party/bc7enc/bc7enc.c
 )
+# The renderer's back end. gl: the OpenGL backend, which also records packets for P4PC_FRAME_CAPTURE. packet: no window and no GL, the front
+# half's packets go to a counting sink (src/render/front/), the Vita driver's first consumer (design-ingame-driver.md section 2).
+# The Vita has no GL: its build is always packet.
+if(P4_VITA)
+  set(P3_RENDER packet CACHE STRING "Renderer back end: gl or packet")
+  if(NOT P3_RENDER STREQUAL "packet")
+    message(FATAL_ERROR "The Vita build has no GL: P3_RENDER must be packet, not ${P3_RENDER}")
+  endif()
+else()
+  set(P3_RENDER gl CACHE STRING "Renderer back end: gl or packet")
+endif()
+set_property(CACHE P3_RENDER PROPERTY STRINGS gl packet)
+if(P3_RENDER STREQUAL "packet")
+  target_compile_definitions(p3port PRIVATE P4_RENDER_PACKET=1)
+  target_sources(p3port PRIVATE src/render/front/context_packet.c src/render/front/draw_packet.c src/render/front/sink_count.c)
+  if(P4_VITA)
+    # The GXM back half on its render thread consumes the streams (design-ingame-driver.md slice 8).
+    target_sources(p3port PRIVATE src/render/gxm/gxm.c src/render/gxm/png.c src/render/gxm/live.c)
+  endif()
+elseif(P3_RENDER STREQUAL "gl")
+  target_sources(p3port PRIVATE
+    src/render/p4gl_atomic.c src/render/p4gl_camera.c src/render/p4gl_context.c src/render/p4gl_gl.c src/render/packet/p4pkt_rec.c
+    src/render/p4gl_rt.c src/render/p4gl_fence.c src/render/p4gl_ring.c src/render/p4gl_profile.c src/render/p4gl_im2d.c src/render/p4gl_im3d.c
+    src/render/p4gl_raster.c src/render/p4gl_yuv.c src/render/p4gl_readback.c src/render/p4gl_state.c src/render/p4gl_texpack.c)
+else()
+  message(FATAL_ERROR "P3_RENDER must be gl or packet, not ${P3_RENDER}")
+endif()
 set_source_files_properties(third_party/lodepng/lodepng.c PROPERTIES COMPILE_DEFINITIONS "LODEPNG_NO_COMPILE_ENCODER;LODEPNG_NO_COMPILE_DISK;LODEPNG_NO_COMPILE_CPP")
 # vendor code kept byte for byte: its own warnings are not the port's
 set_source_files_properties(third_party/bc7enc/bc7enc.c PROPERTIES COMPILE_OPTIONS "-w")

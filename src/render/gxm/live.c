@@ -1,0 +1,96 @@
+/* The render thread (design-ingame-driver.md section 3): the game thread copies each finished flip's packet stream into one of two
+ * slots and goes on; the render thread walks it through gxm.c and presents it. Depth 1: the game thread waits only when the render
+ * thread is still on the flip before. GXM is touched on the render thread only. */
+#include <psp2/kernel/threadmgr.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../platform/vita/diag_vita.h"
+#include "../../platform/vita/pmu_diag_vita.h"
+#include "gxm.h"
+
+typedef struct {
+    uint8_t *data;
+    size_t size, cap;
+} Slot;
+
+static Slot sSlot[2];
+static unsigned sWrite;
+static SceUID sFree = -1, sFull = -1;
+static char sShotPath[256];
+static volatile int sShotAsked, sShotDone;
+
+static int render_thread(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    unsigned read = 0;
+    p3gxm_live_open(p3vita_diag("gpu"));
+    for (;;) {
+        sceKernelWaitSema(sFull, 1, NULL);
+        /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
+        p3vita_pmu_mark_render();
+        p3gxm_live_frame(sSlot[read].data, sSlot[read].size);
+        p3vita_pmu_mark_render();
+        if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE)) {
+            p3gxm_live_shot(sShotPath);
+            __atomic_store_n(&sShotAsked, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&sShotDone, 1, __ATOMIC_RELEASE);
+        }
+        read ^= 1u;
+        sceKernelSignalSema(sFree, 1);
+    }
+    return 0;
+}
+
+static void start(void)
+{
+    sFree = sceKernelCreateSema("p3gxm-free", 0, 2, 2, NULL);
+    sFull = sceKernelCreateSema("p3gxm-full", 0, 0, 2, NULL);
+    const SceUID thread = sceKernelCreateThread("p3gxm-render", render_thread, 0x10000100, 256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
+    if (sFree < 0 || sFull < 0 || thread < 0) {
+        p3gxm_say("p3gxm: render thread not started (sema %08x %08x, thread %08x)\n", (unsigned)sFree, (unsigned)sFull, (unsigned)thread);
+        sFree = sFull = -1;
+        return;
+    }
+    sceKernelStartThread(thread, 0, NULL);
+}
+
+void p3gxm_submit(const uint8_t *data, size_t size)
+{
+    static int started;
+    if (!started) {
+        started = 1;
+        start();
+    }
+    if (sFree < 0 || data == NULL) return;
+    sceKernelWaitSema(sFree, 1, NULL);
+    Slot *s = &sSlot[sWrite];
+    if (size > s->cap) {
+        uint8_t *grown = realloc(s->data, size);
+        if (grown == NULL) {
+            p3gxm_say("p3gxm: no memory for a %u-byte stream, flip dropped\n", (unsigned)size);
+            sceKernelSignalSema(sFree, 1);
+            return;
+        }
+        s->data = grown;
+        s->cap = size;
+    }
+    memcpy(s->data, data, size);
+    s->size = size;
+    sWrite ^= 1u;
+    sceKernelSignalSema(sFull, 1);
+}
+
+void p3gxm_shot_request(const char *path)
+{
+    strncpy(sShotPath, path, sizeof sShotPath - 1);
+    __atomic_store_n(&sShotDone, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&sShotAsked, 1, __ATOMIC_RELEASE);
+}
+
+int p3gxm_shot_written(void)
+{
+    return __atomic_load_n(&sShotDone, __ATOMIC_ACQUIRE);
+}

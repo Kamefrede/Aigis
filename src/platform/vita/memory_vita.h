@@ -4,5 +4,7 @@
 #define P4PC_VITA_MEMORY_VITA_H
 
 void p3vita_memory_start(void);
+/* One "p3vita: memory (why)" line now, when P3VITA_DIAG=memory is on. */
+void p3vita_memory_mark(const char *why);
 
 #endif

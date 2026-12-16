@@ -1,0 +1,410 @@
+/* The GL-free reading of atomics, sectors, skins and lights (p4rw_atomic.h). */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "p4rw_atomic.h"
+#include "packet/p4pkt.h"
+
+void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph)
+{
+    memset(v, 0, sizeof *v);
+    v->numVertices = i32_at(geometry, P4_GEOM_NUMVERTICES);
+    v->numTriangles = i32_at(geometry, P4_GEOM_NUMTRIANGLES);
+    v->numMaterials = i32_at(geometry, P4_GEOM_NUMMATERIALS);
+    v->triangles = ptr_at(geometry, P4_GEOM_TRIANGLES);
+    v->prelit = ptr_at(geometry, P4_GEOM_PRELIT);
+    v->uv = ptr_at(geometry, P4_GEOM_TEXCOORDS);
+    v->uv2 = ptr_at(geometry, P4_GEOM_TEXCOORDS + 4);
+    v->verts = ptr_at(morph, P4_MORPH_VERTS);
+    v->normals = ptr_at(morph, P4_MORPH_NORMALS);
+    v->flags = i32_at(geometry, P4_GEOM_FLAGS);
+    v->locked = u16_at(geometry, P4_GEOM_LOCKED);
+    v->lockedAddr = (uint16_t *)(uintptr_t)((const uint8_t *)geometry + P4_GEOM_LOCKED);
+    v->matBase = ptr_at(geometry, P4_GEOM_MATERIALS);
+    v->matStride = sizeof(uint32_t);
+}
+
+int p4rw_view_sector(P4GeomView *v, const void *sector)
+{
+    const uint8_t *mesh = ptr_at(sector, P4_SECTOR_MESH);
+
+    memset(v, 0, sizeof *v);
+    v->numVertices = u16_at(sector, P4_SECTOR_NUMVERTICES);
+    v->numTriangles = u16_at(sector, P4_SECTOR_NUMTRIANGLES);
+    v->verts = ptr_at(sector, P4_SECTOR_VERTICES);
+    v->normals = ptr_at(sector, P4_SECTOR_NORMALS);
+    v->uv = ptr_at(sector, P4_SECTOR_TEXCOORDS);
+    v->uv2 = ptr_at(sector, P4_SECTOR_TEXCOORDS + 4);
+    v->prelit = ptr_at(sector, P4_SECTOR_PRELIT);
+    if (mesh == NULL || v->numVertices <= 0 || v->verts == NULL) {
+        return 0;
+    }
+    v->mesh = mesh;
+    v->triangles = mesh;
+    v->numMaterials = u16_at(mesh, P4_MESHHEADER_NUMMESHES);
+    v->matBase = mesh + P4_MESHHEADER_SIZE + i32_at(mesh, P4_MESHHEADER_FIRSTMESH);
+    v->matStride = P4_MESH_SIZE;
+    v->matOff = P4_MESH_MATERIAL;
+    return v->numMaterials > 0;
+}
+
+const void *p4rw_view_material(const P4GeomView *v, uint32_t b)
+{
+    if (v->matBase == NULL) {
+        return NULL;
+    }
+    return ptr_at(v->matBase, v->matStride * b + v->matOff);
+}
+
+const void *p4rw_skin_of(const void *geometry)
+{
+    uint32_t off = *(const uint32_t *)P4_G2H(P4_SKIN_PLUGIN_GEOM_ADDR);
+
+    return off != 0 ? ptr_at(geometry, off) : NULL;
+}
+
+const void *p4rw_hierarchy_of(const void *atomic)
+{
+    uint32_t off = *(const uint32_t *)P4_G2H(P4_SKIN_PLUGIN_ATOMIC_ADDR);
+
+    return off != 0 ? ptr_at(atomic, off) : NULL;
+}
+
+/* The lights of the scene: the game's ambient light and up to two directional lights (kwlnGetAmbientLight and the two directional lights, added to the world
+ * by the field loader). RpLight: type 3 at +0, subtype at +1 (1 directional, 2 ambient), flags at +2 (bit 0 lights atomics),
+ * parent frame at +4, colour (r, g, b) floats at +24. A directional light shines along its frame's at vector. */
+/* Persona 3 has no K_Clump_GetLight*: its field lights are the kwln renderer's own (kwln.c: the ambient light, the directional light, and the
+ * secondary directional light that the character lighting of k_sceneDraw.c colours); the gatherer below sorts them by subtype. */
+extern uint8_t *kwlnGetAmbientLight(void);
+extern uint8_t *kwlnGetDirectionalLight(void);
+extern uint8_t *kwlnGetSecondaryLight(void);
+
+P4Lights p4rw_lights;
+
+void p4rw_gather_lights(void)
+{
+    uint8_t *(*const get[3])(void) = { kwlnGetAmbientLight, kwlnGetDirectionalLight, kwlnGetSecondaryLight };
+    int i;
+
+    memset(&p4rw_lights, 0, sizeof p4rw_lights);
+    for (i = 0; i < 3; i++) {
+        const uint8_t *light = get[i]();
+        float c[3];
+
+        if (light == NULL || light[0] != 3 || (light[2] & 1) == 0) {
+            continue;
+        }
+        {
+            /* A light counts only while it is linked into the world's light list (RpWorldAddLight / RpWorldRemoveLight leave the
+             * light's own link pointers stale after a removal): its neighbours must point back at its link. */
+            uint32_t link = P4_H2G(light) + 52u;
+            uint32_t nx;
+            uint32_t pv;
+            uint32_t back;
+            uint32_t fwd;
+
+            memcpy(&nx, light + 52, 4);
+            memcpy(&pv, light + 56, 4);
+            if (nx == 0 || pv == 0) {
+                continue;
+            }
+            memcpy(&back, (const uint8_t *)P4_G2H(nx) + 4, 4);
+            memcpy(&fwd, (const uint8_t *)P4_G2H(pv), 4);
+            if (back != link || fwd != link) {
+                continue;
+            }
+        }
+        memcpy(c, light + 24, sizeof c);
+        if (light[1] == 2) {
+            p4rw_lights.amb[0] += c[0];
+            p4rw_lights.amb[1] += c[1];
+            p4rw_lights.amb[2] += c[2];
+        } else if (light[1] == 1 && p4rw_lights.numDir < 2) {
+            const void *frame = ptr_at(light, 4);
+            float at[3];
+
+            if (frame == NULL) {
+                continue;
+            }
+            memcpy(at, (const uint8_t *)frame + P4_FRAME_LTM + 32, sizeof at);
+            memcpy(p4rw_lights.at[p4rw_lights.numDir], at, sizeof at);
+            memcpy(p4rw_lights.col[p4rw_lights.numDir], c, sizeof c);
+            p4rw_lights.numDir++;
+        }
+    }
+}
+
+/* RpMatFX material data (RpMatFXMaterialGetEffects 0x00469030 and the slot-search family at 0x0039a0xx): the record is the pointer at
+ * material + the plugin offset the retail registration stored at 0x007CE738. Its effect kind is the word at +0x80 (1 bump, 2 env map,
+ * 3 bump env, 4 dual texture, 5 UV transform, 6 dual UV transform) and two 0x40-byte slots hold the effect data, each tagged by an effect
+ * type word at +0x20. The UV transform slot (type 5) holds the base RwMatrix pointer at +0 and the dual one at +4: the game's UVAnim
+ * interpolators (mdlSetAnimControlTime, rpuvanim.c) rewrite those matrices every frame, which is how retail blinks, scrolls the TV
+ * portal and moves the arena backdrops. The GS pipe applies a texture matrix to the vertex UVs before it draws:
+ * u' = u * right.x + v * up.x + pos.x, v' = u * right.y + v * up.y + pos.y. */
+
+const uint8_t *p4rw_matfx_record(const void *mat)
+{
+    const uint32_t off = *(const uint32_t *)P4_G2H(P4_MATFX_PLUGIN_ADDR);
+
+    return mat != NULL && off != 0 ? ptr_at(mat, off) : NULL;
+}
+
+/* The material's base UV transform as the three columns of a mat3 (applied to (u, v, 1)); identity when it has none. */
+void p4rw_matfx_uv(const void *mat, float uv[3][2])
+{
+    const uint8_t *rec = p4rw_matfx_record(mat);
+    int slot;
+
+    uv[0][0] = 1.0f; uv[0][1] = 0.0f;
+    uv[1][0] = 0.0f; uv[1][1] = 1.0f;
+    uv[2][0] = 0.0f; uv[2][1] = 0.0f;
+    if (rec == NULL) {
+        return;
+    }
+    {
+        const int32_t effects = i32_at(rec, P4_MATFX_EFFECTS);
+
+        if (effects != P4_MATFX_UVTRANSFORM && effects != P4_MATFX_DUALUVTRANSFORM) {
+            return;
+        }
+    }
+    for (slot = 0; slot < 2; slot++) {
+        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
+
+        if (i32_at(entry, P4_MATFX_SLOT_TYPE) == P4_MATFX_UVTRANSFORM) {
+            const uint8_t *m = ptr_at(entry, 0);
+
+            if (m == NULL) {
+                return;
+            }
+            uv[0][0] = f32_at(m, 0);   uv[0][1] = f32_at(m, 4);
+            uv[1][0] = f32_at(m, 16);  uv[1][1] = f32_at(m, 20);
+            uv[2][0] = f32_at(m, 48);  uv[2][1] = f32_at(m, 52);
+            return;
+        }
+    }
+}
+
+/* The dual-texture effect of RpMatFX (effect kinds 4 and 6): the material draws its triangles a second time with another texture, over the first. The slot
+ * tagged type 4 holds the RwTexture at +0 and the RwBlendFunction pair at +4 and +8 (the game's walls use SRCALPHA / INVSRCALPHA); kind 6 keeps the second
+ * texture's own UV transform in the UV-transform slot at +4. The retail pipe emits it as a second batch of the same triangles (GS draws 2674 and 2689 of
+ * the Dojima living room): the shared 128x128 wall-shadow texture over every wall. uv holds that transform as the three columns of a mat3. */
+
+
+int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32_t *dst, float uv[3][2])
+{
+    const uint8_t *rec = p4rw_matfx_record(mat);
+    int32_t effects;
+    int slot;
+    int found = 0;
+
+    if (rec == NULL) {
+        return 0;
+    }
+    effects = i32_at(rec, P4_MATFX_EFFECTS);
+    if (effects != P4_MATFX_DUALTEXTURE && effects != P4_MATFX_DUALUVTRANSFORM) {
+        return 0;
+    }
+    uv[0][0] = 1.0f; uv[0][1] = 0.0f;
+    uv[1][0] = 0.0f; uv[1][1] = 1.0f;
+    uv[2][0] = 0.0f; uv[2][1] = 0.0f;
+    for (slot = 0; slot < 2; slot++) {
+        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
+        const int32_t type = i32_at(entry, P4_MATFX_SLOT_TYPE);
+
+        if (type == P4_MATFX_DUALTEXTURE) {
+            *texture = ptr_at(entry, 0);
+            *src = (uint32_t)i32_at(entry, 4);
+            *dst = (uint32_t)i32_at(entry, 8);
+            found = *texture != NULL;
+        } else if (type == P4_MATFX_UVTRANSFORM && effects == P4_MATFX_DUALUVTRANSFORM) {
+            const uint8_t *m = ptr_at(entry, 4);
+
+            if (m != NULL) {
+                uv[0][0] = f32_at(m, 0);  uv[0][1] = f32_at(m, 4);
+                uv[1][0] = f32_at(m, 16); uv[1][1] = f32_at(m, 20);
+                uv[2][0] = f32_at(m, 48); uv[2][1] = f32_at(m, 52);
+            }
+        }
+    }
+    return found;
+}
+
+/* The environment-map effect of RpMatFX (effect kind 2): the material draws its triangles a second time with the environment texture, added to the frame
+ * (ALPHA (Cs - 0) * FIX + Cd, FIX 0x80), no alpha test, fog to black, the texture looked up by the camera-space normal and tinted by the effect's coefficient. The
+ * record's slot tagged type 2 holds the frame at +0 (none here), the texture at +4, the coefficient at +8, and the GS ALPHA register and FIX the pipe uses at +0x28
+ * and +0x2C. The pass matters less for its colour than for its depth: it has no alpha test, so it writes depth over every pixel of the triangles, which the first
+ * pass does not when its fragments fail the test under AFAIL FB_ONLY / RGB_ONLY. The rainy-morning umbrella canopies (GEQUAL 0x5f over alpha 0x39, RGB_ONLY, coefficient
+ * 0.1; GS draws 10568 and 10588 of the 04/28 road) are drawn that way, and the walls drawn after them painted over them without it. */
+
+int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient)
+{
+    const uint8_t *rec = p4rw_matfx_record(mat);
+    int slot;
+
+    if (rec == NULL || i32_at(rec, P4_MATFX_EFFECTS) != P4_MATFX_ENVMAP) {
+        return 0;
+    }
+    for (slot = 0; slot < 2; slot++) {
+        const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
+
+        if (i32_at(entry, P4_MATFX_SLOT_TYPE) == P4_MATFX_ENVMAP) {
+            *texture = ptr_at(entry, 4);
+            *coefficient = f32_at(entry, 8);
+            /* only the additive pass the game's materials use: ALPHA (Cs - 0) * FIX + Cd with FIX 0x80 */
+            return *texture != NULL && ((uint32_t)i32_at(entry, P4_MATFX_ENV_ALPHA) & 0xFFu) == P4_GS_ALPHA_ADD_FIX && i32_at(entry, P4_MATFX_ENV_FIX) == 0x80;
+        }
+    }
+    return 0;
+}
+
+uint32_t p4rw_raster_guest_of(const void *texture)
+{
+    const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
+    return raster != NULL ? P4_H2G(raster) : 0u;
+}
+
+void p4rw_packet_material(const void *mat)
+{
+    P4PktMaterial m;
+    const uint8_t *rec = p4rw_matfx_record(mat);
+    const void *dual = NULL;
+    const void *env = NULL;
+    const float identity[3][2] = {{1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, 0.0f}};
+
+    memset(&m, 0, sizeof m);
+    m.material = mat != NULL ? P4_H2G(mat) : 0u;
+    m.surface[0] = 1.0f;
+    m.surface[2] = 1.0f;
+    if (mat != NULL) {
+        memcpy(&m.colour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
+        memcpy(m.surface, (const uint8_t *)mat + 12, sizeof m.surface);
+    }
+    m.effects = rec != NULL ? (uint32_t)i32_at(rec, P4_MATFX_EFFECTS) : 0u;
+    p4rw_matfx_uv(mat, m.uv);
+    memcpy(m.dualUv, identity, sizeof m.dualUv);
+    if (!p4rw_matfx_dual(mat, &dual, &m.dualSrcBlend, &m.dualDstBlend, m.dualUv)) dual = NULL;
+    if (rec != NULL && m.effects == P4_MATFX_ENVMAP) {
+        (void)p4rw_matfx_env(mat, &env, &m.envCoefficient);
+        for (int slot = 0; slot < 2; slot++) {
+            const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
+            if (i32_at(entry, P4_MATFX_SLOT_TYPE) != P4_MATFX_ENVMAP) continue;
+            m.envAlpha = (uint32_t)i32_at(entry, P4_MATFX_ENV_ALPHA);
+            m.envFix = (uint32_t)i32_at(entry, P4_MATFX_ENV_FIX);
+        }
+    }
+    m.dualSampler = dual != NULL ? (uint32_t)i32_at(dual, P4_TEXTURE_SAMPLER) : 0u;
+    m.dualTexture = p4rw_raster_guest_of(dual);
+    m.envTexture = p4rw_raster_guest_of(env);
+    p4pkt_material(&m);
+}
+
+/* The triangles of a geometry, each with its material bucket (a matIndex outside the list goes to the trailing bucket, drawn
+ * untextured and white). Triangles whose vertex indices fall outside numVertices are dropped. Returns the count, or -1. */
+static int32_t gather_triangles_geometry(const P4GeomView *g, P4Tri **out)
+{
+    int32_t n = 0;
+    int32_t t;
+    P4Tri *tris = malloc((size_t)g->numTriangles * sizeof *tris);
+
+    if (tris == NULL) {
+        return -1;
+    }
+    for (t = 0; t < g->numTriangles; t++) {
+        const uint8_t *tri = (const uint8_t *)g->triangles + (size_t)t * P4_TRIANGLE_SIZE;
+        uint16_t a;
+        uint16_t bv;
+        uint16_t c;
+        int16_t mat;
+
+        memcpy(&a, tri, 2);
+        memcpy(&bv, tri + 2, 2);
+        memcpy(&c, tri + 4, 2);
+        memcpy(&mat, tri + P4_TRIANGLE_MAT, 2);
+        if (a >= g->numVertices || bv >= g->numVertices || c >= g->numVertices) {
+            continue;
+        }
+        tris[n].idx[0] = a;
+        tris[n].idx[1] = bv;
+        tris[n].idx[2] = c;
+        tris[n].bucket = (mat >= 0 && mat < g->numMaterials) ? (uint32_t)mat : (uint32_t)g->numMaterials;
+        n++;
+    }
+    *out = tris;
+    return n;
+}
+
+/* The triangles of a sector's meshes: lists, strips (a strip's odd triangles flip their winding; the strippers join strips with
+ * repeated indices, so a triangle with two equal indices is dropped) or fans. The bucket is the mesh number. */
+static int32_t gather_triangles_sector(const P4GeomView *g, P4Tri **out)
+{
+    const uint32_t flags = (uint32_t)i32_at(g->mesh, P4_MESHHEADER_FLAGS);
+    const uint8_t *meshes = g->matBase;
+    size_t cap = 0;
+    int32_t n = 0;
+    int32_t k;
+    P4Tri *tris;
+
+    for (k = 0; k < g->numMaterials; k++) {
+        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
+        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
+
+        if (ni > 2) {
+            cap += (size_t)ni;
+        }
+    }
+    tris = malloc((cap + 1u) * sizeof *tris);
+    if (tris == NULL) {
+        return -1;
+    }
+    for (k = 0; k < g->numMaterials; k++) {
+        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
+        const uint8_t *ix = ptr_at(m, P4_MESH_INDICES);
+        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
+        int32_t i;
+
+        if (ix == NULL || ni < 3) {
+            continue;
+        }
+        for (i = 0; i + 2 < ni; i += (flags & (P4_MESHHEADER_TRISTRIP | P4_MESHHEADER_TRIFAN)) ? 1 : 3) {
+            uint16_t w[3];
+            uint32_t a;
+            uint32_t b;
+            uint32_t c;
+
+            if (flags & P4_MESHHEADER_TRIFAN) {
+                memcpy(&w[0], ix, 2);
+                memcpy(&w[1], ix + 2u * (size_t)(i + 1), 2);
+                memcpy(&w[2], ix + 2u * (size_t)(i + 2), 2);
+            } else {
+                memcpy(w, ix + 2u * (size_t)i, 6);
+            }
+            a = w[0];
+            b = w[1];
+            c = w[2];
+            if ((flags & P4_MESHHEADER_TRISTRIP) && (i & 1)) {
+                uint32_t tmp = b;
+
+                b = c;
+                c = tmp;
+            }
+            if (a == b || b == c || a == c || a >= (uint32_t)g->numVertices || b >= (uint32_t)g->numVertices || c >= (uint32_t)g->numVertices) {
+                continue;
+            }
+            tris[n].idx[0] = a;
+            tris[n].idx[1] = b;
+            tris[n].idx[2] = c;
+            tris[n].bucket = (uint32_t)k;
+            n++;
+        }
+    }
+    *out = tris;
+    return n;
+}
+
+int32_t p4rw_gather_triangles(const P4GeomView *g, P4Tri **out)
+{
+    return g->mesh != NULL ? gather_triangles_sector(g, out) : gather_triangles_geometry(g, out);
+}

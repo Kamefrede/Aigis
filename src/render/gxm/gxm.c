@@ -1,0 +1,2159 @@
+/* The GXM back half (design-ingame-driver.md section 3): reads one flip's packet stream (format 4), uploads its rasters, builds its draws
+ * (meshes skinned and placed per draw in the vertex program, every frame), and replays it at 960x544 with GPU timing. Moved from the replay app
+ * (tools/p3vita/replay/main.c at feature/gxm-replay 9152eee); the replay app now only reads the files. */
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/shacccg.h>
+#include <shacccg_ext.h>
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../packet/p4pkt.h"
+#include "gxm.h"
+
+#include "png.h"
+#define WIDTH 960
+#define HEIGHT 544
+#define DATA_DIR "ux0:data/p3replay"
+
+/* One sceIoWrite per line, unbuffered. Through stdio, newlib wrote 512-byte chunks: the harness only sees a chunk's first line (it greps
+ * "*** TTY: "), and the chunks after the first never reached the Vita3K log, though the app ran to its end. */
+static int sLive; /* the game drives the back half (p3gxm_live_*); lines go to its log */
+
+void p3gxm_say(const char *format, ...)
+{
+    char line[512];
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf(line, sizeof line, format, args);
+    va_end(args);
+    if (n <= 0) return;
+    if (sLive) {
+        fputs(line, stderr);
+        return;
+    }
+    sceIoWrite(sceKernelGetStdout(), line, n < (int)sizeof line ? (SceSize)n : sizeof line - 1);
+}
+
+#define say p3gxm_say
+
+static void fail(const char *what, int code)
+{
+    say("p3replay: %s failed: 0x%08x\n", what, (unsigned)code);
+    sceKernelExitProcess(1);
+}
+
+static P3GxmMemory sMemory;
+
+P3GxmMemory p3gxm_memory(void)
+{
+    return sMemory;
+}
+
+static void memory_add(size_t *now, size_t *peak, size_t bytes)
+{
+    *now += bytes;
+    if (*now > *peak) *peak = *now;
+}
+
+/* GPU-visible memory: one block per use, mapped for the GPU (or the USSE, for shader code). */
+static void *gpu_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAttribFlags attribs)
+{
+    const SceSize align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 256 * 1024 : 4 * 1024;
+    const SceUID uid = sceKernelAllocMemBlock("p3replay", type, (size + align - 1) & ~(align - 1), NULL);
+    void *base = NULL;
+
+    if (uid < 0) fail("sceKernelAllocMemBlock", uid);
+    sceKernelGetMemBlockBase(uid, &base);
+    memory_add(&sMemory.gpuBlocks, &sMemory.gpuBlocksPeak, (size + align - 1) & ~(align - 1));
+    if (attribs != 0) {
+        const int err = sceGxmMapMemory(base, (size + align - 1) & ~(align - 1), attribs);
+        if (err < 0) fail("sceGxmMapMemory", err);
+    }
+    return base;
+}
+
+static void gpu_free(void *base)
+{
+    SceKernelMemBlockInfo info = {.size = sizeof info};
+    if (sceKernelGetMemBlockInfoByAddr(base, &info) >= 0) sMemory.gpuBlocks -= info.mappedSize;
+    sceGxmUnmapMemory(base);
+    sceKernelFreeMemBlock(sceKernelFindMemBlockByAddr(base, 0));
+}
+
+/* Geometry copies: first fit over mapped 4 MiB blocks, so they stay out of newlib's heap (os_vita.c) and cost no memblock each. Cached
+ * memory: the CPU reads a copy every frame it is drawn (mesh_indices). A span's first 16 bytes hold its size; free spans are kept in
+ * address order per block and merge with their free neighbours. */
+#define GEOM_BLOCK_SIZE (4 * 1024 * 1024)
+#define GEOM_BLOCKS 32
+#define GEOM_HEADER 16
+
+typedef struct GeomSpan { size_t size; struct GeomSpan *next; } GeomSpan;
+static struct { uint8_t *base; size_t size; GeomSpan *free; } sGeomBlock[GEOM_BLOCKS];
+static int sGeomBlockCount;
+
+static void geom_block_add(size_t need)
+{
+    if (sGeomBlockCount == GEOM_BLOCKS) fail("geometry block count", GEOM_BLOCKS);
+    const size_t size = need > GEOM_BLOCK_SIZE ? (need + 4095) & ~(size_t)4095 : GEOM_BLOCK_SIZE;
+    uint8_t *base = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, SCE_GXM_MEMORY_ATTRIB_READ);
+    GeomSpan *all = (GeomSpan *)base;
+    all->size = size;
+    all->next = NULL;
+    sGeomBlock[sGeomBlockCount].base = base;
+    sGeomBlock[sGeomBlockCount].size = size;
+    sGeomBlock[sGeomBlockCount].free = all;
+    sGeomBlockCount++;
+    sMemory.geometryBlocks += size;
+}
+
+static void *geom_alloc(size_t bytes)
+{
+    const size_t need = (bytes + GEOM_HEADER + 15) & ~(size_t)15;
+    for (int b = 0;; b++) {
+        if (b == sGeomBlockCount) geom_block_add(need);
+        for (GeomSpan **link = &sGeomBlock[b].free; *link != NULL; link = &(*link)->next) {
+            GeomSpan *span = *link;
+            if (span->size < need) continue;
+            if (span->size == need) {
+                *link = span->next;
+            } else {
+                GeomSpan *rest = (GeomSpan *)((uint8_t *)span + need);
+                rest->size = span->size - need;
+                rest->next = span->next;
+                *link = rest;
+            }
+            span->size = need;
+            return (uint8_t *)span + GEOM_HEADER;
+        }
+    }
+}
+
+static void geom_free(void *payload)
+{
+    if (payload == NULL) return;
+    GeomSpan *span = (GeomSpan *)((uint8_t *)payload - GEOM_HEADER);
+    int b = 0;
+    while ((uint8_t *)span < sGeomBlock[b].base || (uint8_t *)span >= sGeomBlock[b].base + sGeomBlock[b].size) b++;
+    GeomSpan *before = NULL, *after = sGeomBlock[b].free;
+    while (after != NULL && after < span) {
+        before = after;
+        after = after->next;
+    }
+    span->next = after;
+    if (after != NULL && (uint8_t *)span + span->size == (uint8_t *)after) {
+        span->size += after->size;
+        span->next = after->next;
+    }
+    if (before != NULL && (uint8_t *)before + before->size == (uint8_t *)span) {
+        before->size += span->size;
+        before->next = span->next;
+    } else if (before != NULL) {
+        before->next = span;
+    } else {
+        sGeomBlock[b].free = span;
+    }
+}
+
+static void *usse_alloc(SceSize size, int fragment, unsigned int *offset)
+{
+    void *base = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, size, 0);
+    const int err = fragment ? sceGxmMapFragmentUsseMemory(base, size, offset) : sceGxmMapVertexUsseMemory(base, size, offset);
+    if (err < 0) fail("sceGxmMapUsseMemory", err);
+    return base;
+}
+
+static void *patcher_host_alloc(void *user, SceSize size) { (void)user; return malloc(size); }
+static void patcher_host_free(void *user, void *mem) { (void)user; free(mem); }
+
+/* A bump allocator over one mapped block for vertices and indices, which live for the whole run. */
+static uint8_t *sArena;
+static SceSize sArenaUsed;
+#define ARENA_SIZE (16 * 1024 * 1024)
+
+static void *arena(SceSize size)
+{
+    void *p = sArena + sArenaUsed;
+    sArenaUsed += (size + 63) & ~63u; /* 64: GXM palettes */
+    if (sArenaUsed > ARENA_SIZE) fail("arena", (int)sArenaUsed);
+    return p;
+}
+
+/* ---- Shaders: Cg compiled on the device by SceShaccCg, binaries cached under ux0:data/p3replay/gxp. ---- */
+
+static const char *sSource;
+static SceShaccCgSourceFile sSourceFile;
+
+static SceShaccCgSourceFile *open_source(const char *name, const SceShaccCgSourceLocation *from, const SceShaccCgCompileOptions *options, const char **error)
+{
+    (void)from; (void)options; (void)error;
+    sSourceFile.fileName = name;
+    sSourceFile.text = sSource;
+    sSourceFile.size = strlen(sSource);
+    return &sSourceFile;
+}
+
+static int sCompilerLoaded;
+
+static void load_compiler(void)
+{
+    static const char *paths[] = {"ur0:data/libshacccg.suprx", "ur0:data/external/libshacccg.suprx", "ux0:data/libshacccg.suprx"};
+    for (unsigned i = 0; i < sizeof paths / sizeof *paths; i++) {
+        const SceUID id = sceKernelLoadStartModule(paths[i], 0, NULL, 0, NULL, NULL);
+        if (id >= 0) {
+            /* The retail module has the Vita's Cg extensions (__regformat, __nativecolor) switched off. SceShaccCgExt patches the switch back
+             * on through taiHEN, as vitaShaRK's shark_init does (vitaShaRK source/vitashark.c:72). */
+            const int ext = sceShaccCgExtEnableExtensions();
+            sceShaccCgSetDefaultAllocator(malloc, free);
+            say("p3replay: shader compiler %s from %s, extensions %s\n", sceShaccCgGetVersionString(), paths[i], ext == 0 ? "on" : "failed");
+            sCompilerLoaded = 1;
+            return;
+        }
+        say("p3replay: no shader compiler at %s (0x%08x)\n", paths[i], (unsigned)id);
+    }
+}
+
+static uint32_t fnv1a(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+}
+
+static char sDiagnostics[1024]; /* the last compile's diagnostics, joined by "; " */
+
+static SceGxmProgram *cached(const char *path)
+{
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0 || st.st_size <= 0) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return NULL;
+    SceGxmProgram *program = malloc((size_t)st.st_size);
+    fread(program, 1, (size_t)st.st_size, f);
+    fclose(f);
+    return program;
+}
+
+static void cache_path(char *path, size_t size, const char *name, const char *source)
+{
+    snprintf(path, size, DATA_DIR "/gxp/%s-%08x.gxp", name, (unsigned)fnv1a(source));
+}
+
+/* Returns the program, from the cache (unless fresh) or compiled now; NULL when the compiler rejects it (its diagnostics printed and kept in
+ * sDiagnostics). After a "fatal internal error" SceShaccCg fails every later compile in the process, also of sources it compiled before, and
+ * neither sceShaccCgReleaseCompiler (it calls sceClibAbort) nor unloading and reloading the module clears it in Vita3K (slice 14): only the
+ * first failure in a process is real, so the bisect compiles one variant per process. */
+static SceGxmProgram *compile(const char *name, const char *source, int fragment, int fresh)
+{
+    char path[128];
+    cache_path(path, sizeof path, name, source);
+    SceGxmProgram *hit = fresh ? NULL : cached(path);
+    if (hit != NULL) {
+        say("p3replay: shader %s from the cache (%u bytes)\n", name, (unsigned)sceGxmProgramGetSize(hit));
+        return hit;
+    }
+    if (!sCompilerLoaded) load_compiler();
+    if (!sCompilerLoaded) return NULL;
+
+    SceShaccCgCompileOptions options;
+    SceShaccCgCallbackList callbacks;
+    sceShaccCgInitializeCompileOptions(&options);
+    options.mainSourceFile = name;
+    options.targetProfile = fragment ? SCE_SHACCCG_PROFILE_FP : SCE_SHACCCG_PROFILE_VP;
+    options.entryFunctionName = "main";
+    options.optimizationLevel = 3;
+    options.useFx = 1;
+    sceShaccCgInitializeCallbackList(&callbacks, SCE_SHACCCG_TRIVIAL);
+    callbacks.openFile = open_source;
+    sSource = source;
+
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
+    const SceShaccCgCompileOutput *out = sceShaccCgCompileProgram(&options, &callbacks, 0);
+    const SceUInt64 took = sceKernelGetProcessTimeWide() - start;
+    if (out == NULL) {
+        say("p3replay: shader %s: the compiler returned nothing\n", name);
+        snprintf(sDiagnostics, sizeof sDiagnostics, "the compiler returned nothing");
+        return NULL;
+    }
+    sDiagnostics[0] = 0;
+    for (int i = 0; i < out->diagnosticCount; i++) {
+        const SceShaccCgDiagnosticMessage *d = &out->diagnostics[i];
+        const size_t used = strlen(sDiagnostics);
+        snprintf(sDiagnostics + used, sizeof sDiagnostics - used, "%sline %u: %s", used ? "; " : "",
+                 d->location ? (unsigned)d->location->lineNumber : 0u, d->message);
+        say("p3replay: shader %s line %u: %s\n", name, d->location ? (unsigned)d->location->lineNumber : 0u, d->message);
+    }
+    if (out->programData == NULL) {
+        sceShaccCgDestroyCompileOutput(out);
+        return NULL;
+    }
+    SceGxmProgram *program = malloc(out->programSize);
+    memcpy(program, out->programData, out->programSize);
+    say("p3replay: shader %s compiled in %.1f ms (%u bytes)\n", name, (double)took / 1000.0, (unsigned)out->programSize);
+    FILE *f = fopen(path, "wb");
+    if (f != NULL) {
+        fwrite(program, 1, out->programSize, f);
+        fclose(f);
+    }
+    sceShaccCgDestroyCompileOutput(out);
+    return program;
+}
+
+static SceGxmProgram *shader(const char *name, const char *source, int fragment)
+{
+    return compile(name, source, fragment, 0);
+}
+
+/* Every mesh and Im draw shares one fragment program: the texture (a 1x1 white one when the draw has none) times the vertex colour, the GS
+ * alpha test as a discard, then fog, then the colour times `fix` (GS ALPHA C = FIX, see new_draw; 1 otherwise). Alpha everywhere is the
+ * GS alpha doubled (0x80 is 1.0), as the GL back half keeps it: the blend factor is then the source alpha, and DATE's "bit 7 set" is a stored 255. The test is one compare, built by alpha_test(): two discards joined by &&
+ * compile to a CMPMSK/SHL/AND predicate chain that Vita3K runs as "always discard" (slice 8's probes); a single compare is a CMP and a KILL. */
+static const char kFragmentSource[] =
+    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float fog : TEXCOORD1, uniform sampler2D tex, uniform float4 fogColour,\n"
+    "            uniform float4 test, uniform float fix) : COLOR\n"
+    "{\n"
+    "    float4 c = tex2D(tex, uv) * col;\n"
+    "    if (test.x * (c.a - test.y) + test.z < 0.0f) discard;\n"
+    "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
+    "    return c;\n"
+    "}\n";
+
+/* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
+ * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
+ * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
+ * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on,
+ * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
+ * the UV set (z: 1 the second) and the environment-map colour (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
+ * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
+ * camera-space normal with a flat colour of half the effect's coefficient. */
+/* The palette lives in vertex uniform buffer 0 (BUFFER[0]), copied per draw into the frame ring, sized for the largest index a vertex can
+ * carry (U8): every RenderWare skin fits, where the default uniform block held 94 bones and dropped town's characters (99 to 142). */
+#define MAX_BONES 256
+
+/* The mesh program is "mesh". SceShaccCg (SDK 3.0.0, shacc r13225) dies with "fatal internal error" on a float2 built from two dot()s of
+ * uniform swizzles with a float2 ("xform"; one such dot compiles), and the same transform as multiply-adds compiles ("xform-mul"): write 2x2
+ * transforms and lookups as multiply-adds. The two bisect variants (bisect.sh, compiled one per process: see compile()) keep the proof. */
+enum { V_UV2 = 1, V_ENV = 2 };
+typedef struct {
+    const char *name;
+    unsigned flags;
+    const char *uv;
+} MeshVariant;
+static const MeshVariant kMeshVariants[] = {
+    {"mesh", V_UV2 | V_ENV, "u[13].xy * t.x + u[13].zw * t.y + u[14].xy"},
+    {"xform", 0, "float2(dot(u[13].xz, t), dot(u[13].yw, t)) + u[14].xy"},
+    {"xform-mul", 0, "u[13].xy * t.x + u[13].zw * t.y + u[14].xy"},
+};
+#define MESH_VARIANTS (sizeof kMeshVariants / sizeof *kMeshVariants)
+
+static char sMeshText[MESH_VARIANTS][4096];
+
+static const char *mesh_source(unsigned v)
+{
+    const MeshVariant *mv = &kMeshVariants[v];
+    const unsigned flags = mv->flags;
+    const char *env = flags & V_ENV ? "    if (u[14].w > 0.0f) {\n"
+                                      "        float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
+                                      "        oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
+                                      "        oCol = float4(u[14].www, 1.0f);\n"
+                                      "    }\n"
+                                    : "";
+    snprintf(sMeshText[v], sizeof sMeshText[v],
+             "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
+             "void main(float3 position, float3 normal, float2 uv, float4 prelit, float4 boneIndex, float4 boneWeight%s, uniform float4 u[15],\n"
+             "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
+             "{\n"
+             "    float4 g = float4(position, 1.0f);\n"
+             "    float3 sp = float3(0.0f, 0.0f, 0.0f), sn = float3(0.0f, 0.0f, 0.0f);\n"
+             "    for (int k = 0; k < 4; k++) {\n"
+             "        int b = (int)boneIndex[k] * 3;\n"
+             "        float w = boneWeight[k];\n"
+             "        sp += w * float3(dot(palette.m[b], g), dot(palette.m[b + 1], g), dot(palette.m[b + 2], g));\n"
+             "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n"
+             "    }\n"
+             "    float4 p = float4(sp, 1.0f);\n"
+             "    oPos = float4(dot(u[0], p), dot(u[1], p), dot(u[2], p), dot(u[3], p));\n"
+             "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
+             "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
+             "    float4 c = prelit;\n"
+             "    if (u[4].w > 0.5f) c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n"
+             "    oCol = c * u[9];\n"
+             "    float2 t = %s;\n"
+             "    oUv = %s;\n"
+             "%s"
+             "    oFog = u[10].z > 0.5f ? saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f)) : 1.0f;\n"
+             "}\n",
+             3 * MAX_BONES, flags & V_UV2 ? ", float2 uv2" : "", flags & V_UV2 ? "u[14].z > 0.5f ? uv2 : uv" : "uv", mv->uv, env);
+    return sMeshText[v];
+}
+
+/* Im2D (converted to clip space on the CPU) and Im3D (clip space as recorded), streamed through the per-frame ring. */
+static const char kImSource[] =
+    "void main(float4 position, float4 colour, float2 uv,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = colour;\n"
+    "    oUv = uv;\n"
+    "    oFog = 1.0f;\n"
+    "}\n";
+
+/* The stencil seed: passes (writes the stencil reference) only where the live pixel's alpha has GS bit 7 (stored 255). */
+static const char kSeedSource[] =
+    "varying in __regformat unsigned char4 dst : FRAGCOLOR;\n"
+    "varying out __regformat unsigned char4 col : COLOR;\n"
+    "void __nativecolor main()\n"
+    "{\n"
+    "    if (dst.a < 255) discard;\n"
+    "    col = dst;\n"
+    "}\n";
+
+/* DATE by the native colour read (the switch): the GS test, then ALPHA 0x44's (Cs - Cd) * As + Cd, and the source alpha written. */
+static const char kDateSource[] =
+    "varying in __regformat unsigned char4 dst : FRAGCOLOR;\n"
+    "varying out __regformat unsigned char4 col : COLOR;\n"
+    "void __nativecolor main(float4 vcol : TEXCOORD2)\n"
+    "{\n"
+    "    if (dst.a < 255) discard;\n"
+    "    float f = saturate(vcol.a);\n"
+    "    float3 rgb = saturate(vcol.rgb) * (255.0f * f) + float3(dst.rgb) * (1.0f - f);\n"
+    "    col = (unsigned char4)float4(rgb + 0.5f, f * 255.0f + 0.5f);\n"
+    "}\n";
+
+/* An Im2D draw whose texture is the frame raster sampled 1:1 (each fragment reads the pixel it covers), by the native colour read: the frame
+ * so far with no scene split or copy. GS ALPHA 0x58 Cs * Ad + Cd with Cs = Cd * vertex colour (MODULATE), blending off; the GS writes As. */
+static const char kFeedbackSource[] =
+    "varying in __regformat unsigned char4 dst : FRAGCOLOR;\n"
+    "varying out __regformat unsigned char4 col : COLOR;\n"
+    "void __nativecolor main(float4 vcol : TEXCOORD2)\n"
+    "{\n"
+    "    float4 d = float4(dst);\n"
+    "    float4 s = d * saturate(vcol);\n"
+    "    float3 rgb = min(d.rgb + s.rgb * (d.a / 255.0f), 255.0f);\n"
+    "    col = (unsigned char4)float4(rgb + 0.5f, s.a + 0.5f);\n"
+    "}\n";
+
+/* World to clip, as p4gl_camera_object_matrix builds it for a perspective camera (GL clip depth; camera +x is the screen's left). The layout
+ * model scale and the half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
+static void camera_matrix(const P4PktCamera *cam, float rows[16])
+{
+    const float *l = cam->frameLtm;
+    const float n = cam->nearPlane, f = cam->farPlane;
+    const float a = -1.0f / cam->viewWindow[0], b = 1.0f / cam->viewWindow[1];
+    const float bigA = (f + n) / (f - n), bigB = -2.0f * f * n / (f - n);
+    float view[3][4];
+
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) view[j][i] = l[j * 4 + i];
+        view[j][3] = -(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2]);
+    }
+    for (int col = 0; col < 4; col++) {
+        rows[col] = a * view[0][col];
+        rows[4 + col] = b * view[1][col];
+        rows[8 + col] = bigA * view[2][col] + (col == 3 ? bigB : 0.0f);
+        rows[12 + col] = view[2][col];
+    }
+}
+
+/* RW matrices are row-vector (right, up, at, pos rows of four words; the fourth word is not a float). The bone is a then b (v * a * b),
+ * written as the three rows of a column-vector matrix, as the mesh program reads them. */
+static void bone_rows(const float *a, const float *b, float rows[12])
+{
+    for (int r = 0; r < 3; r++) {
+        for (int i = 0; i < 4; i++) {
+            float sum = i == 3 ? b[12 + r] : 0.0f;
+            for (int k = 0; k < 3; k++) sum += a[i * 4 + k] * b[k * 4 + r];
+            rows[r * 4 + i] = sum;
+        }
+    }
+}
+
+/* ---- The capture ---- */
+
+typedef struct {
+    const P4PktGeometry *head;
+    const float *positions, *normals, *uv, *uv2;
+    const uint8_t *prelit, *triangles, *skinToBone, *boneIndices;
+    const float *boneWeights;
+} Geometry;
+
+/* Assets are numbered in stream order; the packet build numbers them across streams for the whole run, so an asset lives in slot
+ * index % MAX_ASSETS until a later asset takes the slot, which frees its copies. An asset still drawn 4096 assets later is lost
+ * (drawn untextured or skipped); the front half sends every asset again when its key table starts over, at most 4096 keys later. */
+#define MAX_ASSETS 4096
+#define MAX_DRAWS 4096
+
+static Geometry sGeometry[MAX_ASSETS];
+static SceGxmTexture sTexture[MAX_ASSETS];
+static int sHasTexture[MAX_ASSETS];
+static SceGxmTexture sWhite;
+static uint32_t sAssetKey[MAX_ASSETS];  /* index + 1; 0: empty */
+static void *sAssetBody[MAX_ASSETS];    /* a geometry's packet, copied into a geometry block (the stream buffer is reused) */
+static void *sAssetGpu[MAX_ASSETS];     /* a raster's palette and texels, or a geometry's mesh vertices */
+static size_t sAssetBodyBytes[MAX_ASSETS];
+static uint32_t sNextAsset;
+
+static int asset_slot(uint32_t index)
+{
+    const uint32_t slot = index % MAX_ASSETS;
+    return sAssetKey[slot] == index + 1u ? (int)slot : -1;
+}
+
+/* PSMT8 and PSMT4 rasters become GXM P8 and P4 with their palettes: an 8-bit texel reads CLUT entry csm1(index) (bits 3 and 4 swapped), so the
+ * palette is reordered once here, and its alpha doubled, as p4gl_raster.c paletteEntry does. Other formats are not in date94 and are reported. */
+static int sFrameAsset[MAX_ASSETS];
+/* The replay's stand-in for a frame raster: a copy of the main surface (white until a variant fills it), and the first draw sampling it. */
+static uint32_t *sFrameCopy;
+static unsigned sFrameDraw = ~0u;
+static uint32_t *sLiveMem[2];
+static unsigned sLiveBuffer;
+
+/* A camera-texture raster (32-bit, with pixels: a shadow map and the like) is a GXM colour surface over the texture's own memory; a target
+ * pass renders straight into it as its own scene (design-capture-replay section 3), with no copy. Its width and height, 0 for no surface. */
+static SceGxmColorSurface sTargetSurface[MAX_ASSETS];
+static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
+
+static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pixels)
+{
+    const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
+    uint32_t *texels = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, rowTexels * 4u * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_RW);
+    sAssetGpu[asset] = texels;
+    /* The game's own pixels are the start, cleared when it sent none; GS alpha 0x80 is 1.0, doubled as every alpha here. */
+    if (pixels == NULL) memset(texels, 0, rowTexels * 4u * (uint32_t)r->height);
+    for (int32_t y = 0; pixels != NULL && y < r->height; y++)
+        for (int32_t x = 0; x < r->width; x++) {
+            uint32_t c;
+            memcpy(&c, pixels + (uint32_t)y * (uint32_t)r->stride + (uint32_t)x * 4u, 4);
+            const uint32_t a = c >> 24;
+            texels[(uint32_t)y * rowTexels + (uint32_t)x] = (c & 0x00ffffffu) | ((a >= 128u ? 255u : a * 2u) << 24);
+        }
+    int err = sceGxmTextureInitLinearStrided(&sTexture[asset], texels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, (unsigned)r->width, (unsigned)r->height, rowTexels * 4u);
+    if (err >= 0)
+        err = sceGxmColorSurfaceInit(&sTargetSurface[asset], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, (unsigned)r->width, (unsigned)r->height, rowTexels, texels);
+    if (err < 0) {
+        say("p3replay: raster %u: %dx%d target surface 0x%08x\n", (unsigned)asset, (int)r->width, (int)r->height, (unsigned)err);
+        return 0;
+    }
+    sTargetW[asset] = (uint16_t)r->width;
+    sTargetH[asset] = (uint16_t)r->height;
+    sHasTexture[asset] = 1;
+    return 1;
+}
+
+static void upload_raster(uint32_t asset, const P4PktRaster *r)
+{
+    const uint8_t *pixels = (const uint8_t *)(r + 1), *palette = pixels + r->pixelBytes;
+    /* A frame raster (p4rw_raster.c: 640x448, 32-bit, no pixels): an effect samples the presented frame. The design's display raster is
+     * the colour surface last presented, sampled in place (sampled() binds it per frame), with no copy. */
+    /* A camera texture (rwRASTERTYPECAMERATEXTURE 5) is a target surface whether or not the game ever wrote its pixels. */
+    if ((r->type & 7u) == 5u && r->pixelBytes == 0 && r->depth == 32 && r->width > 0 && r->height > 0 && r->width <= WIDTH && r->height <= HEIGHT) {
+        upload_target(asset, r, NULL);
+        return;
+    }
+    if (r->pixelBytes == 0 && r->depth == 32) {
+        sFrameAsset[asset] = 1;
+        return;
+    }
+    if (r->depth == 32 && r->width > 0 && r->height > 0 && r->width <= WIDTH && r->height <= HEIGHT &&
+        (uint32_t)r->stride >= (uint32_t)r->width * 4u && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height) {
+        upload_target(asset, r, pixels);
+        return;
+    }
+    /* PSMCT16 (format 0x1): A1B5G5R5 with red in the low bits, GXM's U1U5U5U5_ABGR; the GS alpha bit expands to 0x80, 1.0 doubled. */
+    if (r->depth == 16 && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height && r->stride >= r->width * 2) {
+        const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
+        uint8_t *texels = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, rowTexels * 2u * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_READ);
+        sAssetGpu[asset] = texels;
+        for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowTexels * 2u, pixels + (uint32_t)y * (uint32_t)r->stride, (size_t)r->width * 2u);
+        const int err = sceGxmTextureInitLinearStrided(&sTexture[asset], texels, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR, (unsigned)r->width, (unsigned)r->height, rowTexels * 2u);
+        if (err < 0) {
+            say("p3replay: raster %u: 16-bit sceGxmTextureInitLinearStrided 0x%08x\n", (unsigned)asset, (unsigned)err);
+            return;
+        }
+        sHasTexture[asset] = 1;
+        return;
+    }
+    /* The PTank rasters (26, 32, 33 in v5) record depth 0; their format still says PSMT4 (0x45) or PSMT8 (0x25). */
+    const int32_t depth = r->format == 0x25u ? 8 : r->format == 0x45u ? 4 : r->depth;
+    const uint32_t entries = depth == 8 ? 256u : 16u;
+    const uint32_t rowBytes = depth == 8 ? (uint32_t)r->width : (uint32_t)r->width / 2;
+
+    if ((depth != 8 && depth != 4) || r->paletteBytes < entries * 4 || (uint32_t)r->stride < rowBytes ||
+        r->pixelBytes < (uint32_t)r->stride * (uint32_t)r->height) {
+        say("p3replay: raster %u: depth %d format 0x%x not uploaded\n", (unsigned)asset, (int)depth, (unsigned)r->format);
+        return;
+    }
+    uint8_t *gxmPalette = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 1024 + rowBytes * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_READ);
+    uint8_t *texels = gxmPalette + 1024;
+    sAssetGpu[asset] = gxmPalette;
+    for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowBytes, pixels + (uint32_t)y * (uint32_t)r->stride, rowBytes);
+    for (uint32_t i = 0; i < entries; i++) {
+        const uint32_t from = depth == 8 ? ((i & ~0x18u) | ((i & 8u) << 1) | ((i & 16u) >> 1)) : i;
+        const uint8_t *p = palette + from * 4;
+        gxmPalette[i * 4] = p[0];
+        gxmPalette[i * 4 + 1] = p[1];
+        gxmPalette[i * 4 + 2] = p[2];
+        gxmPalette[i * 4 + 3] = p[3] >= 128 ? 255 : (uint8_t)(p[3] * 2);
+    }
+    const SceGxmTextureFormat format = depth == 8 ? SCE_GXM_TEXTURE_FORMAT_P8_ABGR : SCE_GXM_TEXTURE_FORMAT_P4_ABGR;
+    int err = sceGxmTextureInitLinear(&sTexture[asset], texels, format, (unsigned)r->width, (unsigned)r->height, 0);
+    if (err < 0) {
+        say("p3replay: raster %u: sceGxmTextureInitLinear 0x%08x\n", (unsigned)asset, (unsigned)err);
+        return;
+    }
+    sceGxmTextureSetPalette(&sTexture[asset], gxmPalette);
+    sHasTexture[asset] = 1;
+}
+
+/* ---- Draws, resolved once at load; the frame loop only issues them. ---- */
+
+enum Kind { MESH, IM2D, IM3D, CLEAR };
+enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
+
+typedef struct {
+    SceGxmPrimitiveType primitive;
+    uint8_t kind, group, date, blend; /* an index into blended()'s table: 0 opaque (clears), 1 (Cs - Cd) * As + Cd, 2 Cs * As + Cd, 3 Cs + Cd,
+                                       * 4 Cd - Cs * As, 5 Cd - Cs * Ad, 6 (Cs - Cd) * Ad + Cd, 7 Cs * Ad + Cd, 8 Cd, 9 Cd - Cs */
+    uint8_t depthTest, depthWrite, mask;
+    uint8_t testMode; /* 0 none; 1 GEQUAL/GREATER with the failing half drawn again (FB_ONLY or RGB_ONLY); 2 a plain discard */
+    uint8_t failRgbOnly;
+    uint8_t pass; /* 0 the main target; n: sPass[n], a camera-texture target's scene */
+    uint8_t feedback; /* an Im2D draw sampling the frame raster 1:1, drawn by the native colour read (kFeedbackSource) */
+    float alphaRef;
+    SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
+    SceGxmFragmentProgram *fp[2];
+    SceGxmVertexProgram *vp;
+    void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
+    uint16_t *indices;   /* MESH: GPU-visible; IM: CPU, copied into the ring */
+    uint32_t vertexBytes, indexCount;
+    float u[60];         /* MESH vertex uniforms */
+    float *bones;        /* MESH: boneCount * 12 floats */
+    uint32_t boneCount;
+    uint8_t cull;        /* SceGxmCullMode */
+    float fogColour[4];
+    float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
+} Draw;
+
+typedef struct {
+    float pos[3], nrm[3], uv[2];
+    uint8_t col[4], boneIndex[4];
+    float boneWeight[4];
+    float uv2[2];
+} MeshVertex;
+
+static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
+/* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
+ * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
+static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
+
+typedef struct {
+    float pos[4], col[4], uv[2];
+} ImVertex;
+
+static Draw sDraws[MAX_DRAWS];
+static unsigned sDrawCount;
+
+#define MAX_PASSES 64
+static int sPassSlot[MAX_PASSES]; /* the target raster's asset slot of each pass; [0] unused (the main target) */
+static unsigned sPassCount = 1, sPass;
+
+/* A raster asset with a draw's filter and address modes; the 1x1 white texture when there is none. */
+static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addressU, uint32_t addressV)
+{
+    const int slot = asset_slot(asset);
+    SceGxmTexture t;
+    if (slot >= 0 && sFrameAsset[slot] && sLive && sLiveMem[sLiveBuffer] != NULL) {
+        /* the display raster: the surface presented last (sLiveBuffer; the frame being built draws into the other one) */
+        static uint8_t told[MAX_ASSETS];
+        if (!told[asset % MAX_ASSETS]) {
+            told[asset % MAX_ASSETS] = 1;
+            say("p3replay: raster asset %u samples the frame presented last\n", (unsigned)asset);
+        }
+        if (sceGxmTextureInitLinearStrided(&t, sLiveMem[sLiveBuffer], SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+    } else if (slot >= 0 && sFrameAsset[slot] && !sLive && sFrameCopy != NULL) {
+        if (sFrameDraw == ~0u) sFrameDraw = sDrawCount - 1;
+        if (sceGxmTextureInitLinearStrided(&t, sFrameCopy, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+    } else if (slot < 0 || !sHasTexture[slot]) {
+        static uint8_t told[MAX_ASSETS];
+        if (asset != P4PKT_NONE && !told[asset % MAX_ASSETS]) {
+            told[asset % MAX_ASSETS] = 1;
+            say("p3replay: raster asset %u drawn white (%s)\n", (unsigned)asset, slot < 0 ? "not resident" : "not uploaded");
+        }
+        return sWhite;
+    } else {
+        t = sTexture[slot];
+    }
+    /* rwFILTERNEAREST 1, else linear; rwTEXTUREADDRESSWRAP 1, MIRROR 2, CLAMP 3 */
+    const SceGxmTextureFilter filter = filterMode == 1 ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
+    const SceGxmTextureAddrMode modes[4] = {SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_MIRROR, SCE_GXM_TEXTURE_ADDR_CLAMP};
+    if (addressU > 3u || addressV > 3u) {
+        static uint8_t toldBorder[MAX_ASSETS];
+        if (!toldBorder[asset % MAX_ASSETS]) {
+            toldBorder[asset % MAX_ASSETS] = 1;
+            say("p3replay: raster asset %u addressing %u,%u (border) drawn as repeat\n", (unsigned)asset, (unsigned)addressU, (unsigned)addressV);
+        }
+    }
+    sceGxmTextureSetMinFilter(&t, filter);
+    sceGxmTextureSetMagFilter(&t, filter);
+    sceGxmTextureSetUAddrMode(&t, modes[addressU & 3u]);
+    sceGxmTextureSetVAddrMode(&t, modes[addressV & 3u]);
+    return t;
+}
+
+static Draw *new_draw(const P4PktState *s, uint8_t kind)
+{
+    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
+    Draw *d = &sDraws[sDrawCount++];
+    memset(d, 0, sizeof *d);
+    d->pass = (uint8_t)sPass;
+    d->kind = kind;
+    d->group = kind == MESH ? G_MESH : G_IM;
+    d->fix = 1.0f;
+    if (s == NULL) return d;
+    const uint32_t atst = (s->test1 >> 1) & 7u, afail = (s->test1 >> 12) & 3u;
+    d->depthTest = s->zTest;
+    d->depthWrite = s->zWrite;
+    d->date = s->date != 0;
+    d->mask = s->frameMask == 0x00ffffffu ? SCE_GXM_COLOR_MASK_A : SCE_GXM_COLOR_MASK_ALL;
+    /* rwCULLMODE 2 back, 3 front, with GL's CCW front faces (p4gl_state.c); GXM's winding is the viewport-flipped one, as vitaGL maps it. */
+    d->cull = s->cull == 2u ? SCE_GXM_CULL_CW : s->cull == 3u ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_NONE;
+    /* GS ALPHA_1 (A - B) * C + D, with D = Cd. ALPHA 0 (Cs, a PTank with blending off) is opaque. Ad is the destination alpha the surface
+     * keeps (doubled, as every alpha here). GXM has no blend constant, so C = FIX moves into the fragment colour: Cs * F + Cd and Cd - Cs * F
+     * are ONE, ONE blends of Cs scaled by F (the surface's clamp gives the GS's), and the alpha channel still receives the source alpha.
+     * (Cs - Cd) * F + Cd needs F on Cd as well: exact at F 0 (Cd) and F 0x80 (Cs), otherwise drawn with As and reported. */
+    const float fix = (float)(s->alphaFix & 0xffu) / 128.0f;
+    switch (s->alpha1 & 0xffu) { /* the RpSky ALPHA_1 word: selectors in the low byte, FIX in bits 24-31 (p4gl_state.c reads the same) */
+    case 0x00u: d->blend = 0; break;
+    case 0x44u: d->blend = 1; break;
+    case 0x64u: d->blend = s->alphaFix == 0u ? 8 : s->alphaFix == 0x80u ? 0 : 1; break; /* (Cs - Cd) * F + Cd: Cd at F 0, Cs at F 1 */
+    case 0x48u: d->blend = 2; break;
+    case 0x68u: d->blend = 3; d->fix = fix; break;
+    case 0x42u: d->blend = 4; break;
+    case 0x62u: d->blend = 9; d->fix = fix; break;
+    case 0x52u: d->blend = 5; break;
+    case 0x54u: d->blend = 6; break;
+    case 0x58u: d->blend = 7; break;
+    case 0x6au: d->blend = 8; break;
+    default: d->blend = 1; say("p3replay: GS ALPHA 0x%x drawn as 0x44\n", (unsigned)s->alpha1); break;
+    }
+    if ((s->alpha1 & 0xffu) == 0x64u && s->alphaFix != 0u && s->alphaFix != 0x80u) {
+        static uint8_t told[256];
+        if (!told[s->alphaFix & 0xffu]++) say("p3replay: GS ALPHA 0x%x FIX 0x%x drawn with As\n", (unsigned)s->alpha1, (unsigned)s->alphaFix);
+    }
+    /* GS TEST_1: ATE, ATST GEQUAL/GREATER/LESS with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
+     * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. */
+    d->alphaRef = (float)((s->test1 >> 4) & 0xffu) * 2.0f / 255.0f;
+    if ((s->test1 & 1u) != 0u && !d->date) {
+        if (atst == 0u && afail == 1u) {
+            d->depthWrite = 0;
+        } else if ((atst == 5u || atst == 6u) && (afail == 1u || afail == 3u)) {
+            d->testMode = 1;
+            d->failRgbOnly = afail == 3u;
+        } else if ((atst == 5u || atst == 6u) && afail == 0u) {
+            d->testMode = 2;
+        }
+    }
+    if (s->fog) {
+        d->fogColour[0] = (float)(s->fogColor & 0xffu) / 255.0f;
+        d->fogColour[1] = (float)((s->fogColor >> 8) & 0xffu) / 255.0f;
+        d->fogColour[2] = (float)((s->fogColor >> 16) & 0xffu) / 255.0f;
+    }
+    d->texture = sampled(s->texture, s->filter, s->addressU, s->addressV);
+    return d;
+}
+
+/* The draw's indices: format 4 names the geometry's material bucket (materialIndex), and the triangles are bucketed by matIndex here as the
+ * front half does (p4gl_atomic.c gather_triangles_geometry), so the GL cache's ranges never enter the stream. */
+static uint16_t *mesh_indices(const Geometry *g, const P4PktDrawMesh *d, uint32_t *count)
+{
+    const P4PktGeometry *h = g->head;
+    const uint32_t buckets = h->materialCount + 1;
+    uint32_t *cursor = calloc(buckets, sizeof *cursor);
+    uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
+    uint32_t total = 0;
+
+    for (uint32_t pass = 0; pass < 2; pass++) {
+        uint32_t start = 0;
+        if (pass == 1) {
+            for (uint32_t b = 0; b < buckets; b++) {
+                const uint32_t n = cursor[b];
+                cursor[b] = start;
+                start += n;
+            }
+        }
+        for (uint32_t t = 0; t < h->triangleCount; t++) {
+            uint16_t v[3];
+            int16_t mat;
+            memcpy(v, g->triangles + t * 8, 6);
+            memcpy(&mat, g->triangles + t * 8 + 6, 2);
+            if (v[0] >= h->vertexCount || v[1] >= h->vertexCount || v[2] >= h->vertexCount) continue;
+            const uint32_t b = (mat >= 0 && (uint32_t)mat < h->materialCount) ? (uint32_t)mat : h->materialCount;
+            if (pass == 0) {
+                cursor[b] += 3;
+                total += 3;
+            } else {
+                memcpy(all + cursor[b], v, sizeof v);
+                cursor[b] += 3;
+            }
+        }
+    }
+    uint32_t first = 0;
+    *count = 0;
+    if (d->materialIndex < buckets) {
+        first = d->materialIndex == 0 ? 0 : cursor[d->materialIndex - 1];
+        *count = cursor[d->materialIndex] - first;
+    }
+    if (*count != d->indexCount)
+        say("p3replay: geometry %u material %u: bucket %u+%u, the stream says %u indices\n", (unsigned)d->geometry, (unsigned)d->materialIndex,
+            (unsigned)first, (unsigned)*count, (unsigned)d->indexCount);
+    free(cursor);
+    uint16_t *out = NULL;
+    if (*count > 0 && first + *count <= total) {
+        out = arena(*count * 2);
+        memcpy(out, all + first, *count * 2);
+    }
+    free(all);
+    return out;
+}
+
+/* RW lights a geometry with rpGEOMETRYLIGHT (0x20) and normals (rpGEOMETRYNORMALS 0x10 and the array), as p4gl_atomic.c geometry_lit. */
+static int geometry_lit(const P4PktGeometry *h)
+{
+    return (h->flags & 0x20u) != 0 && (h->flags & 0x10u) != 0 && h->normalBytes != 0;
+}
+
+/* The geometry's vertices as recorded (geometry space), with its skin's bone indices and weights; an unskinned geometry has bone 0 with
+ * weight 1, and the draw puts its world matrix in bone 0. */
+static MeshVertex *mesh_vertices(const Geometry *g)
+{
+    const P4PktGeometry *h = g->head;
+    const int lit = geometry_lit(h), prelit = h->prelitBytes != 0;
+    MeshVertex *v = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, h->vertexCount * sizeof *v, SCE_GXM_MEMORY_ATTRIB_READ);
+    for (uint32_t i = 0; i < h->vertexCount; i++) {
+        memcpy(v[i].pos, g->positions + i * 3, 12);
+        if (h->normalBytes) memcpy(v[i].nrm, g->normals + i * 3, 12);
+        else v[i].nrm[0] = v[i].nrm[1] = v[i].nrm[2] = 0.0f;
+        if (h->uvBytes) memcpy(v[i].uv, g->uv + i * 2, 8);
+        else v[i].uv[0] = v[i].uv[1] = 0.0f;
+        /* A geometry with one UV set gives the dual pass its first set, as p4gl_atomic.c builds its vertices. */
+        if (h->uv2Bytes) memcpy(v[i].uv2, g->uv2 + i * 2, 8);
+        else if (sUv2Fallback) memcpy(v[i].uv2, v[i].uv, 8);
+        else v[i].uv2[0] = v[i].uv2[1] = 0.0f;
+        if (prelit) memcpy(v[i].col, g->prelit + i * 4, 4);
+        else v[i].col[0] = v[i].col[1] = v[i].col[2] = lit ? 0 : 255, v[i].col[3] = 255;
+        /* An unlit prelit colour is a GS vertex colour, 0x80 is 1.0: scaled by 255/128 as p4gl_atomic.c prelit_colour does. A lit geometry's
+         * prelit colour stays as recorded (the lights bring the GS range). */
+        if (prelit && !lit)
+            for (int c = 0; c < 3; c++) {
+                const unsigned scaled = ((unsigned)v[i].col[c] * 255u + 64u) / 128u;
+                v[i].col[c] = (uint8_t)(scaled > 255u ? 255u : scaled);
+            }
+        for (int k = 0; k < 4; k++) {
+            const int skinned = h->boneCount > 0 && g->boneIndices[i * 4 + k] < h->boneCount;
+            v[i].boneIndex[k] = skinned ? g->boneIndices[i * 4 + k] : 0;
+            v[i].boneWeight[k] = skinned ? g->boneWeights[i * 4 + k] : (h->boneCount == 0 && k == 0 ? 1.0f : 0.0f);
+        }
+    }
+    return v;
+}
+
+/* The UV transform as the mesh program reads it: u[13] the first two columns, u[14].xy the third. */
+static void uv_transform(Draw *d, const float uv[3][2])
+{
+    d->u[52] = uv[0][0];
+    d->u[53] = uv[0][1];
+    d->u[54] = uv[1][0];
+    d->u[55] = uv[1][1];
+    d->u[56] = uv[2][0];
+    d->u[57] = uv[2][1];
+}
+
+/* A second pass of a mesh draw over the same vertices, indices and bones, in its own state. */
+static Draw *extra_pass(const Draw *base)
+{
+    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
+    Draw *p = &sDraws[sDrawCount++];
+    *p = *base;
+    p->fix = 1.0f;
+    p->testMode = 0;
+    p->date = 0;
+    return p;
+}
+
+static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
+{
+    const int slot = asset_slot(m->geometry);
+    if (slot < 0 || sGeometry[slot].head == NULL) return 0;
+    const Geometry *g = &sGeometry[slot];
+    const P4PktGeometry *h = g->head;
+    if (h->triangleBytes == 0) return 0;
+    const float *nodes = (const float *)(m + 1);
+    const int lit = geometry_lit(h);
+    if (h->boneCount > MAX_BONES) {
+        say("p3replay: geometry %u has %u bones, over %u\n", (unsigned)m->geometry, (unsigned)h->boneCount, MAX_BONES);
+        return 0;
+    }
+    uint32_t indexCount;
+    uint16_t *indices = mesh_indices(g, m, &indexCount);
+    if (indices == NULL) return 0;
+    if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
+
+    Draw *d = new_draw(&m->state, MESH);
+    MeshVertex *v = sMeshVertices[slot];
+    /* The palette: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An unskinned geometry,
+     * and a skinned one drawn without bones, is placed by the world matrix. */
+    static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    d->boneCount = h->boneCount > 0 ? h->boneCount : 1;
+    d->bones = calloc(d->boneCount * 12, sizeof(float));
+    for (uint32_t i = 0; i < d->boneCount; i++) {
+        if (h->boneCount == 0 || m->boneCount == 0) bone_rows(identity, m->world, d->bones + i * 12);
+        else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, d->bones + i * 12);
+    }
+    d->vertices = v;
+    d->indices = indices;
+    d->indexCount = indexCount;
+    d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
+
+    memcpy(d->u, clip, 16 * sizeof(float));
+    const float ka = mat ? mat->surface[0] : 1.0f, kd = mat ? mat->surface[2] : 1.0f;
+    if (lit && lights != NULL) {
+        for (int c = 0; c < 3; c++) d->u[16 + c] = lights->ambient[c] * ka;
+        d->u[19] = 1.0f;
+        for (uint32_t l = 0; l < 2 && l < lights->directionalCount; l++) {
+            for (int c = 0; c < 3; c++) {
+                d->u[20 + l * 8 + c] = lights->at[l][c];
+                d->u[24 + l * 8 + c] = lights->colour[l][c] * kd;
+            }
+        }
+    }
+    const uint32_t colour = m->state.materialColour;
+    for (int c = 0; c < 4; c++) d->u[36 + c] = (float)((colour >> (8 * c)) & 0xffu) / 255.0f;
+    d->u[40] = cam->fogPlane;
+    d->u[41] = cam->farPlane;
+    d->u[42] = m->state.fog ? 1.0f : 0.0f;
+    for (int c = 0; c < 3; c++) {
+        d->u[44 + c] = cam->frameLtm[c];
+        d->u[48 + c] = cam->frameLtm[4 + c];
+    }
+    static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
+    uv_transform(d, mat ? mat->uv : noTransform);
+    if (mat == NULL) return 1;
+
+    /* RpMatFX, in p4gl_atomic.c's order: the dual pass (effects 4 and 6), then the environment pass (2). Both draw the same triangles
+     * again with no alpha test and no DATE. */
+    const Draw base = *d;
+    if (sDualPass && (mat->effects == 4u || mat->effects == 6u) && asset_slot(mat->dualTexture) >= 0) {
+        /* RwBlendFunction pairs: SRCALPHA (5) over INVSRCALPHA (6) or ONE (2); the game's walls use these two. */
+        const int over = mat->dualSrcBlend == 5u && mat->dualDstBlend == 6u, add = mat->dualSrcBlend == 5u && mat->dualDstBlend == 2u;
+        if (!over && !add) say("p3replay: dual blend %u %u drawn as SRCALPHA, ONE\n", (unsigned)mat->dualSrcBlend, (unsigned)mat->dualDstBlend);
+        Draw *p = extra_pass(&base);
+        const uint32_t sampler = sDualSampler ? mat->dualSampler : 2u | 1u << 8 | 1u << 12;
+        p->texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u);
+        p->blend = over ? 1 : 2;
+        p->depthWrite = 0;
+        uv_transform(p, mat->dualUv);
+        p->u[58] = 1.0f;
+    }
+    if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u) {
+        Draw *p = extra_pass(&base);
+        p->texture = sampled(mat->envTexture, 2u, 1u, 1u);
+        p->blend = 3;
+        p->u[59] = 0.5f * mat->envCoefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
+        p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
+    }
+    return 1;
+}
+
+/* GL primitive enums, as the front half records them (p4gl_im2d.c, p4gl_im3d.c). */
+static int gxm_primitive(uint32_t gl, SceGxmPrimitiveType *out)
+{
+    switch (gl) {
+    case 1: *out = SCE_GXM_PRIMITIVE_LINES; return 1;
+    case 4: *out = SCE_GXM_PRIMITIVE_TRIANGLES; return 1;
+    case 5: *out = SCE_GXM_PRIMITIVE_TRIANGLE_STRIP; return 1;
+    case 6: *out = SCE_GXM_PRIMITIVE_TRIANGLE_FAN; return 1;
+    default: return 0;
+    }
+}
+
+static float gs_alpha(float a) { return a >= 128.0f ? 1.0f : a * 2.0f / 255.0f; }
+
+/* 1 when an Im2D draw samples a frame raster at the pixel each fragment covers: every vertex's UV is its canvas position over the canvas, to a
+ * GS subpixel (1/16). Only GS ALPHA 0x58 with every fragment and channel written is drawn this way; another frame-raster draw is reported
+ * and still samples the frame presented last on the live path. */
+static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvasH)
+{
+    const int slot = asset_slot(im->state.texture);
+    if (slot < 0 || !sFrameAsset[slot]) return 0;
+    int oneToOne = 1;
+    for (uint32_t i = 0; i < im->vertexCount; i++) {
+        const float *f = (const float *)((const uint8_t *)(im + 1) + i * im->vertexSize);
+        if (fabsf(f[4] * canvasW - f[0]) > 1.0f / 16.0f || fabsf(f[5] * canvasH - f[1]) > 1.0f / 16.0f) oneToOne = 0;
+    }
+    /* TEST_1 off, or ATST NEVER with AFAIL FB_ONLY (date94's 0x1001): every fragment writes colour, none writes Z (new_draw clears depthWrite) */
+    const uint32_t test = im->state.test1;
+    const int colourEveryFragment = (test & 1u) == 0u || (((test >> 1) & 7u) == 0u && ((test >> 12) & 3u) == 1u);
+    const int drawable = oneToOne && (im->state.alpha1 & 0xffu) == 0x58u && colourEveryFragment && im->state.frameMask == 0u;
+    static int told;
+    if (!drawable && !told++)
+        say("p3replay: a frame-raster draw (ALPHA 0x%x, TEST 0x%x, FBMSK 0x%x, %s) samples the frame presented last\n", (unsigned)im->state.alpha1,
+            (unsigned)im->state.test1, (unsigned)im->state.frameMask, oneToOne ? "1:1" : "not 1:1");
+    return drawable;
+}
+
+static int add_im(uint32_t tag, const P4PktDrawIm *im, float canvasW, float canvasH)
+{
+    const uint8_t *vertices = (const uint8_t *)(im + 1);
+    const uint8_t *indices = vertices + im->vertexCount * im->vertexSize;
+    SceGxmPrimitiveType primitive;
+    if (!gxm_primitive(im->primitive, &primitive) || im->vertexCount == 0 || im->vertexCount > 65536u ||
+        (im->indexCount > 0 && im->indexSize != 2 && im->indexSize != 4)) {
+        say("p3replay: Im draw primitive %u, index size %u skipped\n", (unsigned)im->primitive, (unsigned)im->indexSize);
+        return 0;
+    }
+    Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D);
+    /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
+     * and the vignette's triangles are back-facing under that mode, so they were all culled. */
+    if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;
+    ImVertex *out = malloc(im->vertexCount * sizeof *out);
+    for (uint32_t i = 0; i < im->vertexCount; i++) {
+        const float *f = (const float *)(vertices + i * im->vertexSize);
+        if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 with GS alpha */
+            /* As p4gl_im2d.c: the GS's 12.4 position, a vertex on a pixel centre, and the GS Z kept off the far plane. */
+            const float x = floorf(f[0] * 16.0f) / 16.0f + 0.5f, y = floorf(f[1] * 16.0f) / 16.0f + 0.5f;
+            const float depth = (1.0f - fminf(fmaxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
+            const float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
+            const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, gs_alpha(f[11])};
+            memcpy(out[i].pos, p, sizeof p);
+            memcpy(out[i].col, c, sizeof c);
+            out[i].uv[0] = f[4];
+            out[i].uv[1] = f[5];
+        } else { /* P4ClipVertex: clip space, colour 0..1 */
+            /* The RenderWare vertex byte over 255, alpha too: RW's 255 is the GS's 0x80 (1.0), as p4gl_im3d.c blends and tests it. Read
+             * as a GS byte (doubled), the additive layers of a summon's flash blended at twice their weight and saturated to white. */
+            memcpy(out[i].pos, f, 16);
+            memcpy(out[i].col, f + 4, 16);
+            memcpy(out[i].uv, f + 8, 8);
+        }
+    }
+    if (tag == P4PKT_DRAW_IM2D) d->feedback = samples_frame_1to1(im, canvasW, canvasH);
+    for (uint32_t i = 0; i < im->vertexCount; i++)
+        for (int k = 0; k < 4; k++) out[i].col[k] *= (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
+    const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
+    d->indices = malloc(count * 2);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t index = i;
+        if (im->indexCount > 0 && im->indexSize == 2) {
+            uint16_t narrow;
+            memcpy(&narrow, indices + i * 2, 2);
+            index = narrow;
+        } else if (im->indexCount > 0) {
+            memcpy(&index, indices + i * 4, 4);
+        }
+        if (index >= im->vertexCount) index = 0;
+        d->indices[i] = (uint16_t)index;
+    }
+    d->vertices = out;
+    d->vertexBytes = im->vertexCount * sizeof *out;
+    d->indexCount = count;
+    d->primitive = primitive;
+    return 1;
+}
+
+/* A clear: one full-canvas quad. Colour (flags 1) writes the RwRGBA, depth (flags 2) writes the far plane with the colour masked. */
+static void add_clear(const P4PktClear *c)
+{
+    Draw *d = new_draw(NULL, CLEAR);
+    ImVertex *q = malloc(4 * sizeof *q);
+    const float xy[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (int i = 0; i < 4; i++) {
+        const float p[4] = {xy[i][0], xy[i][1], 1.0f, 1.0f};
+        memcpy(q[i].pos, p, sizeof p);
+        for (int k = 0; k < 4; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
+        q[i].uv[0] = q[i].uv[1] = 0.0f;
+    }
+    d->vertices = q;
+    d->vertexBytes = sizeof(ImVertex) * 4;
+    d->indices = malloc(4 * 2);
+    for (uint16_t i = 0; i < 4; i++) d->indices[i] = i;
+    d->indexCount = 4;
+    d->primitive = SCE_GXM_PRIMITIVE_TRIANGLE_STRIP;
+    d->texture = sWhite;
+    d->fogColour[3] = 0.0f;
+    d->depthTest = 0;
+    d->depthWrite = (c->flags & 2u) != 0;
+    d->mask = (c->flags & 1u) ? SCE_GXM_COLOR_MASK_ALL : SCE_GXM_COLOR_MASK_NONE;
+}
+
+/* Frees a slot's copies. The GPU is idle here: p3gxm_live_frame waits (sceGxmFinish) for the frame before it to finish before it reads
+ * a stream, and the front half sends a release only in the stream after the last one that could draw the asset. */
+static void asset_free(int slot)
+{
+    geom_free(sAssetBody[slot]);
+    sMemory.geometryCopies -= sAssetBodyBytes[slot];
+    sAssetBodyBytes[slot] = 0;
+    if (sAssetGpu[slot] != NULL) gpu_free(sAssetGpu[slot]);
+    sAssetBody[slot] = sAssetGpu[slot] = NULL;
+    sMeshVertices[slot] = NULL;
+    sHasTexture[slot] = sFrameAsset[slot] = 0;
+    sTargetW[slot] = sTargetH[slot] = 0;
+    memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
+    sAssetKey[slot] = 0;
+}
+
+/* The slot for a new asset: an asset still in it was never released, and is lost. */
+static int asset_claim(uint32_t index)
+{
+    const int slot = (int)(index % MAX_ASSETS);
+    if (sAssetKey[slot] != 0) sMemory.assetsReplaced++;
+    asset_free(slot);
+    sAssetKey[slot] = index + 1u;
+    return slot;
+}
+
+static int read_capture(const uint8_t *data, size_t size)
+{
+    const P4PktFile *file = (const P4PktFile *)(data + sizeof(P4PktChunk));
+    const P4PktMaterial *material = NULL;
+    const P4PktLights *lights = NULL;
+    P4PktCamera camera = {0};
+    float clip[16] = {0};
+    const uint32_t firstAsset = sNextAsset;
+    unsigned dateDraws = 0, meshes = 0, ims = 0;
+    int afterAlphaWrite = 0, clearColoured = 0;
+    unsigned frameClear = ~0u;
+
+    if (size < sizeof(P4PktChunk) + sizeof *file || file->magic != P4PKT_MAGIC || file->version != P4PKT_VERSION) return 0;
+    sPassCount = 1;
+    sPass = 0;
+    for (size_t at = 0; at + sizeof(P4PktChunk) <= size;) {
+        const P4PktChunk *chunk = (const P4PktChunk *)(data + at);
+        const uint8_t *body = data + at + sizeof *chunk;
+        at += sizeof *chunk + chunk->size;
+        if (at > size) return 0;
+
+        switch (chunk->tag) {
+        case P4PKT_RASTER:
+            upload_raster(asset_claim(sNextAsset++), (const P4PktRaster *)body);
+            break;
+        case P4PKT_GEOMETRY: {
+            const int slot = asset_claim(sNextAsset++);
+            sAssetBody[slot] = geom_alloc(chunk->size);
+            sAssetBodyBytes[slot] = chunk->size;
+            memory_add(&sMemory.geometryCopies, &sMemory.geometryCopiesPeak, chunk->size);
+            memcpy(sAssetBody[slot], body, chunk->size);
+            const P4PktGeometry *g = sAssetBody[slot];
+            const uint8_t *array = (const uint8_t *)(g + 1);
+            Geometry *out = &sGeometry[slot];
+            out->head = g;
+            out->positions = (const float *)array;
+            array += g->positionBytes;
+            out->normals = (const float *)array;
+            array += g->normalBytes;
+            out->uv = (const float *)array;
+            array += g->uvBytes;
+            out->uv2 = (const float *)array;
+            array += g->uv2Bytes;
+            out->prelit = array;
+            array += g->prelitBytes;
+            out->triangles = array;
+            array += g->triangleBytes;
+            out->skinToBone = array;
+            array += g->skinToBoneBytes;
+            out->boneIndices = array;
+            array += g->boneIndexBytes;
+            out->boneWeights = (const float *)array;
+            break;
+        }
+        case P4PKT_RELEASE: {
+            const int slot = asset_slot(((const P4PktRelease *)body)->index);
+            if (slot < 0) break;
+            if (sAssetBody[slot] != NULL) sMemory.geometriesReleased++;
+            else sMemory.rastersReleased++;
+            asset_free(slot);
+            break;
+        }
+        case P4PKT_CAMERA:
+            memcpy(&camera, body, sizeof camera);
+            camera_matrix(&camera, clip);
+            break;
+        case P4PKT_TARGET_BEGIN: {
+            /* A camera-texture target: its draws become their own scene on the raster's surface. One the back half has no surface for
+             * (not 32-bit, not resident) keeps its draws off the main target: they are dropped, said once per asset. */
+            const P4PktTarget *target = (const P4PktTarget *)body;
+            if (target->raster == P4PKT_NONE) {
+                sPass = 0;
+                break;
+            }
+            const int slot = asset_slot(target->raster);
+            if (slot < 0 || sTargetW[slot] == 0 || sPassCount == MAX_PASSES) {
+                static uint8_t told[MAX_ASSETS];
+                if (!told[target->raster % MAX_ASSETS]++) say("p3replay: target raster %u has no surface (%s): its draws are dropped\n", (unsigned)target->raster,
+                                                                    slot < 0 ? "not resident" : sTargetW[slot] == 0 ? "not a 32-bit raster with pixels" : "passes full");
+                sPass = MAX_PASSES;
+                break;
+            }
+            sPassSlot[sPassCount] = slot;
+            sPass = sPassCount++;
+            break;
+        }
+        case P4PKT_TARGET_END: sPass = 0; break;
+        case P4PKT_LIGHTS: lights = (const P4PktLights *)body; break;
+        case P4PKT_MATERIAL: material = (const P4PktMaterial *)body; break;
+        case P4PKT_FRAME_BEGIN: {
+            /* The capture clears depth only; the colour the frame starts from is the first clear's colour, opaque. */
+            const P4PktClear start = {3u, 0xff000000u, 1.0f};
+            frameClear = sDrawCount;
+            add_clear(&start);
+            break;
+        }
+        case P4PKT_CLEAR: {
+            const P4PktClear *c = (const P4PktClear *)body;
+            if (sPass == 0 && frameClear < sDrawCount && !clearColoured) {
+                ImVertex *q = sDraws[frameClear].vertices;
+                for (int i = 0; i < 4; i++)
+                    for (int k = 0; k < 3; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
+                clearColoured = 1;
+                if (!sLive) say("p3replay: frame starts cleared to %08x (opaque; the capture's first clear, flags %u)\n", (unsigned)(c->colour | 0xff000000u), (unsigned)c->flags);
+            }
+            add_clear(c);
+            break;
+        }
+        case P4PKT_DRAW_IM2D:
+        case P4PKT_DRAW_IM3D: {
+            const P4PktDrawIm *im = (const P4PktDrawIm *)body;
+            const int onTarget = sPass > 0 && sPass < MAX_PASSES;
+            const float canvasW = onTarget ? (float)sTargetW[sPassSlot[sPass]] : (float)file->canvasWidth;
+            const float canvasH = onTarget ? (float)sTargetH[sPassSlot[sPass]] : (float)file->canvasHeight;
+            if (!add_im(chunk->tag, im, canvasW, canvasH)) break;
+            ims++;
+            afterAlphaWrite = im->state.frameMask == 0x00ffffffu;
+            if (afterAlphaWrite) sDraws[sDrawCount - 1].group = G_DATE;
+            break;
+        }
+        case P4PKT_DRAW_MESH: {
+            const P4PktDrawMesh *m = (const P4PktDrawMesh *)body;
+            if (!add_mesh(m, lights, clip, &camera, material)) {
+                const int slot = asset_slot(m->geometry);
+                const P4PktGeometry *h = slot >= 0 ? sGeometry[slot].head : NULL;
+                say("p3replay: mesh draw %u on geometry %u skipped (sector %u, %u triangle bytes)\n", sDrawCount, (unsigned)m->geometry,
+                    h ? (unsigned)h->sector : 0u, h ? (unsigned)h->triangleBytes : 0u);
+                break;
+            }
+            material = NULL;
+            meshes++;
+            Draw *d = &sDraws[sDrawCount - 1];
+            if (afterAlphaWrite && (d->date || m->state.test1 == 0x37fbu)) d->group = G_DATE;
+            else afterAlphaWrite = 0;
+            dateDraws += d->date;
+            break;
+        }
+        default: break;
+        }
+    }
+    if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u\n", (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims,
+        dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight);
+    return sDrawCount > 0;
+}
+
+/* ---- GXM ---- */
+
+static SceGxmContext *sContext;
+static SceGxmShaderPatcher *sPatcher;
+static SceGxmRenderTarget *sTarget;
+static SceGxmColorSurface sColour, sLiveColour[2];
+static SceGxmDepthStencilSurface sDepth;
+static uint32_t *sColourMem;
+static SceGxmSyncObject *sLiveSync[2];
+
+typedef struct { void *address; } DisplayData;
+
+/* The display queue's thread: show the finished surface at the next vblank and wait for it, so present paces the render thread. */
+static void display_callback(const void *data)
+{
+    const DisplayData *d = data;
+    if (d->address == NULL) return;
+    SceDisplayFrameBuf fb = {sizeof fb, d->address, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
+    sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    sceDisplayWaitVblankStart();
+}
+
+static void gxm_init(void)
+{
+    SceGxmInitializeParams init = {0};
+    init.displayQueueMaxPendingCount = 1;
+    init.displayQueueCallback = display_callback;
+    init.displayQueueCallbackDataSize = sizeof(DisplayData);
+    init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    int err = sceGxmInitialize(&init);
+    if (err < 0) fail("sceGxmInitialize", err);
+
+    SceGxmContextParams params = {0};
+    params.hostMem = malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    params.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+    params.vdmRingBufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    params.vdmRingBufferMemSize = SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
+    params.vertexRingBufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    params.vertexRingBufferMemSize = SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
+    params.fragmentRingBufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    params.fragmentRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
+    params.fragmentUsseRingBufferMem = usse_alloc(SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, 1, &params.fragmentUsseRingBufferOffset);
+    params.fragmentUsseRingBufferMemSize = SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
+    err = sceGxmCreateContext(&params, &sContext);
+    if (err < 0) fail("sceGxmCreateContext", err);
+
+    SceGxmRenderTargetParams rt = {0};
+    rt.width = WIDTH;
+    rt.height = HEIGHT;
+    rt.scenesPerFrame = 1;
+    rt.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rt.driverMemBlock = -1;
+    err = sceGxmCreateRenderTarget(&rt, &sTarget);
+    if (err < 0) fail("sceGxmCreateRenderTarget", err);
+
+    sColourMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+    err = sceGxmColorSurfaceInit(&sColour, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                 SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, WIDTH, HEIGHT, WIDTH, sColourMem);
+    if (err < 0) fail("sceGxmColorSurfaceInit", err);
+
+    const unsigned depthWidth = (WIDTH + 31) & ~31u, depthHeight = (HEIGHT + 31) & ~31u;
+    void *depth = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, depthWidth * depthHeight * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+    err = sceGxmDepthStencilSurfaceInit(&sDepth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, depthWidth, depth, NULL);
+    if (err < 0) fail("sceGxmDepthStencilSurfaceInit", err);
+    sceGxmDepthStencilSurfaceSetBackgroundDepth(&sDepth, 1.0f);
+    sceGxmDepthStencilSurfaceSetBackgroundStencil(&sDepth, 0);
+
+    SceGxmShaderPatcherParams pp = {0};
+    const SceSize patcherBuffer = 64 * 1024, patcherUsse = 64 * 1024;
+    pp.hostAllocCallback = patcher_host_alloc;
+    pp.hostFreeCallback = patcher_host_free;
+    pp.bufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, patcherBuffer, SCE_GXM_MEMORY_ATTRIB_READ);
+    pp.bufferMemSize = patcherBuffer;
+    pp.vertexUsseMem = usse_alloc(patcherUsse, 0, &pp.vertexUsseOffset);
+    pp.vertexUsseMemSize = patcherUsse;
+    pp.fragmentUsseMem = usse_alloc(patcherUsse, 1, &pp.fragmentUsseOffset);
+    pp.fragmentUsseMemSize = patcherUsse;
+    err = sceGxmShaderPatcherCreate(&pp, &sPatcher);
+    if (err < 0) fail("sceGxmShaderPatcherCreate", err);
+
+    sArena = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, ARENA_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+}
+
+typedef struct {
+    const SceGxmProgram *gxp;
+    SceGxmShaderPatcherId id;
+} Program;
+
+static int program(const char *name, const char *source, int fragment, Program *out)
+{
+    out->gxp = shader(name, source, fragment);
+    if (out->gxp == NULL) return 0;
+    const int err = sceGxmShaderPatcherRegisterProgram(sPatcher, out->gxp, &out->id);
+    if (err < 0) {
+        say("p3replay: register %s: 0x%08x\n", name, (unsigned)err);
+        return 0;
+    }
+    return 1;
+}
+
+static SceGxmFragmentProgram *fragment_program(const Program *fp, const Program *vp, const SceGxmBlendInfo *blend)
+{
+    SceGxmFragmentProgram *out = NULL;
+    const int err = sceGxmShaderPatcherCreateFragmentProgram(sPatcher, fp->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, blend, vp->gxp, &out);
+    if (err < 0) fail("sceGxmShaderPatcherCreateFragmentProgram", err);
+    return out;
+}
+
+static const SceGxmProgramParameter *param(const SceGxmProgram *p, const char *name)
+{
+    const SceGxmProgramParameter *found = sceGxmProgramFindParameterByName(p, name);
+    if (found == NULL) say("p3replay: no parameter %s\n", name);
+    return found;
+}
+
+/* Timing: the scene's vertex and fragment notifications, stamped by a thread on another core. The watcher publishes each stamp with a 64-bit
+ * atomic store and then the serial it belongs to; the main thread waits for the serial and only then reads the stamp. Before, the main thread
+ * read the 64-bit stamps while the watcher wrote them (two 32-bit halves on ARMv7: a torn value), and a frame whose stamp never came was still
+ * averaged in. Now a frame without both stamps is counted apart and left out of the means. */
+static volatile unsigned int *sNotify;
+static SceUInt64 sStamp[2];
+static unsigned int sStamped[2], sWatchValue;
+static volatile int sQuit;
+
+static int watcher(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    while (!sQuit) {
+        const unsigned int want = __atomic_load_n(&sWatchValue, __ATOMIC_ACQUIRE);
+        for (int i = 0; i < 2; i++) {
+            if (sNotify[i] == want && __atomic_load_n(&sStamped[i], __ATOMIC_RELAXED) != want) {
+                __atomic_store_n(&sStamp[i], sceKernelGetProcessTimeWide(), __ATOMIC_RELAXED);
+                __atomic_store_n(&sStamped[i], want, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    return 0;
+}
+
+#define FRAMES 100
+
+typedef struct {
+    double gpuMs[FRAMES], vertexMs[FRAMES], wallMs[FRAMES];
+    int count, missed;
+} Times;
+
+static SceGxmContext *sCtx;
+static unsigned int sFrameSerial;
+
+static void end_scene(SceUInt64 begin, Times *t)
+{
+    const unsigned int value = ++sFrameSerial;
+    SceGxmNotification v = {&sNotify[0], value}, f = {&sNotify[1], value};
+    __atomic_store_n(&sWatchValue, value, __ATOMIC_RELEASE);
+    const SceUInt64 end = sceKernelGetProcessTimeWide();
+    const int err = sceGxmEndScene(sCtx, &v, &f);
+    if (err < 0) fail("sceGxmEndScene", err);
+    sceGxmNotificationWait(&f);
+    /* A notification the watcher never sees must not hang the run: 100 ms is far beyond any frame. */
+    while ((__atomic_load_n(&sStamped[0], __ATOMIC_ACQUIRE) != value || __atomic_load_n(&sStamped[1], __ATOMIC_ACQUIRE) != value) &&
+           sceKernelGetProcessTimeWide() - end < 100000) {
+    }
+    if (__atomic_load_n(&sStamped[0], __ATOMIC_ACQUIRE) != value || __atomic_load_n(&sStamped[1], __ATOMIC_ACQUIRE) != value) {
+        t->missed++;
+        return;
+    }
+    const SceUInt64 vertexDone = __atomic_load_n(&sStamp[0], __ATOMIC_RELAXED), fragmentDone = __atomic_load_n(&sStamp[1], __ATOMIC_RELAXED);
+    t->gpuMs[t->count] = fragmentDone > end ? (double)(fragmentDone - end) / 1000.0 : 0.0;
+    t->vertexMs[t->count] = vertexDone > end ? (double)(vertexDone - end) / 1000.0 : 0.0;
+    t->wallMs[t->count] = (double)(fragmentDone - begin) / 1000.0;
+    t->count++;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    const double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double report(const char *name, Times *t)
+{
+    double sum = 0, vsum = 0, wsum = 0;
+    if (t->count == 0) {
+        say("p3replay: %s: no stamped frame (%d missed)\n", name, t->missed);
+        return 0.0;
+    }
+    for (int i = 0; i < t->count; i++) {
+        sum += t->gpuMs[i];
+        vsum += t->vertexMs[i];
+        wsum += t->wallMs[i];
+    }
+    qsort(t->gpuMs, (size_t)t->count, sizeof(double), cmp_double);
+    say("p3replay: %s: %d frames (%d not stamped), GPU (end of scene to fragment done) mean %.3f ms median %.3f min %.3f max %.3f;"
+        " vertex done mean %.3f ms; begin of scene to fragment done mean %.3f ms\n",
+        name, t->count, t->missed, sum / t->count, t->gpuMs[t->count / 2], t->gpuMs[0], t->gpuMs[t->count - 1], vsum / t->count, wsum / t->count);
+    return sum / t->count;
+}
+
+static void save_png(const char *name)
+{
+    char path[128];
+    sceGxmFinish(sCtx);
+    snprintf(path, sizeof path, DATA_DIR "/%s.png", name);
+    /* The surface keeps its alpha because DATE reads it; the file is what the display scans out. */
+    const int err = png_write_opaque(path, (const uint8_t *)sColourMem, WIDTH, HEIGHT, WIDTH * 4);
+    say("p3replay: wrote %s (%d)\n", path, err);
+    SceDisplayFrameBuf fb = {sizeof fb, sColourMem, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
+    sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+}
+
+/* What the readback holds: the non-zero pixel count and a few pixels (A8B8G8R8 words, so 0xAABBGGRR). */
+static unsigned probe(const char *label)
+{
+    sceGxmFinish(sCtx);
+    unsigned nonzero = 0;
+    for (unsigned i = 0; i < WIDTH * HEIGHT; i++) nonzero += sColourMem[i] != 0u;
+    say("p3replay: probe %s: %u non-zero pixels; (2,2) %08x (480,100) %08x (480,300) %08x (480,490) %08x (800,450) %08x\n", label, nonzero,
+        (unsigned)sColourMem[2 * WIDTH + 2], (unsigned)sColourMem[100 * WIDTH + 480], (unsigned)sColourMem[300 * WIDTH + 480],
+        (unsigned)sColourMem[490 * WIDTH + 480], (unsigned)sColourMem[450 * WIDTH + 800]);
+    return nonzero;
+}
+
+/* ---- Programs ---- */
+
+static SceGxmVertexProgram *sMeshVp, *sImVp;
+static Program sMeshProg, sImProg, sFragProg, sSeedProg, sDateProg, sFeedbackProg;
+static const SceGxmProgramParameter *sMeshU, *sFogColour, *sTest, *sFix, *sTex;
+static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
+
+#define BLENDS 10
+
+static SceGxmFragmentProgram *blended(const Program *vp, uint8_t blend, uint8_t mask)
+{
+    /* The Draw.blend table; the subtractive ones as the GL back half draws GS SUB (p4gl_gsblend.h): REVERSE_SUBTRACT, Cd - src. */
+    static const SceGxmBlendFactor src[BLENDS] = {SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA,
+        SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE};
+    static const SceGxmBlendFactor dst[BLENDS] = {SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE};
+    const SceGxmBlendFunc func = blend == 0 ? SCE_GXM_BLEND_FUNC_NONE
+                               : blend == 4 || blend == 5 || blend == 9 ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD;
+    /* The GS writes the source alpha whatever the blend: ONE, ZERO on alpha. */
+    const SceGxmBlendInfo info = {mask, func, blend ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE,
+                                  src[blend], dst[blend], SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
+    static SceGxmFragmentProgram *cache[2][BLENDS][16];
+    SceGxmFragmentProgram **at = &cache[vp == &sMeshProg][blend % BLENDS][mask & 15u];
+    if (*at == NULL) *at = fragment_program(&sFragProg, vp, &info);
+    return *at;
+}
+
+static void attribute(SceGxmVertexAttribute *a, const Program *p, const char *name, unsigned short offset, SceGxmAttributeFormat format, unsigned char count)
+{
+    a->streamIndex = 0;
+    a->offset = offset;
+    a->format = format;
+    a->componentCount = count;
+    a->regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(param(p->gxp, name));
+}
+
+static void build_programs(void)
+{
+    say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
+    char meshName[48];
+    snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
+    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("frag", kFragmentSource, 1, &sFragProg))
+        fail("shaders", 0);
+    SceGxmVertexAttribute mesh[7], im[3];
+    attribute(&mesh[0], &sMeshProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
+    attribute(&mesh[1], &sMeshProg, "normal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
+    attribute(&mesh[2], &sMeshProg, "uv", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    attribute(&mesh[3], &sMeshProg, "prelit", 32, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4);
+    attribute(&mesh[4], &sMeshProg, "boneIndex", 36, SCE_GXM_ATTRIBUTE_FORMAT_U8, 4);
+    attribute(&mesh[5], &sMeshProg, "boneWeight", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&mesh[6], &sMeshProg, "uv2", 56, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[2], &sImProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    const SceGxmVertexStream meshStream = {sizeof(MeshVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+    int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sMeshProg.id, mesh, 7, &meshStream, 1, &sMeshVp);
+    if (err < 0) fail("mesh vertex program", err);
+    err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 3, &imStream, 1, &sImVp);
+    if (err < 0) fail("im vertex program", err);
+    sMeshU = param(sMeshProg.gxp, "u");
+    sFogColour = param(sFragProg.gxp, "fogColour");
+    sTest = param(sFragProg.gxp, "test");
+    sFix = param(sFragProg.gxp, "fix");
+    sTex = param(sFragProg.gxp, "tex");
+    if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
+    if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
+    if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
+    sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
+}
+
+static void assign_programs(void)
+{
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        Draw *d = &sDraws[i];
+        const Program *vp = d->kind == MESH ? &sMeshProg : &sImProg;
+        d->vp = d->kind == MESH ? sMeshVp : sImVp;
+        d->fp[0] = blended(vp, d->blend, d->mask);
+        if (d->testMode == 1) d->fp[1] = blended(vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
+    }
+}
+
+/* ---- The frame ---- */
+
+#define RING_SIZE (4 * 1024 * 1024)
+static uint8_t *sRing;
+
+static void *ring(SceSize *used, const void *src, SceSize size)
+{
+    void *p = sRing + *used;
+    *used += (size + 15) & ~15u;
+    if (*used > RING_SIZE) fail("ring", (int)*used);
+    memcpy(p, src, size);
+    return p;
+}
+
+enum { DATE_STENCIL, DATE_NATIVE };
+
+static void set_depth(int test, int write)
+{
+    sceGxmSetFrontDepthFunc(sCtx, test ? SCE_GXM_DEPTH_FUNC_LESS_EQUAL : SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(sCtx, write ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+}
+
+static unsigned sLimit = ~0u; /* the probe replays only the draws below this index */
+static unsigned sSkipBlend, sSkipKind; /* replay variants: Draw.blend and Draw.kind bits whose draws are left out */
+
+/* Probe overrides: replay only draw 0 (the frame-start clear) and `only`, with that draw's state changed. fp[0] serves Im draws, fp[1] meshes;
+ * an override program has no uniforms. cull is a SceGxmCullMode plus 1 (0: as recorded). */
+static struct {
+    unsigned only;
+    int depthAlways, cull;
+    SceGxmFragmentProgram *fp[2];
+} sOv = {~0u, 0, 0, {NULL, NULL}};
+
+static void override_state(unsigned i)
+{
+    if (i != sOv.only) return;
+    if (sOv.depthAlways) set_depth(0, 0);
+    if (sOv.cull) sceGxmSetCullMode(sCtx, (SceGxmCullMode)(sOv.cull - 1));
+}
+
+static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
+{
+    return i == sOv.only ? sOv.fp[d->kind == MESH] : NULL;
+}
+
+
+/* The fragment program keeps a pixel when test.x * (a - ref) + test.z >= 0: mode 1 keeps a >= ref, mode -1 keeps a < ref (the failing half;
+ * test.z makes it strict, half a step of the doubled 8-bit alpha), mode 0 keeps everything. */
+static void alpha_test(float mode, float ref, float test[4])
+{
+    test[0] = mode;
+    test[1] = ref;
+    test[2] = mode < 0.0f ? -1.0f / 512.0f : 0.0f;
+    test[3] = 0.0f;
+}
+
+static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode)
+{
+    void *ub;
+    sceGxmSetFragmentProgram(sCtx, fp);
+    if (fp != sDateFp) {
+        float test[4];
+        alpha_test(testMode, d->alphaRef, test);
+        sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
+        sceGxmSetUniformDataF(ub, sFogColour, 0, 4, d->fogColour);
+        sceGxmSetUniformDataF(ub, sTest, 0, 4, test);
+        sceGxmSetUniformDataF(ub, sFix, 0, 1, &d->fix);
+    }
+    sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, d->indices, d->indexCount);
+}
+
+/* One frame, every draw in record order; a group in `skip` is left out (the per-kind split is the difference). */
+static SceGxmColorSurface *sSceneColour = &sColour;
+static SceGxmSyncObject *sSceneSync;
+
+/* GXM render targets by size, made at a camera-texture target's first scene. */
+static SceGxmRenderTarget *render_target(unsigned width, unsigned height)
+{
+    static struct { unsigned width, height; SceGxmRenderTarget *rt; } made[16];
+    unsigned i = 0;
+    for (; i < 16 && made[i].rt != NULL; i++)
+        if (made[i].width == width && made[i].height == height) return made[i].rt;
+    if (i == 16) fail("render target sizes", 16);
+    SceGxmRenderTargetParams rt = {0};
+    rt.width = (uint16_t)width;
+    rt.height = (uint16_t)height;
+    rt.scenesPerFrame = 1;
+    rt.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rt.driverMemBlock = -1;
+    const int err = sceGxmCreateRenderTarget(&rt, &made[i].rt);
+    if (err < 0) fail("sceGxmCreateRenderTarget (target)", err);
+    made[i].width = width;
+    made[i].height = height;
+    return made[i].rt;
+}
+
+static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmColorSurface *colour, unsigned width, unsigned height)
+{
+    const int err = sceGxmBeginScene(sCtx, 0, rt, NULL, NULL, sync, colour, &sDepth);
+    if (err < 0) fail("sceGxmBeginScene", err);
+    sceGxmSetViewport(sCtx, width / 2.0f, width / 2.0f, height / 2.0f, -(float)height / 2.0f, 0.5f, 0.5f);
+    sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, width - 1, height - 1);
+    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+}
+
+static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed);
+
+/* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. */
+static void live_end_scene(SceUInt64 firstEnd);
+
+static void replay_frame(unsigned skip, int dateRoute, Times *t)
+{
+    SceSize used = 0;
+    const SceUInt64 begin = sceKernelGetProcessTimeWide();
+    SceUInt64 firstEnd = 0;
+    for (unsigned p = 1; p < sPassCount; p++) {
+        const int slot = sPassSlot[p];
+        begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot]);
+        draw_pass(p, skip, dateRoute, &used);
+        if (p == 1) firstEnd = sceKernelGetProcessTimeWide();
+        const int err = sceGxmEndScene(sCtx, NULL, NULL);
+        if (err < 0) fail("sceGxmEndScene (target)", err);
+    }
+    begin_scene(sTarget, sSceneSync, sSceneColour, WIDTH, HEIGHT);
+    draw_pass(0, skip, dateRoute, &used);
+    if (t != NULL) {
+        end_scene(begin, t);
+        return;
+    }
+    live_end_scene(firstEnd);
+}
+
+static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
+{
+    SceSize used = *ringUsed;
+    int seeded = 0;
+    for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
+        const Draw *d = &sDraws[i];
+        if (d->pass != pass) continue;
+        if (skip & (1u << d->group)) continue;
+        if ((sSkipBlend & (1u << d->blend)) || (sSkipKind & (1u << d->kind))) continue;
+        if (sOv.only != ~0u && i != 0 && i != sOv.only) continue;
+        if (!d->date) seeded = 0;
+        sceGxmSetVertexProgram(sCtx, d->vp);
+        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+        if (d->kind == MESH) {
+            void *ub;
+            sceGxmSetVertexStream(sCtx, 0, d->vertices);
+            sceGxmReserveVertexDefaultUniformBuffer(sCtx, &ub);
+            sceGxmSetUniformDataF(ub, sMeshU, 0, 60, d->u);
+            sceGxmSetVertexUniformBuffer(sCtx, 0, ring(&used, d->bones, d->boneCount * 12 * sizeof(float)));
+            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        } else {
+            sceGxmSetVertexStream(sCtx, 0, ring(&used, d->vertices, d->vertexBytes));
+            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        }
+        if (d->date) {
+            set_depth(0, 0);
+            if (dateRoute == DATE_STENCIL && !seeded) {
+                /* Stencil 1 where the live alpha has GS bit 7; the DATE meshes then pass EQUAL 1 and ZERO it, so a later fragment fails, as
+                 * on the GS, where the shadow's own alpha write (below 0x80) makes it fail. */
+                static const ImVertex quad[4] = {{{-1, -1, 0, 1}, {0}, {0}}, {{1, -1, 0, 1}, {0}, {0}}, {{-1, 1, 0, 1}, {0}, {0}}, {{1, 1, 0, 1}, {0}, {0}}};
+                static uint16_t quadIdx[4] = {0, 1, 2, 3};
+                sceGxmSetVertexProgram(sCtx, sImVp);
+                sceGxmSetVertexStream(sCtx, 0, ring(&used, quad, sizeof quad));
+                sceGxmSetFrontStencilRef(sCtx, 1);
+                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+                sceGxmSetFragmentProgram(sCtx, sSeedFp);
+                sceGxmDraw(sCtx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, ring(&used, quadIdx, sizeof quadIdx), 4);
+                sceGxmSetVertexProgram(sCtx, d->vp);
+                sceGxmSetVertexStream(sCtx, 0, d->vertices);
+                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
+                seeded = 1;
+            }
+            set_depth(1, 0);
+            if (dateRoute == DATE_NATIVE) issue(d, sDateFp, 0.0f);
+            else issue(d, d->fp[0], 0.0f);
+            continue;
+        }
+        if (seeded == 0) sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+        if (d->kind != MESH) {
+            d = &sDraws[i];
+            void *idx = ring(&used, d->indices, d->indexCount * 2);
+            set_depth(d->depthTest, d->depthWrite);
+            override_state(i);
+            if (override_fp(i, d) != NULL) {
+                sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
+                sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, idx, d->indexCount);
+                continue;
+            }
+            if (d->feedback) {
+                sceGxmSetFragmentProgram(sCtx, sFeedbackFp);
+                sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, idx, d->indexCount);
+                continue;
+            }
+            sceGxmSetFragmentProgram(sCtx, d->fp[0]);
+            float test[4];
+            alpha_test(d->testMode == 0 ? 0.0f : 1.0f, d->alphaRef, test);
+            void *ub;
+            sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
+            sceGxmSetUniformDataF(ub, sFogColour, 0, 4, d->fogColour);
+            sceGxmSetUniformDataF(ub, sTest, 0, 4, test);
+            sceGxmSetUniformDataF(ub, sFix, 0, 1, &d->fix);
+            sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, idx, d->indexCount);
+            if (d->testMode == 1) {
+                set_depth(d->depthTest, 0);
+                sceGxmSetFragmentProgram(sCtx, d->fp[1]);
+                float fail[4];
+                alpha_test(-1.0f, d->alphaRef, fail);
+                sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
+                sceGxmSetUniformDataF(ub, sFogColour, 0, 4, d->fogColour);
+                sceGxmSetUniformDataF(ub, sTest, 0, 4, fail);
+                sceGxmSetUniformDataF(ub, sFix, 0, 1, &d->fix);
+                sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, idx, d->indexCount);
+            }
+            continue;
+        }
+        set_depth(d->depthTest, d->depthWrite);
+        override_state(i);
+        if (override_fp(i, d) != NULL) {
+            sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
+            sceGxmDraw(sCtx, d->primitive, SCE_GXM_INDEX_FORMAT_U16, d->indices, d->indexCount);
+            continue;
+        }
+        issue(d, d->fp[0], d->testMode == 0 ? 0.0f : 1.0f);
+        if (d->testMode == 1) {
+            /* The failing half: colour (RGB only for RGB_ONLY), never Z. */
+            set_depth(d->depthTest, 0);
+            issue(d, d->fp[1], -1.0f);
+        }
+    }
+    *ringUsed = used;
+}
+
+
+/* The bisect mode: when VARIANT_FILE names a mesh variant (one line), compile it fresh, print one result line and exit, with no frame. */
+
+void p3gxm_compile_variant(const char *name)
+{
+    unsigned v = 0;
+    while (v < MESH_VARIANTS && strcmp(kMeshVariants[v].name, name) != 0) v++;
+    if (v == MESH_VARIANTS) {
+        say("variant %s: FAILED no such variant\n", name);
+        sceKernelExitProcess(0);
+    }
+    char label[64];
+    snprintf(label, sizeof label, "mesh-%s", name);
+    sDiagnostics[0] = 0;
+    SceGxmProgram *gxp = compile(label, mesh_source(v), 0, 1);
+    if (gxp != NULL)
+        say("variant %s: compiled %u bytes\n", name, sceGxmProgramGetSize(gxp));
+    else
+        say("variant %s: FAILED %s\n", name, sCompilerLoaded ? sDiagnostics : "no shader compiler");
+    sceKernelExitProcess(0);
+}
+
+/* The flash experiment: one PNG per variant, each one replay of the main target with a set of draws left out (Draw.blend / kind bits). */
+static void replay_variants(int route)
+{
+    static const struct { const char *name; unsigned blend, kind; } variants[] = {
+        {"v-all", 0, 0},
+        {"v-no-im3d", 0, 1u << IM3D},
+        {"v-no-im", 0, (1u << IM2D) | (1u << IM3D)},
+        {"v-no-dstalpha", (1u << 5) | (1u << 6) | (1u << 7), 0},
+        {"v-no-additive", (1u << 2) | (1u << 3) | (1u << 7), 0},
+        {"v-no-58", 1u << 7, 0},
+    };
+    say("p3replay: first draw sampling a frame raster: %u of %u\n", sFrameDraw, sDrawCount);
+    for (unsigned v = 0; v < sizeof variants / sizeof variants[0]; v++) {
+        sSkipBlend = variants[v].blend;
+        sSkipKind = variants[v].kind;
+        replay_frame(0, route, NULL);
+        save_png(variants[v].name);
+    }
+    sSkipBlend = sSkipKind = 0;
+    if (sFrameDraw == ~0u) return;
+    /* The frame raster as the frame so far: the draws before the first one sampling it, copied, then the whole frame over that copy. */
+    sLimit = sFrameDraw;
+    replay_frame(0, route, NULL);
+    sceGxmFinish(sCtx);
+    memcpy(sFrameCopy, sColourMem, WIDTH * HEIGHT * 4);
+    save_png("v-before-frame-draw");
+    sLimit = ~0u;
+    replay_frame(0, route, NULL);
+    save_png("v-frame-so-far");
+}
+
+int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
+{
+    static Times times;
+
+    gxm_init();
+    sCtx = sContext;
+    /* A linear texture's rows are 8 texels apart, so the 1x1 white texture owns a whole 8-texel row. */
+    uint32_t *white = arena(8 * 4);
+    for (int i = 0; i < 8; i++) white[i] = 0xffffffffu;
+    const int whiteErr = sceGxmTextureInitLinear(&sWhite, white, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 1, 1, 0);
+    if (whiteErr < 0) fail("sceGxmTextureInitLinear white", whiteErr);
+    sRing = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    sFrameCopy = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_READ);
+    memset(sFrameCopy, 0xff, WIDTH * HEIGHT * 4);
+
+    if (!read_capture(data, size)) {
+        say("p3replay: nothing to replay in %s (%u bytes)\n", source, (unsigned)size);
+        return 1;
+    }
+    say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
+    build_programs();
+    assign_programs();
+
+    sNotify = sceGxmGetNotificationRegion();
+    sNotify[0] = sNotify[1] = 0;
+    const SceUID thread = sceKernelCreateThread("p3replay-notify", watcher, 0x10000100, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
+    sceKernelStartThread(thread, 0, NULL);
+
+    if (sSeedFp == NULL) say("p3replay: the seed shader did not compile: the DATE draws run untested\n");
+    const int route = DATE_STENCIL;
+    replay_variants(route);
+    memset(&times, 0, sizeof times);
+    for (int f = 0; f < FRAMES; f++) replay_frame(0, route, &times);
+    const double all = report("frame (stencil DATE)", &times);
+    save_png("frame");
+    probe("frame (stencil DATE) as written");
+
+    static const char *groups[G_COUNT] = {"meshes", "Im2D and Im3D", "the DATE group"};
+    static const char *images[G_COUNT] = {"frame-without-meshes", "frame-without-im", "frame-without-date"};
+    for (int g = 0; g < G_COUNT; g++) {
+        char name[64];
+        memset(&times, 0, sizeof times);
+        for (int f = 0; f < FRAMES; f++) replay_frame(1u << g, route, &times);
+        snprintf(name, sizeof name, "frame without %s", groups[g]);
+        const double without = report(name, &times);
+        say("p3replay: split: %s cost %.3f ms of %.3f ms\n", groups[g], all - without, all);
+        save_png(images[g]);
+    }
+    if (sDateFp != NULL) {
+        memset(&times, 0, sizeof times);
+        for (int f = 0; f < FRAMES; f++) replay_frame(0, DATE_NATIVE, &times);
+        report("frame (native DATE)", &times);
+        save_png("frame-native");
+    } else {
+        say("p3replay: native DATE skipped: its shader did not compile\n");
+    }
+
+    sQuit = 1;
+    sceKernelWaitThreadEnd(thread, NULL, NULL);
+    say("p3replay: done\n");
+    return 0;
+}
+
+/* ---- Live: the game's packet streams, one per flip, from the render thread (live.c) ---- */
+
+static SceSize sArenaMark;
+static unsigned sLiveFrames;
+static int sLiveDate = DATE_STENCIL;
+
+/* Live timing (P3VITA_DIAG=gpu): the main scene ends with vertex and fragment notifications carrying the frame's serial. A watcher thread on
+ * another core polls the notification words every 100 us and stamps a word whenever it changed, whatever value it reached: it never waits for
+ * one value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread never waits on a notification: it
+ * reads frame N's stamps two frames later (each live frame starts with sceGxmFinish, so they are long written). Stamps are late by up to one
+ * poll. GPU = main scene end to fragment done (the busy time of the lessons); span = first scene end of the frame to fragment done. */
+#define LIVE_SLOTS 8
+#define LIVE_WINDOW 150
+#define LIVE_POLL_US 100
+
+typedef struct {
+    SceUInt64 firstEnd, mainEnd, vertexDone, fragmentDone;
+    unsigned serial, vertexSerial, fragmentSerial;
+} LiveStamp;
+
+typedef struct {
+    double gpu[LIVE_WINDOW], span[LIVE_WINDOW], vertex[LIVE_WINDOW], render[LIVE_WINDOW], finish[LIVE_WINDOW], queue[LIVE_WINDOW], period[LIVE_WINDOW];
+    unsigned frames, stamped, first;
+} LiveWindow;
+
+static int sLiveTiming;
+static LiveStamp sLiveStamp[LIVE_SLOTS];
+static unsigned sLiveSerial;
+static LiveWindow sLiveWindow;
+static SceUInt64 sLivePrevStart;
+
+static void stamp_change(unsigned *last, unsigned now, int fragment, SceUInt64 at)
+{
+    if (now == *last) return;
+    *last = now;
+    LiveStamp *s = &sLiveStamp[now % LIVE_SLOTS];
+    if (fragment) {
+        __atomic_store_n(&s->fragmentDone, at, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->fragmentSerial, now, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&s->vertexDone, at, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->vertexSerial, now, __ATOMIC_RELEASE);
+    }
+}
+
+static int live_watcher(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    unsigned vertex = 0, fragment = 0;
+    for (;;) {
+        sceKernelDelayThread(LIVE_POLL_US);
+        const SceUInt64 now = sceKernelGetProcessTimeWide();
+        stamp_change(&vertex, sNotify[0], 0, now);
+        stamp_change(&fragment, sNotify[1], 1, now);
+    }
+    return 0;
+}
+
+static void live_timing_open(void)
+{
+    sNotify = sceGxmGetNotificationRegion();
+    sNotify[0] = sNotify[1] = 0;
+    const SceUID thread = sceKernelCreateThread("p3gxm-gpu-watch", live_watcher, 0x10000100, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+    if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0) {
+        say("p3gxm: gpu timing off: watcher thread not started (0x%08x)\n", (unsigned)thread);
+        return;
+    }
+    sLiveTiming = 1;
+    say("p3gxm: gpu timing on: watcher polls every %d us; a perf line every %d frames\n", LIVE_POLL_US, LIVE_WINDOW);
+}
+
+static void live_end_scene(SceUInt64 firstEnd)
+{
+    if (!sLiveTiming) {
+        const int err = sceGxmEndScene(sCtx, NULL, NULL);
+        if (err < 0) fail("sceGxmEndScene", err);
+        return;
+    }
+    const unsigned serial = ++sLiveSerial;
+    LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS];
+    SceGxmNotification v = {&sNotify[0], serial}, f = {&sNotify[1], serial};
+    s->mainEnd = sceKernelGetProcessTimeWide();
+    s->firstEnd = firstEnd != 0 ? firstEnd : s->mainEnd;
+    __atomic_store_n(&s->serial, serial, __ATOMIC_RELEASE);
+    const int err = sceGxmEndScene(sCtx, &v, &f);
+    if (err < 0) fail("sceGxmEndScene", err);
+}
+
+static double ms_between(SceUInt64 from, SceUInt64 to) { return to > from ? (double)(to - from) / 1000.0 : 0.0; }
+
+static void window_stat(const char *key, double *v, unsigned n, char **at, char *end)
+{
+    if (n == 0 || *at >= end) return;
+    double sum = 0;
+    for (unsigned i = 0; i < n; i++) sum += v[i];
+    qsort(v, n, sizeof *v, cmp_double);
+    const unsigned p95 = (unsigned)((n - 1) * 95 / 100);
+    *at += snprintf(*at, (size_t)(end - *at), " %s=%.2f/%.2f/%.2fms", key, sum / n, v[p95], v[n - 1]);
+}
+
+static void live_window_print(void)
+{
+    LiveWindow *w = &sLiveWindow;
+    char line[512], *at = line, *end = line + sizeof line;
+    at += snprintf(at, sizeof line, "p3gxm: perf frames=%u-%u stamped=%u date=%s (mean/p95/max)", w->first, w->first + w->frames - 1, w->stamped,
+                   sLiveDate == DATE_NATIVE ? "native" : "stencil");
+    window_stat("gpu", w->gpu, w->stamped, &at, end);
+    window_stat("span", w->span, w->stamped, &at, end);
+    window_stat("vertex", w->vertex, w->stamped, &at, end);
+    window_stat("render", w->render, w->frames, &at, end);
+    window_stat("finish", w->finish, w->frames, &at, end);
+    window_stat("queue", w->queue, w->frames, &at, end);
+    window_stat("period", w->period, w->frames, &at, end);
+    say("%s\n", line);
+    memset(w, 0, sizeof *w);
+}
+
+/* One presented frame's render-thread times, and the GPU stamps of the frame two serials back. */
+static void live_account(SceUInt64 start, SceUInt64 finished, SceUInt64 queued, SceUInt64 shown)
+{
+    LiveWindow *w = &sLiveWindow;
+    if (w->frames == 0) w->first = sLiveFrames;
+    const unsigned i = w->frames++;
+    w->finish[i] = ms_between(start, finished);
+    w->render[i] = ms_between(finished, queued);
+    w->queue[i] = ms_between(queued, shown);
+    w->period[i] = sLivePrevStart != 0 ? ms_between(sLivePrevStart, start) : 0.0;
+    sLivePrevStart = start;
+    if (sLiveSerial > 2) {
+        const unsigned serial = sLiveSerial - 2;
+        LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS];
+        if (__atomic_load_n(&s->serial, __ATOMIC_ACQUIRE) == serial && __atomic_load_n(&s->fragmentSerial, __ATOMIC_ACQUIRE) == serial) {
+            const SceUInt64 fragmentDone = __atomic_load_n(&s->fragmentDone, __ATOMIC_RELAXED);
+            const unsigned j = w->stamped++;
+            w->gpu[j] = ms_between(s->mainEnd, fragmentDone);
+            w->span[j] = ms_between(s->firstEnd, fragmentDone);
+            w->vertex[j] = __atomic_load_n(&s->vertexSerial, __ATOMIC_ACQUIRE) == serial
+                               ? ms_between(s->mainEnd, __atomic_load_n(&s->vertexDone, __ATOMIC_RELAXED)) : 0.0;
+        }
+    }
+    if (w->frames == LIVE_WINDOW) live_window_print();
+}
+
+static int env_on(const char *name)
+{
+    const char *v = getenv(name);
+    return v == NULL || strcmp(v, "0") != 0;
+}
+
+int p3gxm_live_open(int gpuTiming)
+{
+    sLive = 1;
+    gxm_init();
+    sCtx = sContext;
+    uint32_t *white = arena(8 * 4);
+    for (int i = 0; i < 8; i++) white[i] = 0xffffffffu;
+    const int whiteErr = sceGxmTextureInitLinear(&sWhite, white, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 1, 1, 0);
+    if (whiteErr < 0) fail("sceGxmTextureInitLinear white", whiteErr);
+    sRing = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    for (int i = 0; i < 2; i++) {
+        sLiveMem[i] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+        memset(sLiveMem[i], 0, WIDTH * HEIGHT * 4);
+        int err = sceGxmColorSurfaceInit(&sLiveColour[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                         SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, WIDTH, HEIGHT, WIDTH, sLiveMem[i]);
+        if (err < 0) fail("sceGxmColorSurfaceInit", err);
+        err = sceGxmSyncObjectCreate(&sLiveSync[i]);
+        if (err < 0) fail("sceGxmSyncObjectCreate", err);
+    }
+    build_programs();
+    sArenaMark = sArenaUsed;
+    say("p3gxm: live back half open, %ux%u, shaders ready\n", WIDTH, HEIGHT);
+    sDualPass = env_on("P4PC_GXM_DUAL_PASS");
+    sDualSampler = env_on("P4PC_GXM_DUAL_SAMPLER");
+    sUv2Fallback = env_on("P4PC_GXM_UV2_FALLBACK");
+    say("p3gxm: dual pass %d, dual sampler %d, uv2 fallback %d\n", sDualPass, sDualSampler, sUv2Fallback);
+    const char *date = getenv("P4PC_GXM_DATE");
+    if (date != NULL && strcmp(date, "native") == 0) {
+        if (sDateFp != NULL)
+            sLiveDate = DATE_NATIVE;
+        else
+            say("p3gxm: P4PC_GXM_DATE=native asked, but its shader did not compile: stencil route\n");
+    }
+    say("p3gxm: DATE route %s\n", sLiveDate == DATE_NATIVE ? "native (colour read)" : "stencil");
+    if (gpuTiming) live_timing_open();
+    return 0;
+}
+
+/* The draws of the frame before: Im vertices and indices, and bones, are the frame's own (an extra pass shares its base's bones). */
+static void frame_reset(void)
+{
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        Draw *d = &sDraws[i];
+        if (d->kind != MESH) {
+            free(d->vertices);
+            free(d->indices);
+        } else if (i == 0 || d->bones != sDraws[i - 1].bones) {
+            free(d->bones);
+        }
+    }
+    sDrawCount = 0;
+    sArenaUsed = sArenaMark;
+}
+
+void p3gxm_live_frame(const uint8_t *data, size_t size)
+{
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
+    sceGxmFinish(sCtx);
+    const SceUInt64 finished = sceKernelGetProcessTimeWide();
+    frame_reset();
+    if (!read_capture(data, size)) return;
+    assign_programs();
+    const unsigned back = sLiveBuffer ^ 1u;
+    sSceneColour = &sLiveColour[back];
+    sSceneSync = sLiveSync[back];
+    replay_frame(0, sLiveDate, NULL);
+    const DisplayData shown = {sLiveMem[back]};
+    const SceUInt64 queued = sceKernelGetProcessTimeWide();
+    const int err = sceGxmDisplayQueueAddEntry(sLiveSync[sLiveBuffer], sLiveSync[back], &shown);
+    if (err < 0) say("p3gxm: sceGxmDisplayQueueAddEntry 0x%08x\n", (unsigned)err);
+    sLiveBuffer = back;
+    if (++sLiveFrames == 1 || sLiveFrames % 300 == 0) say("p3gxm: frame %u presented, %u draws\n", sLiveFrames, sDrawCount);
+    if (sLiveTiming) live_account(start, finished, queued, sceKernelGetProcessTimeWide());
+}
+
+int p3gxm_live_shot(const char *path)
+{
+    if (sLiveFrames == 0) return -1;
+    sceGxmFinish(sCtx);
+    sceGxmDisplayQueueFinish();
+    const int err = png_write_opaque(path, (const uint8_t *)sLiveMem[sLiveBuffer], WIDTH, HEIGHT, WIDTH * 4);
+    say("p3gxm: shot %s of frame %u (%d)\n", path, sLiveFrames, err);
+    return err;
+}

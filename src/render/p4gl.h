@@ -197,6 +197,8 @@ int p4gl_target_pixel_size(int *width, int *height);
 int p4gl_raster_target_begin(P4RwRaster *r, int *w, int *h);
 void p4gl_raster_target_end(P4RwRaster *r);
 void p4gl_raster_target_clear(P4RwRaster *r, uint32_t bits, const float rgba[4]); /* RwCameraClear of a camera-texture camera */
+void p4gl_camera_target_return(P4RwRaster *left, P4RwRaster *enclosing); /* CAMERAENDUPDATE leaving a camera-texture target */
+void p4gl_camera_clear(P4RwRaster *fb, uint32_t mode, const float rgba[4]); /* CAMERACLEAR: fb NULL is the main target */
 
 /* Frame rasters (src/render/p4gl_raster.c): the retail skyDrawRaster (0x007CEA74, the frame so far)
  * and skyDisplayRaster (0x007CEA70, the presented frame) as RwRasters whose GL texture is a copy
@@ -212,6 +214,11 @@ uint32_t p4gl_raster_texture(const P4RwRaster *raster);
 int p4gl_raster_alpha_range(const P4RwRaster *raster, unsigned *lo, unsigned *hi);
 /* 1 for the draw and display frame rasters (their texture is a copy of the framebuffer). */
 int p4gl_raster_is_frame(const P4RwRaster *raster);
+/* The raster's CPU pixels in native form (stride * height bytes of indices or texels, the PS2 layout RW holds), or NULL with *bytes 0
+ * for a raster without a CPU copy (camera, z-buffer, frame and deferred rasters). The palette stays at raster->palette. */
+const uint8_t *p4gl_raster_pixels(const P4RwRaster *raster, size_t *bytes);
+/* Bits per pixel the raster's format gives its pixels (4, 8, 16, 24, 32), 0 for an unsupported format. */
+int32_t p4gl_raster_bits(const P4RwRaster *raster);
 /* Replaces level 0 of a raster with RGBA8 pixels, for rasters made without a CPU copy (movie frames). 0 or -1. */
 int p4gl_raster_set_rgba(P4RwRaster *raster, const uint8_t *rgba, int32_t width, int32_t height);
 
@@ -267,6 +274,9 @@ int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler);
 int p4gl_texture_border_mode(void);
 /* 1 when the texture the last bind bound reads transparent black outside its image (border addressing, hardware or shader). */
 int p4gl_texture_samples_border(void);
+/* The filter and address modes the last bind gave the texture, after the camera-texture and GS CLAMP_1 overrides, packed as
+ * RwTexture.filterAddressing (filter in bits 0-7, U in 8-11, V in 12-15). */
+uint32_t p4gl_texture_bound_sampler(void);
 
 /* Camera whose RwCameraBeginUpdate is open, NULL outside one (src/render/p4gl_camera.c). */
 const void *p4gl_camera_current(void);
@@ -363,6 +373,9 @@ void p4gl_frame_mask_restore(void);
 void p4gl_gs_clamp_set(uint64_t clamp);
 void p4gl_gs_clamp_clear(void);
 int p4gl_gs_clamp_get(uint32_t *wms, uint32_t *wmt);
+/* An RwTexture sampler (filter | U << 8 | V << 12) as a draw samples the raster with it: camera textures clamp, a game-set GS CLAMP_1
+ * replaces the addressing. Both backends bind a material's texture with it. */
+uint32_t p4gl_texture_sampler(uint32_t rasterValue, uint32_t sampler);
 
 /* The game-set state a draw reads (render states, ALPHA_1, ATEST_1, the frame mask, the GS clamp override): saved with each quad the Im2D batcher holds and put back for its draw. */
 typedef struct P4GlStateSnap {

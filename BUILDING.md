@@ -122,13 +122,13 @@ VitaSDK (`VITASDK` set to its prefix) with SDL3 and kubridge from vdpm (`vdpm sd
 with 4-byte enums, the platform layer (`p3port`, `src/platform/vita`) by VitaSDK's GCC with the SDK's short enums, and GCC links. The address model is the fixed-base one
 (`P4_GUEST_FIXED_BASE` below, `0x98000000` unless given), its block mapped through kubridge, which the Vita needs installed (`kubridge.skprx` under `*KERNEL` in `config.txt`).
 The floats are native: `-DP4_EE_FLOAT=OFF`. FFmpeg with the movie decoders comes from `tools/p3vita/build-ffmpeg.sh`, which prints its prefix.
-The Vita build makes no eboot yet: it compiles the game into a static archive, `libp3pc.a`, until the GXM driver exists.
+The Vita build has no GL, so its renderer is the packet build (`P3_RENDER=packet`, the only choice there): the frames go to a counting sink until the GXM driver exists. It links `p3pc`, checks it with `tools/p3vita/check_cond_bl.py`, and makes `p3pc.self` and `p3pc.vpk`.
 
 ```sh
 export VITASDK=/usr/local/vitasdk
 cmake -S . -B build-vita -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-vita.cmake -DP3_P4RW_DECOMP=/path/to/p4pin -DP3_P4RW_IZANAGI=/path/to/izroot -DP4_PORT64_JOBS=6 \
     -DP4_EE_FLOAT=OFF -DP4_FFMPEG_PREFIX="$(tools/p3vita/build-ffmpeg.sh)"
-ninja -C build-vita                                                  # libp3pc.a
+ninja -C build-vita                                                  # p3pc.self, p3pc.vpk
 ```
 
 On the maintainers' machine, build through `tools/p3vita/build.sh`: a fresh worktree then reuses every earlier build's compiles and

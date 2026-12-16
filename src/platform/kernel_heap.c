@@ -18,14 +18,23 @@
 #include "ee_heap.h"
 
 static uint32_t heap_base, heap_end;
-static P4HeapObserver heap_observer;
+static P4HeapObserver heap_observers[2];
 static int dbg_on(void);
 static void pa_reserve(size_t capacity);
-int p4pc_heap_observer(P4HeapObserver observer)
+int p4pc_heap_observer_add(P4HeapObserver observer)
 {
-    if (observer && heap_observer && observer!=heap_observer) return -1;
-    heap_observer=observer;
-    return 0;
+    for (int i=0;i<2;++i) if (heap_observers[i]==observer) return 0;
+    for (int i=0;i<2;++i) if (!heap_observers[i]) { heap_observers[i]=observer; return 0; }
+    return -1;
+}
+int p4pc_heap_observer_remove(P4HeapObserver observer)
+{
+    for (int i=0;i<2;++i) if (heap_observers[i]==observer) { heap_observers[i]=NULL; return 0; }
+    return -1;
+}
+static void heap_observe(const void *p, size_t size)
+{
+    for (int i=0;i<2;++i) if (heap_observers[i]) heap_observers[i](p,size);
 }
 
 int32_t p4pc_heap_init(void *base, size_t capacity) {
@@ -456,15 +465,15 @@ static inline __attribute__((always_inline)) void *p4_malloc(size_t n) {
  * bytes; never change the EE allocator's chunk headers or allocation choices. */
 static void forget_content_allocation(void *p)
 {
-    if (heap_observer && p && !pa_owns(p)) {
+    if ((heap_observers[0] || heap_observers[1]) && p && !pa_owns(p)) {
         if (dbg_on()) {
             hdr *h=(hdr *)((uint8_t *)p-HDR);
-            heap_observer(p,h->size);
+            heap_observe(p,h->size);
         } else {
             /* Retail free 0043e194 reads chunk size at user-4. The next
              * chunk's prev_size word is usable while this chunk is live. */
             uint32_t size=P4_G32(P4_H2G(p)-4u)&~3u;
-            if (size>=8u) heap_observer(p,size-4u);
+            if (size>=8u) heap_observe(p,size-4u);
         }
     }
 }

@@ -884,9 +884,9 @@ src/platform/state_dump.c	007cd540	p3	twin:00762ea0
 src/platform/state_dump.c	007ce108	p3	symbol:gFrameCount (decomp symbols_recovered; kwlnUpdate increments it once per frame, as Persona 4's 0x00764290)
 src/platform/state_dump.c	007ce2a0	p3	twin:007643a8
 src/platform/state_dump.c	0083a21c	p3	twin:0079b1cc
-src/render/p4gl_atomic.c	007ce738	p3	twin:007646d0
-src/render/p4gl_atomic.c	0095de14	p3	twin:00886494
-src/render/p4gl_atomic.c	0095de18	p3	twin:00886498
+src/render/p4rw_atomic.h	007ce738	p3	twin:007646d0
+src/render/p4rw_atomic.h	0095de14	p3	twin:00886494
+src/render/p4rw_atomic.h	0095de18	p3	twin:00886498
 src/render/p4gl_context.c	00100000	const	lowest guest RAM address / 2^20 words of texture memory
 src/render/p4gl_device.c	00100000	const	lowest guest RAM address / 2^20 words of texture memory
 src/render/p4gl_device.c	0077e710	p3	twin:0070b840
@@ -899,10 +899,10 @@ src/render/p4gl_image.c	00965840	p3	twin:0088cac0
 src/render/p4gl_image.c	00965844	p3	twin:0088cac4
 src/render/p4gl_image.c	00965848	p3	twin:0088cac8
 src/render/p4gl_image.c	0096584c	p3	twin:0088cacc
-src/render/p4gl_raster.c	007cea70	p3	twin:007649f0
-src/render/p4gl_raster.c	007cea74	p3	twin:007649f4
-src/render/p4gl_raster.c	007ceaa8	p3	manual:skyRasterExt (gp-0x4248), written by func_004e00e0 (RwRasterRegisterPlugin(0x5c, 0x40c)) and read by RASTERCREATE func_004db350 at 0x004db380
-src/render/p4gl_state.c	00960088	p3	twin:008872f8
+src/render/p4rw_raster.c	007cea70	p3	twin:007649f0
+src/render/p4rw_raster.c	007cea74	p3	twin:007649f4
+src/render/p4rw_raster.c	007ceaa8	p3	manual:skyRasterExt (gp-0x4248), written by func_004e00e0 (RwRasterRegisterPlugin(0x5c, 0x40c)) and read by RASTERCREATE func_004db350 at 0x004db380
+src/render/p4rw_state.c	00960088	p3	twin:008872f8
 src/vu0.c	00800000	const	float implicit bit
 src/cri/ahx.c	007c3138	p3	own:0054e048
 overrides/004adca0.c	00960188	p3	own:004adca0
