@@ -13,6 +13,10 @@
 #define CAPTURE DATA_DIR "/date94-1583-v4fmt.p3f"
 #define VARIANT_FILE DATA_DIR "/variant.txt"
 
+/* gxm.c stamps a movie picture with the game's flip count; the replay app has no game and no movie. */
+uint32_t p4pc_flip_count(void);
+uint32_t p4pc_flip_count(void) { return 0; }
+
 static uint8_t *read_file(const char *path, size_t *size)
 {
     FILE *f = fopen(path, "rb");
