@@ -765,9 +765,10 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind)
         }
     }
     if (s->fog) {
-        d->fogColour[0] = (float)(s->fogColor & 0xffu) / 255.0f;
+        /* rwRENDERSTATEFOGCOLOR is a << 24 | r << 16 | g << 8 | b, as p4gl_atomic.c reads it. */
+        d->fogColour[0] = (float)((s->fogColor >> 16) & 0xffu) / 255.0f;
         d->fogColour[1] = (float)((s->fogColor >> 8) & 0xffu) / 255.0f;
-        d->fogColour[2] = (float)((s->fogColor >> 16) & 0xffu) / 255.0f;
+        d->fogColour[2] = (float)(s->fogColor & 0xffu) / 255.0f;
     }
     d->texture = sampled(s->texture, s->filter, s->addressU, s->addressV);
     return d;
