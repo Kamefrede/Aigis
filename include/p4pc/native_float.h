@@ -1,6 +1,10 @@
 #ifndef P4PC_NATIVE_FLOAT_H
 #define P4PC_NATIVE_FLOAT_H
 
+/* Every unit of an OFF build sees this: the VU0 code takes its native vector route (src/vu0.c, config/rwclean/port/rwc_vu0.c) whatever the
+ * thread's mode. The game thread still enters the EE's scalar mode (src/crt.c); VU0's rounding showed no gameplay difference, the scalar mode did. */
+#define P4PC_NATIVE_FLOAT 1
+
 /* P4_EE_FLOAT=OFF (cmake/p3/050-flags.cmake) force-includes this into every unit: each call to an EE float helper of eefloat.h and
  * ee_dfloat.h becomes the native operation, whichever header (this tree's or Izanagi's) or generator (tools/p3_mirror.py's sqrt.s,
  * include/p4pc/vu0.h's sqrt/rsqrt, libc_rename.h's pow/log/sqrt/acos/fabs) wrote the call. The rule for the Vita: native floats,

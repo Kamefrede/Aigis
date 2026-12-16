@@ -179,11 +179,11 @@ void p4_vu0_madd(int dst, unsigned mask, int s, int t, int bc)
  * mask is a bit blend, so every unselected bit (NaN payloads included) is preserved. tests/vu0_helpers_test.c compares every operation with the scalar
  * helpers bit for bit on random and edge patterns, all lane masks, broadcasts, destinations and aliases. P4PC_VU0_SIMD=0 (or P4PC_EE_ROUNDING=near,
  * where DAZ/FTZ are off) keeps the scalar helpers. */
-#if defined(__SSE2__) || defined(__aarch64__)
+#if defined(__SSE2__) || defined(__aarch64__) || (defined(P4PC_NATIVE_FLOAT) && defined(__ARM_NEON))
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 #include "p4pc/hostmath.h"
@@ -200,6 +200,7 @@ int p4pc_vu0_simd = 0; /* the counting build's helpers are the lane-by-lane ones
 int p4pc_vu0_simd = 1;
 #endif
 
+#ifndef P4PC_NATIVE_FLOAT
 /* The packed operations are exact only in the EE float mode (round toward zero, flush-to-zero, denormals-are-zero): the calling thread has to be in it. */
 static int thread_in_ee_mode(void)
 {
@@ -209,6 +210,7 @@ static int thread_in_ee_mode(void)
     return (_mm_getcsr() & P4PC_MXCSR_EE) == P4PC_MXCSR_EE;
 #endif
 }
+#endif
 
 /* src/crt.c calls this on the game thread, after p4pc_fpu_ee_mode(), with P4PC_VU0_SIMD's verdict (0 keeps the scalar helpers). */
 void p4pc_vu0_simd_init(int on)
@@ -216,7 +218,12 @@ void p4pc_vu0_simd_init(int on)
 #ifdef P4PC_VU0_COUNT
     on = 0;
 #endif
+#ifdef P4PC_NATIVE_FLOAT
+    /* native floats: the packed operations are the native route, whatever the thread's mode */
+    p4pc_vu0_simd = on;
+#else
     p4pc_vu0_simd = on && thread_in_ee_mode();
+#endif
 }
 
 static inline p4v_f ld_f(const P4Vu0Reg *r) { return *(const p4v_mf *)r->f; }
@@ -427,7 +434,7 @@ void p4_vu0_ftoi_s(int dst, unsigned mask, int s)
         const p4v_f x = ld_f(&p4pc_vu0.vf[s]);
         p4v_i r;
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__ARM_NEON)
         r = (p4v_i)vcvtq_s32_f32((float32x4_t)x);                  /* saturates; NaN gives 0 */
 #else
         {
@@ -442,4 +449,4 @@ void p4_vu0_ftoi_s(int dst, unsigned mask, int s)
         store_bits(dst == P4_VU_ACC ? &p4pc_vu0.acc : &p4pc_vu0.vf[dst], mask, (p4v_u)r);
     }
 }
-#endif /* __SSE2__ || __aarch64__ */
+#endif /* __SSE2__ || __aarch64__ || native floats with NEON */

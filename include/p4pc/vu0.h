@@ -371,7 +371,7 @@ static inline void p4_vu0_ftoi(int dst, unsigned mask, int s)
  * one bit-level fix-up for four lanes, with the same result bits in the EE float mode (the comment there has the argument; tests/vu0_helpers_test.c the
  * proof). The helpers above stay defined (tests and the P4PC_VU0_SIMD=0 path use them); only their names are redirected. The declarations are out of
  * line so that no vector code reaches the mirrored units. */
-#if defined(__SSE2__) || defined(__aarch64__)
+#if defined(__SSE2__) || defined(__aarch64__) || (defined(P4PC_NATIVE_FLOAT) && defined(__ARM_NEON))
 extern int p4pc_vu0_simd;
 void p4pc_vu0_simd_init(int on);
 void p4_vu0_mul_s(int dst, unsigned mask, int s, int t, int bc);

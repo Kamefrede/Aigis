@@ -11,7 +11,7 @@
  * which are port code) run in round-to-nearest for the call. Everything else is deliberately left in the EE mode, Mesa's llvmpipe
  * included: its worker threads inherit the creating thread's MXCSR, and with them truncating, the software rasteriser's colour and
  * coordinate conversions match the GS's truncating pipeline better than nearest does (every scene gate's MAD drops, docs/renderer_port.md).
- * No-ops on targets without SSE2. */
+ * AArch64 and 32-bit ARM with VFP set the same mode in FPCR / FPSCR. No-ops on other targets. */
 #ifndef P4PC_HOSTMATH_H
 #define P4PC_HOSTMATH_H
 
@@ -20,7 +20,7 @@
 #include <string.h>
 
 
-#if defined(__SSE2__) || defined(__aarch64__)
+#if defined(__SSE2__) || defined(__aarch64__) || (defined(__arm__) && defined(__ARM_FP))
 #if defined(__SSE2__)
 #include <xmmintrin.h>
 
@@ -63,9 +63,10 @@ static inline int p4pc_fpu_ee_mode(void)
     return 1;
 }
 
-#else /* __aarch64__ */
-/* AArch64: the same mode in FPCR (RMode = 0b11 round toward zero, FZ = flush denormal inputs and results to zero), per thread. The nearest-rounded division and
- * square root need nothing from the unit (include/p4pc/eefloat.h computes them in integers). */
+#else /* __aarch64__, or 32-bit ARM with VFP */
+/* AArch64: the same mode in FPCR (RMode = 0b11 round toward zero, FZ = flush denormal inputs and results to zero), per thread. 32-bit ARM's FPSCR has RMode and FZ at the
+ * same bits; they govern VFP scalar instructions only, NEON always rounds to nearest with flush-to-zero. The nearest-rounded division and square root need nothing from
+ * the unit (include/p4pc/eefloat.h computes them in integers). */
 #define P4PC_FPCR_RC_MASK (3ul << 22)
 #define P4PC_FPCR_EE ((3ul << 22) | (1ul << 24))
 
@@ -73,11 +74,19 @@ static inline unsigned long p4pc_fpcr_get(void)
 {
     unsigned long v;
 
+#if defined(__aarch64__)
     __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+#else
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(v));
+#endif
     return v;
 }
 
+#if defined(__aarch64__)
 static inline void p4pc_fpcr_set(unsigned long v) { __asm__ volatile("msr fpcr, %0" : : "r"(v)); }
+#else
+static inline void p4pc_fpcr_set(unsigned long v) { __asm__ volatile("vmsr fpscr, %0" : : "r"(v)); }
+#endif
 
 static inline unsigned p4pc_fpu_host_enter(void)
 {

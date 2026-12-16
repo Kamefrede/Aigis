@@ -102,6 +102,13 @@ static __attribute__((noinline)) void rwcVuTransformSlow(RwV3d *out, RwV3d *acc,
  * not the VU0's, and leaves vector arithmetic alone. (tests/rwc_vu0_fast_test.c compares both routes bit for bit.) */
 typedef float RwcVuV4 __attribute__((vector_size(16), aligned(4), may_alias));
 
+/* Native floats (P4_EE_FLOAT=OFF, include/p4pc/native_float.h): the native route always. Its tests (no operand with an all-ones exponent, the thread in the
+ * EE float mode) only decide where the host's instructions equal the EE's arithmetic, which these builds do not emulate. */
+#ifdef P4PC_NATIVE_FLOAT
+#define RWC_VU_EE_TEST(test) 1
+#else
+#define RWC_VU_EE_TEST(test) (test)
+
 /* The thread's float mode is the EE's: round toward zero, flush to zero, denormals are zero. */
 static inline int rwcVuNativeMode(void)
 {
@@ -116,6 +123,7 @@ static inline int rwcVuNativeMode(void)
     return 0;
 #endif
 }
+#endif
 
 /* Bit 31 of the result is set when v has an all-ones exponent (infinity or NaN), clear for every other float. */
 static inline RwUInt32 rwcVuMaxExp(RwReal v)
@@ -126,16 +134,21 @@ static inline RwUInt32 rwcVuMaxExp(RwReal v)
 /* 1 when m can go through the native route: the EE mode and no entry with an all-ones exponent. */
 static inline int rwcVuNativeMatrix(const RwMatrix *m)
 {
+#ifdef P4PC_NATIVE_FLOAT
+    (void)m;
+    return 1;
+#else
     const RwUInt32 f = rwcVuMaxExp(m->right.x) | rwcVuMaxExp(m->right.y) | rwcVuMaxExp(m->right.z) | rwcVuMaxExp(m->up.x) | rwcVuMaxExp(m->up.y) | rwcVuMaxExp(m->up.z) |
                        rwcVuMaxExp(m->at.x) | rwcVuMaxExp(m->at.y) | rwcVuMaxExp(m->at.z) | rwcVuMaxExp(m->pos.x) | rwcVuMaxExp(m->pos.y) | rwcVuMaxExp(m->pos.z);
 
     return (f & 0x80000000u) == 0 && rwcVuNativeMode();
+#endif
 }
 
 /* rwcVuTransformSlow's result; native is rwcVuNativeMatrix(m), checked by the caller once for many inputs. */
 static inline __attribute__((always_inline)) void rwcVuTransform(RwV3d *out, RwV3d *acc, RwReal x, RwReal y, RwReal z, const RwMatrix *m, int point, int native)
 {
-    if (native && ((rwcVuMaxExp(x) | rwcVuMaxExp(y) | rwcVuMaxExp(z)) & 0x80000000u) == 0) {
+    if (native && RWC_VU_EE_TEST(((rwcVuMaxExp(x) | rwcVuMaxExp(y) | rwcVuMaxExp(z)) & 0x80000000u) == 0)) {
         /* The matrix may sit at any 4-byte aligned address (a local of the game's code that the callers laid out as plain floats): launder the pointer so that the compiler,
          * which takes an RwMatrix to be 16-byte aligned, does not fold these loads into aligned vector memory operands. */
         const char *mp = (const char *)m;
@@ -225,8 +238,8 @@ static void rwcVu0MatrixProductLean(RwMatrix *dst, const RwMatrix *a, const RwMa
     a1 = rwcVuLoad4(ap + __builtin_offsetof(RwMatrix, up));
     a2 = rwcVuLoad4(ap + __builtin_offsetof(RwMatrix, at));
     a3 = rwcVuLoad4(ap + __builtin_offsetof(RwMatrix, pos));
-    if (rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P) | rwcVuExpFlags(a0) | rwcVuExpFlags(a1) | rwcVuExpFlags(a2) | rwcVuExpFlags(a3)) &&
-        rwcVuNativeMode()) {
+    if (RWC_VU_EE_TEST(rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P) | rwcVuExpFlags(a0) | rwcVuExpFlags(a1) | rwcVuExpFlags(a2) | rwcVuExpFlags(a3)) &&
+        rwcVuNativeMode())) {
         r0 = rwcVuRow(RWC_VU_SPLAT(a0, 0), RWC_VU_SPLAT(a0, 1), RWC_VU_SPLAT(a0, 2), R, U, A);
         r1 = rwcVuRow(RWC_VU_SPLAT(a1, 0), RWC_VU_SPLAT(a1, 1), RWC_VU_SPLAT(a1, 2), R, U, A);
         r2 = rwcVuRow(RWC_VU_SPLAT(a2, 0), RWC_VU_SPLAT(a2, 1), RWC_VU_SPLAT(a2, 2), R, U, A);
@@ -267,8 +280,8 @@ static void rwcVuTransformOneLean(RwV3d *out, const RwV3d *in, const RwMatrix *m
     U = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, up));
     A = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, at));
     P = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, pos));
-    if (rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P)) && ((rwcVuMaxExp(x) | rwcVuMaxExp(y) | rwcVuMaxExp(z)) & 0x80000000u) == 0 &&
-        rwcVuNativeMode()) {
+    if (RWC_VU_EE_TEST(rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P)) && ((rwcVuMaxExp(x) | rwcVuMaxExp(y) | rwcVuMaxExp(z)) & 0x80000000u) == 0 &&
+        rwcVuNativeMode())) {
         const RwcVuV4 vx = {x, x, x, x}, vy = {y, y, y, y}, vz = {z, z, z, z};
 
         r = rwcVuRow(vx, vy, vz, R, U, A);
@@ -298,12 +311,12 @@ static void rwcVuTransformManyLean(RwV3d *out, const RwV3d *in, RwInt32 count, c
     U = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, up));
     A = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, at));
     P = rwcVuLoad4(mp + __builtin_offsetof(RwMatrix, pos));
-    native = rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P)) && rwcVuNativeMode();
+    native = RWC_VU_EE_TEST(rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P)) && rwcVuNativeMode());
     cur = in[0];
     for (i = 0; i < count; i++) {
         RwV3d next = (i + 1 < count) ? in[i + 1] : cur;   /* the last iteration has no next vector to keep alive: no read of in[count] */
 
-        if (native && ((rwcVuMaxExp(cur.x) | rwcVuMaxExp(cur.y) | rwcVuMaxExp(cur.z)) & 0x80000000u) == 0) {
+        if (native && RWC_VU_EE_TEST(((rwcVuMaxExp(cur.x) | rwcVuMaxExp(cur.y) | rwcVuMaxExp(cur.z)) & 0x80000000u) == 0)) {
             const RwcVuV4 vx = {cur.x, cur.x, cur.x, cur.x}, vy = {cur.y, cur.y, cur.y, cur.y}, vz = {cur.z, cur.z, cur.z, cur.z};
             RwcVuV4 r = rwcVuRow(vx, vy, vz, R, U, A);
 

@@ -69,17 +69,20 @@ void p4pc_kernel_pre_init(void) {
         p4_fn_cache_enable(!(fnc != NULL && fnc[0] == '0'));
     }
 #endif
-    /* Game code runs with the EE's rounding (include/p4pc/hostmath.h). */
+    /* Game code runs with the EE's scalar rounding (include/p4pc/hostmath.h), native floats (P4_EE_FLOAT=OFF) included: with round to nearest, timing and battle
+     * outcomes differ from the PS2's. */
     if (p4pc_fpu_ee_mode()) {
 #if defined(__aarch64__)
         fprintf(stderr, "p4pc: EE float mode (FPCR round toward zero, FZ)\n");
+#elif defined(__arm__)
+        fprintf(stderr, "p4pc: EE float mode (FPSCR round toward zero, FZ)\n");
 #else
         fprintf(stderr, "p4pc: EE float mode (MXCSR round toward zero, FTZ, DAZ)\n");
 #endif
     }
-#if defined(__SSE2__) || defined(__aarch64__)
+#if defined(__SSE2__) || defined(__aarch64__) || (defined(P4PC_NATIVE_FLOAT) && defined(__ARM_NEON))
     {
-        /* the packed VU0 operations (src/vu0.c; the thread must be in the EE mode, which p4pc_vu0_simd_init checks); P4PC_VU0_SIMD=0 keeps the lane-by-lane helpers */
+        /* the packed VU0 operations (src/vu0.c; with the EE float rules the thread must be in the EE mode, which p4pc_vu0_simd_init checks); P4PC_VU0_SIMD=0 keeps the lane-by-lane helpers */
         const char *simd = getenv("P4PC_VU0_SIMD");
 
         p4pc_vu0_simd_init(!(simd != NULL && simd[0] == '0'));
