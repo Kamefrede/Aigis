@@ -1076,3 +1076,8 @@ src/platform/dt.c	007ce064	p3	manual:`static KwlnTask* sStagedTaskHead; // 007ce
 src/platform/dt.c	007ce07c	p3	manual:`static KwlnTask* sRunningTaskHead; // 007ce07c` of decomp/src/Kernel/Kwln/kwlnTask.c
 src/platform/dt.c	007e0940	p3	manual:`HPad gPads[HPAD_PORT_MAX]; // 007e0940` of decomp/src/h_pad.c
 src/platform/dt.c	00959ed0	p3	manual:gItfMesManager.pool.usedHead (0x959ec0 + 0x10), as src/platform/pad/input_script.c A_ITFMES_USED
+src/render/p4gl_rt2d.c	0095ef88	p3	manual:gSky2Rt2dBrush, the current Rt2d brush (func_0046bd00 / func_00470e10)
+src/render/p4gl_rt2d.c	0095efac	p3	manual:func_0046bd00 fill rectangle left (bounds from func_004ac020)
+src/render/p4gl_rt2d.c	0095efb0	p3	manual:func_0046bd00 fill rectangle top
+src/render/p4gl_rt2d.c	0095efbc	p3	manual:func_0046bd00 fill rectangle 1/(right-left)
+src/render/p4gl_rt2d.c	0095efc0	p3	manual:func_0046bd00 fill rectangle 1/(bottom-top)

@@ -51,6 +51,9 @@ CODE_RANGES = list(PROFILE["code_ranges"])
 # Every word of DATA_RANGES that holds a code address, with the retail ELF's SHA-256 and image bounds
 # (`gen_port.py fnptr-words` writes it from the ELF): the build reads this file, so it needs no retail input.
 FNPTR_WORDS = ROOT / "config" / "retail_fnptr_words.txt"
+# Reviewed data addresses that must never be patched as function pointers (a data table word whose value
+# happens to equal a code address). Documented in the file; skipped by function_pointer_words.
+FNPTR_EXCLUDES = ROOT / "config" / "fnptr_word_excludes.txt"
 
 SYMBOL_RE = re.compile(r"^\s*(\w+)\s*=\s*0x([0-9A-Fa-f]{8});\s*//\s*type:(\w+)")
 MARKER_RE = re.compile(r"^[ \t]*//[ \t]*FUN_([0-9A-Fa-f]{8})\b", re.M)
@@ -4663,10 +4666,31 @@ def pointer_word_rows(data, base):
     return rows
 
 
-def function_pointer_words(rows, starts):
+def read_fnptr_word_excludes(path=None):
+    """Addresses in config/fnptr_word_excludes.txt: data words that collide with code addresses and are not pointers."""
+    path = Path(path) if path else FNPTR_EXCLUDES
+    out = set()
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="ascii").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        f = line.split()
+        if len(f) < 2 or not re.fullmatch(r"[0-9a-fA-F]{8}", f[0]):
+            die(f"{path}: expected <word address> <retail word> <row> <col>, got {line!r}")
+        out.add(int(f[0], 16))
+    return out
+
+def function_pointer_words(rows, starts, excludes=None):
     """Yield known function pointers. A word that looks like a string literal (`p+N\0` is also the function start 0x004E2B70) is a pointer when its
-    value is a function the build knows and the row records the value (Persona 3's retail_fnptr_words.txt does: `<addr> s <value>`)."""
+    value is a function the build knows and the row records the value (Persona 3's retail_fnptr_words.txt does: `<addr> s <value>`).
+    Reviewed data-word collisions (config/fnptr_word_excludes.txt, e.g. gPcLevelStats) are never pointers."""
+    if excludes is None:
+        excludes = read_fnptr_word_excludes()
     for va, value, in_string in rows:
+        if va in excludes:
+            continue
         if value is not None and value in starts:
             yield va, value
 

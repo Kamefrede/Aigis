@@ -1,0 +1,34 @@
+# Reviewed non-pointer data words that collide with retail code addresses.
+# tools/gen_port.py function_pointer_words skips these addresses. On 32-bit builds p4pc_apply_patches
+# (src/image.c) overwrites the guest data word with a native function pointer; on 64-bit builds it leaves
+# the word intact (only a signature is registered), so lx/w32 corrupted the retail table and l64/w64 did not.
+# gPcLevelStats (0x005dc1e0..0x005dd2dc, 99 rows x 11 x {u16 hp, u16 sp}): packed sp<<16|hp words that
+# equal a known function start (e.g. 0x002a0050 = btlMainCreateColorWorkPacket, also Junpei level 2 hp 80 sp 42).
+# line: <word address> <retail word value> <level row 0-based> <pcId column>
+# host test: tools/p3/tests/fnptr_words_test.py
+005dc1e4 0029003c 0 1
+005dc208 00210048 0 10
+005dc210 00310048 1 1
+005dc21c 002f004c 1 4
+005dc220 002a0050 1 5
+005dc228 002d004c 1 7
+005dc230 0034004c 1 9
+005dc244 00310060 2 3
+005dc248 00370058 2 4
+005dc24c 0031005c 2 5
+005dc254 00340058 2 7
+005dc25c 003c0058 2 9
+005dc260 002e0064 2 10
+005dc26c 004a0050 3 2
+005dc28c 00340070 3 10
+005dc298 00530058 4 2
+005dc2b8 003a007c 4 10
+005dc2c0 004d0070 5 1
+005dc2c4 00590060 5 2
+005dc2d0 0042007c 5 5
+005dc2f4 0048008c 6 3
+005dc2f8 00500080 6 4
+005dc304 004c0080 6 7
+005dc30c 00590080 6 9
+005dc33c 0048009c 7 10
+005dc354 00530098 8 5
