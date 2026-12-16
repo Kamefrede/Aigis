@@ -169,6 +169,10 @@ option(P4_EE_COUNT "count the EE float rules' triggers (dev measurement)" OFF)
 if(P4_EE_COUNT)
   set_source_files_properties(src/platform/ee_float.c PROPERTIES COMPILE_DEFINITIONS P4PC_EE_COUNT=1)
 endif()
+if(NOT P4_EE_FLOAT)
+  set_property(SOURCE src/platform/ee_float.c src/platform/ee_dfloat.c APPEND PROPERTY COMPILE_DEFINITIONS P4PC_EE_FLOAT_IMPL=1)
+  target_sources(p3port PRIVATE src/platform/native_float.c)
+endif()
 
 # The build id (include/p4pc/build_id.h): which git commit, and whether the tree was dirty, this binary was built from.
 set(P4_BUILD_ID_C "${P4_GEN}/p4_build_id.c")

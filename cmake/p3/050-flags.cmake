@@ -114,6 +114,17 @@ option(P4PC_GLES "Default to the OpenGL ES 3.0 renderer path instead of desktop 
 if(P4PC_GLES)
   list(APPEND P4_PORT_DEFINES P4PC_GL_API_ES_DEFAULT=1)
 endif()
+if(NOT P4_EE_FLOAT)
+  # native floats: no unit rewritten to the EE's arithmetic (the launchers that run regardless keep their printf work), and every direct
+  # call of an EE float helper becomes the native operation (include/p4pc/native_float.h)
+  set(P4_EE_FLOAT_OPS none)
+  # -fno-math-errno (the Vita target has it already): sqrtf is the instruction, with no errno fallback call to the host libm, which
+  # tools/gen_port.py refuses in a decomp unit (libc_rename.h's rwSqrtMacro, which the EE rewrite used to turn into p4pc_ee_sqrt)
+  list(APPEND P4_TARGET_FLAGS -fno-math-errno -include "${CMAKE_SOURCE_DIR}/include/p4pc/native_float.h")
+  if(P4_PORT64_ENV)
+    list(TRANSFORM P4_PORT64_ENV REPLACE "^(P4_PORT(64|32)_TARGET=.*)$" "\\1 -fno-math-errno -include ${CMAKE_SOURCE_DIR}/include/p4pc/native_float.h")
+  endif()
+endif()
 add_compile_options(${P4_TARGET_FLAGS})
 set(P4_OPT "O2" CACHE STRING "optimisation level of every unit: O0, O1, O2, O3")
 set(P4_DEBUG_INFO "g1" CACHE STRING "debug info of every unit: g (full), g1 (line tables), empty (none)")
