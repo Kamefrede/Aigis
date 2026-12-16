@@ -10,6 +10,7 @@
 #ifdef __vita__
 #include "gxm/gxm.h"
 #endif
+#include "p4pc/gmem.h"
 #include "p4pc/settings.h"
 
 #define P4_FRAME_W 640
@@ -118,9 +119,12 @@ void p4gl_frame_mask_restore(void) {}
 
 void p4gl_im2d_flush(void) {}
 
-/* Movies reach the packet stream in design slice 4; until then nothing is drawn, so movie_upload.c skips the picture upload. */
+/* movie_upload.c uploads a picture only when this says the flip is drawn. The Vita draws every flip; elsewhere the packet build draws none. */
 int p4gl_gl_draw_enabled(void)
 {
+#ifdef __vita__
+    return 1;
+#endif
     return 0;
 }
 
@@ -130,8 +134,12 @@ int p4gl_raster_set_rgba(P4RwRaster *raster, const uint8_t *rgba, int32_t width,
     return -1;
 }
 
+/* The movie picture's planes go to the GXM back half as they are: its sampler converts them (gxm.c p3gxm_movie_picture). */
 int p4gl_raster_set_yuv420(P4RwRaster *raster, const uint8_t *const plane[3], const int32_t stride[3], int32_t width, int32_t height)
 {
+#ifdef __vita__
+    return p3gxm_movie_picture(P4_H2G(raster), raster->width, raster->height, plane, stride, width, height);
+#endif
     (void)raster; (void)plane; (void)stride; (void)width; (void)height;
     return -1;
 }

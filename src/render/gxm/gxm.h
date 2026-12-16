@@ -22,6 +22,12 @@ int p3gxm_live_shot(const char *path);
 
 /* The game's side (live.c): hand a finished flip's stream to the render thread; ask for and poll a shot of the next presented frame. */
 void p3gxm_submit(const uint8_t *data, size_t size);
+
+/* The movie picture (gxm.c). The game thread hands each drawn picture's planes for the movie raster at rasterGuest (0 on success);
+ * p3gxm_submit binds the latest one to the flip; the render thread selects a flip's picture before it walks the flip's stream. */
+int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, const uint8_t *const plane[3], const int32_t stride[3], int32_t w, int32_t h);
+int p3gxm_movie_latest(void);
+void p3gxm_movie_use(int picture);
 void p3gxm_shot_request(const char *path);
 int p3gxm_shot_written(void);
 

@@ -1,0 +1,10 @@
+# Scenario `movie` (tools/p3vita/scenario.sh, no save, P4PC_MOVIE_CLOCK=tick): boot and let the opening movie play, a picture ~10 s and ~30 s in, then skip it.
+# The tick clock advances the movie one picture step per flip, so a shot lands on the same picture however fast the host draws.
+wait title=5 timeout=3000
+measure
+sleep 300
+shot ten
+sleep 600
+shot thirty
+spam start every=40 until title=8 timeout=4000
+exit 0

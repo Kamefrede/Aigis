@@ -13,6 +13,7 @@
 typedef struct {
     uint8_t *data;
     size_t size, cap;
+    int picture; /* the movie picture the flip draws (p3gxm_movie_latest at submit) */
 } Slot;
 
 static Slot sSlot[2];
@@ -31,6 +32,7 @@ static int render_thread(SceSize args, void *argp)
         sceKernelWaitSema(sFull, 1, NULL);
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
+        p3gxm_movie_use(sSlot[read].picture);
         p3gxm_live_frame(sSlot[read].data, sSlot[read].size);
         p3vita_pmu_mark_render();
         if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE)) {
@@ -79,6 +81,7 @@ void p3gxm_submit(const uint8_t *data, size_t size)
     }
     memcpy(s->data, data, size);
     s->size = size;
+    s->picture = p3gxm_movie_latest();
     sWrite ^= 1u;
     sceKernelSignalSema(sFull, 1);
 }

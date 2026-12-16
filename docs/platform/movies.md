@@ -63,6 +63,14 @@ An allocation returning no task is not a successfully played movie.
 Golden's VP9 movies on Android decode on the hardware decoder and are scaled on the GPU, with libavcodec and libswscale as the fallback and the desktop path:
 [hardware decode](https://github.com/Raikaru/Izanagi/blob/main/docs/golden_mode/movies.md#hardware-decode-android), [measurements](../movie_player.md#7-goldens-movies-on-android-hardware-decode-and-gpu-scaling).
 
+## The Vita's picture
+
+The Vita's packet build sends the decoded picture to the GXM back half as YUV, with no CPU conversion. `movie_upload.c` takes its GPU path
+(`p4gl_raster_set_yuv420`), and `context_packet.c` hands the three planes to `p3gxm_movie_picture` (`src/render/gxm/gxm.c`). The game thread
+copies them into the next of three `YUV420P3_CSC0` textures, padded to the GS's power-of-two size that the guest UVs address. GXM's sampler
+converts YUV to RGB (BT.601, video range), so the movie quad shares the Im fragment program. `p3gxm_submit` binds the latest picture to its
+flip, and the render thread samples it wherever a draw names the movie raster. The game's own Im2D quad places the picture, as on Linux.
+
 ## Picture fitting
 
 A movie is drawn as the original 4:3 picture with the shorter movie's authored letterboxing (under `video.aspect = 16:9`, as the widescreen patch's quad:

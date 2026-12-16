@@ -124,6 +124,7 @@ the run's `heartbeat.log` is copied beside its `orpheus.log`.
 | `rooftop` | `dorm-4-7-evening` | the first fight, two Cowardly Maya on the roof in the 4/9 Dark Hour, start to end; its `maya` shot is the smoke route's flip 45994 checkpoint (#63) |
 | `town` | `dorm-4-21-evening` | Paulownia Mall, 4/21 Evening, the hero walking |
 | `boss` | `tartarus-entrance-4-30` | the Thebel 5F guardian of 4/30, the fight's first 900 flips after the first wheel |
+| `movie` | none | the opening movie under the tick clock (`P4PC_MOVIE_CLOCK=tick`): shots `ten` and `thirty` 300 and 900 flips in, then Start skips it |
 | `date94` | `entrance-1-31` | an Adamah fight, 1/31 Dark Hour: the hero's wheel and a Morning Star cast (`wheel`, `cast45`, `cast75`: the DATE shadows, the crystals and the cast's swirl, #94) |
 
 `tools/p3vita/make-saves.sh [NAME...]` makes the saves from New Game by the repo's routes, each from the one before it (`--list` shows the

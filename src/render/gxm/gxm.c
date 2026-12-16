@@ -502,6 +502,7 @@ static void *sAssetBody[MAX_ASSETS];    /* a geometry's packet, copied into a ge
 static void *sAssetGpu[MAX_ASSETS];     /* a raster's palette and texels, or a geometry's mesh vertices */
 static size_t sAssetBodyBytes[MAX_ASSETS];
 static uint32_t sNextAsset;
+static uint32_t sAssetGuest[MAX_ASSETS]; /* a raster's guest address: the movie picture names its raster by it */
 
 static int asset_slot(uint32_t index)
 {
@@ -553,6 +554,7 @@ static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pi
 
 static void upload_raster(uint32_t asset, const P4PktRaster *r)
 {
+    sAssetGuest[asset] = r->guest;
     const uint8_t *pixels = (const uint8_t *)(r + 1), *palette = pixels + r->pixelBytes;
     /* A frame raster (p4rw_raster.c: 640x448, 32-bit, no pixels): an effect samples the presented frame. The design's display raster is
      * the colour surface last presented, sampled in place (sampled() binds it per frame), with no copy. */
@@ -668,12 +670,76 @@ static unsigned sDrawCount;
 static int sPassSlot[MAX_PASSES]; /* the target raster's asset slot of each pass; [0] unused (the main target) */
 static unsigned sPassCount = 1, sPass;
 
+/* The movie picture. The game's movie raster has no pixels (rwRASTERDONTALLOCATE): the decoder's three planes are its picture. The game
+ * thread copies each drawn picture into the next of three YUV420P3 textures, padded to the GS's power-of-two size the guest UVs address
+ * (641/1024 by 449/512 for 640x448); GXM's sampler converts it to RGB (CSC0: BT.601, video range, as the IPU). Three, because the flip the
+ * GPU draws, the flip queued behind it and the flip the game is recording may each hold a different picture. */
+#define PICTURES 3
+#define PICTURE_W 1024u
+#define PICTURE_H 512u
+typedef struct {
+    uint8_t *mem;
+    uint32_t guest, width, height; /* the raster's guest address and the texture's padded size */
+} Picture;
+static Picture sPicture[PICTURES];
+static int sPictureLatest = -1; /* written by the game thread, read by it at submit */
+static int sPictureUsed = -1;   /* the picture of the flip the render thread is walking */
+
+static uint32_t pow2(uint32_t v)
+{
+    uint32_t p = 1;
+    while (p < v) p <<= 1;
+    return p;
+}
+
+int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, const uint8_t *const plane[3], const int32_t stride[3], int32_t w, int32_t h)
+{
+    const uint32_t texW = pow2((uint32_t)rasterW), texH = pow2((uint32_t)rasterH);
+    if (w <= 0 || h <= 0 || w > rasterW || h > rasterH || texW > PICTURE_W || texH > PICTURE_H) return -1;
+    const int b = (sPictureLatest + 1) % PICTURES;
+    Picture *p = &sPicture[b];
+    const size_t lumaBytes = (size_t)texW * texH, chromaBytes = lumaBytes / 4;
+    if (p->mem == NULL) {
+        p->mem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PICTURE_W * PICTURE_H * 3u / 2u, SCE_GXM_MEMORY_ATTRIB_READ);
+        if (p->mem == NULL) return -1;
+    }
+    if (p->width != texW || p->height != texH) { /* the padding outside the picture is black */
+        memset(p->mem, 16, lumaBytes);
+        memset(p->mem + lumaBytes, 128, chromaBytes * 2);
+        p->width = texW;
+        p->height = texH;
+    }
+    const uint32_t cw = ((uint32_t)w + 1u) / 2u, ch = ((uint32_t)h + 1u) / 2u;
+    uint8_t *y = p->mem, *u = y + lumaBytes, *v = u + chromaBytes;
+    for (int32_t row = 0; row < h; row++) memcpy(y + (size_t)row * texW, plane[0] + (size_t)row * (size_t)stride[0], (size_t)w);
+    for (uint32_t row = 0; row < ch; row++) {
+        memcpy(u + (size_t)row * texW / 2u, plane[1] + (size_t)row * (size_t)stride[1], cw);
+        memcpy(v + (size_t)row * texW / 2u, plane[2] + (size_t)row * (size_t)stride[2], cw);
+    }
+    p->guest = rasterGuest;
+    __atomic_store_n(&sPictureLatest, b, __ATOMIC_RELEASE);
+    return 0;
+}
+
+int p3gxm_movie_latest(void)
+{
+    return __atomic_load_n(&sPictureLatest, __ATOMIC_ACQUIRE);
+}
+
+void p3gxm_movie_use(int picture)
+{
+    sPictureUsed = picture;
+}
+
 /* A raster asset with a draw's filter and address modes; the 1x1 white texture when there is none. */
 static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addressU, uint32_t addressV)
 {
     const int slot = asset_slot(asset);
     SceGxmTexture t;
-    if (slot >= 0 && sFrameAsset[slot] && sLive && sLiveMem[sLiveBuffer] != NULL) {
+    const Picture *picture = sPictureUsed >= 0 ? &sPicture[sPictureUsed] : NULL;
+    if (slot >= 0 && picture != NULL && sAssetGuest[slot] == picture->guest) {
+        if (sceGxmTextureInitLinear(&t, picture->mem, SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0, picture->width, picture->height, 0) < 0) return sWhite;
+    } else if (slot >= 0 && sFrameAsset[slot] && sLive && sLiveMem[sLiveBuffer] != NULL) {
         /* the display raster: the surface presented last (sLiveBuffer; the frame being built draws into the other one) */
         static uint8_t told[MAX_ASSETS];
         if (!told[asset % MAX_ASSETS]) {
@@ -1108,6 +1174,7 @@ static void asset_free(int slot)
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
+    sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
     sAssetKey[slot] = 0;

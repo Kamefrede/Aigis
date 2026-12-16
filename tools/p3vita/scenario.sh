@@ -44,6 +44,7 @@ scenarios=(
     "town|dorm-4-21-evening|Paulownia Mall, 4/21 Evening, through the dorm's door and the Town Map (town)"
     "date94|entrance-1-31|the late-game Adamah fight: the wheel and a Morning Star cast (the destination-alpha study, #94)"
     "boss|tartarus-entrance-4-30|the Thebel 5F guardian (3 Venus Eagles), 4/30 Dark Hour, its first 900 flips (boss battle)"
+    "movie|-|the opening movie, from boot: a picture 300 and 900 flips in, then skipped (movies)"
 )
 
 usage() { echo "usage: $0 NAME [--vita] [--record] | --list" >&2; exit 2; }
@@ -66,6 +67,10 @@ for row in "${scenarios[@]}"; do
 done
 route="$routes/scenario-$name.route"
 [[ -n "$save" ]] || { echo "no scenario $name (--list)" >&2; exit 2; }
+# The game's settings a scenario needs on both platforms. The movie's tick clock (docs/platform/movies.md) steps the movie per flip, so
+# Linux and Vita3K shoot the same pictures at their different speeds.
+scenario_env=()
+[[ "$name" != movie ]] || scenario_env=(P4PC_MOVIE_CLOCK=tick)
 card=
 if [[ "$save" != - ]]; then
     card="$saves/$save"
@@ -82,7 +87,7 @@ run_linux() {
     local build="${P3VITA_LINUX_BUILD:-$cache/build-linux}"
     linux_options
     "$here/build.sh" "$build" "${options[@]}" -- p3pc >"$out/build.log" 2>&1 || { echo "build failed: $out/build.log" >&2; exit 1; }
-    "$here/run-linux.sh" -b "$build/p3pc" -o "$out" -r "$route" ${card:+-s "$card"} -t "$limit" P4PC_TURBO=2 || true
+    "$here/run-linux.sh" -b "$build/p3pc" -o "$out" -r "$route" ${card:+-s "$card"} -t "$limit" P4PC_TURBO=2 ${scenario_env[@]+"${scenario_env[@]}"} || true
 }
 
 run_vita() {
@@ -105,7 +110,7 @@ run_vita() {
     python3 "$routes/flatten.py" "$route" "$data/route.flat"
     cp "$data/route.flat" "$out/"
     printf '%s\n' "P4PC_INPUT_SCRIPT=$d/route.flat" "P4PC_SAVE_DIR=$d/save" P4PC_TURBO=2 P4PC_TRAP_CONTINUE=1 P4PC_INPUT_STATE_LOG=1 P4PC_DIAG=1 \
-        "P4PC_AUDIO_HASH=$d/audio.txt" "P4PC_CAPTURE_PNG=$d/shots/shot_%d.png" ${P3VITA_SCENARIO_ENV:-} >"$data/env.txt"
+        "P4PC_AUDIO_HASH=$d/audio.txt" "P4PC_CAPTURE_PNG=$d/shots/shot_%d.png" ${scenario_env[@]+"${scenario_env[@]}"} ${P3VITA_SCENARIO_ENV:-} >"$data/env.txt"
     local started=$SECONDS
     "$harness" exit -t "$limit" >"$out/tty.log" 2>>"$out/vita3k-harness.log" || true
     wall=$((SECONDS - started))
