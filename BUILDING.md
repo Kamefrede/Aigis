@@ -122,7 +122,7 @@ VitaSDK (`VITASDK` set to its prefix) with SDL3 and kubridge from vdpm (`vdpm sd
 with 4-byte enums, the platform layer (`p3port`, `src/platform/vita`) by VitaSDK's GCC with the SDK's short enums, and GCC links. The address model is the fixed-base one
 (`P4_GUEST_FIXED_BASE` below, `0x98000000` unless given), its block mapped through kubridge, which the Vita needs installed (`kubridge.skprx` under `*KERNEL` in `config.txt`).
 The floats are native: `-DP4_EE_FLOAT=OFF`. FFmpeg with the movie decoders comes from `tools/p3vita/build-ffmpeg.sh`, which prints its prefix.
-The Vita build makes no eboot yet: it compiles the game into a static archive, `libp3pc.a`, until the GXM driver and the root fix for the loader's conditional-`bl` relocations ([docs/p3/bug-classes.md](docs/p3/bug-classes.md) class 31) exist.
+The Vita build makes no eboot yet: it compiles the game into a static archive, `libp3pc.a`, until the GXM driver exists.
 
 ```sh
 export VITASDK=/usr/local/vitasdk
