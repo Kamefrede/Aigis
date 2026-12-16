@@ -19,6 +19,7 @@ runs=("$@")
 here="$(cd "$(dirname "$0")/.." && pwd)"
 saves="${P3VITA_SAVES:-$HOME/.cache/p3vita/saves}"
 agent="${VITA_AGENT_USE:-$HOME/tools/vita-agent-use}/vita-agent"
+export VITA_AGENT_CONFIG_DIR="${VITA_AGENT_CONFIG_DIR:-$HOME/.config/vita-agent-use}"
 data=ux0:data/Orpheus/Persona3FES
 declare -A save=([date94]=entrance-1-31 [battle]=tartarus-entrance-4-20 [town]=dorm-4-21-evening)
 
