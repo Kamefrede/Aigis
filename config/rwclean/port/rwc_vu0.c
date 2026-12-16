@@ -301,7 +301,7 @@ static void rwcVuTransformManyLean(RwV3d *out, const RwV3d *in, RwInt32 count, c
     native = rwcVuNoMaxExp(rwcVuExpFlags(R) | rwcVuExpFlags(U) | rwcVuExpFlags(A) | rwcVuExpFlags(P)) && rwcVuNativeMode();
     cur = in[0];
     for (i = 0; i < count; i++) {
-        RwV3d next = in[i + 1];
+        RwV3d next = (i + 1 < count) ? in[i + 1] : cur;   /* the last iteration has no next vector to keep alive: no read of in[count] */
 
         if (native && ((rwcVuMaxExp(cur.x) | rwcVuMaxExp(cur.y) | rwcVuMaxExp(cur.z)) & 0x80000000u) == 0) {
             const RwcVuV4 vx = {cur.x, cur.x, cur.x, cur.x}, vy = {cur.y, cur.y, cur.y, cur.y}, vz = {cur.z, cur.z, cur.z, cur.z};

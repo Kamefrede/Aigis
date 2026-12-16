@@ -1288,6 +1288,7 @@ static void P4GL_APIENTRY wBindVertexArray(GLuint a) { if (a != sBoundVao) { sBo
  * passed every call on; here a restore followed by the same setting never reaches the driver. */
 static signed char sCapD[8], sCapA[8];
 static GLenum sBlendD[4], sBlendA[4], sBlendEqD, sBlendEqA, sDepthFuncD, sDepthFuncA, sCullD, sCullA, sFrontD, sFrontA;
+static int sBlendSet; /* GL_ZERO is 0: sBlendD[0] != 0 cannot tell "no blend recorded yet" from a GL_ZERO source factor */
 static signed char sDepthMaskD = -1, sDepthMaskA = -1;
 static GLfloat sBlendColorD[4], sBlendColorA[4];
 static int sBlendColorSet;
@@ -1315,8 +1316,8 @@ static void cap_set(GLenum cap, int on)
 }
 static void P4GL_APIENTRY wEnable(GLenum cap) { cap_set(cap, 1); }
 static void P4GL_APIENTRY wDisable(GLenum cap) { cap_set(cap, 0); }
-static void P4GL_APIENTRY wBlendFunc(GLenum s, GLenum d) { sStateDirty = 1; sBlendD[0] = s; sBlendD[1] = d; sBlendD[2] = s; sBlendD[3] = d; }
-static void P4GL_APIENTRY wBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) { sStateDirty = 1; sBlendD[0] = a; sBlendD[1] = b; sBlendD[2] = c; sBlendD[3] = d; }
+static void P4GL_APIENTRY wBlendFunc(GLenum s, GLenum d) { sStateDirty = 1; sBlendSet = 1; sBlendD[0] = s; sBlendD[1] = d; sBlendD[2] = s; sBlendD[3] = d; }
+static void P4GL_APIENTRY wBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) { sStateDirty = 1; sBlendSet = 1; sBlendD[0] = a; sBlendD[1] = b; sBlendD[2] = c; sBlendD[3] = d; }
 static void P4GL_APIENTRY wBlendEquation(GLenum m) { sStateDirty = 1; sBlendEqD = m; }
 static void P4GL_APIENTRY wBlendColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a)
 {
@@ -1343,7 +1344,7 @@ static int state_pending(void)
         }
     }
     return (sBlendColorSet == 1 && memcmp(sBlendColorD, sBlendColorA, sizeof sBlendColorD) != 0) ||
-           (sBlendD[0] != 0 && memcmp(sBlendD, sBlendA, sizeof sBlendD) != 0) || (sBlendEqD != 0 && sBlendEqD != sBlendEqA) ||
+           (sBlendSet && memcmp(sBlendD, sBlendA, sizeof sBlendD) != 0) || (sBlendEqD != 0 && sBlendEqD != sBlendEqA) ||
            (sDepthFuncD != 0 && sDepthFuncD != sDepthFuncA) || (sCullD != 0 && sCullD != sCullA) || (sFrontD != 0 && sFrontD != sFrontA) ||
            (sDepthMaskD >= 0 && sDepthMaskD != sDepthMaskA) ||
            (sColorMaskD[0] >= 0 && memcmp(sColorMaskD, sColorMaskA, sizeof sColorMaskD) != 0);
@@ -1363,7 +1364,7 @@ static void sync_state(void)
             sCapA[i] = sCapD[i];
         }
     }
-    if (sBlendD[0] != 0 && memcmp(sBlendD, sBlendA, sizeof sBlendD) != 0) {
+    if (sBlendSet && memcmp(sBlendD, sBlendA, sizeof sBlendD) != 0) {
         kBlendFuncSeparate(sBlendD[0], sBlendD[1], sBlendD[2], sBlendD[3]);
         memcpy(sBlendA, sBlendD, sizeof sBlendD);
     }
@@ -1542,7 +1543,7 @@ void p4gl_gl_context_reset(void)
     for (i = 0; i < 8; i++) {
         sCapA[i] = -1;
     }
-    memset(sBlendA, 0, sizeof sBlendA);
+    memset(sBlendA, 0xFF, sizeof sBlendA);
     memset(sBlendColorA, 0xFF, sizeof sBlendColorA);
     sBlendEqA = sDepthFuncA = sCullA = sFrontA = 0;
     sDepthMaskA = -1;

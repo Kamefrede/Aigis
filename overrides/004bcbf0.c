@@ -19,6 +19,7 @@ typedef struct P4Job_003db550 {
     u8 *obj;
     u32 pad[3];
     f32 scale;
+    u32 callback;   /* +0x18: written by func_004bcae0 (the P4 twin func_003db440: *(u8 **)(arg1+0x18) = func_003db480) and read as arg1[6] by func_003db360 */
 } P4Job_003db550;
 
 extern void p4c_003db490_003db550(void) __asm__("func_004bcb30");
