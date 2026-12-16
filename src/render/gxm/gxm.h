@@ -7,11 +7,16 @@
 
 /* One sceIoWrite per line to the kernel's stdout. */
 void p3gxm_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+/* Every later line also goes to the file at path (created or emptied). */
+void p3gxm_log_to(const char *path);
 /* Compiles one named mesh shader variant on its own and prints the result (the compiler bisect). */
 void p3gxm_compile_variant(const char *name);
 /* Replays one flip's packet stream (format 4) through GXM: the timed frames, the per-kind split and the PNGs under ux0:data/p3replay.
  * source names the stream in the log. 1 when the stream held nothing to replay. */
 int p3gxm_replay(const uint8_t *data, size_t size, const char *source);
+/* The GPU cost bench: replays one flip's stream 30 times per variant (each switches one mechanism off or swaps it) and prints one
+ * "bench NAME:" line per variant: GPU, CPU issue and wall times, draws, scenes and covered pixels. 1 when the stream held nothing. */
+int p3gxm_bench(const uint8_t *data, size_t size, const char *source);
 
 /* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
  * surface as a PNG (0 on success). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
