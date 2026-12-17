@@ -16,9 +16,10 @@
 /* 1 when diagnostics are on for this run. */
 int p4diag_active(void);
 
-/* Prints the header, installs the frame hook and the exit handler. `executable` is the game executable's path (its size is logged, never the path), or NULL.
- * Call once, after the log is redirected and the settings are loaded; does nothing when diagnostics are off. */
-void p4diag_startup(const char *executable);
+/* Prints the one-line compact start block on stdout (build, OS, display settings, mods on/off) at every start, then, when diagnostics are on,
+ * the header, and installs the frame hook and the exit handler. `executable` is the game executable's path (its size is logged, never the path), or NULL.
+ * `mods`: on / off / off (safe mode) / off (refused). Call once, after the log is redirected and the settings are loaded. */
+void p4diag_startup(const char *executable, const char *mods);
 
 /* Prints the summary and the clean-exit line, once. Runs from atexit; Android's exit wrapper calls it first, as the log thread stops draining soon after. */
 void p4diag_shutdown(void);

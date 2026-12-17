@@ -79,6 +79,7 @@ typedef struct {
     int renderWidth, renderHeight; /* physical target dimensions for WxH */
     int fit;           /* the picture in the window: P4CFG_FIT_* */
     int aspect;        /* P4CFG_ASPECT_*: projection and layout, independent of presentation fit */
+    float aspectRatio; /* width / height of a P4CFG_ASPECT_FIXED aspect (any N:M, e.g. 21:9, 16:10, 32:9); 0 for the other modes */
     int movieFit;      /* P4CFG_MOVIE_*: movie-only fit; read, but nothing in Persona 3 acts on it (docs/p3/WIDESCREEN.md): no Config row, no template line */
     int cutsceneFov;   /* video.cutscene_fov: 1 matched (default), 0 wide: event cameras zoom as PCSX2's widescreen patch does (p4gl_scene_fov) */
     int blit;
@@ -87,7 +88,7 @@ typedef struct {
 } P4CfgVideo;
 
 enum { P4CFG_FIT_STRETCH = 0, P4CFG_FIT_4_3 = 1, P4CFG_FIT_INTEGER = 2 };
-enum { P4CFG_ASPECT_4_3 = 0, P4CFG_ASPECT_16_9 = 1, P4CFG_ASPECT_AUTO = 2 };
+enum { P4CFG_ASPECT_4_3 = 0, P4CFG_ASPECT_16_9 = 1, P4CFG_ASPECT_AUTO = 2, P4CFG_ASPECT_FIXED = 3 };
 enum { P4CFG_RESOLUTION_SCALE = 0, P4CFG_RESOLUTION_NATIVE = 1, P4CFG_RESOLUTION_EXPLICIT = 2 };
 /* The most a player's default resolution goes above the original (native:N), see p4cfg_default_resolution: 3 is 1920x1344, which an integrated GPU still draws with
  * headroom; a phone's sustained budget is smaller, 2 is 1280x896. */

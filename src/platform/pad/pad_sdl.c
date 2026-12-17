@@ -466,10 +466,17 @@ static int sStickDead = P4PC_STICK_DEAD_PERCENT * 32767 / 100; /* raw axis units
  * independently, then MERGE around 127. Never renormalize the pair to a circle:
  * P4 discards small components before its 125/128 run threshold, so that loses
  * full travel at some headings. SDL already uses the PS2 Y convention. */
+static float sAxisScale = 1.33f; /* input.axis_scale: PCSX2's default 1.33 (the full byte at 75 percent deflection); 1.0 is a DualShock 2's linear range */
+
+void p4pc_pad_set_axis_scale(float scale)
+{
+    sAxisScale = scale >= 0.5f && scale <= 2.0f ? scale : 1.33f;
+}
+
 static uint8_t stickByte(int axis)
 {
     float value = (float)axis / (axis < 0 ? -32768.0f : 32767.0f);
-    value = value * 1.33f * 255.0f;
+    value = value * sAxisScale * 255.0f;
     unsigned half = (unsigned)(value > 255.0f ? 255.0f : value);
     return (uint8_t)(axis > 0 ? 127u + (half + 1u) / 2u : 127u - half / 2u);
 }
@@ -583,6 +590,13 @@ static void loadBindings(void)
     p4cfg_load();
     pct = p4cfg_int("input.deadzone", P4PC_STICK_DEAD_PERCENT);
     sStickDead = (pct < 0 ? 0 : (pct > 50 ? 50 : pct)) * 32767 / 100;
+    {
+        const char *scale = p4cfg_get("input.axis_scale");
+
+        if (scale != NULL && scale[0] != 0) {
+            p4pc_pad_set_axis_scale((float)strtod(scale, NULL));
+        }
+    }
     for (n = 0; n < sizeof kNames / sizeof kNames[0]; n++) {
         const uint16_t bit = autoButtonBit(kNames[n], strlen(kNames[n]));
         char key[32];

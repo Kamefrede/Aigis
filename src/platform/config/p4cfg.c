@@ -2,6 +2,7 @@
 #include "p4cfg.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +35,7 @@ static const struct {
     {"video.resolution", "P4PC_RESOLUTION"}, {"video.fit", "P4PC_PRESENT_FIT"}, {"video.present", "P4PC_PRESENT"}, {"audio.volume", "P4PC_VOLUME"},
     {"audio.latency", "P4PC_AUDIO_LATENCY"},
     {"video.cutscene_fov", "P4PC_CUTSCENE_FOV"},
-    {"input.deadzone", "P4PC_STICK_DEADZONE"},
+    {"input.deadzone", "P4PC_STICK_DEADZONE"}, {"input.axis_scale", "P4PC_AXIS_SCALE"},
     {"video.aspect", "P4PC_ASPECT"},
     {"video.movie_fit", "P4PC_MOVIE_FIT"}, {"video.dynamic", "P4PC_DYNRES"}, {"video.feedback", "P4PC_FEEDBACK"}, {"video.framerate", "P4PC_FRAMERATE"},
     {"lockstep.directory", "P4PC_LOCKSTEP_DIR"}, {"lockstep.hotkey", "P4PC_LOCKSTEP_HOTKEY"}, {"lockstep.interval", "P4PC_LOCKSTEP_INTERVAL"},
@@ -116,6 +117,9 @@ const char *p4cfg_template(void)
            "[input]\n"
            "# Optional extra stick dead zone (0 to 50 percent); the game already has its own.\n"
            "deadzone = 0\n"
+           "# Stick sensitivity (0.5 to 2.0): 1.33 is PCSX2's default, the full stick range at 75 percent of the physical travel; 1.0 is a DualShock 2's linear range, where the game's\n"
+           "# own camera and walking thresholds sit further out.\n"
+           "axis_scale = 1.33\n"
            "# Keyboard: up to two keys per button (SDL key names: https://wiki.libsdl.org/SDL3/SDL_Scancode), comma separated. Defaults shown.\n"
            "kb.up = Up, W\n"
            "kb.down = Down, S\n"
@@ -677,6 +681,59 @@ static void videoResolution(P4CfgVideo *video, const char *v)
     fprintf(stderr, "p4pc: invalid video.resolution '%s': expected native, native:1..8, WxH (1..16384), or scale:1..8; using scale:1\n", v);
 }
 
+/* digits with at most one '.', at least one digit (strtod alone would take hex, exponents, inf and nan) */
+static int plainNumber(const char *s, const char *end)
+{
+    int digits = 0, dots = 0;
+    for (; s < end; s++) {
+        if (isdigit((unsigned char)*s)) digits++;
+        else if (*s == '.') dots++;
+        else return 0;
+    }
+    return digits > 0 && dots <= 1;
+}
+
+/* video.aspect: 4:3 (the default), 16:9, auto (the drawable's), or any fixed N:M ratio (decimals allowed: 21:9, 16:10, 32:9, 2.39:1; each
+ * number above 0, the ratio between 1:2 and 8:1). 4:3 and 16:9 spelled as N:M (12:9, 32:18) are those modes. Anything else is reported
+ * once and stays 4:3. */
+static void videoAspect(P4CfgVideo *video, const char *v)
+{
+    static char warned[64];
+    char *end;
+    double n, m;
+
+    video->aspect = P4CFG_ASPECT_4_3;
+    video->aspectRatio = 0.0f;
+    if (v == NULL || v[0] == '\0' || strcmp(v, "4:3") == 0) return;
+    if (strcmp(v, "16:9") == 0) {
+        video->aspect = P4CFG_ASPECT_16_9;
+        return;
+    }
+    if (SDL_strcasecmp(v, "auto") == 0) {
+        video->aspect = P4CFG_ASPECT_AUTO;
+        return;
+    }
+    n = strtod(v, &end);
+    if (end != v && *end == ':' && plainNumber(v, end) && plainNumber(end + 1, end + 1 + strlen(end + 1))) {
+        m = strtod(end + 1, &end);
+        if (*end == '\0' && n > 0.0 && m > 0.0 && n / m >= 0.5 && n / m <= 8.0) {
+            const double ratio = n / m;
+            if (fabs(ratio - 4.0 / 3.0) < 1e-6) return;
+            if (fabs(ratio - 16.0 / 9.0) < 1e-6) {
+                video->aspect = P4CFG_ASPECT_16_9;
+                return;
+            }
+            video->aspect = P4CFG_ASPECT_FIXED;
+            video->aspectRatio = (float)ratio;
+            return;
+        }
+    }
+    if (strncmp(warned, v, sizeof warned) != 0) {
+        snprintf(warned, sizeof warned, "%s", v);
+        fprintf(stderr, "p4pc: invalid video.aspect '%s': expected 4:3, 16:9, auto, or N:M (e.g. 21:9, 16:10, between 1:2 and 8:1); using 4:3\n", v);
+    }
+}
+
 static void readVideo(P4CfgVideo *video, const char *resolution)
 {
     const char *v;
@@ -691,8 +748,7 @@ static void readVideo(P4CfgVideo *video, const char *resolution)
     video->height = clampInt(p4cfg_int("video.height", 448), 112, 16384);
     videoResolution(video, resolution != NULL && resolution[0] != '\0' ? resolution : p4cfg_default_resolution(p4cfg_player_run(), device));
     v = p4cfg_get("video.aspect");
-    video->aspect = v != NULL && strcmp(v, "16:9") == 0 ? P4CFG_ASPECT_16_9 :
-                    v != NULL && strcmp(v, "auto") == 0 ? P4CFG_ASPECT_AUTO : P4CFG_ASPECT_4_3;
+    videoAspect(video, v);
     v = p4cfg_get("video.movie_fit");
     video->movieFit = v != NULL && strcmp(v, "zoom") == 0 ? P4CFG_MOVIE_ZOOM :
                       v != NULL && strcmp(v, "stretch") == 0 ? P4CFG_MOVIE_STRETCH : P4CFG_MOVIE_BARS;
@@ -769,7 +825,18 @@ static int writeKey(SDL_IOStream *out, const char *name, const char *value)
            writeBytes(out, "\n", 1);
 }
 
-int p4cfg_set_batch(const P4CfgChange *changes, size_t count)
+/* A save that could not touch the file (read, open the temporary, rename it over the file) fails with SETBATCH_BUSY and `why` names the step and
+ * SDL's reason; the caller retries it. A file that Windows lets go of a moment later (the real-time scanner or indexer that opened the file we
+ * just wrote, a sharing violation) is not a refusal, an invalid change or a failed write is (-1: never retried). */
+#define SETBATCH_BUSY (-2)
+
+static int setBatchBusy(char *why, size_t capacity, const char *step)
+{
+    snprintf(why, capacity, "%s: %s", step, SDL_GetError());
+    return SETBATCH_BUSY;
+}
+
+static int setBatchOnce(const P4CfgChange *changes, size_t count, char *why, size_t whyCapacity)
 {
     char sections[MAX_ENTRIES][KEY_LEN], current[KEY_LEN] = "", tmp[1100];
     const char *names[MAX_ENTRIES];
@@ -798,7 +865,7 @@ int p4cfg_set_batch(const P4CfgChange *changes, size_t count)
     if (!text) {
         SDL_PathInfo info;
         if (SDL_GetPathInfo(sPath, &info))
-            return -1;
+            return setBatchBusy(why, whyCapacity, "read the file");
         text = SDL_strdup("");
     }
     if (!text)
@@ -806,8 +873,12 @@ int p4cfg_set_batch(const P4CfgChange *changes, size_t count)
     snprintf(tmp, sizeof tmp, "%s.tmp", sPath);
     out = SDL_IOFromFile(tmp, "wb");
     if (!out) {
+        SDL_PathInfo info;
+        const int blocked = SDL_GetPathInfo(tmp, &info) && info.type == SDL_PATHTYPE_DIRECTORY; /* a directory in the way does not go away by waiting */
+        if (!blocked)
+            setBatchBusy(why, whyCapacity, "create the temporary file");
         SDL_free(text);
-        return -1;
+        return blocked ? -1 : SETBATCH_BUSY;
     }
     for (const char *p = text; *p && !failed;) {
         size_t n = strcspn(p, "\n"), bytes = n + (p[n] == '\n');
@@ -869,14 +940,46 @@ int p4cfg_set_batch(const P4CfgChange *changes, size_t count)
     failed |= !SDL_FlushIO(out);
     failed |= !SDL_CloseIO(out);
     SDL_free(text);
-    if (failed || !SDL_RenamePath(tmp, sPath)) {
+    if (failed) {
         SDL_RemovePath(tmp);
         return -1;
+    }
+    if (!SDL_RenamePath(tmp, sPath)) {
+        setBatchBusy(why, whyCapacity, "replace the file");
+        SDL_RemovePath(tmp);
+        return SETBATCH_BUSY;
     }
     for (size_t i = 0; i < count; i++)
         put(changes[i].key, changes[i].value);
     sVideoDone = 0;
     return 0;
+}
+
+int p4cfg_set_batch(const P4CfgChange *changes, size_t count)
+{
+#ifdef _WIN32
+    enum { RETRIES = 24 }; /* 10, 20, 40, 80, 160, then 200 ms apart: about 4 s at most before the save is reported as failed */
+#else
+    enum { RETRIES = 0 };
+#endif
+    char why[512] = "";
+    unsigned delay = 10;
+    int result;
+
+    for (int attempt = 0;; attempt++) {
+        result = setBatchOnce(changes, count, why, sizeof why);
+        if (result != SETBATCH_BUSY) {
+            if (result == 0 && attempt > 0)
+                fprintf(stderr, "p4cfg: saved %s after %d retries (%s)\n", sPath, attempt, why);
+            return result;
+        }
+        if (attempt >= RETRIES) {
+            fprintf(stderr, "p4cfg: could not save %s after %d retries (%s)\n", sPath, attempt, why);
+            return -1;
+        }
+        SDL_Delay(delay);
+        delay = delay < 160 ? delay * 2 : 200;
+    }
 }
 
 int p4cfg_set_str(const char *key, const char *value)

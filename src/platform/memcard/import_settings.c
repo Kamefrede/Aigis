@@ -47,8 +47,10 @@ static void value(char *out,size_t cap,void *user) {
                 int rc=p4save_import(p,card,-1,msg,sizeof msg);
                 const char *slots=strstr(msg,"; slots");
                 if(!rc && slots) {
-                    char concise[128];
-                    snprintf(concise,sizeof concise,"Imported%s. Use LOAD GAME.",slots+1);
+                    char concise[160],list[64]; size_t k=0;
+                    for(slots++;slots[k] && slots[k]!=';' && k<sizeof list-1;k++) list[k]=slots[k];
+                    list[k]=0;
+                    snprintf(concise,sizeof concise,"Imported%s%s. Use LOAD GAME.",list,strstr(msg,"; skipped")?" (a damaged save was skipped)":"");
                     p4_settings_message(concise);
                 } else p4_settings_message(msg);
             }

@@ -25,6 +25,7 @@
 #define P4SDR_ERR_BAD_SEQ (-201)     /* 0xff37 not loaded / not registered */
 #define P4SDR_ERR_BAD_HANDLE (-202)  /* 0xff36 */
 #define P4SDR_ERR_NOT_PLAYING (-299) /* 0xfed5 */
+#define P4SDR_ERR_NOT_HELD (-304)    /* 0xfed0 release of a play handle that is not in use */
 #define P4SDR_ERR_CMD (-310)         /* 0xfeca unknown command */
 #define P4SDR_ERR_LOAD (-402)        /* 0xfe6e */
 

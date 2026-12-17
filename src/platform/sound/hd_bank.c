@@ -109,30 +109,44 @@ int p4hd_parse(const uint8_t *hd, uint32_t size, P4HdBank *out)
         for (i = 0; i < nsets; i++) {
             uint32_t so = setb + rd32(hd + setoff0 + 4 + 4 * i);
             uint32_t end = i + 1 < nsets ? setb + rd32(hd + setoff0 + 4 + 4 * (i + 1)) : chunk_end;
-            uint32_t n, k;
+            uint32_t n, k, hdr, lo, hi;
 
-            if (so + 2 > end || end > size) {
+            /* a set: {u32 offset of the tones, u8 stride (0x32), u8 lowest note, u8 highest note, ...}; a note names the tone
+             * note - lowest (MODHSYN 0x86f4: the tone is at hdr + (note - lo) * stride) */
+            if (so + 8 > end || end > size) {
                 p4hd_free(&b);
                 return -1;
             }
-            n = (end - so - 2) / TONE_BYTES;
+            hdr = rd32(hd + so);
+            lo = hd[so + 5];
+            hi = hd[so + 6];
+            if (hdr < 8 || hd[so + 4] != TONE_BYTES || hi < lo || so + hdr > end) {
+                p4hd_free(&b);
+                return -1;
+            }
+            n = hi - lo + 1;
+            if (n > (end - so - hdr) / TONE_BYTES) {
+                n = (end - so - hdr) / TONE_BYTES;
+            }
             b.sets[i].tones = calloc(n ? n : 1, sizeof(P4HdTone));
             if (b.sets[i].tones == NULL) {
                 p4hd_free(&b);
                 return -1;
             }
             b.sets[i].ntones = n;
+            b.sets[i].lowest = lo;
             for (k = 0; k < n; k++) {
-                const uint8_t *t = hd + so + 2 + k * TONE_BYTES;
+                const uint8_t *t = hd + so + hdr + k * TONE_BYTES;
 
-                b.sets[i].tones[k].vag = (uint16_t)rd16(t + 6);
-                b.sets[i].tones[k].vol = t[9];
-                b.sets[i].tones[k].pan = t[10];
-                b.sets[i].tones[k].adsr1 = (uint16_t)rd16(t + 20);
-                b.sets[i].tones[k].adsr2 = (uint16_t)rd16(t + 22);
-                b.sets[i].tones[k].key = (int8_t)t[11];
-                b.sets[i].tones[k].fine = (int8_t)t[12];
-                b.sets[i].tones[k].mix = t[19];
+                memcpy(b.sets[i].tones[k].raw, t, TONE_BYTES);
+                b.sets[i].tones[k].vag = (uint16_t)rd16(t + 0);
+                b.sets[i].tones[k].vol = t[3];
+                b.sets[i].tones[k].pan = t[4];
+                b.sets[i].tones[k].key = (int8_t)t[5];
+                b.sets[i].tones[k].fine = (int8_t)t[6];
+                b.sets[i].tones[k].mix = t[0xd];
+                b.sets[i].tones[k].adsr1 = (uint16_t)rd16(t + 0xe);
+                b.sets[i].tones[k].adsr2 = (uint16_t)rd16(t + 0x10);
             }
         }
     }
@@ -221,6 +235,7 @@ void p4hd_adsr_to_env(uint16_t a1, uint16_t a2, P4SndEnv *env)
     }
     /* never an instant cut: it clicks, and the mixer envelope reaches silence in a few ms */
     env->release = clampf(t, 0.003, 30.0);
+    env->release_linear = !r_exp; /* the SPU2 release mode 0 falls in a straight line: t is the whole fall */
     p4pc_fpu_host_leave(csr);
 }
 

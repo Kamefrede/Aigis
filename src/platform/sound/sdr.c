@@ -23,6 +23,7 @@
 #include <SDL3/SDL.h>
 
 #include "hd_bank.h"
+#include "hsyn_se.h"
 #include "spu_pitch.h"
 #include "p4snd.h"
 #include "sdr_mem.h"
@@ -34,7 +35,7 @@
 #define MAX_INST 8
 #define MAX_SQ 8
 #define MAX_PLAYERS 8
-#define PLAYS_PER_PLAYER 8
+#define PLAYS_PER_PLAYER 32 /* MODSESQ keeps 32 play handles per player (a 32-bit in-use mask) */
 #define MAX_PLAYS (MAX_PLAYERS * PLAYS_PER_PLAYER)
 #define MAX_NOTES 16
 #define MAX_SE_VOICES 48
@@ -76,6 +77,9 @@ typedef struct {
 typedef struct {
     P4SndVoice *v;
     int inst; /* -1 when the slot is free */
+    P4SeVoice eng; /* the synthesizer's voice: its registers, advanced at the module's tick (hsyn_se.h) */
+    int eng_on;
+    uint16_t ap, al, ar; /* the pitch and volume registers last given to the mixer voice */
 } SeVoice;
 
 typedef struct {
@@ -90,16 +94,10 @@ typedef struct {
     double remaining; /* ticks until the pending event */
     double tick_hz;
     int ended;
+    int auto_free; /* op 0 plays (MODSESQ flag 0x100): the handle is freed by itself when the sequence ends */
     struct {
         uint16_t tone;
         int sev; /* index into se_voices, -1 none */
-        double base_rate;  /* Hz the tone plays at without a pitch ramp */
-        uint32_t sample_rate;
-        int32_t tone_pitch; /* combine with bend before the one Note2Pitch lookup */
-        int ramp;          /* a pitch ramp is running */
-        double ramp_t, ramp_dur; /* seconds elapsed, total */
-        double ramp_from, ramp_to; /* pitch offset in 1/128 semitone */
-        double bend;       /* the pitch offset now, 1/128 semitone */
     } notes[MAX_NOTES];
     struct {
         int id;   /* loop number, -1 free */
@@ -118,8 +116,10 @@ static struct {
     SqPlayer players[MAX_PLAYERS];
     SePlay plays[MAX_PLAYS];
     SeVoice se_voices[MAX_SE_VOICES];
+    int last_handle; /* the play handle of the latest select: the next one is searched from the one after it (MODSESQ 0x2b60) */
     int hooked;
     int ticker;
+    double se_accum; /* seconds since the synthesizer's last 240 Hz tick */
 } S;
 
 /* ------------------------------------------------------------------ logging */
@@ -275,6 +275,7 @@ static void se_voice_kill(int sev)
     p4snd_voice_destroy(S.se_voices[sev].v);
     S.se_voices[sev].v = NULL;
     S.se_voices[sev].inst = -1;
+    S.se_voices[sev].eng_on = 0;
     for (p = 0; p < MAX_PLAYS; p++) {
         for (n = 0; n < MAX_NOTES; n++) {
             if (S.plays[p].notes[n].sev == sev) {
@@ -384,17 +385,28 @@ static int se_voice_alloc(int inst)
     return -1;
 }
 
-static void pan_gains(int pan, float amp, float *l, float *r)
+/* The mixer gain of a voice volume register: 15 bits, bit 14 the sign, 0x4000 is full scale. */
+static float vol_gain(uint16_t reg)
 {
-    float p = (float)(pan - 64) / 64.0f;
+    int v = reg & 0x4000 ? (int)reg - 0x8000 : (int)reg;
 
-    if (p > 1.0f) {
-        p = 1.0f;
-    } else if (p < -1.0f) {
-        p = -1.0f;
+    return (float)v / 16384.0f;
+}
+
+/* Gives the mixer voice the synthesizer voice's pitch and volume registers. */
+static void se_apply(SeVoice *sv)
+{
+    const P4SeVoice *e = &sv->eng;
+
+    if (e->pitch != sv->ap) {
+        p4snd_voice_set_rate(sv->v, (double)e->pitch * 48000.0 / 4096.0);
+        sv->ap = e->pitch;
     }
-    *l = amp * (p > 0.0f ? 1.0f - p : 1.0f);
-    *r = amp * (p < 0.0f ? 1.0f + p : 1.0f);
+    if (e->vol_l != sv->al || e->vol_r != sv->ar) {
+        p4snd_voice_set_gain(sv->v, 0, vol_gain(e->vol_l), vol_gain(e->vol_r));
+        sv->al = e->vol_l;
+        sv->ar = e->vol_r;
+    }
 }
 
 static void note_on(SePlay *pl, uint16_t toneid, int vel)
@@ -402,18 +414,18 @@ static void note_on(SePlay *pl, uint16_t toneid, int vel)
     SqPlayer *pp = &S.players[pl->player];
     HsInst *in = &S.inst[pp->inst];
     const uint32_t set = (uint32_t)toneid >> 8;
-    const uint32_t idx = toneid & 0xff;
+    const uint32_t note = toneid & 0xff;
     const P4HdTone *t;
     VagPcm *pcm;
     P4SndEnv env;
-    float l, r, amp;
-    int sev, n;
+    SeVoice *sv;
+    int sev, n, vi;
 
-    if (set >= in->hd.nsets || idx >= in->hd.sets[set].ntones) {
+    if (set >= in->hd.nsets || note < in->hd.sets[set].lowest || note - in->hd.sets[set].lowest >= in->hd.sets[set].ntones) {
         log_once(P4SDR_ID_SKSESQ, 90, toneid, "note on for a tone the bank does not have");
         return;
     }
-    t = &in->hd.sets[set].tones[idx];
+    t = &in->hd.sets[set].tones[note - in->hd.sets[set].lowest];
     pcm = get_pcm(in, t->vag);
     if (pcm == NULL) {
         log_once(P4SDR_ID_SKSESQ, 91, toneid, "tone whose VAG cannot be decoded");
@@ -429,25 +441,32 @@ static void note_on(SePlay *pl, uint16_t toneid, int vel)
         log_once(P4SDR_ID_SKSESQ, 92, 0, "no free mixer voice for a note");
         return;
     }
-    amp = ((float)vel / 127.0f) * ((float)t->vol / 127.0f) * ((float)pl->seq->vol / 127.0f) *
-          ((float)pl->set->vol / 127.0f);
-    pan_gains(t->pan, amp, &l, &r);
+    sv = &S.se_voices[sev];
+    /* MODSESQ (0xbb0) scales the velocity by the sequence's and the set's volume; the synthesizer then makes the voice
+     * volume register from it, the tone's volume and the pan law (hsyn_se.c) */
+    vi = vel * (int)pl->seq->vol / 127;
+    vi = vi * (int)pl->set->vol / 127;
+    if (vi > 127) {
+        vi = 127;
+    }
+    if (p4se_start(&sv->eng, t->raw, (int)note, vi, 0x40, pcm->rate) < 0) {
+        log_once(P4SDR_ID_SKSESQ, 97, toneid, "tone with a field the SE voice model does not cover");
+    }
     p4hd_adsr_to_env(t->adsr1, t->adsr2, &env);
-    p4snd_voice_set_gain(S.se_voices[sev].v, 0, l, r);
-    p4snd_voice_set_mix(S.se_voices[sev].v, t->mix & 1, t->mix >> 1 & 1, t->mix >> 2 & 1, t->mix >> 3 & 1);
-    /* the tone's own pitch: semitones and 1/128 semitone on top of the VAG's rate */
-    pl->notes[n].sample_rate = pcm->rate;
-    pl->notes[n].tone_pitch = (int32_t)t->key * 128 + t->fine;
-    pl->notes[n].base_rate = p4spu_pitch_rate(pcm->rate, pl->notes[n].tone_pitch);
-    p4snd_sample_start(S.se_voices[sev].v, &pcm->s, pl->notes[n].base_rate, &env);
+    p4snd_voice_set_gain(sv->v, 0, vol_gain(sv->eng.vol_l), vol_gain(sv->eng.vol_r));
+    p4snd_voice_set_mix(sv->v, t->mix & 1, t->mix >> 1 & 1, t->mix >> 2 & 1, t->mix >> 3 & 1);
+    p4snd_sample_start(sv->v, &pcm->s, (double)sv->eng.pitch * 48000.0 / 4096.0, &env);
+    sv->ap = sv->eng.pitch;
+    sv->al = sv->eng.vol_l;
+    sv->ar = sv->eng.vol_r;
+    sv->eng_on = 1;
     pl->notes[n].tone = toneid;
     pl->notes[n].sev = sev;
-    pl->notes[n].ramp = 0;
-    pl->notes[n].bend = 0.0;
     if (log_on()) {
-        fprintf(stderr, "[sdr t=%llu] note_on play=%d tone=%u/%u vel=%d vag=%u slot=%d voice=%d vol=%d/%d/%d pan=%d mix=%d\n",
-                (unsigned long long)p4snd_frames_rendered(), (int)(pl - S.plays), (unsigned)set, (unsigned)idx, vel, (unsigned)t->vag, n, sev,
-                (int)t->vol, (int)pl->seq->vol, (int)pl->set->vol, (int)t->pan, (int)t->mix);
+        fprintf(stderr, "[sdr t=%llu] note_on play=%d tone=%u/%u vel=%d vag=%u slot=%d voice=%d vol=%d/%d/%d pan=%d mix=%d regs=%u/%u/%u\n",
+                (unsigned long long)p4snd_frames_rendered(), (int)(pl - S.plays), (unsigned)set, (unsigned)note, vel, (unsigned)t->vag, n, sev,
+                (int)t->vol, (int)pl->seq->vol, (int)pl->set->vol, (int)t->pan, (int)t->mix, (unsigned)sv->eng.pitch,
+                (unsigned)sv->eng.vol_l, (unsigned)sv->eng.vol_r);
     }
 }
 
@@ -461,6 +480,7 @@ static void note_off(SePlay *pl, uint16_t toneid)
                 fprintf(stderr, "[sdr t=%llu] note_off play=%d tone=%u/%u slot=%d\n", (unsigned long long)p4snd_frames_rendered(),
                         (int)(pl - S.plays), (unsigned)(toneid >> 8), (unsigned)(toneid & 0xff), n);
             }
+            p4se_release(&S.se_voices[pl->notes[n].sev].eng);
             p4snd_sample_release(S.se_voices[pl->notes[n].sev].v);
             pl->notes[n].sev = -1;
             return;
@@ -468,53 +488,18 @@ static void note_off(SePlay *pl, uint16_t toneid)
     }
 }
 
-/* The pitch ramp of a sequence control event (control 0x0e up, 0x0f down), as the synthesizer module does it:
- * every playing note of the tone changes its pitch offset, from where it is now, by value / 100 semitones
- * (the module keeps 1/128 semitone: value * 128 / 100) in `time` sequence ticks, and keeps the offset
- * afterwards. */
+/* The pitch ramp of a sequence control event (control 0x0e up, 0x0f down): every playing note of the tone changes its
+ * pitch offset from where it is now by value / 100 semitones in `time` sequence ticks (MODHSYN 0x25a4 -> 0xaf78), a ramp
+ * the synthesizer voice runs at its own tick (p4se_ramp) and keeps the offset afterwards. */
 static void note_ramp(SePlay *pl, const P4SqEvent *ev)
 {
     int n;
-    double total = (double)((ev->value & 0xffff) * 128 / 100);
-    double dur = (double)(ev->time > 0 ? ev->time : 1) / pl->tick_hz;
+    uint32_t ms = (uint32_t)((double)(ev->time > 0 ? ev->time : 1) * 1000.0 / pl->tick_hz);
 
-    if (ev->control == 0x0f) {
-        total = -total;
-    }
     for (n = 0; n < MAX_NOTES; n++) {
         if (pl->notes[n].sev >= 0 && pl->notes[n].tone == ev->tone) {
-            pl->notes[n].ramp_from = pl->notes[n].bend;
-            pl->notes[n].ramp_to = pl->notes[n].bend + total;
-            pl->notes[n].ramp_t = 0.0;
-            pl->notes[n].ramp_dur = dur;
-            pl->notes[n].ramp = 1;
+            p4se_ramp(&S.se_voices[pl->notes[n].sev].eng, ev->control == 0x0e, ms, (uint32_t)(ev->value & 0xffff));
         }
-    }
-}
-
-/* Advance the existing ramp timing, then add the tone's fine pitch and bend
- * before LIBSD's one integer-table conversion. Keep the mixer's rate cap. */
-static void play_ramps(SePlay *pl, double seconds)
-{
-    int n;
-
-    for (n = 0; n < MAX_NOTES; n++) {
-        double f, rate;
-
-        if (pl->notes[n].sev < 0 || !pl->notes[n].ramp) {
-            continue;
-        }
-        pl->notes[n].ramp_t += seconds;
-        f = pl->notes[n].ramp_t >= pl->notes[n].ramp_dur ? 1.0 : pl->notes[n].ramp_t / pl->notes[n].ramp_dur;
-        pl->notes[n].bend = pl->notes[n].ramp_from + (pl->notes[n].ramp_to - pl->notes[n].ramp_from) * f;
-        if (f >= 1.0) {
-            pl->notes[n].ramp = 0;
-        }
-        rate = p4spu_pitch_rate(pl->notes[n].sample_rate, pl->notes[n].tone_pitch + (int32_t)pl->notes[n].bend);
-        if (rate > pl->notes[n].base_rate * 4.0) {
-            rate = pl->notes[n].base_rate * 4.0;
-        }
-        p4snd_voice_set_rate(S.se_voices[pl->notes[n].sev].v, rate);
     }
 }
 
@@ -555,26 +540,12 @@ static void play_stop(SePlay *pl)
 
     for (n = 0; n < MAX_NOTES; n++) {
         if (pl->notes[n].sev >= 0) {
+            p4se_release(&S.se_voices[pl->notes[n].sev].eng);
             p4snd_sample_release(S.se_voices[pl->notes[n].sev].v);
             pl->notes[n].sev = -1;
         }
     }
     pl->ended = 1;
-}
-
-static int play_active(const SePlay *pl)
-{
-    int n;
-
-    if (!pl->ended) {
-        return 1;
-    }
-    for (n = 0; n < MAX_NOTES; n++) {
-        if (pl->notes[n].sev >= 0 && !p4snd_sample_done(S.se_voices[pl->notes[n].sev].v)) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 /* Advances one running sequence by `ticks`. */
@@ -646,8 +617,22 @@ static void se_tick(double seconds)
         if (pl->used && !pl->ended) {
             play_run(pl, seconds * pl->tick_hz);
         }
-        if (pl->used) {
-            play_ramps(pl, seconds);
+        if (pl->used && pl->ended && pl->auto_free) {
+            /* a finished sequence frees its handle (MODSESQ 0x1aec, flag 0x100); its notes sound on to their end */
+            pl->used = 0;
+        }
+    }
+    /* the synthesizer's 240 Hz tick: units, ramps, pitch and volume of every voice */
+    S.se_accum += seconds;
+    while (S.se_accum >= (double)P4SE_TICK_US * 1e-6) {
+        S.se_accum -= (double)P4SE_TICK_US * 1e-6;
+        for (i = 0; i < MAX_SE_VOICES; i++) {
+            SeVoice *sv = &S.se_voices[i];
+
+            if (sv->inst >= 0 && sv->eng_on && !p4snd_sample_done(sv->v)) {
+                p4se_tick(&sv->eng);
+                se_apply(sv);
+            }
         }
     }
     for (i = 0; i < MAX_SE_VOICES; i++) {
@@ -664,6 +649,7 @@ static void ensure_init(void)
 
     if (S.lock == NULL) {
         S.lock = SDL_CreateMutex();
+        S.last_handle = PLAYS_PER_PLAYER - 1;
         for (i = 0; i < MAX_SE_VOICES; i++) {
             S.se_voices[i].inst = -1;
         }
@@ -703,6 +689,7 @@ void p4sdr_reset(void)
     memset(S.sqd, 0, sizeof S.sqd);
     memset(S.players, 0, sizeof S.players);
     memset(S.plays, 0, sizeof S.plays);
+    S.last_handle = PLAYS_PER_PLAYER - 1; /* the first select hands out handle 0, as retail's first one did */
     for (i = 0; i < MAX_PLAYS; i++) {
         int n;
 
@@ -1085,9 +1072,8 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
             sq = p4sdr_iop_ptr(d->iop, d->size);
             d->valid = sq != NULL && p4sq_parse(sq, d->size, &d->sq) == 0;
             if (!d->valid) {
-                fprintf(stderr, "[sound] sequence data at IOP 0x%x (%u bytes) is not an SE sequence file (first words %08x %08x %08x %08x, %s)\n",
-                        (unsigned)d->iop, (unsigned)d->size, sq ? ((const uint32_t *)sq)[0] : 0u, sq ? ((const uint32_t *)sq)[1] : 0u,
-                        sq ? ((const uint32_t *)sq)[2] : 0u, sq ? ((const uint32_t *)sq)[3] : 0u, sq ? "mapped" : "no IOP pointer");
+                fprintf(stderr, "[sound] sequence data at IOP 0x%x (%u bytes) is not an SE sequence file\n",
+                        (unsigned)d->iop, (unsigned)d->size);
             }
             return h;
         }
@@ -1175,25 +1161,24 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
             const SqData *d = &S.sqd[S.players[p].sq];
             uint32_t set = n > 3 ? (uint32_t)a[3] & 0xff : 0;
             uint32_t seq = n > 4 ? (uint32_t)a[4] & 0xff : 0;
-            int i;
+            int i, tries;
 
-            if (!d->valid || set >= d->sq.nsets || seq >= d->sq.sets[set].nseqs || d->sq.sets[set].seqs[seq].events == NULL) {
+            if (!d->valid || set >= d->sq.nsets || seq >= d->sq.sets[set].nseqs) {
                 return P4SDR_ERR_PARAM;
             }
-            for (i = 0; i < PLAYS_PER_PLAYER && S.plays[p * PLAYS_PER_PLAYER + i].used; i++) {
-            }
-            if (i == PLAYS_PER_PLAYER) {
-                /* reuse a finished sequence the game never released */
-                for (i = 0; i < PLAYS_PER_PLAYER; i++) {
-                    if (!play_active(&S.plays[p * PLAYS_PER_PLAYER + i])) {
-                        S.plays[p * PLAYS_PER_PLAYER + i].used = 0;
-                        break;
-                    }
-                }
-                if (i == PLAYS_PER_PLAYER) {
-                    return P4SDR_ERR_PARAM;
+            /* MODSESQ 0x21f8: the handle is the first free one after the latest one handed out (wrapping at 32), not the
+             * lowest free: a handle is not reused until 32 selects later, so a play the game still names by its handle is
+             * never another sound (docs/audio.md, "Play handles") */
+            for (tries = 0; tries < PLAYS_PER_PLAYER; tries++) {
+                i = (S.last_handle + 1 + tries) % PLAYS_PER_PLAYER;
+                if (!S.plays[p * PLAYS_PER_PLAYER + i].used) {
+                    break;
                 }
             }
+            if (tries == PLAYS_PER_PLAYER) {
+                return P4SDR_ERR_PARAM;
+            }
+            S.last_handle = i;
             {
                 SePlay *pl = &S.plays[p * PLAYS_PER_PLAYER + i];
                 int k;
@@ -1206,6 +1191,7 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
                     pl->loops[k].id = -1;
                 }
                 pl->used = 1;
+                pl->auto_free = op == 0;
                 pl->player = p;
                 pl->set = &d->sq.sets[set];
                 pl->seq = &d->sq.sets[set].seqs[seq];
@@ -1215,6 +1201,9 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
                     S.hooked = 1;
                 }
                 play_run(pl, 0.0);
+                if (pl->ended && pl->auto_free) {
+                    pl->used = 0; /* a sequence that is over at once (a footstep: note on, end at 0 ms) frees its handle now */
+                }
                 return i; /* the play handle: the number within this player */
             }
         }
@@ -1222,7 +1211,9 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
             SePlay *pl = play_of(p, a[3]);
 
             if (pl == NULL) {
-                return 0; /* already gone: releasing twice is not an error */
+                /* MODSESQ 0x1e20 finds the handle not in use (an op 0 play frees itself when its sequence ends: retail
+                 * answers this way to nearly every release) and 0xcfc turns that into -0x130: nothing to do */
+                return P4SDR_ERR_NOT_HELD;
             }
             play_stop(pl);
             pl->used = 0;
@@ -1232,7 +1223,9 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
         return P4SDR_ERR_CMD;
     }
     if (sub == 3) {
-        /* {player handle, op, type 10, play handle}: op 1 stops a play */
+        /* {player handle, op, type 10, play handle}: op 1 asks MODSESQ (0x276c) for a flag of the play (bit 2 of its state),
+         * -1 when the handle is not in use, which SKSESQ (0xfe0) answers as -0x12b. It stops nothing: the game's "stop" of a
+         * stream slot (sdkSndStartStreamSlot) is this query, and the release that follows is what ends a play. */
         int32_t op = n > 1 ? a[1] : -1;
         int p = player_of(a[0]);
 
@@ -1243,15 +1236,9 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
             return 0;
         }
         if (op == 1) {
-            /* the retail wrapper sends three arguments, so the handle word is 0 whatever the
-             * game passed: it stops that player's play number a[3] */
-            SePlay *pl = play_of(p, a[3]);
-
-            if (pl == NULL || !play_active(pl)) {
-                return P4SDR_ERR_NOT_PLAYING;
-            }
-            play_stop(pl);
-            return 0;
+            /* the retail wrapper sends three arguments, so the handle word is 0 whatever the game passed: the query is
+             * about handle 0, which is some unrelated play of the moment or none */
+            return play_of(p, a[3]) == NULL ? P4SDR_ERR_NOT_PLAYING : 0;
         }
         log_once(P4SDR_ID_SKSESQ, sub, op, "sesq stop operation");
         return P4SDR_ERR_CMD;

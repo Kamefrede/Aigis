@@ -14,6 +14,7 @@
 #include "p4gl_win.h"
 #include "p4gl_profile.h"
 #include "p4gl_rt.h"
+#include "p4gl_gsblend.h"
 
 void (P4GL_APIENTRY *p4gl_glGenTextures)(GLsizei n, GLuint *textures);
 void (P4GL_APIENTRY *p4gl_glDeleteTextures)(GLsizei n, const GLuint *textures);
@@ -115,6 +116,7 @@ void (P4GL_APIENTRY *p4gl_glGetIntegerv)(GLenum pname, GLint *data);
 
 static int sIsEs;
 static char sRenderer[200];   /* GL_RENDERER of the loaded context (context_probe) */
+static char sVendor[100];     /* GL_VENDOR of the loaded context (context_probe): p4gl_gate_limit rows match it too */
 static char sDriverId[400];  /* GL_VERSION | GL_RENDERER | GL_VENDOR of the loaded context (context_probe), the program cache's driver identity */
 static int sProgCache = -1;   /* -1 not decided yet, 0 off, 1 on (progcache_usable) */
 static int sBorderNative = 1;
@@ -135,13 +137,19 @@ int p4gl_gl_border_native(void)
  * 2 clamp to edge, 3 transparent-black border), bit 4 linear filtering. It fetches texels itself and weights the border ones as zero, which
  * is what the hardware's border does. Unused when the uniform that feeds it is 0, so draws that do not use a border never run it. */
 static const char kGlslHeaderGl[] = "#version 330 core\n";
+static const char kGlslHeaderGl400[] = "#version 400 core\n"; /* textureGather with a component: GLSL 4.00 */
 static const char kGlslHeaderEs[] =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
     "precision highp sampler2D;\n";
+static const char kGlslHeaderEs31[] =
+    "#version 310 es\n" /* textureGather (P4_TEX_GATHER, the exact GS filter) */
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "precision highp sampler2D;\n";
 static const char kGlslBorder[] =
-    "int p4Mod(int i, int n) { return i - n * int(floor(float(i) / float(n))); }\n"
+    "int p4Mod(int i, int n) { int a = i < 0 ? -i : i; int r = a % n; return (i < 0 && r != 0) ? n - r : r; }\n"
     "int p4Wrap(int i, int n, int mode, out bool zero) {\n"
     "    zero = false;\n"
     "    if (mode == 3) { zero = i < 0 || i >= n; return clamp(i, 0, n - 1); }\n"
@@ -160,6 +168,31 @@ static const char kGlslBorder[] =
     "    ivec2 m = ivec2(mode & 3, (mode >> 2) & 3);\n"
     "    vec2 p = uv * vec2(n);\n"
     "    if ((mode & 16) == 0) { return p4Texel(t, ivec2(floor(p)), n, m); }\n"
+    "    if ((mode & 32) != 0) {\n"
+    "        /* The GS's bilinear filter (P4PC_GS_TEX_EXACT): the position in 1/16 texel, 4-bit weights, whole 8-bit texels and a flooring shift, so every GPU returns the same texel\n"
+    "         * (a GPU's own GL_LINEAR weighs with fewer bits and rounds). In float only: the weights are multiples of 1/256, the texels 8-bit steps, so the\n"
+    "         * sum is exact in fp32. Mode bit 64: the sampler wraps and the four taps are one textureGather per channel; else texelFetch with the wrap of p4Texel. */\n"
+    "        vec2 s = (floor(uv * vec2(n) * 16.0) - 8.0) * (1.0 / 16.0);\n"
+    "        vec2 i0 = floor(s);\n"
+    "        vec2 f = s - i0;\n"
+    "        vec2 f0 = vec2(1.0) - f;\n"
+    "#ifdef P4_TEX_GATHER\n"
+    "        if ((mode & 64) != 0) {\n"
+    "            vec4 w = vec4(f0.x * f.y, f.x * f.y, f.x * f0.y, f0.x * f0.y) * 255.0;\n"
+    "            vec2 g = (i0 + vec2(1.0)) / vec2(n);\n"
+    "            vec4 c = vec4(dot(textureGather(t, g, 0), w), dot(textureGather(t, g, 1), w), dot(textureGather(t, g, 2), w), dot(textureGather(t, g, 3), w));\n"
+    "            return floor(c + 1.0 / 512.0) / 255.0;\n"
+    "        }\n"
+    "#endif\n"
+    "        ivec2 i = ivec2(i0);\n"
+    "        const float S = 255.0 / 256.0;\n"
+    "        float uf = f.x * 16.0, vf = f.y * 16.0, u0 = 16.0 - uf, v0 = 16.0 - vf;\n"
+    "        vec4 acc = p4Texel(t, i, n, m) * ((u0 * v0) * S);\n"
+    "        acc += p4Texel(t, i + ivec2(1, 0), n, m) * ((uf * v0) * S);\n"
+    "        acc += p4Texel(t, i + ivec2(0, 1), n, m) * ((u0 * vf) * S);\n"
+    "        acc += p4Texel(t, i + ivec2(1, 1), n, m) * ((uf * vf) * S);\n"
+    "        return floor(acc + 1.0 / 512.0) / 255.0;\n"
+    "    }\n"
     "    p -= 0.5;\n"
     "    vec2 f = fract(p);\n"
     "    ivec2 i = ivec2(floor(p));\n"
@@ -172,6 +205,7 @@ static const char kGlslBorder[] =
  * thread whose MXCSR is the EE's round toward zero). The GS truncates its colour, so on a rounding context every fragment shader truncates the colour
  * itself (P4_ROUND_BIAS, kGlslRoundBias): every scene gate's MAD is 0.2 to 0.3 points lower on NVIDIA hardware, as on llvmpipe. Probed once per context. */
 static int sRoundBias;
+static int sTexGather; /* the exact GS filter takes its four taps with textureGather (P4PC_GS_TEX_EXACT on, and the context has it) */
 /* The GS's truncation on a rounding context. floor(255 c + 1/512) is the GS's 8-bit colour: the 1/512 step takes in the float error of a colour that is
  * a whole step, and every fraction the GS truncates (multiples of 1/256) stays below the next step. The shader writes that step less 3/8. Rounding drivers
  * do not split a step at its half: NVIDIA 610.88 turns n - 1/2 + d into n - 1 for d up to 1/16 of a step (measured for every n, renderer_port.md 10.6a),
@@ -181,16 +215,21 @@ static int sRoundBias;
 static const char kGlslRoundBias[] =
     "#define P4_ROUND_BIAS 1\n"
     "vec3 p4GsTruncate(vec3 c) { return max(floor(c * 255.0 + 1.0 / 512.0) - 0.375, 0.0) / 255.0; }\n";
-/* A colour's alpha on the GS's scale (0x80 is 1.0) for the alpha test and AA1. An alpha within 1/256 of a whole GS value is that value: the GS compares
- * integers, and a vertex alpha interpolated across a primitive is not exact on every GPU (on AMD's radeonsi a constant 1.0 reads a hair below 128, which
- * failed GEQUAL 0x80 and dropped AA1's coverage). Other fractions compare as they are. */
+/* A colour's alpha on the GS's scale (0x80 is 1.0) for the alpha test and AA1. The GS's alpha is the whole value (texel alpha * vertex alpha >> 7 floors), so the
+ * result is the floor of that, 1/256 up: a CLUT alpha p is stored as 2p / 255 of the 8-bit scale, which is p + p/255 on the GS's, more than 1/256 above p for
+ * every p from 1 to 127 (127 of the 129 values), and the old snap left it a fraction above p: EQUAL, LEQUAL and NOTEQUAL against p, and GREATER than p, then
+ * compared the wrong way. (p4gl_passcull.h bounds the floor.) p4GsAlphaOut: the alpha a fragment writes. A vertex alpha of 1.0 can interpolate to 1.0 less one ulp
+ * (AMD's radeonsi): a converter that rounds stores 255 and one that truncates stores 254, which is above the DATE threshold (254.5 / 255) on one and below it on the
+ * other. Within 1/1024 of 1.0 the alpha is 1.0; every other value is unchanged (the byte it makes is read through (a8 + 1) >> 1, which a step either way does not move). */
 static const char kGlslGsAlpha[] =
-    "float p4GsAlpha(float a) { float t = a * 128.0, n = floor(t + 0.5); return abs(t - n) < 1.0 / 256.0 ? n : t; }\n";
+    "float p4GsAlpha(float a) { return floor(a * 128.0 + 1.0 / 256.0); }\n"
+    "float p4GsAlphaOut(float a) { return a >= 1.0 - 1.0 / 1024.0 ? 1.0 : a; }\n";
 /* 1 when a pixel centre exactly on the edge of a quad falls on another side than the GS's top-left rule puts it: the Im2D vertex shader then moves its
  * vertices a little up and left and the fragment shader takes that off the texture coordinates again (P4_TIE_BIAS). llvmpipe and an Adreno 650 include the
  * bottom edge of the picture and leave out the top one, so every sprite and letterbox bar was a row low at integer coordinates. Probed once per context
  * (probe_edge_rule). */
 static int sTieBias;
+static int sPtankBiasOk = 1; /* the PTank bias form is within tolerance of the GS's blend on this context (probe_ptank_bias), or was not measured */
 
 int p4gl_gl_round_bias(void)
 {
@@ -207,11 +246,18 @@ static GLint stage_sources(GLenum stage, const char *body, const GLchar *sources
 {
     GLint count = 0;
 
-    sources[count++] = sIsEs ? kGlslHeaderEs : kGlslHeaderGl;
+    sources[count++] = sIsEs ? (sTexGather ? kGlslHeaderEs31 : kGlslHeaderEs) : (sTexGather ? kGlslHeaderGl400 : kGlslHeaderGl);
+    if (sTexGather && stage == GL_FRAGMENT_SHADER) {
+        sources[count++] = "#define P4_TEX_GATHER 1\n";
+    }
     if (sTieBias) {
         sources[count++] = "#define P4_TIE_BIAS 1\n";
     }
     if (stage == GL_VERTEX_SHADER) {
+        /* Every vertex shader computes gl_Position the same way for the same inputs, whatever else its variant adds (a skin, a fetch, a line): the passes of a
+         * coplanar surface (the dual and env passes, an alpha-fail pass) are different programs, and without this a compiler may contract a multiply-add in one
+         * and not in the other (an Adreno or Mali does) and land the two passes' depths a step apart. */
+        sources[count++] = "invariant gl_Position;\n";
         for (int i = 0; i < sStageVertexPieceCount && count < 15; i++) {
             sources[count++] = sStageVertexPieces[i];
         }
@@ -265,7 +311,7 @@ static const struct { unsigned bit; const char *name; } kCapNames[] = {
     {P4GL_CAP_BUFFER_STORAGE, "buffer_storage"}, {P4GL_CAP_FRAMEBUFFER_FETCH, "framebuffer_fetch"}, {P4GL_CAP_PARALLEL_COMPILE, "parallel_compile"},
     {P4GL_CAP_TIMER_QUERY, "timer_query"}, {P4GL_CAP_MULTI_DRAW, "multi_draw"}, {P4GL_CAP_BASE_VERTEX, "base_vertex"},
     {P4GL_CAP_PROGRAM_BINARY, "program_binary"}, {P4GL_CAP_INVALIDATE, "invalidate"}, {P4GL_CAP_ASTC, "astc"}, {P4GL_CAP_ETC2, "etc2"},
-    {P4GL_CAP_BPTC, "bptc"}, {P4GL_CAP_S3TC, "s3tc"}};
+    {P4GL_CAP_BPTC, "bptc"}, {P4GL_CAP_S3TC, "s3tc"}, {P4GL_CAP_GATHER, "texture_gather"}};
 
 static void caps_scan(int es, int major, int minor)
 {
@@ -292,7 +338,13 @@ static void caps_scan(int es, int major, int minor)
         if (major > 3 || (major == 3 && minor >= 2)) {
             sCaps |= P4GL_CAP_BASE_VERTEX | P4GL_CAP_ASTC;
         }
+        if (major > 3 || (major == 3 && minor >= 1)) {
+            sCaps |= P4GL_CAP_GATHER; /* core in ES 3.1 */
+        }
     } else {
+        if (major >= 4) {
+            sCaps |= P4GL_CAP_GATHER; /* core in GL 4.0: the programs are then #version 400 core while the exact GS filter is on */
+        }
         if (major > 4 || (major == 4 && minor >= 1)) {
             sCaps |= P4GL_CAP_PROGRAM_BINARY;
         }
@@ -327,6 +379,21 @@ static void caps_scan(int es, int major, int minor)
     }
 }
 
+/* The exact GS texture filter (P4PC_GS_TEX_EXACT): see p4gl_im2d.c tex_exact_on for what it does and costs. */
+int p4gl_gl_tex_exact(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = p4gl_gl_opt_in("P4PC_GS_TEX_EXACT");
+    }
+    return v;
+}
+
+int p4gl_gl_tex_gather(void)
+{
+    return sTexGather;
+}
+
 /* Reads the context's identity (ES or desktop, its version, whether a texture border is available) once the entry points are loaded. */
 static void context_probe(void)
 {
@@ -341,6 +408,7 @@ static void context_probe(void)
         version = "";
     }
     snprintf(sRenderer, sizeof sRenderer, "%s", renderer != NULL ? renderer : "");
+    snprintf(sVendor, sizeof sVendor, "%s", vendor != NULL ? vendor : "");
     snprintf(sDriverId, sizeof sDriverId, "%s|%s|%s", version, renderer != NULL ? renderer : "", vendor != NULL ? vendor : "");
     {
         /* the crash report's gpu line: the driver and the format of the window's frame buffer */
@@ -379,7 +447,12 @@ static void context_probe(void)
     }
     fprintf(stderr, "p4gl: %s, %s, %s (%s, texture border %s)\n", version, renderer != NULL ? renderer : "?", vendor != NULL ? vendor : "?",
             sIsEs ? "OpenGL ES" : "desktop OpenGL", sBorderNative ? "hardware" : "shader");
+    /* The GPU half of the compact start block (p4diag.c): stdout, so a log that only keeps the game's output still names the driver. */
+    fprintf(stdout, "orpheus: gpu: vendor=%s renderer=%s version=%s api=%s\n", vendor != NULL ? vendor : "?", renderer != NULL ? renderer : "?", version,
+            sIsEs ? "OpenGL ES" : "OpenGL");
+    fflush(stdout);
     caps_scan(sIsEs, major, minor);
+    sTexGather = p4gl_gl_tex_exact() && (sCaps & P4GL_CAP_GATHER) != 0 && p4gl_gl_feature("P4PC_GS_TEX_GATHER");
     {
         char line[240];
         size_t len = 0;
@@ -479,8 +552,8 @@ static int contains_nocase(const char *hay, const char *needle)
 
 /* The limit (percent, as text) a gate judges a frame by. envName (P4PC_REF_MAX, P4PC_CAPTURE_REF_MAX) holds the CTest limit.
  * tests/gate_limits.txt (P4PC_GATE_LIMITS) lists limits for specific renderers, one row per gate (P4PC_GATE_NAME)
- * and renderer: `<gate> <substring of GL_RENDERER, any case> <limit>`. The first matching row wins; no row,
- * no file or no context: the CTest limit. */
+ * and renderer: `<gate> <substring of GL_RENDERER or GL_VENDOR, any case> <limit>` (a GPU vendor row matches every GPU of that vendor).
+ * The first matching row wins; no row, no file or no context: the CTest limit. */
 const char *p4gl_gate_limit(const char *envName)
 {
     static char text[40];
@@ -500,7 +573,8 @@ const char *p4gl_gate_limit(const char *envName)
         if (hash != NULL) {
             *hash = '\0';
         }
-        if (sscanf(line, "%95s %95s %39s", name, pat, lim) == 3 && strcmp(name, gate) == 0 && contains_nocase(sRenderer, pat)) {
+        if (sscanf(line, "%95s %95s %39s", name, pat, lim) == 3 && strcmp(name, gate) == 0 &&
+            (contains_nocase(sRenderer, pat) || contains_nocase(sVendor, pat))) {
             snprintf(text, sizeof text, "%s", lim);
             fclose(f);
             fprintf(stderr, "p4gl: gate %s: limit %s for a renderer matching '%s' (the ctest limit is %s)\n", gate, text, pat, base);
@@ -1595,7 +1669,25 @@ static const char kEdgeFs[] =
     "    o = vec4(1.0);\n"
     "}\n";
 
-enum { P4_PROBE_WINDOW = 1, P4_PROBE_ROUND = 2, P4_PROBE_EDGE = 4, P4_PROBE_ALL = 7, P4_PROBE_WORDS = 8, P4_PROBE_FORMAT = 0x50524231u };
+/* The PTank bias probe (probe_ptank_bias): a 256 x 36 target. Column x is the destination Cd = x (written as (x + 1/4) / 255 by pass 0), row y one of 6 source colours x 6 fragment alphas
+ * (the colours and the PTank haze's alphas 2..4 of 128, with 6, 8 and 16 around them), blended by the production bias statement (P4GL_PTANK_BIAS_STMT) over 32 layers under the GL blend
+ * (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) the PTank draws use. */
+static const char kPtankProbeFs[] =
+    "uniform int uPass;\n"
+    "out vec4 fragColor;\n"
+    "const float kCs[6] = float[6](0.0, 40.0, 100.0, 160.0, 220.0, 255.0);\n"
+    "const float kAs[6] = float[6](2.0, 3.0, 4.0, 6.0, 8.0, 16.0);\n"
+    "void main() {\n"
+    "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "    if (uPass == 0) {\n"
+    "        fragColor = vec4(vec3((float(p.x) + 0.25) / 255.0), 1.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    vec4 c = vec4(vec3(kCs[p.y / 6] / 255.0), kAs[p.y % 6] / 128.0);\n"
+    P4GL_PTANK_BIAS_STMT
+    "    fragColor = c;\n"
+    "}\n";
+enum { P4_PROBE_WINDOW = 1, P4_PROBE_ROUND = 2, P4_PROBE_EDGE = 4, P4_PROBE_PTANK = 8, P4_PROBE_ALL = 15, P4_PROBE_WORDS = 9, P4_PROBE_FORMAT = 0x50524232u };
 /* round, tie, window encoded before the switch, window encodes now, the two first readings, GL_FRAMEBUFFER_SRGB switchable, bits of the probes that completed */
 static int32_t sProbe[P4_PROBE_WORDS];
 static int sProbeUse;                  /* the cache may be read and written for this context */
@@ -1654,6 +1746,8 @@ __attribute__((noinline)) static void probe_cache_begin(void)
     p4gl_progkey_add(&sProbeKey, kRoundFs, sizeof kRoundFs);
     p4gl_progkey_add(&sProbeKey, kEdgeVs, sizeof kEdgeVs);
     p4gl_progkey_add(&sProbeKey, kEdgeFs, sizeof kEdgeFs);
+    p4gl_progkey_add(&sProbeKey, kPtankProbeFs, sizeof kPtankProbeFs);
+    p4gl_progkey_add(&sProbeKey, "ptank-bias-verdict-2", 20); /* the probe's judging rule: raise the number when it changes */
     sProbeUse = 1;
     file = SDL_LoadFile(sProbePath, &size);
     if (file == NULL) {
@@ -1678,8 +1772,8 @@ __attribute__((noinline)) static void probe_cache_end(void)
     char tmp[920];
     SDL_IOStream *out;
 
-    fprintf(stderr, "p4gl: startup probes %s in %u us (round %d, edge %d, window %d)\n", sProbeHit ? "from the cache" : "measured", (unsigned)(sProbeNs / 1000u), sProbe[0],
-            sProbe[1], sProbe[3]);
+    fprintf(stderr, "p4gl: startup probes %s in %u us (round %d, edge %d, window %d, PTank bias %s)\n", sProbeHit ? "from the cache" : "measured", (unsigned)(sProbeNs / 1000u), sProbe[0],
+            sProbe[1], sProbe[3], sProbe[7] == 2 ? "not used" : sPtankBiasOk ? "within tolerance" : "off, exact form");
     if (!sProbeUse || sProbeHit || sProbe[P4_PROBE_WORDS - 1] != P4_PROBE_ALL) {
         return;
     }
@@ -1973,6 +2067,165 @@ static void probe_window_srgb(void)
     sProbeNs += probe_now() - t0;
 }
 
+/* Measures whether the PTank bias form (P4GL_PTANK_BIAS_STMT: the GL blend with the source lowered by half a step over a) lands on the GS's integer blend, Cd + ((Cs - Cd) * As >> 7) per layer,
+ * on this GPU. The form is exact only if the GPU's blend rounds the sum to nearest with a precision finer than a step (an Adreno 650 does: 99.7 % of a rain frame equal to the exact form, 2 levels at
+ * most); a blend that quantises the alpha factor to 8 bits, or truncates, drifts a level or more over the dozens of layers the rain stacks, and where one more layer overlaps the drift shows as
+ * vertical columns (public issue 34, an Adreno 619 with the bias form on). Only run where the form would be used (ES, frame buffer fetch, a rounding colour output); on a GPU that fails the
+ * Im3D PTank draws take the exact form. The bias form's result after 1 and after 32 layers is compared with the integer model for 9,216 (colour, alpha, destination) triples; it passes with
+ * no pixel more than 2 levels off and under 1 % more than 1 level off after 32 layers. P4PC_PTANK_PROBE=0 skips it (the form stays), =fail forces the exact form. */
+static void probe_ptank_bias(void)
+{
+    enum { W = 256, H = 36, LAYERS = 32 };
+    const char *force = getenv("P4PC_PTANK_PROBE");
+    const uint64_t t0 = probe_now();
+    static const int kCs[6] = {0, 40, 100, 160, 220, 255};
+    static const int kAs[6] = {2, 3, 4, 6, 8, 16};
+    static unsigned char px[W * H * 4];
+    static int model[W * H]; /* static: a 36 KB local would make an auto-init build call memset, a host symbol the CRT guard has not reviewed */
+    GLuint vs, fs, prog = 0, tex = 0, fbo = 0, vao = 0;
+    GLint ok = GL_FALSE, vp[4] = {0, 0, 0, 0}, locPass;
+    static int aMax[6];
+    static unsigned aWrong[6];
+    int done = 0, maxErr = 0, firstMax = 0;
+    unsigned over1 = 0, wrong = 0, firstWrong = 0, claimed = 0;
+    long signedSum = 0;
+
+    sPtankBiasOk = 1;
+    if (!(sIsEs && sRoundBias) || !p4gl_gl_feature("P4PC_PTANK_EXACT") || !p4gl_gl_feature("P4PC_PTANK_BIAS")) {
+        if (!sProbeHit) { /* the bias form is not used on this context: nothing to measure (2), and the cache of the other probes stays complete */
+            sProbe[7] = 2;
+            sProbe[P4_PROBE_WORDS - 1] |= P4_PROBE_PTANK;
+        }
+        return;
+    }
+    if (force != NULL && force[0] != '\0') {
+        sPtankBiasOk = strcmp(force, "fail") != 0;
+        return;
+    }
+    if (sProbeHit && sProbe[7] != 2) {
+        sPtankBiasOk = sProbe[7] == 1;
+        return;
+    }
+    vs = p4gl_gl_compile_shader(GL_VERTEX_SHADER, kRoundVs, "PTank bias probe");
+    fs = p4gl_gl_compile_shader(GL_FRAGMENT_SHADER, kPtankProbeFs, "PTank bias probe");
+    if (vs == 0 || fs == 0) {
+        probe_free(vs, fs, 0, 0, 0, 0);
+        return;
+    }
+    prog = p4gl_glCreateProgram();
+    p4gl_glAttachShader(prog, vs);
+    p4gl_glAttachShader(prog, fs);
+    p4gl_glLinkProgram(prog);
+    p4gl_glGetProgramiv(prog, 0x8B82u /* GL_LINK_STATUS */, &ok);
+    if (ok != GL_TRUE) {
+        probe_free(vs, fs, prog, 0, 0, 0);
+        return;
+    }
+    p4gl_glGetIntegerv(0x0BA2u /* GL_VIEWPORT */, vp);
+    p4gl_glGenTextures(1, &tex);
+    p4gl_glBindTexture(GL_TEXTURE_2D, tex);
+    p4gl_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    p4gl_glGenFramebuffers(1, &fbo);
+    p4gl_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    p4gl_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (p4gl_glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        void (P4GL_APIENTRY *draw)(GLenum, GLint, GLsizei) = p4gl_glDrawArrays; /* the recording draw: the blend set here must reach the driver */
+
+        done = 1;
+        p4gl_glGenVertexArrays(1, &vao);
+        p4gl_glBindVertexArray(vao);
+        p4gl_glViewport(0, 0, W, H);
+        p4gl_glUseProgram(prog);
+        locPass = p4gl_glGetUniformLocation(prog, "uPass");
+        p4gl_glDisable(0x0BE2u /* GL_BLEND */);
+        p4gl_glUniform1i(locPass, 0);
+        draw(GL_TRIANGLES, 0, 3);
+        p4gl_glEnable(0x0BE2u);
+        p4gl_glBlendEquation(0x8006u /* GL_FUNC_ADD */);
+        p4gl_glBlendFunc(0x0302u /* GL_SRC_ALPHA */, 0x0303u /* GL_ONE_MINUS_SRC_ALPHA */);
+        p4gl_glUniform1i(locPass, 1);
+        for (int x = 0; x < W; x++) {
+            for (int y = 0; y < H; y++) {
+                model[y * W + x] = x;
+            }
+        }
+        for (int layer = 1; layer <= LAYERS; layer++) {
+            draw(GL_TRIANGLES, 0, 3);
+            for (int y = 0; y < H; y++) {
+                for (int x = 0; x < W; x++) {
+                    const int cs = kCs[y / 6], w = kAs[y % 6], cd = model[y * W + x];
+                    const int v = (cs - cd) * w;
+
+                    model[y * W + x] = cd + (v >= 0 ? v >> 7 : -((-v + 127) >> 7)); /* the GS's arithmetic shift: every layer floors */
+                }
+            }
+            if (layer == 1 || layer == LAYERS) {
+                int most = 0;
+                unsigned bad = 0, far = 0, seen = 0;
+
+                p4gl_glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                for (int y = 6; y < H; y++) { /* the source colour 0 (rows 0 to 5) is darker than the bias: those layers round as the plain blend by design */
+                    const int al = y % 6;
+
+                    for (int x = 0; x < W; x++) {
+                        const int d = (int)px[(y * W + x) * 4] - model[y * W + x];
+                        const int a = d < 0 ? -d : d;
+
+                        if (layer == LAYERS) {
+                            aMax[al] = a > aMax[al] ? a : aMax[al];
+                            aWrong[al] += a != 0;
+                        }
+                        if (al >= 3) {
+                            continue; /* alphas 6, 8 and 16 are reported but not judged: the form is built for the haze's 2 to 4 of 128 */
+                        }
+                        most = a > most ? a : most;
+                        bad += a != 0;
+                        far += a > 1;
+                        seen++;
+                        if (layer == LAYERS) {
+                            signedSum += d;
+                        }
+                    }
+                }
+                if (layer == 1) {
+                    firstMax = most;
+                    firstWrong = bad;
+                } else {
+                    maxErr = most;
+                    wrong = bad;
+                    over1 = far;
+                    claimed = seen;
+                }
+            }
+        }
+        p4gl_glDisable(0x0BE2u);
+        p4gl_glBlendEquation(0x8006u);
+        p4gl_glBlendFunc(1, 0 /* GL_ZERO */);
+    }
+    probe_free(vs, fs, prog, tex, fbo, vao);
+    p4gl_glViewport(vp[0], vp[1], vp[2], vp[3]);
+    sProbeNs += probe_now() - t0;
+    if (!done) {
+        return;
+    }
+    sPtankBiasOk = maxErr <= 2 && over1 * 100u < claimed;
+    sProbe[7] = sPtankBiasOk ? 1 : 0;
+    if (!sProbeHit) {
+        sProbe[P4_PROBE_WORDS - 1] |= P4_PROBE_PTANK;
+    }
+    fprintf(stderr, "p4gl: PTank bias probe (alphas 2..4 of 128 judged, %u pixels): after 1 layer %u wrong, max %d; after %d layers %u wrong, %u over 1 level, max %d, mean %+.2f -> %s\n", claimed, firstWrong, firstMax,
+            LAYERS, wrong, over1, maxErr, (double)signedSum / (double)claimed, sPtankBiasOk ? "the bias form is used" : "off, the PTank draws take the exact form");
+    fprintf(stderr, "p4gl: PTank bias probe by alpha (wrong pixels of %d, max level) after %d layers: 2: %u/%d  3: %u/%d  4: %u/%d  6: %u/%d  8: %u/%d  16: %u/%d\n", W * 5, LAYERS, aWrong[0], aMax[0], aWrong[1], aMax[1],
+            aWrong[2], aMax[2], aWrong[3], aMax[3], aWrong[4], aMax[4], aWrong[5], aMax[5]);
+}
+
+/* 1 when the PTank bias form is within tolerance of the GS's blend on this context (probe_ptank_bias), or was not measured. */
+int p4gl_gl_ptank_bias_ok(void)
+{
+    return sPtankBiasOk;
+}
+
+
 static const char kPresentVertex[] =
     "const vec2 kCorner[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0));\n"
     "void main() {\n"
@@ -2037,6 +2290,24 @@ int p4gl_gl_present_decoded(unsigned texture, int fw, int fh, int dx, int dy, in
     p4gl_glDrawArrays(GL_TRIANGLES, 0, 6);
     p4gl_gl_pass_end();
     return 1;
+}
+
+/* The pixel state the GL leaves to the driver, fixed once per context (before any probe renders): GL_DITHER is ON by default in GL 3.3 and ES 3.0, and
+ * the spec lets a driver dither any colour buffer it likes (an RGB565/RGBA4 surface, ANGLE's, the default framebuffer), so one GPU adds a pattern the
+ * GS never had; GL_MULTISAMPLE (desktop only: ES 3.0 has no such switch) is off so that a driver control panel's forced MSAA cannot resolve edges of
+ * the default framebuffer; GL_PACK_ALIGNMENT is 1 so that a readback of any width is tight (RGBA8 rows are 4-byte aligned either way). */
+#define P4GL_DITHER 0x0BD0u
+#define P4GL_MULTISAMPLE 0x809Du
+#define P4GL_PACK_ALIGNMENT 0x0D05u
+static void context_fixed_state(void)
+{
+    p4gl_glGetError();
+    p4gl_glDisable(P4GL_DITHER);
+    if (!sIsEs) {
+        p4gl_glDisable(P4GL_MULTISAMPLE);
+    }
+    p4gl_glPixelStorei(P4GL_PACK_ALIGNMENT, 1);
+    p4gl_glGetError();
 }
 
 int p4gl_gl_load(void)
@@ -2179,6 +2450,7 @@ int p4gl_gl_load(void)
         }
     }
     if (!missing) {
+        context_fixed_state();
         probe_cache_begin();
         probe_window_srgb();
         if (sWindowSrgbWas || sWindowSrgb) {
@@ -2209,6 +2481,7 @@ int p4gl_gl_load(void)
     if (!missing) {
         probe_output_rounding();
         probe_edge_rule();
+        probe_ptank_bias();
         probe_cache_end();
     }
     if (!missing && getenv("P4PC_GLERR") != NULL) {

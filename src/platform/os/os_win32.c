@@ -626,6 +626,29 @@ int p4_os_list_dir_utf8(const char *path, void (*visit)(const char *name, void *
     return p4_os_list_dir(path,visit,user);
 }
 
+/* A reparse point is another PATH (symlink, junction, mount point: the name-surrogate bit of the tag, which the save code must never follow)
+ * or it is just the file's data kept elsewhere (cloud placeholders of OneDrive and similar, compressed or deduplicated files: no alias).
+ * Only a tag that is known to be no alias is let through; an unknown tag (0) stays a link, as before. */
+static int reparse_tag_is_alias(DWORD tag) { return !tag || (tag & 0x20000000u) != 0; }
+/* the tag of the path's own reparse point (FindFirstFile reports it in dwReserved0), 0 when it cannot be read */
+static DWORD path_reparse_tag(const WCHAR *wide) {
+    WIN32_FIND_DATAW find;
+    HANDLE handle = FindFirstFileW(wide, &find);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    FindClose(handle);
+    return (find.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? find.dwReserved0 : 0;
+}
+static int handle_reparse_tag(HANDLE handle, DWORD *tag) {
+    FILE_ATTRIBUTE_TAG_INFO info;
+    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof info)) return -1;
+    *tag = (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? info.ReparseTag : 0;
+    return 0;
+}
+/* attributes of a path that are a path alias to refuse: any reparse point whose tag is an alias */
+static int path_is_alias(const WCHAR *wide, DWORD attributes) {
+    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && reparse_tag_is_alias(path_reparse_tag(wide));
+}
+
 static int64_t filetime_seconds(FILETIME t)
 {
     const int64_t ticks = (int64_t)(((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime);
@@ -689,7 +712,7 @@ int p4_os_directory_lock(const char *path, uintptr_t token[2]) {
     /* Wine can report a Unix symlink as a reparse point by path while its
      * OPEN_REPARSE_POINT directory handle reports the target's attributes. */
     DWORD attributes = GetFileAttributesW(wide);
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    if (attributes != INVALID_FILE_ATTRIBUTES && path_is_alias(wide, attributes)) {
         errno = ENOTSUP; return -1;
     }
     HANDLE directory = CreateFileW(wide, FILE_READ_ATTRIBUTES,
@@ -698,9 +721,11 @@ int p4_os_directory_lock(const char *path, uintptr_t token[2]) {
     if (directory == INVALID_HANDLE_VALUE) { errno = EACCES; return -1; }
     BY_HANDLE_FILE_INFORMATION facts;
     P4OSFileIdentity identity = {0};
+    DWORD handle_tag = 0;
     if (!GetFileInformationByHandle(directory, &facts) ||
         !(facts.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-        (facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        ((facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+         (handle_reparse_tag(directory, &handle_tag) || reparse_tag_is_alias(handle_tag))) ||
         object_identity(directory, &facts, &identity)) {
         CloseHandle(directory); errno = ENOTSUP; return -1;
     }
@@ -854,7 +879,7 @@ int p4_os_is_dir_nofollow(const char *path) {
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, sizeof wide / sizeof wide[0]))
         return 0;
     a = GetFileAttributesW(wide);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !path_is_alias(wide, a);
 }
 
 int p4_os_is_file_nofollow(const char *path) {
@@ -863,7 +888,7 @@ int p4_os_is_file_nofollow(const char *path) {
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, sizeof wide / sizeof wide[0]))
         return 0;
     a = GetFileAttributesW(wide);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE));
+    return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) && !path_is_alias(wide, a);
 }
 
 int p4_os_file_identity(FILE *stream, P4OSFileIdentity *out) {
@@ -872,8 +897,10 @@ int p4_os_file_identity(FILE *stream, P4OSFileIdentity *out) {
     if (descriptor == -1) return -1;
     HANDLE handle = (HANDLE)descriptor;
     BY_HANDLE_FILE_INFORMATION facts;
+    DWORD tag = 0;
     if (!GetFileInformationByHandle(handle, &facts) ||
-        (facts.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) return -1;
+        (facts.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) ||
+        ((facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (handle_reparse_tag(handle, &tag) || reparse_tag_is_alias(tag)))) return -1;
     *out = (P4OSFileIdentity){0};
     out->size = (uint64_t)facts.nFileSizeHigh << 32 | facts.nFileSizeLow;
     if (object_identity(handle, &facts, out)) return -1;

@@ -201,6 +201,8 @@ P4SndVoice *p4snd_sample_create(void);
 typedef struct P4SndEnv {
     float attack, decay, sustain, release; /* seconds, seconds, level 0..1, seconds */
     float sustain_decay;                   /* seconds to fall 60 dB while sustaining, 0 = hold */
+    int release_linear;                    /* 1: the release falls linearly to 0 in `release` seconds (the SPU2's release mode 0);
+                                              0: exponentially, 60 dB in `release` seconds */
 } P4SndEnv;
 void p4snd_sample_start(P4SndVoice *v, const P4SndSample *s, double rate_hz, const P4SndEnv *env);
 

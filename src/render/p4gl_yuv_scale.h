@@ -47,7 +47,8 @@ static const char kP4YuvScaleFragment[] =
     "    float cb = (filtered(uU, cc, crad, clast) - 128.0) * uRange.z;\n"
     "    float cr = (filtered(uV, cc, crad, clast) - 128.0) * uRange.z;\n"
     "    vec3 rgb = vec3(y + uCoef.x * cr, y - uCoef.y * cb - uCoef.z * cr, y + uCoef.w * cb);\n"
-    "    oColor = vec4(clamp(rgb, 0.0, 255.0) * (1.0 / 255.0), 1.0);\n"
+    "    /* a whole 8-bit step (rounded half up) written a quarter step above it: round to nearest and round toward zero both store that step */\n"
+    "    oColor = vec4((floor(clamp(rgb, 0.0, 255.0) + 0.5) + 0.25) * (1.0 / 255.0), 1.0);\n"
     "}\n";
 
 

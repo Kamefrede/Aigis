@@ -102,6 +102,7 @@ typedef void GLvoid;
 #define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
 #define GL_STENCIL_TEST 0x0B90
 #define GL_STENCIL_BUFFER_BIT 0x00000400
+#define GL_GREATER 0x0204
 #define GL_GEQUAL 0x0206
 #define GL_KEEP 0x1E00
 #define GL_REPLACE 0x1E01
@@ -276,9 +277,13 @@ enum {
     P4GL_CAP_ASTC = 1u << 8,
     P4GL_CAP_ETC2 = 1u << 9,
     P4GL_CAP_BPTC = 1u << 10, /* BC7 (GL 4.2, ARB/EXT_texture_compression_bptc) */
-    P4GL_CAP_S3TC = 1u << 11  /* BC1-3 (EXT_texture_compression_s3tc) */
+    P4GL_CAP_S3TC = 1u << 11, /* BC1-3 (EXT_texture_compression_s3tc) */
+    P4GL_CAP_GATHER = 1u << 12 /* textureGather with a component argument (ES 3.1, GL 4.0) */
 };
 unsigned p4gl_gl_caps(void);
+/* 1 when the exact GS texture filter is on (P4PC_GS_TEX_EXACT), 1 with textureGather taps when the context has it. */
+int p4gl_gl_tex_exact(void);
+int p4gl_gl_tex_gather(void);
 /* Compiles both stages and links them into one program, or loads the program from the binary cache when the context offers program binaries and an earlier run
  * stored this exact program for this driver (P4PC_PROGCACHE=0 turns the cache off). The bodies are what p4gl_gl_compile_shader takes. Returns the program, 0 when
  * a stage does not compile or the link fails (the reason is on stderr). */
@@ -313,6 +318,9 @@ void p4gl_atomic_model_scope_begin(void);
 void p4gl_raster_context_lost(void);
 /* 1 when the context rounds the shaders' float colours to 8 bits (and the shaders truncate them as the GS does, P4_ROUND_BIAS), 0 when it truncates like the GS. */
 int p4gl_gl_round_bias(void);
+/* 1 when the PTank blend's bias form (P4GL_PTANK_BIAS_STMT) lands within tolerance of the GS's integer blend on this context's own blend, measured at load
+ * (probe_ptank_bias, only on an ES context with a rounding colour output); 1 when it was not measured. 0: the PTank draws take the exact form. */
+int p4gl_gl_ptank_bias_ok(void);
 /* Clears the bound framebuffer's colour to black, ignoring the colour mask the game recorded (the letterbox bars of the present blit). */
 void p4gl_gl_clear_black(void);
 /* 1 when the window framebuffer still sRGB-encodes what is written to it after GL_FRAMEBUFFER_SRGB was switched off (checked at p4gl_gl_load). */

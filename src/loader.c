@@ -217,7 +217,12 @@ int main(int argc, char **argv) {
     /* resolve before mount: one launch plan of everything selected, armed whole or not at all (nothing selected: nothing happens) */
     (void)p3gate_resolve(path);
     p4lat_install(); /* P4PC_LATENCY_TRACE: the pad-to-blank latency trace (before the first frame) */
-    p4diag_startup(path); /* the log's header: build, system, settings, the disc check (player runs only) */
+    {
+        const int gate = p3gate_state();
+        const char *mods = gate == P3GATE_STATE_ARMED ? "on" : gate == P3GATE_STATE_SAFE ? "off (safe mode)" : gate == P3GATE_STATE_REFUSED ? "off (refused)" : "off";
+
+        p4diag_startup(path, mods); /* the compact start block (always) and the header: build, system, settings, the disc check (player runs only) */
+    }
     p4pc_trap_configure();
     /* P4PC_TEXTURE_DUMP=<folder>: the original-texture dump with P4TEX-V1 keys (docs/platform/content_packs.md, docs/p3/TEXTURE-REPLACE.md "For pack
      * authors"). Unset (always, in play): returns after one getenv, nothing observed or written. */

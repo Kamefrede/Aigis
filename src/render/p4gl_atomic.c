@@ -121,12 +121,15 @@ typedef struct P4GpuSkin {
  * per call, and on the render thread per recorded call). The macros keep the shaders' code as it was; every value is the float it was before (integers
  * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns, 10 model uv xyz + lit mode,
  * 11 ambient + textured, 12 light 0 direction + border mode, 13 light 1 direction + lit, 14 light 0 colour + date, 15 light 1 colour + alpha function, 16 material colour,
- * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX). */
+ * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX) + 22.w the GL blend is on (the pass then writes the colour the blend
+ * reads, not the frame buffer's), 23.x env map, 23.y env colour, 23.z prelit scale, 23.w skin bone count. */
 #define P4_ATOMIC_PACKED_COUNT 24
 #define P4_ATOMIC_STR_(x) #x
 #define P4_ATOMIC_STR(x) P4_ATOMIC_STR_(x)
 #define P4_ATOMIC_PACKED_UNIFORMS \
     "uniform vec4 uD[" P4_ATOMIC_STR(P4_ATOMIC_PACKED_COUNT) "];\n" \
+    "/* normalize of a zero vector is NaN, and max(NaN, 0.0) is 0 on one GPU and NaN on another: a zero normal lights as zero everywhere */\n" \
+    "vec3 p4Normalize(vec3 v) { return dot(v, v) > 0.0 ? normalize(v) : vec3(0.0); }\n" \
     "#define uMvp mat4(uD[0], uD[1], uD[2], uD[3])\n" \
     "#define uNrm mat3(uD[4].xyz, uD[5].xyz, uD[6].xyz)\n" \
     "#define uWorldRot mat3(uD[7].xyz, uD[8].xyz, uD[9].xyz)\n" \
@@ -152,8 +155,10 @@ typedef struct P4GpuSkin {
     "#define uAlphaInvert int(uD[19].z)\n" \
     "#define uUseUv2 int(uD[19].w)\n" \
     "#define uUvM mat3(uD[20].xyz, uD[21].xyz, uD[22].xyz)\n" \
+    "#define uBlended int(uD[22].w)\n" \
     "#define uEnvMap int(uD[23].x)\n" \
-    "#define uEnvColor uD[23].y\n"
+    "#define uEnvColor uD[23].y\n" \
+    "#define uPrelitScale int(uD[23].z)\n"
 
 /* GPU skinning (skin_gpu_prepare): programs for a skinned draw get these pieces before the vertex body (the attributes, the bone palette block and the blend), the others
  * get none and the body's P4_SKIN_APPLY is empty. The blend is the expression of p4gl_skin_verts_scalar (p4gl_skin.h) term for term. aBone holds the four bone indices
@@ -215,11 +220,17 @@ static const char kAtomicVertexSource[] =
     "    /* The RpMatFX environment-map pass looks its texture up by the camera-space normal. */\n"
     "    if (uEnvMap != 0) vUv = vec2(0.5 + 0.5 * vNrm.x, 0.5 - 0.5 * vNrm.y);\n"
     "    vCol = aCol;\n"
+    "    if (uPrelitScale != 0) {\n"
+    "        /* An unlit prelit geometry drawn TEXTURED: its bytes are GS vertex colours (0x80 is 1.0 of the texel they multiply), the shader wants c / 255, so the byte\n"
+    "         * becomes (b * 255 + 64) / 128, clamped at 255. An untextured draw shows its colour as it is: no scale. */\n"
+    "        vec3 b = floor(aCol.rgb * 255.0 + 0.5);\n"
+    "        vCol.rgb = min(floor((b * 255.0 + 64.0) / 128.0), vec3(255.0)) / 255.0;\n"
+    "    }\n"
     "    if (uLitMode != 0) {\n"
     "        /* RenderWare lighting of a lit geometry: the prelit colour plus the ambient light and the directional\n"
     "         * lights (surfaces facing against the light's at vector), each scaled by the material's ambient or\n"
     "         * diffuse coefficient (uAmb and uDirCol arrive scaled). */\n"
-    "        vec3 n = normalize(uWorldRot * iNrm);\n"
+    "        vec3 n = p4Normalize(uWorldRot * iNrm);\n"
     "        vec3 l = uAmb + uDirCol0 * max(-dot(n, uDirAt0), 0.0) + uDirCol1 * max(-dot(n, uDirAt1), 0.0);\n"
     "        vCol.rgb = min(aCol.rgb + l, vec3(1.0));\n"
     "    }\n"
@@ -274,25 +285,35 @@ static const char kAtomicFragmentSource[] =
     "    if (A_TEX) {\n"
     "        if (A_MODELUV) {\n"
     "            vec2 halfTexel = 0.5 / vec2(textureSize(uTex, 0));\n"
-    "            c *= texture(uTex, clamp(vUv, halfTexel, vec2(1.0) - halfTexel));\n"
+    "            vec2 muv = clamp(vUv, halfTexel, vec2(1.0) - halfTexel);\n"
+    "            c *= (uBorder & 32) != 0 ? p4SampleBorder(uTex, muv, uBorder) : texture(uTex, muv);\n"
     "        } else c *= A_BORDER ? p4SampleBorder(uTex, vUv, uBorder) : texture(uTex, vUv);\n"
     "    }\n"
     "    if (A_ALPHA && alphaPasses(c.a) == (uAlphaInvert != 0)) {\n"
     "        discard;\n"
     "    }\n"
+    "    c.a = p4GsAlphaOut(c.a);\n"
     "    if (A_LIT) {\n"
-    "        float d = max(dot(normalize(vNrm), uLightDir), 0.0);\n"
+    "        float d = max(dot(p4Normalize(vNrm), uLightDir), 0.0);\n"
     "        c.rgb *= 0.35 + 0.65 * d;\n"
     "    }\n"
+    "    ivec3 q = ivec3(0);\n"
     "    if (A_FOG) {\n"
     "        /* The GS's fog stage works on the 8-bit colour the texture stage left (truncated) and the 8-bit fog byte F: C = FOGCOL + ((C - FOGCOL) * F >> 8), the\n"
     "         * shift flooring. Nothing is exact even at F = 255 (every vertex inside the fog plane): one step and 1/256 of the colour are lost, which the retail\n"
     "         * frames show as the port being 2 to 3 of 255 brighter than them on every lit 3D surface. The result is written as a whole step and 1/128 so that a\n"
     "         * context that truncates the float colour keeps it. */\n"
-    "        vec3 c8 = floor(clamp(c.rgb, 0.0, 1.0) * 255.0 + 1.0 / 512.0);\n"
-    "        float f8 = floor(clamp(vFog / vFogZ, 0.0, 1.0) * 255.0 + 0.5);\n"
-    "        vec3 fc8 = floor(uFogColor * 255.0 + 0.5);\n"
-    "        c.rgb = (fc8 + floor((c8 - fc8) * f8 / 256.0) + 1.0 / 128.0) / 255.0;\n"
+    "        ivec3 c8 = ivec3(floor(clamp(c.rgb, 0.0, 1.0) * 255.0 + 1.0 / 512.0));\n"
+    "        int f8 = int(floor(clamp(vFog / vFogZ, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "        ivec3 fc8 = ivec3(floor(uFogColor * 255.0 + 0.5));\n"
+    "        q = fc8 + (((c8 - fc8) * f8) >> 8);\n"
+    "        c.rgb = (vec3(q) + 1.0 / 128.0) / 255.0;\n"
+    "    }\n"
+    "    if (uBlended == 0) {\n"
+    "        /* An opaque draw is the frame buffer's colour: the 8-bit step, written a quarter step above it, which truncating and rounding conversions both turn into the step. */\n"
+    "        if (!A_FOG) q = clamp(ivec3(floor(c.rgb * 255.0 + 1.0 / 512.0)), ivec3(0), ivec3(255));\n"
+    "        fragColor = vec4((vec3(q) + 0.25) / 255.0, c.a);\n"
+    "        return;\n"
     "    }\n"
     "#ifdef P4_ROUND_BIAS\n"
     "    c.rgb = p4GsTruncate(c.rgb);\n"
@@ -751,20 +772,12 @@ static const void *view_material(const P4GeomView *v, uint32_t b)
 
 /* A prelit colour is a GS vertex colour: a textured GS draw computes texel * colour / 128, so the byte 0x80 is 1.0 and 0xFF is
  * 2.0 (the GS dump of the Dojima room: its vertex colours peak at 0x80 after the game's lighting). The shader's vertex colours
- * are c / 255, so the colour channels are scaled by 255 / 128 and clamped; alpha is kept. Geometry without prelit colours keeps
- * the white default (the protagonist is unlit and drew washed out when every textured colour was scaled). The unscaled field
- * came out 1.3 to 1.9 times darker than the PCSX2 frame, scaled 1.0 to 1.2. */
-static void prelit_colour(uint8_t out[4], const uint8_t in[4])
-{
-    int i;
-
-    for (i = 0; i < 3; i++) {
-        unsigned v = ((unsigned)in[i] * 255u + 64u) / 128u;
-
-        out[i] = (uint8_t)(v > 255u ? 255u : v);
-    }
-    out[3] = in[3];
-}
+ * are c / 255, so the colour channels of an unlit prelit geometry that is drawn TEXTURED are scaled by 255 / 128 and clamped; the
+ * vertex shader does it per draw (uPrelitScale), the vertex buffer keeps the bytes as the game wrote them; alpha is kept. An
+ * UNTEXTURED GS draw shows its vertex colour as it is (0xFF is 1.0): the Shuffle Time spotlight pool (two untextured additive
+ * prelit atomics, vertex colours up to 0xFA in the GS dump) came out white and ~18 levels too bright when its bytes were scaled
+ * too. Geometry without prelit colours keeps the white default (the protagonist is unlit and drew washed out when every textured
+ * colour was scaled). The unscaled field came out 1.3 to 1.9 times darker than the PCSX2 frame, scaled 1.0 to 1.2. */
 
 /* A geometry that RenderWare lights (rpGEOMETRYLIGHT with normals): its vertex colours are the prelit colours (black without)
  * and the shader adds the lights; its prelit colours are not scaled (the lighting brings the 255/128 of the GS). */
@@ -779,7 +792,7 @@ static void vertex_colour(uint8_t out[4], const uint8_t *prelit, int32_t i, int 
         if (lit) {
             memcpy(out, prelit + (size_t)i * 4u, 4);
         } else {
-            prelit_colour(out, prelit + (size_t)i * 4u);
+            memcpy(out, prelit + (size_t)i * 4u, 4);
         }
     } else if (lit) {
         out[0] = out[1] = out[2] = 0;
@@ -2190,6 +2203,7 @@ typedef struct P4Lights {
 } P4Lights;
 
 static P4Lights sLights;
+static int sPrelitUnlit; /* the geometry being drawn has prelit colours and is not RenderWare-lit: a TEXTURED draw of it scales them (uPrelitScale) */
 
 static void gather_lights(void)
 {
@@ -2393,6 +2407,8 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
     memcpy(sD[22], dualUv[2], sizeof dualUv[2]);
     sD[12][3] = (float)p4gl_texture_border_mode();
     sD[11][3] = 1.0f;
+    sD[22][3] = 1.0f; /* the pass is blended (the saved column 22 brings the base pass's flag back) */
+    sD[23][2] = (float)sPrelitUnlit;
     sD[15][3] = 0.0f; /* no alpha test */
     sD[14][3] = 0.0f; /* no DATE */
     sD[19][3] = 1.0f; /* the second UV set */
@@ -2454,6 +2470,7 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     const void *envRaster;
     float coefficient = 0.0f;
     float savedFog[3];
+    float savedBlended;
 
     if (!matfx_env(mat, &envTexture, &coefficient)) {
         return;
@@ -2465,10 +2482,13 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     }
     memcpy(savedFog, sD[17], sizeof savedFog);
     sD[11][3] = 1.0f;
+    sD[23][2] = (float)sPrelitUnlit;
     sD[12][3] = (float)p4gl_texture_border_mode();
     sD[14][3] = 0.0f; /* no DATE */
     sD[15][3] = 0.0f; /* no alpha test */
     sD[17][0] = sD[17][1] = sD[17][2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
+    savedBlended = sD[22][3];
+    sD[22][3] = 1.0f; /* the pass adds to the frame */
     sD[23][0] = 1.0f;
     sD[23][1] = 0.5f * coefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
     d_flush();
@@ -2478,6 +2498,7 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     p4gl_glDepthMask(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u ? GL_TRUE : GL_FALSE);
     p4gl_glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void *)(uintptr_t)(sIndexBase + first * sizeof(uint32_t)));
     sD[23][0] = 0.0f;
+    sD[22][3] = savedBlended;
     sD[14][3] = (float)p4gl_sky_date();
     sD[15][3] = (float)alphaFunc;
     memcpy(sD[17], savedFog, sizeof savedFog);
@@ -2585,6 +2606,7 @@ static void bind_material(const void *mat)
     matfx_uv_columns(mat);
     memcpy(sD[16], color, sizeof color);
     sD[11][3] = (float)textured;
+    sD[23][2] = (float)(sPrelitUnlit && textured);
     sD[12][3] = (float)(textured ? p4gl_texture_border_mode() : 0);
     {
         /* RpMaterial.surfaceProps (ambient, specular, diffuse) at +12 scale the ambient and the directional lights. */
@@ -2658,6 +2680,27 @@ static void atomic_gs_log(const void *frame, const void *camera, const void *mor
     }
 }
 
+int p4gl_fog_state(float *start, float *end, float rgb[3])
+{
+    const void *camera = p4gl_camera_current();
+    const uint32_t fogColor = p4gl_render_state_or(P4GL_RS_FOGCOLOR, 0u);
+
+    *start = 0.0f;
+    *end = 1.0f;
+    rgb[0] = (float)((fogColor >> 16) & 0xffu) / 255.0f;
+    rgb[1] = (float)((fogColor >> 8) & 0xffu) / 255.0f;
+    rgb[2] = (float)(fogColor & 0xffu) / 255.0f;
+    if (camera == NULL || p4gl_render_state_or(P4GL_RS_FOGENABLE, 0u) == 0u) {
+        return 0;
+    }
+    *start = f32_at(camera, P4_CAMERA_FOGPLANE);
+    *end = p4gl_sky_far_fog(*start);
+    if (*end == 0.0f) {
+        *end = f32_at(camera, P4_CAMERA_FAR);
+    }
+    return 1;
+}
+
 /* Draw one RpAtomic inside a camera update (p4gl_camera_current). Returns 1 when drawn, 0
  * when skipped or failed; failures print a diagnostic. */
 int p4gl_atomic_draw(void *atomic)
@@ -2688,6 +2731,17 @@ int p4gl_atomic_draw(void *atomic)
         fprintf(stderr, "p4gl_atomic: node input is object type %u, not an atomic\n",
                 (unsigned)*(const uint8_t *)atomic);
         return 0;
+    }
+    if (!sector) {
+        /* RenderWare's pipeline reads the atomic's LTM through RwFrameGetLTM, which brings a dirty frame up to date. A frame moved after the camera update began (the
+         * critical hit's line nova is placed on the camera's pose by RwFrameTransform every tick, from inside the update) has only its modelling matrix current here.
+         * P3 twin of Izanagi func_003e9700: RwFrameGetLTM, 0x004cb2f0. */
+        extern void *func_004cb2f0(void *frame);
+        void *dirtyFrame = (void *)ptr_at(atomic, P4_ATOMIC_PARENT);
+
+        if (dirtyFrame != NULL) {
+            func_004cb2f0(dirtyFrame);
+        }
     }
     if (sector) {
         if (!view_of_sector(&gv, atomic)) {
@@ -2773,6 +2827,7 @@ int p4gl_atomic_draw(void *atomic)
     sD[13][3] = (float)(sViewerLight && gv.normals != NULL);
     gather_lights();
     sD[10][3] = (float)geometry_lit(&gv);
+    sPrelitUnlit = gv.prelit != NULL && !geometry_lit(&gv);
     memcpy(sD[12], sLights.at[0], sizeof sLights.at[0]);
     memcpy(sD[13], sLights.at[1], sizeof sLights.at[1]);
 
@@ -2787,8 +2842,10 @@ int p4gl_atomic_draw(void *atomic)
     p4gl_cull_apply();
     if (p4gl_render_state_or(P4GL_RS_VERTEXALPHAENABLE, 0u) != 0u) {
         p4gl_sky_apply_blend();
+        sD[22][3] = 1.0f;
     } else {
         p4gl_glDisable(GL_BLEND);
+        sD[22][3] = 0.0f;
     }
     {
         const uint32_t fogColor = p4gl_render_state_or(P4GL_RS_FOGCOLOR, 0u);

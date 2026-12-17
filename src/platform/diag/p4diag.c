@@ -30,6 +30,7 @@
 
 #include "../config/p4cfg.h"
 #include "../config/p4iso.h"
+#include "p4pc/build_id.h"
 #include "../sound/p4snd.h"
 #include "p4pc/guest.h"
 #include "p4pc/hostpath.h"
@@ -591,10 +592,9 @@ static const char *prop(const char *name, char *out)
 }
 #endif
 
-static void print_system(void)
+static void os_text(char *os, size_t cap)
 {
-    char cpu[160];
-    char os[200] = "";
+    os[0] = '\0';
 
 #ifdef _WIN32
     {
@@ -608,22 +608,22 @@ static void print_system(void)
         memset(&info, 0, sizeof info);
         info.dwOSVersionInfoSize = sizeof info;
         if (version != NULL && version(&info) == 0) {
-            snprintf(os, sizeof os, "Windows %lu.%lu build %lu%s", (unsigned long)info.dwMajorVersion, (unsigned long)info.dwMinorVersion,
+            snprintf(os, cap, "Windows %lu.%lu build %lu%s", (unsigned long)info.dwMajorVersion, (unsigned long)info.dwMinorVersion,
                      (unsigned long)info.dwBuildNumber, info.dwBuildNumber >= 22000 ? " (Windows 11)" : "");
         } else {
-            snprintf(os, sizeof os, "Windows");
+            snprintf(os, cap, "Windows");
         }
         if (wine != NULL) {
             size_t n = strlen(os);
 
-            snprintf(os + n, sizeof os - n, ", under Wine %s", wine());
+            snprintf(os + n, cap - n, ", under Wine %s", wine());
         }
     }
 #elif defined(__ANDROID__)
     {
         char a[PROP_VALUE_MAX], b[PROP_VALUE_MAX];
 
-        snprintf(os, sizeof os, "Android %s (API %s)", prop("ro.build.version.release", a), prop("ro.build.version.sdk", b));
+        snprintf(os, cap, "Android %s (API %s)", prop("ro.build.version.release", a), prop("ro.build.version.sdk", b));
     }
 #else
     {
@@ -646,7 +646,7 @@ static void print_system(void)
             fclose(f);
         }
         if (uname(&u) == 0) {
-            snprintf(os, sizeof os, "%s%s%s %s", pretty, pretty[0] != '\0' ? ", " : "", u.sysname, u.release);
+            snprintf(os, cap, "%s%s%s %s", pretty, pretty[0] != '\0' ? ", " : "", u.sysname, u.release);
         }
 #ifdef __APPLE__
         {
@@ -656,12 +656,20 @@ static void print_system(void)
             if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) == 0) {
                 size_t n = strlen(os);
 
-                snprintf(os + n, sizeof os - n, ", macOS %s", version);
+                snprintf(os + n, cap - n, ", macOS %s", version);
             }
         }
 #endif
     }
 #endif
+}
+
+static void print_system(void)
+{
+    char cpu[160];
+    char os[200] = "";
+
+    os_text(os, sizeof os);
     say("os: %s, %s, SDL platform %s", os[0] != '\0' ? os : "unknown", arch_name(), SDL_GetPlatform());
     cpu_name(cpu, sizeof cpu);
     say("cpu: %s, %d logical cores; memory %d MiB", cpu, SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
@@ -710,7 +718,7 @@ static void print_system(void)
 static void print_settings(void)
 {
     static const char *const keys[] = {"video.fullscreen", "video.width", "video.height", "video.resolution", "video.fit", "video.aspect", "video.movie_fit", "video.feedback", "video.dynamic",
-                                       "video.present", "video.vsync", "audio.volume", "audio.latency", "input.deadzone", "input.touch_scroll", "game.mode"};
+                                       "video.present", "video.vsync", "video.framerate", "audio.volume", "audio.latency", "input.deadzone", "input.axis_scale", "input.touch_scroll", "input.touch_pad", "game.mode"};
     char line[600], value[160];
     size_t o = 0, i;
     const P4CfgVideo *video;
@@ -823,6 +831,26 @@ static void print_display(void)
             mode != NULL ? mode->w : 0, mode != NULL ? mode->h : 0, mode != NULL ? (double)mode->refresh_rate : 0.0, mode != NULL ? (double)mode->pixel_density : 0.0,
             interval);
     }
+}
+
+/* One compact block on stdout, printed at every start (diagnostics on or off, every target): the stream a player's orpheus.log carries even
+ * when stderr is lost, so a report always has the build, OS, display settings and whether mods were on. The GPU (`gpu:` line) follows from
+ * context_probe once the GL context exists (p4gl_gl.c). */
+static void print_start_block(const char *mods)
+{
+    char os[200], value[120];
+    const P4CfgVideo *video = p4cfg_video();
+    const char *ver = p4_build_version(), *id = p4_build_id();
+    const char *res = p4cfg_get("video.resolution"), *aspect = p4cfg_get("video.aspect"), *vsync = p4cfg_get("video.vsync");
+    const char *fr = p4cfg_get("video.framerate");
+
+    os_text(os, sizeof os);
+    p4diag_redact(res != NULL ? res : "(default)", value, sizeof value);
+    fprintf(stdout, "orpheus: start: build=%s (%s) os=%s arch=%s resolution=%s scale=%d render=%dx%d aspect=%s window=%dx%d fullscreen=%d vsync=%s framerate=%d mods=%s\n",
+            ver != NULL && ver[0] != '\0' ? ver : "(between releases)", id != NULL ? id : "?", os[0] != '\0' ? os : "unknown", arch_name(), value, video->scale,
+            video->renderWidth, video->renderHeight, aspect != NULL && aspect[0] != '\0' ? aspect : "(default)", video->width, video->height, video->fullscreen,
+            vsync != NULL && vsync[0] != '\0' ? vsync : "(default)", fr != NULL && atoi(fr) >= 60 ? 60 : 30, mods != NULL ? mods : "off");
+    fflush(stdout);
 }
 
 static void print_header(const char *executable)
@@ -1200,8 +1228,9 @@ void p4diag_shutdown(void)
     fflush(stderr);
 }
 
-void p4diag_startup(const char *executable)
+void p4diag_startup(const char *executable, const char *mods)
 {
+    print_start_block(mods);
     if (D.started || !p4diag_active()) {
         return;
     }

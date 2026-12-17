@@ -54,6 +54,7 @@ public class OrpheusLauncher extends Activity {
     private LinearLayout crashBanner;
     private TextView reportInfo;
     private Button openDownloads;
+    private Button touchPad;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -91,6 +92,13 @@ public class OrpheusLauncher extends Activity {
         start.setText("Start");
         start.setOnClickListener(v -> launch(prefs.getString("iso", null), null, getIntent()));
         col.addView(start);
+        touchPad = new Button(this);
+        touchPad.setOnClickListener(v -> cycleTouchPad());
+        col.addView(touchPad);
+        final TextView touchPadHelp = new TextView(this);
+        touchPadHelp.setText("Auto shows the on-screen pad and hides it only while a game controller is in use. In the game, the same setting is in the settings file ([input] touch_pad).");
+        touchPadHelp.setTextSize(12);
+        col.addView(touchPadHelp);
         final Button logs = new Button(this);
         logs.setText("Export logs (for a bug report)");
         logs.setOnClickListener(v -> exportLogs());
@@ -109,6 +117,7 @@ public class OrpheusLauncher extends Activity {
         scroll.addView(col);
         setContentView(scroll);
         refresh();
+        refreshTouchPad();
         refreshCrashBanner();
     }
 
@@ -267,6 +276,45 @@ public class OrpheusLauncher extends Activity {
                 note.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
             });
         }, "disc-check").start();
+    }
+
+    // ---- the touch pad setting: [input] touch_pad in the game's own settings file (auto, on, off), read/written through PadPolicy ----
+
+    private File settingsFile() {
+        return LogExport.findSettings(getFilesDir(), 0);
+    }
+
+    private String settingsText(File ini) {
+        if (ini == null || ini.length() > (1 << 16)) return "";
+        try {
+            final byte[] bytes = new byte[(int) ini.length()];
+            int n = 0, got;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(ini)) {
+                while (n < bytes.length && (got = in.read(bytes, n, bytes.length - n)) > 0) n += got;
+            }
+            return new String(bytes, 0, n, "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void refreshTouchPad() {
+        if (touchPad == null) return;
+        final int mode = PadPolicy.modeFromIni(settingsText(settingsFile()));
+        touchPad.setText("Touch controls: " + PadPolicy.label(mode));
+    }
+
+    private void cycleTouchPad() {
+        final File ini = settingsFile();
+        final int mode = PadPolicy.modeFromIni(settingsText(ini));
+        final int next = PadPolicy.next(mode);
+        final File target = ini != null ? ini : new File(getFilesDir(), "orpheus.ini");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+            out.write(PadPolicy.withMode(settingsText(ini), next).getBytes("UTF-8"));
+        } catch (Exception e) {
+            android.util.Log.w("orpheus", "cannot save touch controls setting", e);
+        }
+        refreshTouchPad();
     }
 
     private void launch(String iso, String elf, Intent from) {

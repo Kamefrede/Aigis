@@ -889,8 +889,20 @@ static void dump_checks(const P4WalkHost *h, uint32_t field, uint32_t room) {
             snprintf(m + n, sizeof m - (size_t)n, " field-script procedure %d", idx == 0x3FF ? 0 : 1);
         } else if (idx < count && tab) {
             uint32_t e = tab + idx * 0x2C, k = h->read32(h->user, e + 0xC), s = h->read32(h->user, e + 0x10);
-            snprintf(m + n, sizeof m - (size_t)n, " event %u kind %02x type %02x script %u flags %x %x %x", idx, k & 0xFF, (k >> 8) & 0xFF, s,
-                     h->read32(h->user, e), h->read32(h->user, e + 4), h->read32(h->user, e + 8));
+            int edge = (int32_t)h->read32(h->user, e + 0x20);
+            n += snprintf(m + n, sizeof m - (size_t)n, " event %u kind %02x type %02x script %u flags %x %x %x", idx, k & 0xFF, (k >> 8) & 0xFF, s,
+                          h->read32(h->user, e), h->read32(h->user, e + 4), h->read32(h->user, e + 8));
+            /* FldEvent_SelectEntryAtPosition: with kind (requireFacing) 1 the player must face, within 120 degrees, the quad's centre (edge 0) or the midpoint of the edge pair 0-1, 0-2, 2-3, 1-3 (edges 1..4) */
+            {
+                static const int pair[5][2] = { {-1, -1}, {0, 1}, {0, 2}, {2, 3}, {1, 3} };
+                float cx = 0.f, cz = 0.f;
+                if (edge >= 1 && edge <= 4) {
+                    cx = (xs[pair[edge][0]] + xs[pair[edge][1]]) * 0.5f; cz = (zs[pair[edge][0]] + zs[pair[edge][1]]) * 0.5f;
+                } else {
+                    for (int q = 0; q < 4; q++) { cx += xs[q] * 0.25f; cz += zs[q] * 0.25f; }
+                }
+                snprintf(m + n, sizeof m - (size_t)n, " edge %d face-target %ld %ld", edge, round_half_up(cx), round_half_up(cz));
+            }
         }
         h->note(h->user, m);
     }
@@ -909,6 +921,15 @@ static void dump_checks(const P4WalkHost *h, uint32_t field, uint32_t room) {
         snprintf(m, sizeof m, "CHECK unit %08x id %04x flags %x pos %ld %ld", p, h->read32(h->user, p) & 0xFFFFu, h->read32(h->user, p + 0x28),
                  mh ? round_half_up(f32_of(h->read32(h->user, mh + 0x30))) : 0L, mh ? round_half_up(f32_of(h->read32(h->user, mh + 0x38))) : 0L);
         h->note(h->user, m);
+    }
+    for (uint32_t type = 2; type <= 9; type++) {                         /* the other resource lists (3 = NPC models): the shared header's position at +4/+8/+12 */
+        p = h->read32(h->user, mgr + 4u * type);
+        for (int i = 0; p && i < 128; i++, p = h->read32(h->user, p + 0x138)) {
+            snprintf(m, sizeof m, "CHECK resource list 0x%X %08x id %04x flags %x pos %ld %ld %ld", (unsigned)type, p, h->read32(h->user, p) & 0xFFFFu,
+                     h->read32(h->user, p + 0x28), round_half_up(f32_of(h->read32(h->user, p + 4))), round_half_up(f32_of(h->read32(h->user, p + 8))),
+                     round_half_up(f32_of(h->read32(h->user, p + 12))));
+            h->note(h->user, m);
+        }
     }
     static const struct { uint32_t type; const char *name; } kLists[] = {
         { 0xC, "list 0xC (scene objects: chests, props)" }, { 0xF, "list 0xF (encounter spawn points)" },
@@ -1165,10 +1186,10 @@ static uint32_t steer(const P4WalkHost *h, float dx, float dz) {
  * player's sphere (radius NAV_R) at that spot touches no collision. A* over the nodes (8 neighbours, no corner cutting, a surcharge next to walls),
  * the path pulled straight (line of sight over the nodes) and the walker steers at the farthest visible point of it. */
 #define NAV_STEP 100.0f
-#define NAV_NX 192
-#define NAV_NZ 288
-#define NAV_X0 (-600.0f)
-#define NAV_Z0 (-600.0f)
+#define NAV_NX 240   /* x -3000..21000: the town streets (fields 6..10 run to x -2500 and z -6900) as well as the dungeon floors (to x 19000, z 28000) */
+#define NAV_NZ 360
+#define NAV_X0 (-3000.0f)
+#define NAV_Z0 (-7500.0f)
 #define NAV_N (NAV_NX * NAV_NZ)
 #define NAV_R 62.0f
 #define NAV_R_WIDE 150.0f

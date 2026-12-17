@@ -420,6 +420,7 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
            p4_save_transaction_begin(&transaction,card,(unsigned)p4_save_slot_index(slot),1,0,error,sizeof error)){
             if(too_big)snprintf(error,sizeof error,"Full save exceeds the supported retail image bound");
             else if(bad_card)snprintf(error,sizeof error,"Memory-card root path is too long");
+            fprintf(stderr,"p4pc: mc load of '%s' refused before reading: %s\n",name,error);
             p4_mod_save_transport_error("Cannot load game",error);
             return beginAsync(P4PC_MC_KIND_READFILE,P4PC_MC_FAIL(EIO));
         }
@@ -430,14 +431,22 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
     }
     f=p4_host_fopen(path,"rb");
     if(!f){res=errnoResult();p4_save_transaction_abort(&transaction);return beginAsync(P4PC_MC_KIND_READFILE,res);}
-    P4OSFileIdentity identity;
-    int complete=full_candidate&&!p4_os_file_identity(f,&identity)&&identity.size==size;
+    /* A whole-save read must see exactly the size the card reported. The length comes from the stream itself: a file identity (object ID,
+     * "ordinary file" attributes) is no part of reading, and asking for one failed for files a player copied or synced into the card
+     * folder (cloud-placeholder or compressed files carry reparse attributes), which the game then reported as a corrupted save. */
+    long length=-1;
+    int complete=full_candidate&&fseek(f,0,SEEK_END)==0&&(length=ftell(f))>=0&&(unsigned long)length==size;
     if(fseek(f,(long)offset,SEEK_SET)==0)got=fread(buf,1,size,f);
     res=ferror(f)?P4PC_MC_FAIL(EIO):(int32_t)got;
     if(fclose(f))res=P4PC_MC_FAIL(EIO);
     if(complete&&res>=0&&got==size&&p4_mod_save_transport_loaded(&transaction,buf,got,error,sizeof error)){
+        fprintf(stderr,"p4pc: mc load of '%s' (%u bytes) refused: %s\n",name,(unsigned)size,error);
         p4_mod_save_transport_error("Cannot load game",error);res=P4PC_MC_FAIL(EIO);
     }else if(full_candidate&&(!complete||got!=size)){
+        /* The game reports any failed full read as damaged data, so the log must say what really happened. */
+        fprintf(stderr,"p4pc: mc load of '%s' failed: asked for %u bytes, the file is %ld bytes (read %u)\n",name,(unsigned)size,length,(unsigned)got);
+        snprintf(error,sizeof error,"The save file changed while it was read, or could not be read completely (%u of %u bytes)",(unsigned)got,(unsigned)size);
+        p4_mod_save_transport_error("Cannot load game",error);
         p4_mod_save_transport_load_abort();res=P4PC_MC_FAIL(EIO);
     }
     p4_save_transaction_abort(&transaction);

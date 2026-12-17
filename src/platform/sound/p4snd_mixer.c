@@ -125,6 +125,7 @@ struct P4SndVoice {
     int env_state;
     float env_level;
     float env_atk, env_dec, env_sus, env_rel; /* per-output-frame increments / decay factors */
+    int env_rel_linear;                       /* env_rel is a per-frame step to subtract, not a factor */
     float env_sus_level;
     float env_sus_dec; /* per-output-frame factor while sustaining (1 = hold) */
     /* routing of a sample voice: its left output to the dry left bus and the reverb's left input, and so on */
@@ -830,7 +831,8 @@ void p4snd_sample_start(P4SndVoice *v, const P4SndSample *s, double rate_hz, con
     v->env_dec = env_decay(env ? env->decay : 0.0f);
     v->env_sus_level = env ? env->sustain : 1.0f;
     v->env_sus_dec = env && env->sustain_decay > 0.0005f ? env_decay(env->sustain_decay) : 1.0f;
-    v->env_rel = env_decay(env ? env->release : 0.0f);
+    v->env_rel_linear = env != NULL && env->release_linear;
+    v->env_rel = v->env_rel_linear ? env_step(env->release) : env_decay(env ? env->release : 0.0f);
     v->playing = 1;
     SND_EVENT("sample_start v=%d rate=%.2f frames=%u loop=%d/%u atk=%.4f dec=%.4f sus=%.3f susdec=%.2f rel=%.4f", (int)(v - g.voices), v->rate,
               (unsigned)s->frames, s->has_loop, (unsigned)s->loop_start, env ? env->attack : 0.0, env ? env->decay : 0.0, env ? env->sustain : 1.0,
@@ -981,6 +983,7 @@ static inline int gauss_advance(P4SndVoice *v, const P4SndSample *s)
                 v->spos = s->loop_start;
             } else {
                 v->done = 1;
+                SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);
                 v->playing = 0;
                 v->env_state = ENV_OFF;
                 return 0;
@@ -1026,7 +1029,11 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
             }
             break;
         case ENV_RELEASE:
-            v->env_level *= v->env_rel;
+            if (v->env_rel_linear) {
+                v->env_level -= v->env_rel;
+            } else {
+                v->env_level *= v->env_rel;
+            }
             if (v->env_level < 0.0005f) {
                 v->done = 1;
                 SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);

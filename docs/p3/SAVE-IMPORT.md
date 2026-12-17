@@ -45,7 +45,7 @@ A save is the card directory `BASLUS-21621Save<N>` (N = slot 0..15: LOAD GAME sh
 | `.max` | Action Replay MAX | CRC32 (with the CRC field zeroed), LZARI (Okumura 1989, public domain; port of `import_max.c`) |
 | `.cbs` | CodeBreaker | fixed-S RC4 output stage + zlib (the 256-byte table is a file-format constant) |
 | `.sps` `.xps` | SharkPort / X-Port | length + rolling sum |
-| `.ps2` `.vm2` `.bin` | 8 MiB card image, with or without the 12-byte ECC per page | FAT chains, ECC verified (mymc's ps2mc format) |
+| `.ps2` `.vm2` `.bin` | PCSX2 card image, 8/16/32/64 MiB, 512-byte pages or 528-byte pages with spare ECC | FAT chains, directory entries and the game's checksums (page ECC is not a validity test: PCSX2 and Sony forms differ and erased/zero spare bytes are ordinary; counted only in a refusal) |
 | `.VME` (`SCEVMC0.VME`) | PS3 "PS2 Classics" card (the PS3 version of FES; the three biggest uploads) | **AES-128-CBC, IV 0, restarted every 0x4000 bytes** (apollo-ps3 `ps2_crypt_vmc`: decrypting the file as one CBC chain garbles 16 bytes at every segment start, which shows as a bad checksum in a few saves), 0x4000 hash segment at the end; the card inside lists some directories and files twice (same name, same first cluster): de-duplicated |
 | zip / folder / fixture tar | unwrapped by content | |
 

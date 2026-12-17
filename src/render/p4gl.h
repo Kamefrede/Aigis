@@ -275,9 +275,9 @@ const void *p4gl_camera_current(void);
  * identity. Returns 0 for a degenerate camera (src/render/p4gl_camera.c). */
 int p4gl_camera_object_matrix(const void *ltm, const void *camera, float m[4][4], float mvpCol[16]);
 
-/* Constants that take a camera-space point to clip space: clip = (x * out[0], y * out[1],
+/* Constants that take a camera-space point to clip space: clip = (x * out[0] + z * out[4] + out[6], y * out[1] + z * out[5] + out[7],
  * z * out[2] + out[3], z). Returns 0 for a degenerate camera (src/render/p4gl_camera.c). */
-int p4gl_camera_projection(const void *camera, float out[6]);
+int p4gl_camera_projection(const void *camera, float out[8]);
 
 /* Im3D (src/render/p4gl_im3d.c; called from overrides/00410420.c and the other RwIm3D entry points).
  * Transform copies numVerts RwIm3DVertex records (36 bytes) and moves them to clip space under the
@@ -387,5 +387,7 @@ void p4gl_raster_texpack_frame(void);
  * fogStart, else 0 (src/render/p4gl_state.c). */
 uint32_t p4gl_render_state_or(uint32_t state, uint32_t dflt);
 float p4gl_sky_far_fog(float fogStart);
+/* The camera's fog while RwRenderState FOGENABLE is on: linear from the fog plane to the far-fog distance, in FOGCOLOR (the atomic draws' fog). Returns whether fog is on. */
+int p4gl_fog_state(float *start, float *end, float rgb[3]);
 
 #endif

@@ -37,8 +37,13 @@
  * the picture on the screen. The camera's +x is the screen's left (p4gl_camera_projection), so
  * the sprite's right and up are built with their x negated: the quad was the mirror image of the
  * picture (the notes and sweat drops over the characters' heads, public issue #11, had their stems
- * on the left and their drops leaning in rather than spreading out), and a positive rotation turned
- * it the other way round.
+ * on the left and their drops leaning in rather than spreading out). A positive rotation turns the
+ * sprite clockwise on the screen, as the PS2 PTank program does: in the retail GS dump of the
+ * Distress drops (64x64 tex 03360, the game's particle angles all positive) the texture's +u axis
+ * runs (cos angle, +sin angle) in screen (right, down) pixels, so the -sin terms go to camera -y
+ * (the screen's down); the old +sin terms turned every particle counter-clockwise (the upside-down
+ * distress drops). The field rain and other matrix quads keep their matrices; only billboards use
+ * this rotation.
  * A matrix supplies the quad's full right and up dimensions (the size cluster is dead then).
  * rpPTANKDFLAGUSECENTER (cCenter) is not applied; no tank on this disc sets it. The clone pipeline
  * is not drawn. Colour is material colour x texel x particle colour, where the particle colour is
@@ -223,10 +228,10 @@ static void dir_to_camera(float m[4][4], const float v[3], float out[3])
     }
 }
 
-static void to_clip(const float proj[6], const float cam[3], float out[4])
+static void to_clip(const float proj[8], const float cam[3], float out[4])
 {
-    out[0] = cam[0] * proj[0] + cam[2] * proj[4];
-    out[1] = cam[1] * proj[1] + cam[2] * proj[5];
+    out[0] = cam[0] * proj[0] + cam[2] * proj[4] + proj[6];
+    out[1] = cam[1] * proj[1] + cam[2] * proj[5] + proj[7];
     out[2] = cam[2] * proj[2] + proj[3];
     out[3] = cam[2];
 }
@@ -255,7 +260,7 @@ int p4gl_ptank_draw(void *atomic)
     int j;
     float m[4][4];
     float mvp[16];
-    float proj[6];
+    float proj[8];
     Cluster position;
     Cluster matrix;
     Cluster size;
@@ -387,11 +392,11 @@ int p4gl_ptank_draw(void *atomic)
                 sinR = func_0052e878(rot);
                 cosR = func_0052e6d8(rot);
             }
-            /* The screen's right and up, rotated by rot, scaled to half the size, in camera space (+x is the screen's left). */
+            /* The screen's right and up, rotated clockwise by rot, scaled to half the size, in camera space (+x is the screen's left, +y its up). */
             rightCam[0] = -cosR * sx * 0.5f;
-            rightCam[1] = sinR * sx * 0.5f;
+            rightCam[1] = -sinR * sx * 0.5f;
             rightCam[2] = 0.0f;
-            upCam[0] = sinR * sy * 0.5f;
+            upCam[0] = -sinR * sy * 0.5f;
             upCam[1] = cosR * sy * 0.5f;
             upCam[2] = 0.0f;
         }

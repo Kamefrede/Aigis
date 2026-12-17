@@ -61,6 +61,7 @@ static int sPresentBlit;
  * desktop front end sizes the window). */
 static int sPresentFit;
 static int sAspectMode; /* aspect changes take effect on restart, unlike window resizing */
+static float sAspectRatio; /* width / height of a P4CFG_ASPECT_FIXED aspect */
 /* P4PC_TEST_CONTEXT_LOSS=N: replace the GL context after the Nth presented frame, as if the system had taken it (p4gl_context_recover): the
  * test of everything that rebuilds after a loss. */
 static unsigned sTestLossFrame;
@@ -209,6 +210,8 @@ static void updateAspect(SDL_Window *window)
 
     if (mode == P4CFG_ASPECT_16_9) {
         aspect = 16.0f / 9.0f;
+    } else if (mode == P4CFG_ASPECT_FIXED) {
+        aspect = sAspectRatio;
     } else if (mode == P4CFG_ASPECT_AUTO) {
         int w = 0, h = 0;
         if (!SDL_GetWindowSizeInPixels(window, &w, &h) || w <= 0 || h <= 0) return;
@@ -347,8 +350,13 @@ static void registerResolutionSetting(void)
 static void aspectFormat(char *out, size_t size, void *unused)
 {
     static const char *const names[] = {"4:3", "16:9", "Auto"};
+    const P4CfgVideo *video = p4cfg_video();
     (void)unused;
-    snprintf(out, size, "%s", names[p4cfg_video()->aspect]);
+    if (video->aspect == P4CFG_ASPECT_FIXED) {
+        snprintf(out, size, "%.3g:1", (double)video->aspectRatio);
+        return;
+    }
+    snprintf(out, size, "%s", names[video->aspect]);
 }
 
 static void aspectAdjust(int direction, void *unused)
@@ -356,6 +364,7 @@ static void aspectAdjust(int direction, void *unused)
     static const char *const names[] = {"4:3", "16:9", "auto"};
     int mode = p4cfg_video()->aspect;
     (void)unused;
+    if (mode == P4CFG_ASPECT_FIXED) mode = direction < 0 ? P4CFG_ASPECT_4_3 : P4CFG_ASPECT_AUTO; /* a configured N:M steps to its neighbours in the cycle */
     mode = (mode + (direction < 0 ? 2 : 1)) % 3;
     if (p4cfg_set_str("video.aspect", names[mode]) != 0) {
         p4_settings_message("Could not save aspect setting");
@@ -474,6 +483,7 @@ int p4gl_context_open(void)
         sPresentBlit = video->blit;
         sPresentFit = video->fit;
         sAspectMode = video->aspect;
+        sAspectRatio = video->aspectRatio;
 
         sTestLossFrame = getenv("P4PC_TEST_CONTEXT_LOSS") != NULL ? (unsigned)atoi(getenv("P4PC_TEST_CONTEXT_LOSS")) : 0u;
         {

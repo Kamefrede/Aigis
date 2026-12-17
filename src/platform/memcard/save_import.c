@@ -17,6 +17,7 @@
 #include <utime.h>
 
 int p4save_card(const unsigned char *,size_t,int (*)(P4SaveArchive *,void *),void *,char *,size_t);
+void p4save_card_ecc_note(const unsigned char *,size_t,char *,size_t);
 static uint32_t rd(const unsigned char *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static int fail(char *e,size_t n,const char *s) { if(n) snprintf(e,n,"%s",s); return -1; }
 static int path(char *out,size_t cap,const char *a,const char *b) { int n=snprintf(out,cap,"%s/%s",a,b); return n<0 || (size_t)n>=cap || p4_os_extended_path(out,cap); }
@@ -218,11 +219,17 @@ static int folder(const char *p,const char *name,P4SaveArchive *s,char *e,size_t
     if(p4_os_list_dir(p,folder_file,&ctx) || folder_index(p,s) || metadata(p,s,NULL)) return fail(e,cap,"Cannot enumerate save folder or read timestamps");
     return ctx.failed;
 }
-typedef struct { P4SaveArchive saves[16];P4SavePairBinding bindings[16];size_t count;char *error;size_t cap; } Collection;
+/* lenient: a whole memory card (image or folder) is being read, so one damaged Persona 3 FES save on it is skipped and reported
+ * rather than refusing the good ones next to it (a player's card holds several saves and other games' besides). */
+typedef struct { P4SaveArchive saves[16];P4SavePairBinding bindings[16];size_t count;char *error;size_t cap;int lenient;unsigned skipped;char first_error[256]; } Collection;
 static int collect(P4SaveArchive *s,void *user) {
     Collection *c=user;
     if(c->count==16) return fail(c->error,c->cap,"Too many Persona 3 FES save directories");
-    if(verify(s,&c->bindings[c->count],c->error,c->cap)) return -1;
+    if(verify(s,&c->bindings[c->count],c->error,c->cap)) {
+        if(!c->lenient) return -1;
+        if(!c->skipped++) snprintf(c->first_error,sizeof c->first_error,"%s: %s",p4_save_slot_index(s->name)>=0?s->name:"a save",c->cap?c->error:"failed its checks");
+        return 0;
+    }
     for(size_t i=0;i<c->count;i++) if(!strcmp(s->name,c->saves[i].name))
         return fail(c->error,c->cap,"Duplicate Persona 3 FES save directory");
     c->saves[c->count++]=*s; memset(s,0,sizeof *s); return 0;
@@ -261,13 +268,26 @@ static int import_source(const char *source,const char *card,int requested,char 
     if(p4_os_is_dir_nofollow(source)) {
         const char *base=strrchr(source,'/'),*bs=strrchr(source,'\\'); if(!base || (bs && bs>base)) base=bs; base=base?base+1:source;
         if(p4_save_slot_index(base)>=0) { P4SaveArchive s={0}; int bad=folder(source,base,&s,message,cap) || collect(&s,c); p4save_archive_free(&s); if(bad) goto done; }
-        else { CardFolder f={c,source,0}; if(p4_os_list_dir(source,folder_dir,&f) || f.failed) goto done; }
+        else { c->lenient=1; CardFolder f={c,source,0}; if(p4_os_list_dir(source,folder_dir,&f) || f.failed) goto done; }
     } else {
-        blob=readfile(source,&n,9u*1024u*1024u); if(!blob) { fail(message,cap,"Cannot read save container"); goto done; }
-        if(n>=28 && !memcmp(blob,"Sony PS2 Memory Card Format ",28)) { if(p4save_card(blob,n,collect,c,message,cap)) goto done; }
+        blob=readfile(source,&n,70u*1024u*1024u); /* a 64 MiB PCSX2 card with its ECC bytes is 66 MiB */ if(!blob) { fail(message,cap,"Cannot read save container"); goto done; }
+        if(n>=28 && !memcmp(blob,"Sony PS2 Memory Card Format ",28)) { c->lenient=1; if(p4save_card(blob,n,collect,c,message,cap)) goto done; }
+        else if(n>=8u*1024u*1024u && (n%(8u*1024u*1024u)==0 || n%(8192u*1056u)==0) && memcmp(blob,"\0VSP",4) && memcmp(blob,"Ps2PowerSave",12) && memcmp(blob,"CFU\0",4) && memcmp(blob,"\x0d\0\0\0SharkPortSave",17)) {
+            /* the size of a PCSX2 card file, but no card header: say what it is rather than "invalid PSU" */
+            fail(message,cap,!memcmp(blob,blob+1,64)?"This memory-card file is blank or unformatted (format it in PCSX2 or the game first, then save)":
+                 "This file is the size of a memory card but does not start with a PS2 memory-card header (it is not a formatted PCSX2 card)");
+            goto done;
+        }
         else { P4SaveArchive s={0}; int bad=p4save_decode(blob,n,&s,message,cap) || collect(&s,c); p4save_archive_free(&s); if(bad) goto done; }
     }
-    if(!c->count) { fail(message,cap,"No Persona 3 FES saves found"); goto done; }
+    if(!c->count) {
+        if(c->skipped) {
+            if(cap) snprintf(message,cap,"No usable Persona 3 FES save on this card (%u failed their checks) - %s",c->skipped,c->first_error);
+            if(blob) p4save_card_ecc_note(blob,n,message,cap);
+        }
+        else fail(message,cap,"No Persona 3 FES saves found");
+        goto done;
+    }
     if(requested>=0 && c->count!=1) { fail(message,cap,"--slot requires a container with exactly one Persona 3 FES save"); goto done; }
     int inherited=p4_save_witness_input(source,p4_os_is_dir_nofollow(source),message,cap);
     if(inherited<0)goto done;
@@ -324,7 +344,11 @@ static int import_source(const char *source,const char *card,int requested,char 
         stamp(stage,s->modified);
         if(p4_save_transaction_commit(&transaction,message,cap))goto done;
     }
-    if(cap) { size_t used=(size_t)snprintf(message,cap,"Imported %zu save(s) to %s; slots",c->count,card); for(size_t i=0;i<c->count && used<cap;i++) { int added=snprintf(message+used,cap-used," %d",slots[i]); if(added>0) used+=(size_t)added; } }
+    if(cap) {
+        size_t used=(size_t)snprintf(message,cap,"Imported %zu save(s) to %s; slots",c->count,card);
+        for(size_t i=0;i<c->count && used<cap;i++) { int added=snprintf(message+used,cap-used," %d",slots[i]); if(added>0) used+=(size_t)added; }
+        if(c->skipped && used<cap) snprintf(message+used,cap-used,"; skipped %u damaged save(s), first %s",c->skipped,c->first_error);
+    }
     rc=0;
 done: free(blob); for(size_t i=0;i<c->count;i++) p4save_archive_free(&c->saves[i]); free(c); return rc;
 }

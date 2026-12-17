@@ -85,6 +85,30 @@ void p4_android_pad_layout_pump(void)
     (*env)->PopLocalFrame(env, NULL);
 }
 
+/* One line into the game's log: the touch pad's decisions (OrpheusActivity.padLog), which the Java side has no log file of its own for. */
+JNIEXPORT void JNICALL Java_io_github_raikaru_orpheus_OrpheusActivity_nativeLog(JNIEnv *env, jclass cls, jstring line)
+{
+    (void)cls;
+    const char *text = line ? (*env)->GetStringUTFChars(env, line, NULL) : NULL;
+    if (!text) return;
+    fprintf(stderr, "%s\n", text);
+    (*env)->ReleaseStringUTFChars(env, line, text);
+}
+
+/* The in-game Config row "Touch controls" (input.touch_pad: auto, on, off): the pad shows or hides at once. */
+void p4_android_set_touch_pad(const char *mode)
+{
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
+    if (!env || (*env)->PushLocalFrame(env, 4) < 0) return;
+    jobject activity = SDL_GetAndroidActivity();
+    jclass cls = activity ? (*env)->GetObjectClass(env, activity) : NULL;
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "setTouchPad", "(Ljava/lang/String;)V") : NULL;
+    jstring value = method ? (*env)->NewStringUTF(env, mode) : NULL;
+    if (value) (*env)->CallVoidMethod(env, activity, method, value);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+}
+
 void p4_android_edit_pad_layout(void)
 {
     JNIEnv *env = SDL_GetAndroidJNIEnv();

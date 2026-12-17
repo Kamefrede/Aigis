@@ -29,4 +29,17 @@
     "        fragColor = c;\n" \
     "    }\n"
 
+/* The PTank blend's cheap bias form (p4gl_im3d.c kIm3DBiasFragmentSource; the startup probe probe_ptank_bias in p4gl_gl.c runs this same text): the GL blend (SRC_ALPHA,
+ * ONE_MINUS_SRC_ALPHA) rounds each layer to nearest where the GS floors it, and rounding the real sum x = Cd + (Cs - Cd) * a minus half a step is floor(x), so the colour is lowered by half a
+ * step over a (64 / As steps, As the 0..128 fragment alpha). Exact only on a context whose blend does round the sum with enough precision; probe_ptank_bias measures that. */
+#define P4GL_PTANK_BIAS_STMT \
+    "    {\n" \
+    "        vec3 cs = clamp(floor(c.rgb * 255.0 + 1.0 / 512.0), 0.0, 255.0);\n" \
+    "        float w = floor(c.a * 128.0 + 0.5);\n" \
+    "        if (w >= 1.0 && w <= 16.0) {\n" \
+    "            cs = max(cs - 64.0 / w, 0.0);\n" \
+    "        }\n" \
+    "        c.rgb = cs / 255.0;\n" \
+    "    }\n"
+
 #endif

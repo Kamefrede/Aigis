@@ -2377,6 +2377,288 @@ def apply_mirror_fixes(mirror, fname="mirror_fixes.txt"):
     return applied
 
 
+# The btlUnit* centre/point getters write an RwV3d (three floats, 12 bytes) through their out-pointer. A decomp caller that gives them a two-float
+# local (btlSelectionDrawTargetFrame's `f32 sphereCenter[2]`) is a stack overflow: on the PS2 the third float lands in the frame's padding, in the PC
+# build it overwrote the caller's saved rbx (the Windows build crashed when the target frame was drawn). Table: function -> index of the out parameter.
+VEC3_OUT_WRITERS = {
+    "btlUnitGetAnimBoundsWorldCenter": 1, "btlUnitGetAnimBoundsWorldCenterTowardUnit": 2, "btlUnitGetAttachedSphereCenter": 1,
+    "btlUnitGetGridSphereCenter": 1, "btlUnitGetGridSphereCenterTowardTarget": 2, "btlUnitGetHudAnchor": 1, "btlUnitGetSlotPose": 4,
+    "btlUnitGetSphereCenterTowardTarget": 2, "btlUnitGetSphereWorldCenter": 1, "btlUnitGetStatusMarkerPoint": 1,
+}
+
+
+def _split_call_args(text):
+    args, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    args.append(cur.strip())
+    return args
+
+
+def vec3_out_overflows(text):
+    """(line, callee, destination, declaration) for each call of a VEC3_OUT_WRITERS function whose out argument is a local array (or struct member array) of
+    fewer than 12 bytes declared in the same function (the text between two lines that start with a closing brace)."""
+    found = []
+    pos = 0
+    for chunk in re.split(r"(?m)^\}[^\n]*$", text):
+        for name, index in VEC3_OUT_WRITERS.items():
+            for m in re.finditer(r"\b" + name + r"\(", chunk):
+                before = chunk[chunk.rfind("\n", 0, m.start()) + 1:m.start()]
+                if before.strip() and re.match(r"\s*(extern\s+)?[A-Za-z_][\w \*]*\s$", before):
+                    continue                                    # a prototype or a definition, not a call
+                depth, j = 1, m.end()
+                while j < len(chunk) and depth:
+                    depth += (chunk[j] == "(") - (chunk[j] == ")")
+                    j += 1
+                args = _split_call_args(chunk[m.end():j - 1])
+                if index >= len(args):
+                    continue
+                dest = re.sub(r"\(\s*(?:u8|f32|float|void|RwV3d)\s*\*\s*\)", "", args[index]).strip().lstrip("&").strip()
+                member = re.fullmatch(r"([\w\.]+)(?:\[0\])?", dest)
+                if not member:
+                    continue
+                leaf = member.group(1).split(".")[-1]
+                line = text.count("\n", 0, pos + m.start()) + 1
+                for d in re.finditer(r"\b(?:f32|float|s32|u32)\s+" + re.escape(leaf) + r"\[(\d+)\]", chunk):
+                    if int(d.group(1)) * 4 < 12:
+                        found.append((line, name, args[index], d.group(0)))
+                for d in re.finditer(r"\bu8\s+" + re.escape(leaf) + r"\[(0x[0-9A-Fa-f]+|\d+)\]", chunk):
+                    if int(d.group(1), 0) < 12:
+                        found.append((line, name, args[index], d.group(0)))
+        pos += len(chunk) + 1
+    return found
+
+
+def check_vec3_out_params(mirror):
+    """Dies if a mirrored unit hands a btlUnit* three-float getter a destination smaller than 12 bytes (see VEC3_OUT_WRITERS)."""
+    errors = []
+    for path in sorted(Path(mirror).rglob("*.c")):
+        text = path.read_text(encoding="utf-8", errors="surrogateescape")
+        if "btlUnitGet" not in text:
+            continue
+        for line, name, dest, decl in vec3_out_overflows(text):
+            errors.append(f"{path.relative_to(mirror).as_posix()}:{line}: {name}({dest}) writes 12 bytes into `{decl}`")
+    if errors:
+        die("three-float out-parameter overflow (widen the local in config/mirror_fixes.txt):\n  " + "\n  ".join(errors))
+    return 0
+
+
+# A local whose object is smaller than the structure or vector the function then lays over its address: matching C keeps retail's stack layout, where the
+# neighbouring local filled the gap (cmmScriptSpawnHandle's `s64 pos` followed by `f32 originZ`, read back as a three-float CmmFishingPosition). A host
+# compiler lays the frame out its own way and the overflow lands on something else: on arm64 it was the saved frame pointer, so the first bite of the
+# fishing minigame crashed every Android player (public issue 50); the btlUnit* getters above were the same class on x64. This check finds the two
+# shapes without a callee table: a cast of a local's address to a struct/union type larger than the local, and a float index past the local's end
+# through such a cast; plus a table of vector readers and writers for the locals that are only handed over.
+SIZED_BASE_TYPES = {"s8": 1, "u8": 1, "char": 1, "s16": 2, "u16": 2, "short": 2, "s32": 4, "u32": 4, "int": 4, "f32": 4, "float": 4,
+                    "s64": 8, "u64": 8, "f64": 8, "double": 8}
+VEC3_ANY_WRITERS = {"mdlEffectGetPosition": 1, "mdlEffectSetChildPositionVec": 1}
+
+
+def _sized_type(name, types):
+    name = re.sub(r"\b(?:const|volatile|unsigned|signed)\b\s*", "", name).strip() or "int"
+    if "*" in name:
+        return None
+    if name in SIZED_BASE_TYPES:
+        return SIZED_BASE_TYPES[name], SIZED_BASE_TYPES[name]
+    return types.get(name)
+
+
+def collect_sized_types(text, types):
+    """Adds `typedef struct|union {...} Name;` sizes and alignments of plain scalar/array members (anything else is left out, so it is never judged)."""
+    for m in re.finditer(r"typedef\s+(struct|union)\s*\w*\s*\{([^{}]*)\}\s*(\w+)\s*;", text):
+        kind, body, name = m.groups()
+        size, align, ok = 0, 1, True
+        for decl in body.split(";"):
+            decl = decl.strip()
+            if not decl:
+                continue
+            d = re.match(r"([A-Za-z_][\w \t]*?)\s+(\w+)((?:\[(?:0x[0-9A-Fa-f]+|\d+)\])*)$", decl)
+            member = _sized_type(d.group(1), types) if d else None
+            if not member:
+                ok = False
+                break
+            count = 1
+            for n in re.findall(r"\[(0x[0-9A-Fa-f]+|\d+)\]", d.group(3)):
+                count *= int(n, 0)
+            width, a = member
+            size = (size + a - 1) // a * a + width * count if kind == "struct" else max(size, width * count)
+            align = max(align, a)
+        if ok:
+            types[name] = ((size + align - 1) // align * align, align)
+    return types
+
+
+def local_overlay_overflows(text, types):
+    """(function header, local, declaration, what is laid over it, bytes needed) for each local smaller than what its address is cast to."""
+    found = []
+    for fm in re.finditer(r"(?ms)^[A-Za-z_][^\n;{}]*\)\s*\n?\{.*?^\}", text):
+        body = fm.group(0)
+        head = body.split("\n", 1)[0].strip()
+        masked = re.sub(r"(?s)\b(?:struct|union)\s*\{[^{}]*\}", "struct { }", body)
+        for d in re.finditer(r"(?m)^[ \t]+((?:unsigned[ \t]+)?[A-Za-z_]\w*)[ \t]+(\w+)((?:\[(?:0x[0-9A-Fa-f]+|\d+)\])*)[ \t]*;", masked):
+            kind, local, dims = d.groups()
+            base = _sized_type(kind, types)
+            if not base:
+                continue
+            size = base[0]
+            for n in re.findall(r"\[(0x[0-9A-Fa-f]+|\d+)\]", dims):
+                size *= int(n, 0)
+            addr = r"&[ \t]*" + re.escape(local) + r"\b"
+            over = r"\([ \t]*(\w+)[ \t]*\*[ \t]*\)[ \t]*\(?[ \t]*(?:\([ \t]*void[ \t]*\*[ \t]*\)[ \t]*)?" + addr + r"(?![ \t]*\[)"
+            for u in re.finditer(over, body):
+                target = _sized_type(u.group(1), types)
+                if target and target[0] > size and u.group(1) not in ("u8", "void"):
+                    found.append((head, local, d.group(0).strip(), u.group(1), target[0]))
+            for u in re.finditer(r"\([ \t]*(?:f32|float|s32|u32)[ \t]*\*[ \t]*\)[ \t]*\(?[ \t]*(?:\([ \t]*void[ \t]*\*[ \t]*\)[ \t]*)?" + addr + r"[ \t]*\)[ \t]*\[(\d+)\]", body):
+                if (int(u.group(1)) + 1) * 4 > size:
+                    found.append((head, local, d.group(0).strip(), "f32[%s]" % u.group(1), (int(u.group(1)) + 1) * 4))
+            for callee, index in VEC3_ANY_WRITERS.items():
+                for c in re.finditer(r"\b" + callee + r"\(", body):
+                    depth, j = 1, c.end()
+                    while j < len(body) and depth:
+                        depth += (body[j] == "(") - (body[j] == ")")
+                        j += 1
+                    args = _split_call_args(body[c.end():j - 1])
+                    if index < len(args) and re.fullmatch(r"(?:\([^()]*\)\s*)*\(?\s*(?:\(\s*void\s*\*\s*\)\s*)?" + addr + r"\s*\)?", args[index]) and size < 12:
+                        found.append((head, local, d.group(0).strip(), callee, 12))
+    return found
+
+
+def check_local_overlays(mirror):
+    """Dies if a mirrored unit lays a larger structure or vector over a local that is too small for it (see the comment above)."""
+    types = {}
+    paths = sorted(Path(mirror).rglob("*.h")) + sorted(Path(mirror).rglob("*.c"))
+    texts = {}
+    for path in paths:
+        texts[path] = path.read_text(encoding="utf-8", errors="surrogateescape")
+        collect_sized_types(texts[path], types)
+    errors = []
+    for path in paths:
+        if path.suffix != ".c":
+            continue
+        for head, local, decl, over, need in local_overlay_overflows(texts[path], types):
+            errors.append(f"{path.relative_to(mirror).as_posix()}: {head}: `{decl}` is {over} ({need} bytes) in use")
+    if errors:
+        die("local too small for the structure laid over its address (widen it in config/mirror_fixes.txt):\n  " + "\n  ".join(errors))
+    return 0
+
+
+# A local handed (by address) to a callee that reaches more bytes than the local holds. btlEplApplyScaleEffect (00200230) gave mdlCopyIndexedMatrix a
+# `u8 basisMatrix[0x30]`: the callee stores a whole 0x40-byte RwMatrix, and retail's frame keeps `modelPosition[0x10]` directly behind it, so the matrix's
+# translation row was the position the function then gave every unit of the effect. The host lays the two locals apart: the units took stack garbage (the
+# party was missing from the All-Out Attack's run-in, public issue 51). Same class as the btlUnit* getters and cmmScriptSpawnHandle above, found by a table of
+# the callees that write (or take whole) a matrix, a quaternion or a vector: function -> {argument index: bytes reached}. The sizes are the retail accesses
+# (RwMatrix 0x40, RtQuat 0x10, RwV3d 0xC; the two-float XZ helpers are not listed because they read x and z only).
+LOCAL_WRITER_SIZES = {
+    "mdlCopyIndexedMatrix": {2: 64}, "mdlMatrixFromTable": {3: 64}, "mdlEffectBuildBasisRows": {0: 64}, "mdlApplyModelMatrix": {1: 48},
+    "mdlSetAttachedModelMatrices": {1: 64}, "mdlComputeIndexedAttachMatrix": {2: 12}, "effMiscAxisAngleMatrix": {2: 64}, "GeometryMatrixBuild": {0: 64},
+    "GeometryMatrixBuildCombined": {0: 64}, "primAxisLine3D": {0: 64}, "btlCameraBuildLookAtFrame": {0: 64, 1: 12, 2: 12, 3: 12},
+    "btlCameraLookAtQuat": {0: 16, 1: 12, 2: 12, 3: 12}, "btlTargetBlendVectors": {0: 16, 1: 12, 2: 12}, "btlUnitGetAnchorPose": {1: 12, 2: 16, 3: 12},
+    "RwMatrixRotate": {0: 64, 1: 12}, "RwMatrixScale": {0: 64, 1: 12}, "RwMatrixTranslate": {0: 64, 1: 12}, "RwMatrixMultiply": {0: 64, 1: 64, 2: 64},
+    "RtQuatConvertFromMatrix": {0: 16, 1: 64}, "RtQuatTransformVectors": {0: 12, 1: 12, 3: 16}, "func_003e4320": {0: 12, 1: 12, 2: 64},
+    "func_003dc740": {0: 16, 1: 12}, "func_003e9cb0": {1: 64}, "func_003e42a0": {0: 12, 1: 12}, "RwV3dNormalize": {0: 12, 1: 12},
+    "btlUnitCreateOverridePacket": {1: 12, 2: 16}, "mdlEffectSetChildRotations": {1: 16}, "mdlEffectSetChildPositions": {1: 16},
+    "datPersonaLoadRecord": {0: 48}, "btlTargetClearResultBuffer": {0: 32}, "btlTargetCreateDataPacket": {2: 32}, "btlEffectCollectTargetUnits": {1: 61},
+}
+# Library block operations with a literal byte count: (destination, source) argument indices that the count covers.
+LOCAL_BLOCK_OPS = {"memcpy": (0, 1), "memmove": (0, 1), "memset": (0,)}
+LOCAL_WRITER_TYPES = {"RwV3d": (12, 4), "RwV2d": (8, 4), "RtQuat": (16, 4), "RwMatrix": (64, 16), "RwRGBA": (4, 1), "RwV4d": (16, 4)}
+
+
+def local_writer_overflows(text, types=None):
+    """(line, function header, callee, argument index, local, bytes available, bytes the callee reaches) for each call that passes a local array or the
+    address of a local to a LOCAL_WRITER_SIZES argument it does not fill. `RtQuatTransformVectors` scales its vector arguments by a literal count."""
+    types = dict(LOCAL_WRITER_TYPES, **(types or {}))
+    found = []
+    for fm in re.finditer(r"(?ms)^[A-Za-z_][^\n;{}]*\)\s*\n?\{.*?^\}", text):
+        body = fm.group(0)
+        head = body.split("\n", 1)[0].strip()
+        masked = re.sub(r"(?s)\b(?:struct|union)\s*\{[^{}]*\}", "struct { }", body)
+        locals_ = {}
+        for d in re.finditer(r"(?m)^[ \t]+((?:unsigned[ \t]+)?[A-Za-z_]\w*)[ \t]+(\w+)((?:\[(?:0x[0-9A-Fa-f]+|\d+)\])*)[ \t]*;", masked):
+            kind, local, dims = d.groups()
+            base = _sized_type(kind, types)
+            if not base:
+                continue
+            size = base[0]
+            for n in re.findall(r"\[(0x[0-9A-Fa-f]+|\d+)\]", dims):
+                size *= int(n, 0)
+            locals_[local] = (size, bool(dims))
+        for d in re.finditer(r"(?m)^[ \t]+(struct|union)[ \t]*\{([^{}]*)\}[ \t]*(\w+)((?:\[(?:0x[0-9A-Fa-f]+|\d+)\])*)[ \t]*;", body):
+            kind, members, local, dims = d.groups()
+            anon = collect_sized_types("typedef %s {%s} P4AnonLocal;" % (kind, members), {})
+            if "P4AnonLocal" in anon:
+                size = anon["P4AnonLocal"][0]
+                for n in re.findall(r"\[(0x[0-9A-Fa-f]+|\d+)\]", dims):
+                    size *= int(n, 0)
+                locals_[local] = (size, True)
+        if not locals_:
+            continue
+        for c in re.finditer(r"\b([A-Za-z_]\w*)\(", body):
+            callee = c.group(1)
+            if callee in LOCAL_BLOCK_OPS:
+                depth, j = 1, c.end()
+                while j < len(body) and depth:
+                    depth += (body[j] == "(") - (body[j] == ")")
+                    j += 1
+                args = _split_call_args(body[c.end():j - 1])
+                if len(args) == 3 and re.fullmatch(r"0x[0-9A-Fa-f]+|\d+", args[2]):
+                    for index in LOCAL_BLOCK_OPS[callee]:
+                        m = re.fullmatch(r"(?:\([^()]*\)\s*)*\(?\s*(&\s*)?(\w+)\s*\)?", args[index])
+                        if m and m.group(2) in locals_ and (locals_[m.group(2)][1] or m.group(1)) and locals_[m.group(2)][0] < int(args[2], 0):
+                            found.append((text.count("\n", 0, fm.start() + c.start()) + 1, head, callee, index, m.group(2), locals_[m.group(2)][0], int(args[2], 0)))
+                continue
+            if callee not in LOCAL_WRITER_SIZES:
+                continue
+            depth, j = 1, c.end()
+            while j < len(body) and depth:
+                depth += (body[j] == "(") - (body[j] == ")")
+                j += 1
+            args = _split_call_args(body[c.end():j - 1])
+            for index, need in LOCAL_WRITER_SIZES[callee].items():
+                if index >= len(args):
+                    continue
+                if callee == "RtQuatTransformVectors" and index in (0, 1) and len(args) > 2 and re.fullmatch(r"\d+", args[2]):
+                    need = 12 * int(args[2])
+                m = re.fullmatch(r"(?:\([^()]*\)\s*)*\(?\s*(&\s*)?(\w+)\s*(?:\+\s*(0x[0-9A-Fa-f]+|\d+))?\s*\)?", args[index])
+                if not m or m.group(2) not in locals_:
+                    continue
+                size, is_array = locals_[m.group(2)]
+                if not is_array and not m.group(1):
+                    continue
+                have = size - (int(m.group(3), 0) if m.group(3) else 0)
+                if have < need:
+                    found.append((text.count("\n", 0, fm.start() + c.start()) + 1, head, callee, index, m.group(2), have, need))
+    return found
+
+
+def check_local_writers(mirror):
+    """Dies if a mirrored unit hands a LOCAL_WRITER_SIZES callee a local that is smaller than what the callee reaches (see the comment above)."""
+    types = {}
+    paths = sorted(Path(mirror).rglob("*.h")) + sorted(Path(mirror).rglob("*.c"))
+    texts = {}
+    for path in paths:
+        texts[path] = path.read_text(encoding="utf-8", errors="surrogateescape")
+        collect_sized_types(texts[path], types)
+    errors = []
+    for path in paths:
+        if path.suffix != ".c":
+            continue
+        for line, head, callee, index, local, have, need in local_writer_overflows(texts[path], types):
+            errors.append(f"{path.relative_to(mirror).as_posix()}:{line}: {head}: {callee} argument {index} reaches {need} bytes, `{local}` holds {have}")
+    if errors:
+        die("local too small for the callee's access (widen it in config/mirror_fixes.txt):\n  " + "\n  ".join(errors))
+    return 0
+
+
 # ---------------------------------------------------------------- soft-double helpers
 # The EE has no double hardware: the retail soft-double helpers (and the double libm cores behind them) take and return the 64-bit double BIT PATTERN
 # (MIPS passes it in a register pair; the port's natives in src/platform/ps2_fpbit.c, overrides/0044b310.c, src/platform/ps2_libc.c and the decomp's own
@@ -4296,6 +4578,9 @@ def generate_mirror(a):
     print(f"gen_port: mirror: lowered {synced} EE sync barriers to compiler barriers in {synced_files} files")
     fixes = contracts.run(apply_mirror_fixes, stage)
     print(f"gen_port: mirror: applied {fixes} mirror fixes (config/mirror_fixes.txt)")
+    check_vec3_out_params(stage)
+    check_local_overlays(stage)
+    check_local_writers(stage)
     aligned_structs, aligned_files = contracts.run(align_matrix_structs, stage)
     print(f"gen_port: mirror: aligned {aligned_structs} matrix-shaped local structs to 16 bytes in {aligned_files} files")
     changed = contracts.run(apply_overrides, ROOT, stage, units)

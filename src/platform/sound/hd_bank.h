@@ -15,12 +15,14 @@
  *   "Vagi": +0x0c maximum index n; offsets[n+1] at +0x10 to 8-byte entries
  *         {u32 byte offset of the VAG in the .bd, u16 sample rate, u8, u8}
  *   "Setb": +0x0c maximum bank index (0); offsets[1] at +0x10 to the timbre sets:
- *         {u32 maximum set index m, u32 offsets[m+1] to the sets}; a set is {u16, 50-byte
- *         tones}, a tone id is (set << 8 | tone). Tone bytes: +6 u16 VAG index, +9 volume,
- *         +10 pan (0x40 centre), +11 s8 pitch in semitones, +12 s8 fine pitch in 1/128
- *         semitone, +19 the voice mix switches (the synthesizer module writes them to the SPU2
- *         VMIXL, VMIXR, VMIXEL, VMIXER registers: bits 0 to 3), +20 u16 ADSR1, +22 u16 ADSR2
- *         (SPU2 registers).
+ *         {u32 maximum set index m, u32 offsets[m+1] to the sets}; a set is {u32 offset of the
+ *         tones (8), u8 stride (50), u8 lowest note, u8 highest note, ...} and its 50-byte tones;
+ *         a tone id is (set << 8 | note), the tone of a note is at offset + (note - lowest) * 50.
+ *         Tone bytes: +0 u16 VAG index, +3 volume, +4 pan (0x40 centre), +5 s8 pitch in semitones,
+ *         +6 s8 fine pitch in 1/128 semitone, +0xd the voice mix switches (the synthesizer module
+ *         writes them to the SPU2 VMIXL, VMIXR, VMIXEL, VMIXER registers: bits 0 to 3), +0xe u16
+ *         ADSR1, +0x10 u16 ADSR2 (SPU2 registers); the rest (the two LFO units, the pitch ranges,
+ *         the volume depths) is read by hsyn_se.c from the raw record, see docs/audio.md.
  *
  * .sq
  *   "Sequ" chunk at +0x10: u32 at +0x18 is the "Sesq" chunk offset from the file start.
@@ -60,11 +62,13 @@ typedef struct P4HdTone {
     uint16_t adsr2;
     int8_t key;      /* +11: pitch offset in semitones */
     int8_t fine;     /* +12: and in 1/128 semitone */
-    uint8_t mix;     /* +19: voice routing, bit 0 dry left, 1 dry right, 2 reverb left, 3 reverb right */
+    uint8_t mix;     /* voice routing, bit 0 dry left, 1 dry right, 2 reverb left, 3 reverb right */
+    uint8_t raw[50]; /* the whole tone record (hsyn_se.h reads the unit and range fields from it) */
 } P4HdTone;
 
 typedef struct P4HdSet {
     uint32_t ntones;
+    uint32_t lowest; /* the note of tone 0 */
     P4HdTone *tones;
 } P4HdSet;
 

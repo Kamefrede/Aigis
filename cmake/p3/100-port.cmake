@@ -80,6 +80,7 @@ add_library(p3port OBJECT
   src/platform/sound/sdr.c
   src/platform/sound/sdr_mem.c
   src/platform/sound/spu_pitch.c
+  src/platform/sound/hsyn_se.c
   src/platform/sound/hd_bank.c
   src/platform/sound/vag.c
   src/platform/sound/movie_audio.c

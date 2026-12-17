@@ -111,15 +111,34 @@ final class PadOverlay extends View {
         for (int i = 0; i < COUNT; i++) rect[i] = new RectF();
     }
 
-    static boolean hasGamepad() {
+    /** Whether a connected input device is a game controller (PadPolicy.isController: a face button and a stick or d-pad, not a sensor or a virtual device). */
+    static boolean isController(InputDevice d) {
+        if (d == null) return false;
+        final boolean[] keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y,
+                KeyEvent.KEYCODE_BUTTON_1, KeyEvent.KEYCODE_DPAD_UP);
+        final boolean face = keys[0] || keys[1] || keys[2] || keys[3] || keys[4];
+        final boolean stickOrDpad = keys[5] || d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                || d.getMotionRange(MotionEvent.AXIS_HAT_X, InputDevice.SOURCE_JOYSTICK) != null;
+        return PadPolicy.isController(d.getName(), d.getSources(), d.isVirtual(), face, stickOrDpad);
+    }
+    /** One line per input device for the game's log: what the phone lists and which of them the pad takes for a controller. */
+    static String describeDevices() {
+        final StringBuilder out = new StringBuilder();
         for (int id : InputDevice.getDeviceIds()) {
             final InputDevice d = InputDevice.getDevice(id);
-            if (d != null && (d.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD && !d.isVirtual()) {
-                return true;
-            }
+            if (d == null) continue;
+            out.append("input device ").append(id).append(" \"").append(d.getName()).append("\" sources=0x").append(Integer.toHexString(d.getSources()))
+               .append(d.isVirtual() ? " virtual" : "").append(" controller=").append(isController(d) ? 1 : 0).append('\n');
         }
+        return out.toString();
+    }
+    static boolean hasGamepad() {
+        for (int id : InputDevice.getDeviceIds()) if (isController(InputDevice.getDevice(id))) return true;
         return false;
     }
+    /** Called when the layout editor opens or closes: the activity keeps the pad on screen while it is being edited, whatever the touch-controls setting. */
+    Runnable editListener;
+    boolean isEditing() { return editing; }
     static boolean hasKeyboard() {
         for (int id : InputDevice.getDeviceIds()) {
             final InputDevice d = InputDevice.getDevice(id);
@@ -425,6 +444,7 @@ final class PadOverlay extends View {
     void startEditing() {
         if (editing) return;
         editing = true; selected = -1; releaseStick(); cancelChord();
+        if (editListener != null) editListener.run();
         for (int i = 0; i < COUNT; i++) if (down[i]) { SDLActivity.onNativeKeyUp(KEYS[i]); down[i] = false; }
         final float density = getResources().getDisplayMetrics().density;
         editor = new LinearLayout(getContext()); editor.setOrientation(LinearLayout.VERTICAL);
@@ -472,6 +492,7 @@ final class PadOverlay extends View {
         done.setOnClickListener(v -> {
             saveCustomization(); editing = false; ((ViewGroup) editor.getParent()).removeView(editor); editor = null;
             updateGestureExclusion(); invalidate();
+            if (editListener != null) editListener.run();
         });
         buttons.addView(switchButton); buttons.addView(reset); buttons.addView(done); editor.addView(buttons);
         final int screenWidth = getResources().getDisplayMetrics().widthPixels;
@@ -486,6 +507,7 @@ final class PadOverlay extends View {
     }
 
     private boolean onControl(float x, float y) {
+        if (getVisibility() != View.VISIBLE) return false;
         return hit(x, y) != 0 || (showStick() && !custom.hidden[PadCustomization.STICK] && contains(PadCustomization.STICK, x, y)) ||
                 (drawn(PadCustomization.TOGGLE) && contains(PadCustomization.TOGGLE, x, y));
     }
@@ -496,7 +518,8 @@ final class PadOverlay extends View {
      */
     void watchTouches(MotionEvent e) {
         final int action = e.getActionMasked();
-        if (editing || getVisibility() != View.VISIBLE || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+        // Hidden pad (the touch-controls setting, or a controller in use): the whole screen is empty, so two fingers still open the settings.
+        if (editing || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
             cancelChord();
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) chordFired = false;
             return;

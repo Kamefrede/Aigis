@@ -1,0 +1,408 @@
+sha	date	areas	class	status	ref	owner	subject
+3e659a07e7	2026-12-16	android,plat/config,plat/pad	C	p4-only	-	izsync1	Screenshots: leave the gamepad combo unbound by default (L1/R1 keep their camera job)
+eb2d56e183	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: certify batch 3 (32 shots from the known-gap re-sweep: 26 clean + 6 soft; config 1578->1610)
+c8ab05cf7a	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: re-certify 365:1@84 and 350:1@378 (config 1576->1578)
+c25d0c38d1	2026-12-15	android,plat/config,plat/other,plat/pad,render	C	p4-only	-	izsync1	Screenshots: F8 / gamepad combo save the presented frame at output resolution (public issue 44)
+6270527fc8	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the Persona art phase reader takes the callback's guest work block
+ce43843538	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the Persona art enters from beyond the wide picture's right edge
+f083de1df2	2026-12-15	plat/config,render	C	p4-only	-	izsync1	Movies: video.movie_fit = crop cuts the movie's own black bars and fills the sides (public issue 44)
+35e2694b6f	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the Persona art/glow and Yu's portrait move with their left panel
+bd1d965505	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the Persona stat / level-up screen's left panel hangs from the left edge
+e51ffbc4b1	2026-12-15	render	C	p4-only	-	izsync1	Widescreen card screen fix: the dark selected-row header band (the 0x22 sprite drawn at (0,131) by mcDrawScreenSettled, mcRunScreenFrame and mcRunScreenExitFram
+0ac053ca2f	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the memory-card screen (callback 002a6650, mcDrawDispatch) moves to the layout table: its screen-wide stencil clears and bands (mcSetSkyRende
+a09e389655	2026-12-15	render	C	p4-only	-	izsync1	p4gl_im2d: write the NUL comparison of no2d as 0 (a literal NUL byte made the file a binary for the public export)
+b371896295	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: re-certify the 8 bust/UI-only reveal hits the 3D-only detector clears (247:1@1, 268:1@521, 277:1@331, 338:1@1, 540:31@1, 570:31@405, 680
+ae48a91a02	2026-12-15	render	C	p4-only	-	izsync1	sweep: judge the reveal flag on the 3D layer alone (P4PC_NO_2D=1 switch drops the Im2D entry points, CRT allowlist row; container captures passes3d; analysis us
+abf5776f83	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the level-up pages (callbacks 00222d20 btlLogoDraw and 00119e10 shdPersonaDrawPanels) move to the layout table: the party member's page is re
+b748ae651b	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: certify batch 2 (41 shots re-classified clean by the refined hole/streak sweep), stacked on the reveal removal
+e5721ccf9c	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: un-certify the 10 batch-1 shots the reveal check hits (the 4:3 picture goes dark while the right margin stays lit)
+005af17c69	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the new-Persona page's corner band (callback 003889b0, btlShuffleDrawViewForeground: the black and red band with the words Persona New in btl
+9b6a8fb360	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the TV entry tunnel (callback 00268230, cldDungeonInDrawFrame: the rotating nested frames over solid backdrops) is the layout-table group tv_
+7fb8575cf5	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the battle encounter cut-in (callback 00212270: the fan and horizontal bar strips are shuffle/backdrop, a fill from the producer's own scope;
+947cb98e99	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: the mode=only check compares chars (game code must not call strcmp: the CRT guard refuses an unrenamed libc symbol)
+65c975d53e	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: P4PC_EVENT_CERTIFIED_MODE=only for the cut gate's fixture; certify 450:2@80 (batch 1 follow-up)
+db2eba910b	2026-12-15	render	C	p4-only	-	izsync1	Widescreen event shots: certify batch 1 (1536 shots from the full-disc sweep's proposed + soft lists)
+8c4d2d3f05	2026-12-15	render	C	p4-only	-	izsync1	Widescreen groups: the Result portrait and its lines rest 58 canvas units in from the right edge at 16:9, centring the PS2 art in Persona 4 Golden's measured 63
+631cd50939	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the Result page's first big rectangle (the page's own yellow) is its own component, result/background, a fill: hung from the right edge it le
+fe026972ba	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the battle Result page is eight components of the layout table (panel, column, lettering, backdrop, portrait, lines, mask, banners); the port
+eefa712f0b	2026-12-15	plat/other	C	p4-only	-	izsync1	tools: dt_freeze_gate counts the stash (put back, dropped, written into a dead owner) and runs 90 and 144; docs: delta time, slice 29
+534fb5914c	2026-12-15	plat/other	C	p4-only	-	izsync1	Delta time: the stash's owner check is pure logic (include/p4pc/dt_stash.h, dt_core.c) with a unit test over a fake world: a camera, a parent frame, a camera ta
+655b2ca261	2026-12-14	plat/other	C	p4-only	-	izsync1	Delta time: the camera's stash is put back only while its owner is what it was (the camera, its parent frame, the camera task and its block), not into memory th
+56279d42c1	2026-12-14	plat/other	C	p4-only	-	izsync1	Delta time: the camera pull-in guard marks the camera frame dirty with RwFrameUpdateObjects, not by setting its private flags (public issue 54: a freeze at the 
+71b71e66b1	2026-12-14	plat/other	C	p4-only	-	izsync1	delta time: the finished-layer coverage of the bone-pop trace, the pop frame limit by rate, docs slice 27 (a clip that has ended keeps the tick's pose between t
+d6a2c80b2c	2026-12-14	plat/other,render	C	p4-only	-	izsync1	delta time: the bone-pop trace prints from dt.c (the game objects may not call the CRT), the bonepop trace of dt_trace_gate
+75ae831af9	2026-12-14	plat/other,render	C	p4-only	-	izsync1	delta time: a finished clip's layer keeps the tick's pose between ticks (head-chain pop at every clip end), the bone-pop observation (P4PC_DT_BONELOG)
+52086e6db9	2026-12-14	android,plat/config,plat/diag	B	ported	fix/izsync-b-android-pad	izsync2	Android: the touch pad is shown unless a real game controller is in use (issue 56): a phone listing a fingerprint/IR/virtual device that claims "gamepad" no lon
+503ffe089f	2026-12-14	plat/config,render	C	p4-only	-	izsync1	Widescreen: an event shot that no sweep has certified is the original 4:3 picture with opaque black side mattes; certified shots, and video.event_shots = wide, 
+759cbca20b	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the fades (flat, wipe, radial) are groups of the layout table; the 001221a0 special case of im2d_reaches_x_edge is gone
+de8b45bcbe	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the scene's colour filter is one fill of the layout table: all 56 cells take the group's transform, both outer boundaries carried to the targ
+2788d41aa5	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the Analysis enemy model stands in its diamond by a projection shift between the callbacks that bracket its draw (p4gl_layout_model_shift, ta
+f1a9d9547e	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the Analysis enemy model stands in its diamond at every aspect (the table moves the model's retail canvas x with the diamond: p4gl_layout_gro
+b5eefce614	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the layout table, and the analysis cut-in as three of its groups (the panel and the shade bar LEFT, the diamond RIGHT); the midpoint split (R
+9573abda75	2026-12-14	render	C	p4-only	-	izsync1	movie: bars on a wide target draws its side bars black (public 44)
+eb256f9cd6	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the phase reader trusts any guest address of a named row's work (the tests' heap lies outside the retail RAM range)
+71774be308	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: queue rows, and the scene's colour-filter grid as a mesh group
+01447fc85f	2026-12-14	render	C	p4-only	-	izsync1	CRT boundary: the group trace and audit are named callers of getenv, memset and the diagnostic stream
+8908d5cb23	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: tags assigned at submission, the resolved-draw trace and the audit hook
+ef73868085	2026-12-14	render	C	p4-only	-	izsync1	Widescreen groups: the drawing-group header, its audit and a unit test
+7341bc8432	2026-12-14	plat/other	C	p4-only	-	izsync1	Effect player: an effect that plays no longer holds the display at 30 (public issue 42: the exclamation mark over a person turned the delta-time mode off for as
+06ceebfcb3	2026-12-14	render	C	p4-only	-	izsync1	Widescreen: only an actor is parked: the scenery's animated models are never hidden (public issue 42: the school route's road was fog in 0.1.8.4)
+19e146521f	2026-12-14	plat/other	C	p4-only	-	izsync1	Field camera: the distance recovery against a wall is all or nothing between the ticks too (public issue 42: the classroom camera still shook; the step was scal
+637d2e57ed	2026-12-14	plat/config,render	C	p4-only	-	izsync1	movie: video.movie_filter (pixel|smooth|cubic) and video.movie_fit fill (whole picture over a blurred backdrop), gates and docs (public 44)
+77bc1e62fe	2026-12-14	render	C	p4-only	-	izsync1	movie: the frame texture is exactly the picture, clamped, and the quad stops one texel short of the padding (public 44)
+3dcc355623	2026-12-14	render	C	p4-only	-	izsync1	Widescreen: the enemy analysis panel hangs from the left edge as one group (public issue 44, the split name and skill grid)
+d8df6f623e	2026-12-14	render	C	p4-only	-	izsync1	Widescreen: the scene-change fade's radial mesh takes the solid offset as one group (public issue 44, the dotted seam in the black screen)
+244814e8aa	2026-12-14	plat/config	A	ported	fix/izsync-plat-config	izsync2	p4cfg: wait up to ~4 s for a busy settings file (a 1.5 s budget still lost 4 of 60 saves-heavy gate runs under a scanner that holds every new file)
+b904253ea6	2026-12-14	plat/config	A	ported	fix/izsync-plat-config	izsync2	Settings saves wait for a busy file on Windows: p4cfg_set_batch retries a read/create/rename that fails because a scanner holds p4pc.ini (settings_render64w fir
+9b097c55ad	2026-12-13	render	C	p4-only	-	izsync1	Widescreen: a character parked outside the 4:3 view of an event, walking in place, is not drawn until it moves (public issue 44, Daisuke walking in place at the
+56f2b92e0b	2026-12-13	plat/memcard	B	ported	fix/izsync-b-memcard	izsync2	Memory cards: correct the ECC explanation in import_card.c and saves_memcard.md (Sony ECC == ours; PCSX2's conversion routine differs; the reporter's bytes are 
+34cb7db63d	2026-12-13	plat/memcard,plat/os	B	ported	fix/izsync-b-memcard	izsync2	Memory card: loading a save no longer needs a file identity; cloud/compressed (reparse) files are ordinary files; failed reads are logged (public issue 53)
+83899c3a71	2026-12-13	android,plat/memcard	B	ported	fix/izsync-b-memcard	izsync2	Import: a PCSX2 memory card (.ps2) imports; page ECC is no validity test, 8-64 MiB cards, a damaged save no longer refuses the card (public issue 53)
+bda39561e2	2026-12-13	plat/other	C	p4-only	-	izsync1	Models: a sub-tick update poses a head with the look-at flags the tick saw, not the ones the tick's pose update consumed (public issue 42: a classmate's head sh
+ec641eea2a	2026-12-13	render	C	p4-only	-	izsync1	Widescreen: the textured screen-wide draws of the scene's queues cover the first pixel column of a wide target like the solid ones (the TV world's left edge, pu
+1f10a17f70	2026-12-13	render	C	p4-only	-	izsync1	Widescreen: the battle Result page's portrait sits where Persona 4 Golden puts it at 16:9, 64 % to 94 % of the picture instead of flush with the right edge (pub
+1d71f5f5c6	2026-12-13	plat/other	C	p4-only	-	izsync1	Field camera: an update between two ticks no longer pulls the camera in to a wall the ticks do not see (public issue 42: the camera shook near the classroom's w
+7ad3295aa7	2026-12-13	plat/other	C	p4-only	-	izsync1	menu harness: P4PC_START_EVENT=major:minor[:sub] starts the game's own event sequence for one event of the disc (the field of P4PC_START_MENU is where it ends),
+5b6c70f1b5	2026-12-13	render	C	p4-only	-	izsync1	Widescreen: the glow's colour quad keeps the place of its mask quad (public issue 44, the 1-pixel line left of the blush glow)
+a93782fd49	2026-12-13	plat/other	C	p4-only	-	izsync1	dt: P4PC_DT_LOOKLOG, the player's near-camera fade state and the classmates' head look-at state after every update (diagnostic for public issue 42)
+f356878d9d	2026-12-13	render	C	p4-only	-	izsync1	Widescreen: what slides in from beyond a screen edge hangs from that edge: the shuffle card screen's Decline/Start band, the Result page, the party member's lev
+b9b68b314e	2026-12-12	render	A	ported	fix/izsync-rw-state	izsync1	Critical-hit streaks: an atomic's frame is synced with RwFrameGetLTM before the GL draw reads its LTM, so the line nova reaches the border of the picture at 4:3
+318e25ce4f	2026-12-12	plat/other	C	p4-only	-	izsync1	Delta time: the swing of the player's attack ends on the PS2's tick at 45 and 144 (mdlGetLayerWeight reads the retail float sum of whole ticks from the clock md
+51a0d6d809	2026-12-12	plat/mods	C	p4-only	-	izsync1	Android: Quit after a package failure ends the process without running exit()'s static destructors (public issue 52)
+ba1ea49460	2026-12-12	plat/other	C	p4-only	-	izsync1	Delta time: four draws that only the tick made are queued on every update (public issue 42: the dungeon minimap and map, the Analysis shadow, the cast-eyes cut-
+67f1b2424f	2026-12-12	plat/other	C	p4-only	-	izsync1	Delta time: P4PC_DT_NODELOG=<names> logs the ordering-table nodes a task's update queued, tick or sub-tick (finds a draw only the tick makes)
+6acc30a5e9	2026-12-12	gen_port	A	ported	fix/izsync-gen-port	izsync2	gen_port check_local_writers: anonymous struct locals, memcpy/memset literal sizes, the four callees of the audit; tests
+238f2eb9d2	2026-12-12	gen_port	A	ported	fix/izsync-gen-port	izsync2	gen_port check_local_writers: a local handed to a matrix/quaternion/vector writer must hold what the callee reaches; All-Out run-in witness
+b8226966d4	2026-12-12	plat/other	C	p4-only	-	izsync1	Tests for the 1.5x choice and the first-launch default: GPU class and write-once unit tests, the 960x672 target size, the settings gates' extra step
+0cef5a4651	2026-12-12	plat/config,render	C	p4-only	-	izsync1	Resolution row: a fixed 1.5x choice (960x672) and a one-time first-launch default of it on low-tier phone GPUs
+11a9e3f06c	2026-12-11	plat/other	C	p4-only	-	izsync1	Delta time: the city map is a home task of the mode (the exit script ends the field before the map's scene loads, so the field root was never there)
+57a861c2b4	2026-12-11	plat/other	C	p4-only	-	izsync1	Delta time: the city map (L map, panel pos, symbol pos) on the roster: draws on every update, tweens and the marker and camera path shown between the ticks
+0cd361094d	2026-12-11	render	C	p4-only	-	izsync1	All-Out Attack cut-in: the faces scroll by their material's UV transform in a widened panel, so a glasses glint stays on its lens (#44); docs of the level-up sc
+c626a9330b	2026-12-11	render	C	p4-only	-	izsync1	Widescreen: the level-up screen's Persona glow silhouette is no wedge and its lettering runs on past the 4:3 edge; alpha-0 clip quads write Z only in the minima
+0057afb0eb	2026-12-11	plat/ra	C	p4-only	-	izsync1	RetroAchievements toasts: tell the game services' overlay seam when the first item appears and the last is gone
+d51cc205ad	2026-12-11	render	A	ported	fix/izsync-rw-state	izsync1	RenderWare blend factors set ALPHA_1 again: the Shiroku shop's black cover hides the room during the fade-in (issue 46)
+933a4deae7	2026-12-11	plat/other	C	p4-only	-	izsync1	Delta time: a prop's looping animation (the TV's static) steps on the ticks only (public issue 42: the static flickered per update above 30 fps)
+e52c703541	2026-12-11	plat/config,plat/memcard	C	p4-only	-	izsync1	Desktop memory cards (issue 48 parity): --card NAME, [game] card, --list-cards, --export-save
+73d9a2de88	2026-12-11	android	B	deferred	Android card picker Java UI (1529 lines) has no P3 equivalent yet; deferred	izsync2	Android memory cards, Import save and Export through the system file picker (issue 48)
+61dcadbe62	2026-12-11	plat/diag	C	p4-only	-	izsync1	F12 notice: switch the overlay's draw seam on (it is only enabled when something says an item exists; the first witness run drew nothing)
+6f8dcd9245	2026-12-11	render	C	p4-only	-	izsync1	F12 picture through the existing capture (no new libc caller in the renderer), and a stub for the loader policy test
+89d30a68ab	2026-12-11	plat/diag,plat/other,render	C	p4-only	-	izsync1	F12: keep the update hook out of dt.h (the 64-bit census counts what game sources see there) and avoid a new libc call in the renderer file (CRT guard)
+8d3cd53eab	2026-12-11	plat/config,plat/diag,plat/other,plat/pad,render	C	p4-only	-	izsync1	F12 writes one diagnostic zip (issue 39): the report the SUPPORT page makes, on a key, with a picture of the last frame
+2f4e158e1e	2026-12-11	render	C	p4-only	-	izsync1	Widescreen: the conversation window's button prompt moves with the window's right part to Persona 4 Golden's 93 % (public issue 44)
+a916661fbd	2026-12-10	render	C	p4-only	-	izsync1	Widescreen: the conversation window and its text, and the choice list follow Persona 4 Golden's anchors (public issue 44)
+207f1b43bc	2026-12-10	render	C	p4-only	-	izsync1	Widescreen: ground skirts continue the PS2 room's ground past its cut (the Dojima street, field 7 room 1), the Golden anchors table, a gate (public issue 44)
+b0576513c3	2026-12-11	gen_port	A	ported	fix/izsync-gen-port	izsync2	gen_port: reject a local that is smaller than the structure or vector laid over its address
+2f3d3b8941	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: spells carry the armoured Knight; an element's watched damage is expected of the next skill of it
+225c1884fe	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: options.first_attempt plays a boss without the guide (entry flag 128)
+160e5f211c	2026-12-11	plat/other	C	p4-only	-	izsync1	kernel threads: the delta-time yield puts the game thread last in the ready queue (a timed wait is over at once on a real clock)
+2b795d63a3	2026-12-11	plat/other	C	p4-only	-	izsync1	Delta time: a tick update ends by letting the ready threads run (a sprite load below 60 finished a tick late); an effect model's clock takes the whole tick on t
+ebb9a18b04	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the S.Link list native (bands, cards, ranks, bust, heading, scroll bar, footer); Hiero. / Temper. arcana names
+1b6c9b258c	2026-12-11	plat/golden,plat/mods	C	p4-only	-	izsync1	Golden mode: the mod memory policy's no-ELF heap write admission is a switch only the Golden loader sets
+be97b3c994	2026-12-11	plat/mods	C	p4-only	-	izsync1	Golden mode: the mod memory policy's no-ELF heap write admission applies in Golden mode only
+765e25f8fe	2026-12-11	plat/golden,plat/mods,plat/other	C	p4-only	-	izsync1	Golden mode: hard mode's first Golden battles work (mods read and write the heap overflow arena and write the EE heap without ELF evidence)
+ca30d4ef0c	2026-12-11	plat/mods	C	p4-only	-	izsync1	Expanded enemy AI: a boss action's formation sequence runs the encounter's own boss script (Izanami's transformation stopped the game with Physical Split on)
+c029ead451	2026-12-08	render	A	ported	fix/izsync-gs-exact	izsync2	Exact GS bilinear texture filtering in float, with textureGather where the context has it: opt-in with P4PC_GS_TEX_EXACT=1
+4455772ea9	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the native Persona list owns the art: the PS2 Persona display skips its portrait while it draws
+ecabc9556d	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: Persona list hides the PS2 party rows in the member phase; the row slide scales by 1.2 vertically
+e1c4669b48	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the Persona list native (rows, dot, art, caption, footer) and the menu opens straight on the stock
+01808361ec	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim: every party policy moves the target cursor to its chosen target; options.legacy_target keeps the old plumbing
+3dfe450c18	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: guide big-hit share, guard margin, Fear combo follow-ups from the Knight/Yukiko traces
+d03829cd08	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden mode: the AI's equipment view is a unit-tested function (a mod item above Golden's 2560 rows reads the mod item registry row)
+8e1920a141	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: Fear combo guard, a cushion on the burst a weak member was seen taking
+30fd4ee78a	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: damage numbers seen outrank skill ratings, a Technical window closes after two casts that did not stick, guard even when it may not hold
+9baa2d07f4	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: guard margin for hits harder than the last one seen, the free Persona change judged against the best action after it, burst element from the
+5f2e84da45	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: party weaknesses learned from hits plus a labelled party guide (Chie: Fire)
+7eb3f63532	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: the party affinity query reports an unresolved pair instead of refusing (falls back to the retail unit query)
+e3de02f641	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: engine-effective party affinities, three zero-damage hits before a null, a steeper SP price
+768ddff6a6	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim veteran: party affinities from the Status menu, calmer Dekunda/Dekaja values, decision-log fields
+dad7ae9425	2026-12-11	plat/battle_sim	C	p4-only	-	izsync1	battle-sim: veteran party policy 10 (an experienced player's turn from the visible observation)
+603bb91b92	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: drop the art dump witness aid (a raw fopen; os_path_audit)
+cd72475ab5	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the Persona art is placed by a fit on retail (563 px at (434, -14))
+06ed81eaf3	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the Persona art path uses three hex digits (pst_0c0.tmx); witness aids to log, dump and force the art
+2c2ea43d6c	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the Status screen's page 3 (the member's Persona) native for every member: tabs, resistances, stats with bars, eight skills, Persona art, footer; t
+800d28f992	2026-12-11	plat/golden	C	p4-only	-	izsync1	Golden camp: the sprites of status page 2 load (the slash, LV, NEXT EXP, Switch Char, Persona Status) and the turned PLV label is built
+b7b92fe148	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the Status screen's page 2 (the member's overview) native: plate, name, HP / SP gauges, next exp, Persona, arcana, Attack / Defense, heading, bust 
+df49a7e5a9	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden mode: the native AI view reads the equipped mod items (an item above Golden's 2560 rows had no raw row, so a party member wearing a mod item aborted the 
+3d9ebba0f6	2026-12-10	render	C	p4-only	-	izsync1	Widescreen: the title menu's photograph hangs from the right edge, the town map's interface from the left, the shops' chain stays put (public issue 44)
+6b575beb11	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: a name typed on the PS2 name entry (pairs 0x80 xx) is translated to ASCII and drawn in Golden's font (the 8-letter name no longer overruns the leve
+c9bc0ca3d2	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: log a name the Golden font cannot draw (its bytes), a witness aid
+9d75c4764a	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the Status / Persona / S.Link caption sprites load; a centred name that falls back to the PS2 font is centred by its length
+3e4ff51150	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: names at the font's even spacing (track 1.0), the merged glyph test
+5bd3500a4e	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the equip list reads the native equipment rows (no phantom Blank row), the Clothes card, the Status caption with its own tween
+e23f99e8a6	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp equip: the heading and caption of the member and slot phases fade with the footer when their own tween stays at zero
+4af77afb89	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp (C6): the Status screen's page 1 native (party list with levels, heading, caption, the member's Golden bust with its shadow, footer)
+72c8a323aa	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp (C5b): the Equip item list and Show Info card native (equipped band, six rows with stats and change arrows, counts, scroll bar, effect and help text
+ded2b1d277	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp (C5): the Equip screen native while choosing the member or the slot (names, tab, equipment cards, heading and captions)
+ecd58cdcaf	2026-12-10	plat/mods	C	p4-only	-	izsync1	mods: Wild Card Arsenal (p4pc.yu-arsenal): Yu uses every weapon class as a mod of its own, out of Physical Split
+fc6e38836d	2026-12-10	plat/mods	C	p4-only	-	izsync1	mod.ini: the requires key may repeat (up to 16 lines of 511 bytes, joined in order, each entry checked); p4mod follows; docs and tests, the hard mode gear test 
+ea4b96f6e8	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp text: a glyph's bitmap is drawn at the pen (the bearing is already in the advance: even letter spacing as retail), space 44, help 4% tighter; tested
+487c3d3a2b	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp skill names: func_00243840 is the port native datCalcGetIdRecord and returns a host pointer (declare it so; the mirror ABI check refuses an integer 
+aa32383c6e	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the help text 4.8% tighter and 4 pixels higher (measured on the target card)
+46310dbbcc	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: P4PC_GOLDEN_CAMP_FAKE_PARTY witness aid (four plates on a one-member save)
+369704c9be	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp text: glyph cells drawn untrimmed with the measured space advance (retail spacing of Soul Drop)
+125bcfae1a	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp skill screen: the scroll bar only past eight skills, docs
+a95681601a	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp (C4): the Skill screen native while choosing the member or the skill (plates, eight rows with element tiles, costs, dashes, scroll bar, heading and 
+c8b7eecb14	2026-12-08	render	C	p4-only	-	izsync1	Divergence register: the ZF colour is measured per driver; wording of the Android ZF entry follows
+cf3940985b	2026-12-07	render	C	p4-only	-	izsync1	Divergence register: the Android ZF tiles of issue 38 are likely the ZF SUB sign bug, fixed in the shader; re-enable waits for an Adreno 619 to confirm
+95ebe3acab	2026-12-07	render	A	ported	fix/izsync-gs-colour	izsync1	GS fog in 32-bit integers and the opaque colour written as its 8-bit step: the atomic and Im3D shaders drop the float floor and the truncation round trip
+139ad0b23f	2026-12-10	plat/mods	C	p4-only	-	izsync1	Golden mode: p4.data names a mod-added skill from the registry (the catalog read only Golden's own name bank, so Frost Dive read as nil)
+228f0df66a	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: a pass of 16 or more draws is rendered without tiles on a Qualcomm GPU (a vertex->fragment self-dependency; Turnip replays a tiled pass's draws in every t
+643825bf6a	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: once a swapchain image's bars are cleared for the picture's rectangle, the present pass draws and stores only that rectangle (S20+: the present pass 2.6 -
+45d778d2a2	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: RGBA8 images are plain images: no mutable-format list and no unused R8G8B8A8_UINT view (the list made Turnip drop UBWC on every RGBA8 target and texture; 
+32ba0a4dfa	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: the game's present blit (and the clear of the bars before it) is folded into the present pass: one window-sized pass draws the picture's rectangle and cle
+ffde343751	2026-12-10	render	A	ported	fix/izsync-ptank-fog	izsync2	probe_ptank_bias: static scratch arrays (an auto-init build made the 36 KB local a memset the CRT guard rejected)
+0f9d2f8b23	2026-12-10	render	A	ported	fix/izsync-ptank-fog	izsync2	PTank bias form: a startup probe decides whether this GPU's blend is exact enough, else the exact form draws the rain
+4abf9f45f7	2026-12-10	render	C	p4-only	-	izsync1	Widescreen: a party portrait the game has slid out to the right (Shuffle Time's cut-in, the slide-in of a battle) stays out of the wide picture too (public issu
+a380b8cdbc	2026-12-10	render	C	p4-only	-	izsync1	Widescreen: the battle party portraits are placed from the sprite state the game sets, not guessed from each draw's box (public issue 12)
+d149143322	2026-12-10	plat/other	C	p4-only	-	izsync1	Delta time: the field's logic is the PS2's at every rate (the trigger poll on the tick, tick-exact player and camera, tick-aligned grid, diagnostics)
+4f9dc1a3ab	2026-12-10	plat/memcard	C	p4-only	-	izsync1	Save load: the warning for a provenance-only block says it is ignored, not preserved
+c7184f1762	2026-12-10	plat/mods	C	p4-only	-	izsync1	Mod failure dialog and docs: a crash-disabled mod can be turned back on under CONFIG > MODS (public issue 45)
+40ea075ea2	2026-12-10	plat/memcard,plat/mods	B	deferred	P3 has no per-mod save block provider store yet (mod_save_format.c is envelope verification only); re-evaluate with mod API	izsync2	Saves: a provenance-only mod block (p4pc.qol) no longer strands a save when the mod is off or crash-disabled
+7a3256dba1	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: P4PC_VK_PROF=1|2: GPU timestamps per planner item (pass, upload, transfer, present) or per draw by pack program, a table every 600 frames; the per-draw ge
+10c4b0d023	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: the heap's free list is searched and edited with a binary search and memmove; the recorder skips descriptor-set, push-descriptor and index-buffer calls th
+2888f70915	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: a bone palette already copied into the frame's ring for the draw before is not copied again (the meshes of one model share it)
+e272ff2a32	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: P11: a rotated display gets a swapchain with the surface's own preTransform and a present pass (fullscreen triangle with the rotation) instead of the untr
+48d2be84c8	2026-12-10	vk	C	p4-only	-	izsync1	p4vk: P12: a player run keeps its pipeline cache and self-test result in the shader cache folder (written through a temporary file, also while running)
+485877b4c3	2026-12-10	plat/mods	C	p4-only	-	izsync1	mod_physsplit_game: lightdark leg (the Light and Dark columns use the damage variant, the walk is unchanged, Analyze captures differ); log the chosen column var
+89768eacec	2026-12-10	plat/mods	C	p4-only	-	izsync1	manifest.element-ui@3: an [element-column] may carry when, and [element-column KEY@VARIANT] replaces KEY's section while its gate holds; Physical Split's LIGHT 
+3f851cb7a2	2026-12-10	android	C	p4-only	-	izsync1	Android: the launcher icon (an adaptive icon, the TV on #0b0b0d, plus Android 7 vectors and round variants, as XML vector drawables that tools/make_icons.py --a
+830489ae38	2026-12-10	plat/config	C	p4-only	-	izsync1	Config: an Exit game row on desktop (two activations close the game like the window's close button; public issue 42)
+e782ea31fe	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: every party member's plate in both phases (pitch 96, opaque light plate, gradient gauges), measured on a party of four
+16e3e7babb	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the item card's help text drawn natively in Golden's font (itfMesWindowQueueEntry hook)
+1f8c48a1f5	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: names drawn in Golden's own font (font0.fnt glyphs, 0.417 reference pixels per texel)
+76c3717c04	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: help text scaled like the names, target plates flush left, doc of the target phase
+ca612a7a54	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: the target phase native (item card, party plates, Use caption, heading further right)
+178a4faf28	2026-12-10	render	C	p4-only	-	izsync1	HUD filter sharp: a texture enlarged past 20 canvas units per texel blends wider, plain bilinear from 40 (public issue 38: the Velvet Room fusion's glow, one 32
+32e1edf2eb	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item card: load the Help title sprite
+53aef4f49a	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item card: the help text is queued after the panel (override 002bc4b0 takes the camp's queue)
+6d12bf728e	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: the Show Info card native (panel in front, Help title, help text), the plate shows the given name
+5e6420a337	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: font calibration, the leader's plate replaces the PS2 party row in the list phase, caption by phase
+ff7e647cb5	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: 268 was listed twice (the second load conflicted and failed the sheet)
+30a7aab9ca	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: name the failing stage of the sheet load
+c8dc0bbbc1	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp: the sheet's resource budget is 64 MB (the Item screen's sprites), a sprite that does not load is named
+62ae44740b	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: a gap in the icon range of the sheet does not fail the load
+be093eaef5	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden camp item screen: read the inventory through the native rows (mod catalogs), anchor the draw row after the inventory-rows row
+b9cd42e2df	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden mode camp (C2): the Item screen's list, label, scroll bar, leader plate and footer drawn natively, seven rows
+c5964105ca	2026-12-09	plat/mods	C	p4-only	-	izsync1	Ignore Resist: offensive-effect flag 4, a carrier's weapon attacks read a plain Resist as neutral
+28888bcc59	2026-12-10	plat/files	C	p4-only	-	izsync1	Golden mode: a mod's own files (its files/ view) are readable through the VFS above the Golden source (p4.files.read of DATA/HARDMODE/TUNING.TXT refused the har
+b1a4605f85	2026-12-10	plat/golden	C	p4-only	-	izsync1	Golden battle rows: a mod's numeric skill edits are not a native-bank conflict
+217214d322	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode: boss model sounds: one sequence per cue named after a PS2 animation id, the model sound request picks one
+e5527c2d24	2026-12-09	plat/golden	C	p4-only	-	izsync1	golden @UTF reader: a one-row table may declare a row width short of its columns when they fit the row area (the boss cue sheets' header cell)
+5adf91a0f8	2026-12-09	vk	C	p4-only	-	izsync1	p4vk: the framebuffer fetch extension is offered on tilers only; a desktop GPU takes the game's copy path (the input attachment does not order primitives of one
+85d602e225	2026-12-09	render	C	p4-only	-	izsync1	p4vk: the shaders truncate their colour as the GS does (P4_ROUND_BIAS) and write the step plus 1/4
+d8f186cbad	2026-12-09	vk	C	p4-only	-	izsync1	Vulkan renderer: the host-path layer, notices, divergence register, generated data as .inc, the self-test cache-key test
+0138dcf507	2026-12-09	plat/config	C	p4-only	-	izsync1	Vulkan renderer: known gaps in the docs and the config template (a failed Vulkan start does not fall back to GL in the same run)
+736d86ac29	2026-12-09	plat/config,render	C	p4-only	-	izsync1	Vulkan renderer integration: P4_VULKAN (default OFF), video.renderer / P4PC_GFX, GL context dispatch
+2b588caf69	2026-12-09	vk	C	p4-only	-	izsync1	p4vk: Android: the bundled Mesa Turnip driver loaded with libadrenotools, program pack and driver as assets
+c13cd40ef8	2026-12-09	vk	C	p4-only	-	izsync1	p4vk: the Vulkan renderer backend: a GL ES 3.0 subset recorded into render passes
+dde23e3f3c	2026-12-09	vk	C	p4-only	-	izsync1	p4vk: the exactness core: GLSL dialect, SPIR-V shader pack, start-up self-test
+9384dd521c	2026-12-10	plat/mods	C	p4-only	-	izsync1	Golden element mods: element-less authored skills name no leaf; no disc probe for borrowed weapon models; no enemy-attack bindings for Golden-only enemies
+f2144bf2f7	2026-12-10	plat/golden,plat/mods	C	p4-only	-	izsync1	Golden table boot: a refused attempt retains nothing; refusals say what they stopped on; data edits
+216de44193	2026-12-10	plat/golden,plat/mods	C	p4-only	-	izsync1	Golden mode: items mods add register above Golden's own range; Golden seams and lists take them
+700997bdc0	2026-12-10	plat/mods	C	p4-only	-	izsync1	Physical Split rows for Golden's 32 extra enemies; retail-row affinities of declared enemies
+d15fd4af86	2026-12-10	plat/mods	C	p4-only	-	izsync1	Boot sections gated on the game mode: mode = ps2|golden (manifest.mode-gate@1)
+4d318e3acc	2026-12-10	plat/mods	C	p4-only	-	izsync1	Luau p4.game.mode() and p4.game.item_id(); hard mode picks Golden numbers in Golden mode
+2a5e33c3f8	2026-12-10	plat/golden,plat/mods	C	p4-only	-	izsync1	Golden mode: mod-added skills cast through their effect source and resolve widened battle rows
+fd47468780	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode: an enemy model's animation request 4/5 starts its sound sequence 0/1 (the PS2 model sound request the native-model no-op skipped)
+1209f5a177	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode: enemy model sounds play Golden's own cues through the PS2 sound bank the battle code already requests
+9d0625e157	2026-12-09	plat/golden,plat/pad	C	p4-only	-	izsync1	Golden mode camp (C1): the footer (OK / Back, key plates with the player's own keys or the gamepad's buttons, turned captions), Golden's Quest row, the selectio
+98260d0011	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode camp (C0/C1): native drawing framework and the main menu drawn with Golden's own sprites at its measured positions
+712371981f	2026-12-09	render	C	p4-only	-	izsync1	Widescreen: the camp menu's page backdrop covers the wide picture, the Social Link portrait and flower are not cut at the 4:3 canvas (#44)
+d03b5f0e4a	2026-12-09	plat/other	C	p4-only	-	izsync1	docs: delta time, the dungeon floors' enemies, followers and minimap (F2); the floor transition controller on the roster
+19f9a91d0e	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time F2: P4PC_DT_FLDLOG (the field's actors at every tick) and P4PC_DT_RNGTRACE (random draws on sub-tick updates)
+0631f5e14c	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time F2: the dungeon floor's minimap, enemies and followers on the roster (the map task positions its tiles on sub-tick updates; mirror rows, contracts, r
+c031f80109	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time battle B1: the battle on the roster (task split, panel, encounter fade, effect nodes, sky; mirror rows, contracts, rewriter census)
+4d7fc8df6f	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time: the battle gate's fixes and tools (grid 100 us after the CRI boundaries, presses of five ticks, speculative ordering-table nodes, home task, diagnos
+a98aa01348	2026-12-09	plat/memcard,plat/ra	C	p4-only	-	izsync1	RetroAchievements/Recomp Achievements: one memory reader, one update call, one gate; Recomp Achievements (RecompLauncher) memory rules through the vendored libr
+7a769c5bad	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode: layer 0 of a native in-game model counts as present for the event motion choice and the model setup idle (event and field characters stood in the T
+cfc6287c28	2026-12-09	plat/mods	C	p4-only	-	izsync1	p4.data.kit(key): data.luau asks whether a [resource-animation] declaration can be cooked from the player's files; FES Weapons gives Yu a weapon class only when
+bb78ec4bf7	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time slice 15: the head's look-at rotation slerps by the share of a tick
+4bf671ea98	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time slice 15: the message windows' wait icon, the conversation bust's blink and a head's look-at on the tick
+167c80fd27	2026-12-09	android,plat/ra	C	p4-only	-	izsync1	RetroAchievements on Android: HttpURLConnection transport through JNI (P4Activity.raRequest, RaHttp), the disc as fd:N, no longer refused on Android
+f43365e27d	2026-12-09	render	C	p4-only	-	izsync1	HUD filter: a continuous quad never samples beyond its own texture coordinates
+b238a421a2	2026-12-09	render	C	p4-only	-	izsync1	HUD filter: the scene's own Im2D effects (the queues below the field banner) keep the exact cells
+550c489176	2026-12-09	render	C	p4-only	-	izsync1	Void fill: no log line in the game-reachable camera end (the CRT guard allowlist)
+a432fb4b89	2026-12-09	render	C	p4-only	-	izsync1	Widescreen void fill: only after a camera update that drew 3D primitives
+68160dd770	2026-12-09	plat/ra	C	p4-only	-	izsync1	RetroAchievements: a Config page (Config > RETROACHIEVEMENTS) to sign in with a controller, sign out, switch it on and off, read the status and list every achie
+bc80f7d2ea	2026-12-09	gen_port	A	ported	fix/izsync-gen-port	izsync2	Battle: the target frame's sphere centre local holds the three floats its getter writes (R1 on a command menu crashed the Windows build)
+184853ed91	2026-12-09	plat/mods	C	p4-only	-	izsync1	mods: a mod that requires a bundled mod which is not enabled gets it enabled at load (settings written, saved to p4pc.ini, notice on its MODS page); only a miss
+e2c70e25a6	2026-12-09	models,plat/mods	C	p4-only	-	izsync1	Animation kits: a mod's equipment change refreshes the live party models of a kit member (the weapon setup runs again, as the Camp equipment menu does), so a la
+e49d54bb2b	2026-12-09	plat/pad,plat/ra	C	p4-only	-	izsync1	RetroAchievements: every rc_client event kind reaches the player (sign-in failed / sign in again, game ready "N of M (casual)", game not found once, unlock, com
+c22cd9031d	2026-12-09	android	C	p4-only	-	izsync1	SDL 3.4.22 in every build recipe (was 3.2.10, Debian 13's package version)
+4c0dd942b7	2026-12-08	plat/mods	C	p4-only	-	izsync1	status-rider item=: a weapon's Freeze or Shock rider rolls on its wearer's weapon hits
+14f80a6038	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time battle gate: P4PC_DT_STATELOG per-tick battle state log, the battle driver on game ticks, tools/dt_battle_gate.py
+529becfccf	2026-12-09	android	C	p4-only	-	izsync1	Zig pin: host the nightly's archives ourselves, fetch from our release first
+4ad67b1e6b	2026-12-09	plat/other	C	p4-only	-	izsync1	Delta time slice 14: the shops' Talk menu on the delta-time roster
+49071ee136	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode field HUD: Golden's whole sprite rectangle at Golden's own scale (FILL_NATIVE), not the ink stretched to the PS2 rectangle
+6ab164ed2d	2026-12-09	plat/golden	C	p4-only	-	izsync1	Golden mode: the field date/time HUD (fld_01.spr) draws Golden's own sprites: weekday, date digits, time-of-day word, weather icon, rainbow
+adac342ecb	2026-12-09	models	C	p4-only	-	izsync1	Animation kits: a whole-frame clip duration never divides to a frame short (the Golden claws kit's 35-frame swing ended 34.999996 frames long and the field atta
+1f7681d1af	2026-12-09	models	C	p4-only	-	izsync1	Animation kits: the support-skill roll keeps the unit's own kind byte (the only gameplay reader), the audit of every reader of the byte in the docs
+d9f906c9f9	2026-12-09	models,plat/mods	C	p4-only	-	izsync1	Animation kits carry the donor's party-table kind byte: the Attack hit effect, its sound and the ranged approach follow the class owner (btlActionGetEffectIndic
+199fbb8e9e	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: the RtAnim chunk is read from RenderWare-heap memory, not a host buffer
+06a826f7f9	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: a party model takes its kit when its load ends (the setup callback runs before the animation table exists), clones included
+c0f4385fd8	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: placeholder slots (the guard stance) take the donor's clip
+075d66443c	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: the grip chain gets a key at every 60th of a second (weapon-to-hand within 0.1 units at 30 and 60 flips)
+7179e6cf12	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: in-between keys for the weapon grip chain, the mirror contracts for the three hook rows
+0b79cd5113	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: key reduction, whole-kit checksum, docs, unit test, public paths
+a5bd4f4ab1	2026-12-08	models,plat/mods	C	p4-only	-	izsync1	Animation kits at run time: [resource-animation] boot provider, the kit table, the model/row/release hooks as mirror rows, capability
+9aa80036cd	2026-12-08	models	C	p4-only	-	izsync1	Animation kits: an RMD reader, world-space retarget with the animated weapon grip, the kit blob and cache, PS2 and Golden donors (not wired yet)
+08da64d2a2	2026-12-09	plat/mods	C	p4-only	-	izsync1	MODS menu: a package's non-fatal warnings (a skipped effect) show on its status row and its details page (p4_package_provider_warn)
+51e0940b2a	2026-12-08	plat/mods	C	p4-only	-	izsync1	resource-effect: a declaration that cannot be applied drops only that effect (logged), the rest of the mod still loads; tests and docs
+ea0e3d5cdb	2026-12-08	plat/config,plat/pad	D	already-in-orpheus	-	izsync1	Gamepad: the face buttons read as south/east/west/north and as a/b/x/y on every SDL version
+c719eff5d0	2026-12-08	plat/other	C	p4-only	-	izsync1	Delta time slice 13: the community rank-up (cmmRankUpSequence, the card effect, the sparkles) on the delta-time roster
+002154481a	2026-12-08	render	A	deferred	issue4b owns square artifacts / zero-fetch measured SUB colour	izsync2	The zero-fetch ADD/SUB writes the SUB colour its driver subtracts exactly, measured at start on the issue-38 case: no step low on a flooring blend, off where no
+0e9ac93693	2026-12-07	render	A	deferred	exact OVER/Ad/fetch blends absent in Orpheus (ZF-only p4gl_gsblend.h); no destination alpha weight to change	izsync2	The destination alpha weight of the exact blends is (a8 + 1) >> 1: no integer division, no float divide
+8bff9bef41	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: a battle sound bank the disc does not carry (MODEL_BTL/**.SE, a skill bank without a Golden pack) is the silent PS2-shape bank instead of a refusal
+35c27f5a21	2026-12-08	models	C	p4-only	-	izsync1	resource-effect: radius and speed on spark emitters; mod.ini weapon effects per Neon's review (Christ Mirror back on PS04C); docs
+c9ed887e72	2026-12-08	plat/mods	C	p4-only	-	izsync1	resource-effect: helper=N..M attaches one effect to a range of attach ids; divergence text
+42477ca485	2026-12-08	models,plat/mods	C	p4-only	-	izsync1	resource-effect: placement knobs (local space, offset, axis, blend, alpha, spiral speed/height/radius) and helper 0
+ba6ff104e8	2026-12-08	models,plat/mods	C	p4-only	-	izsync1	resource-effect: nodeN.duration makes an emitter endless or sets its emission time
+d2aeaff613	2026-12-08	models	C	p4-only	-	izsync1	resource-effect: accept smoke, spark and hit-spark particle emitters besides spirals
+b6915b51d4	2026-12-08	plat/mods	C	p4-only	-	izsync1	data.item_property@1: edit and read an item's equipment property word
+a00338b3bf	2026-12-08	plat/ra	C	p4-only	-	izsync1	RetroAchievements: classify its settings in the divergence register, host-path helpers for the console and the disc path
+0984999e69	2026-12-08	plat/ra	C	p4-only	-	izsync1	RetroAchievements transport: SIGPIPE is ignored only where the process left it at the default
+7ee61e9343	2026-12-08	plat/ra	C	p4-only	-	izsync1	RetroAchievements: the exit path waits for requests in flight (an unlock in the last second), the Windows login prompt, docs
+1a3aa3451e	2026-12-08	plat/other,plat/ra	C	p4-only	-	izsync1	RetroAchievements: evaluate from p4dt_end_update (port code, the decomp mirror and its contracts stay untouched); config fields on_log/on_notice (compat.h makes
+5c6db4603a	2026-12-08	plat/config,plat/ra	C	p4-only	-	izsync1	RetroAchievements in Casual mode for the PS2 game: rc_client on the guest block (a guest address is the PS2 address), PS2 disc hash, twice per tick, the User-Ag
+267f9a5586	2026-12-08	render	C	p4-only	-	izsync1	Shader cache folder under RECOMPLAUNCHER_DATA without new host calls in p4gl_gl.c
+dacac5d7e9	2026-12-08	plat/config,plat/diag,plat/golden,plat/memcard,render	D	already-in-orpheus	already in Orpheus main 910bb419 (p4cfg_pref_dir / p4update_managed / shader cache under RECOMPLAUNCHER_DATA)	izsync2	Honor RECOMPLAUNCHER_DATA and RECOMPLAUNCHER: one data folder, no self-update under a launcher
+5c998b86cc	2026-12-08	models,plat/mods	C	p4-only	-	izsync1	resource-effect: nodeN.size scales the sprite size keys (+0x64/+0x68), not the fade fractions; the flame keeps the stock sprite size
+5dbfcadfc4	2026-12-08	plat/mods	C	p4-only	-	izsync1	element actions: a retail weapon row with its own attack element is not bound as a Physical weapon
+8249f5b569	2026-12-08	models,plat/mods	C	p4-only	-	izsync1	resource-effect: nodeN.rate
+5a96dfc6c0	2026-12-07	plat/mods	C	p4-only	-	izsync1	data.item_users@1: edit who can equip an item (users.<character> = true|false)
+b0f0c7bf39	2026-12-07	models,plat/mods	C	p4-only	-	izsync1	resource-effect: nodeN.size scales an emitter's particle size
+d3fa3010d3	2026-12-07	models,plat/mods	C	p4-only	-	izsync1	manifest.resource-effect@1: attach a particle effect block (an EPL) to a disc model at an attach id
+fac6d1dff3	2026-12-07	plat/mods	C	p4-only	-	izsync1	data.weapon_element@1: edit and read a weapon's attack element and element Boost (retail or added)
+e59b62def3	2026-12-08	plat/golden	C	p4-only	-	izsync1	Golden difficulty: Golden's option words and the new-game list in Golden's layout
+b0b5d26734	2026-12-08	plat/other	C	p4-only	-	izsync1	Delta time slice 12: the item shops (Shiroku Store) on the delta-time roster
+10ed337574	2026-12-08	plat/other	C	p4-only	-	izsync1	Delta time slice 11: the loading spinner on the delta-time roster
+c491e74082	2026-12-08	render	C	p4-only	-	izsync1	A PTank exact blend draw that is dropped (P4PC_TURBO=2) copies no layer of the target: clip_draw_exact checks p4gl_gl_prepare_draw before the per-layer snapshot
+d7af7de73f	2026-12-08	render	A	ported	fix/izsync-gs-exact	izsync2	AA1 line coverage in exact 32-bit integers: the 7-bit alpha is floor(65535 rem / (512 denom)) of the pixel's cross product with the line in sixteenths, with no 
+30ced82d90	2026-12-08	render	A	ported	fix/izsync-gs-colour	izsync1	The alpha test compares the GS's whole alpha: a CLUT alpha p (2p of 255 in the texture) is p, not p + p/255, for EQUAL, LEQUAL, NOTEQUAL and GREATER (127 of the
+16dff3bf0d	2026-12-08	render	A	ported	fix/izsync-gs-colour	izsync1	Context pixel state fixed for every GPU: GL_DITHER off, GL_MULTISAMPLE off and 0 samples asked, tight pack alignment; invariant gl_Position in every vertex shad
+d41813bd4f	2026-12-08	plat/golden	C	p4-only	-	izsync1	Golden town map: Golden's flag-driven list (Shichiri Beach, Okina City and Mt. Yasogami by the play data's flags) and a drawn second page
+5cd9f04336	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-texture: TextureRasterDefaultBuildMipmaps declared with its result type (seam_abi_mirror)
+b515f4a185	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-texture: RwRasterDestroy declared with its result type (seam_abi)
+61e574a1a4	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-raster: pixels of a subraster from the root's depth and stride, S:raster exact (2500/2500, cold boot 220/220)
+c86eec5a0d	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-raster (default off) and harness: device stand-ins, DMA stub, string table stand-ins; texture seam_abi fix and read error report
+f94e228d1b	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean: RwFrameRegisterPlugin gets its retail address (0x003E9EB0) and the port forwarder leaves with the subsystem; docs for plcore-string, plcore-gr
+9aa5786829	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-texture, part 1 (default off): the texture module's open/close, textures and dictionaries (create, destroy, names, raster, membership, fin
+27c74a19e2	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean plcore-string and plcore-group (default off): StrICmp/StrUpr/StrLwr/StrChr/StrRChr, the string function table fill, the string chunk's size/wri
+6b7b05f037	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-frame: the registry's AddPlugin/AddPluginStream are declared with the callback types the clean registry defines (seam_abi: the callbacks o
+8c2a30072c	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean core-frame (default off): frames, their synchronisation (dirty list, LTM, object syncs), clone, destroy, the object-has-frame link, the frame l
+dfcf3d9a91	2026-12-07	rwclean	A	deferred	rwclean new subsystem, default off; needs P3 binding + A/B	izsync2	RenderWare clean plan: the Sony SDK range after the RenderWare block (0x00417510..0x00424D30, 216 functions) and the sky2 driver glue (0x003F2760..0x00410420, 1
+91d350e2dd	2026-12-08	plat/other	C	p4-only	-	izsync1	Delta time slice 10: the shops (Daidara's Metal Works and its family) on the delta-time roster
+4ccfbff951	2026-12-08	render	C	p4-only	-	izsync1	p4gl_readback.h: say that configure is the only resize path (dynamic resolution's no-wait resize is gone)
+a843d47f95	2026-12-07	android,plat/config,plat/diag,render	C	p4-only	-	izsync1	Remove dynamic resolution (owner decision 12-08)
+e2e638fe7b	2026-12-07	plat/config,plat/golden	C	p4-only	-	izsync1	Golden difficulty: new-game screen, preset effects (damage, EXP, money, retries), Config rows
+9cf77dce8a	2026-12-07	plat/config,plat/diag,plat/pad	A	ported	fix/izsync-plat-config	izsync2	Input: input.axis_scale (P4PC_AXIS_SCALE) sets the stick sensitivity, default PCSX2's 1.33, 1.0 is a DualShock 2's linear range (public issue 41)
+3848b734ef	2026-12-07	render	A	ported	fix/izsync-render-detail	izsync1	Exact-cell rectangles: an edge on the target's border moves one pixel outside it, so the geometry of a full-screen fade never lies on the border (public issue 2
+e8a51a5703	2026-12-07	render	A	ported	fix/izsync-ptank-fog	izsync2	PTank draws with ALPHA_1 0x44 blend as the GS does, flooring every layer: exactly where the context can read the destination, through the GL blend with the sour
+d332c4098e	2026-12-07	render	C	p4-only	-	izsync1	HUD filter: smooth and sharp draw a rectangle's edges where the pixel mode's cells are, not half a cell to the right and down (public issue 40)
+862b8635e1	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden item shop: the list's cursor bar, the player's yen, the description frame
+ab09602571	2026-12-07	plat/sound	A	ported	fix/izsync-se-voice	izsync2	Audio diagnostics: the SPU2 Gaussian voice path logs sample_done like the linear one (P4PC_SOUND_LOG)
+d978cab230	2026-12-07	plat/sound	A	ported	fix/izsync-se-handles	izsync1	SE plays that are over at once free their handle at once: a footstep (note on, end at 0 ms) was keyed off by the game's next release; sdr_test: the end-at-once 
+3910b55211	2026-12-07	plat/sound	A	ported	fix/izsync-se-handles	izsync1	SE play handles as the retail IOP hands them out: the game's "stop" of a stream slot is a query, not a stop of play 0 (a chest, summon or map sound was cut by t
+2dbf78ad0b	2026-12-07	plat/memcard,plat/mods	C	p4-only	-	izsync1	Package failure and saved-state dialogs: short button labels, the text names the package (Windows clipped 'Restart without p4pc.qol', public issue 37)
+9ee6fb5a1d	2026-12-07	plat/other	C	p4-only	-	izsync1	Delta time slices 8 and 9: the field rain and the screen fades on the delta-time roster
+a34e1103b4	2026-12-07	plat/other	C	p4-only	-	izsync1	Delta time slice 7: the calendar changes (a new day, a new period of the day) on the delta-time roster
+977552b97c	2026-12-07	render	D	already-in-orpheus	-	izsync1	Android draws the Im2D ADD/SUB layers with the GL blend again (the zero-fetch exact blend stays on elsewhere): v0.1.6 drew a grid of tiles in the Persona birth 
+2173aca1d2	2026-12-07	plat/other	C	p4-only	-	izsync1	Delta time slice 6: the camp's persona status panel on the delta-time roster
+50d66b9b5d	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: the Shiroku Store and Daidara sprite files are filled from Golden's shop sheets (frames, plates, prompts, digits, logos, captions) instead of blank
+6d4179c7ab	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: the town map starts the procedure of the entry's AREA (slot 4 is the Dojima Residence, not School Road) and starts on the list slot of CALL_LMAP's 
+51f595a9e7	2026-12-07	render	C	p4-only	-	izsync1	Im2D: the zeroed copy of an untextured draw's vertices is a file-scope buffer (the zero-init build memsets a local one: CRT guard)
+b6488ea207	2026-12-07	render	A	ported	fix/izsync-render-detail	izsync1	Im2D: an untextured draw does not depend on the texture coordinates of its vertices (the camp's stripes moved one pixel from one update to the next on stack res
+99fbcf337e	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: the shops open: the PS2 shop banks (ISHOP_MESSAGE, ISHOPTALKMSG, WSHOPTALKMSG, FCL_DIALOG_MSG) are rebuilt by label from Golden's msg_item and msg_
+d9a1a36a10	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: the dungeon return (Goho-M, a Persona's Traesto, the Sacred Branch) starts dng_escape instead of aborting the game
+ae9aad0ab0	2026-12-07	render	C	p4-only	-	izsync1	Widescreen: the living room's shade is cut where its curtain is cut, so no lighter strip shows along the left edge (#29)
+11f56303d0	2026-12-07	port64	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-stream: the stream argument of RwStreamReadChunkHeader (0x003DEEA0) is a pointer in its override and its sigs.txt row, as in the clean f
+77c72d5ce2	2026-12-07	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-registry: AddPlugin and the entry teardown go through the engine's free-list slots, as the library's macros do (a native called in an un
+8f0f711f9b	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-mem: the 16-byte entry at 0x003E1220 returns the list's guest address as an integer (the class src/platform/rw_plugin_constructors.c cal
+f75c9bb9ee	2026-12-07	plat/config,plat/mods,plat/other,plat/pad	C	p4-only	-	izsync1	Delta time: speculative draw callbacks, the camp's roster entries and ticks for the overlay fade and the fenced pad
+bc1c6c8b06	2026-12-07	plat/golden	C	p4-only	-	izsync1	Golden mode: every rectangle the Velvet Room menus draw is filled (arcana names, captions, frames, prompts) from Golden's sheets and font; the town map's five b
+55eae06e65	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	plcore-registry: RwFreeListDestroy is declared as the clean list module defines it (seam_abi); ovdiff: a Persona 3 mode (P4_ENGINE_P3=1: the Persona 3 twins of 
+f1e6a68e2b	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-registry (default off): the plugin registry (rwc_registry.c replaces batkreg.c and batkbin.c; 19 retail addresses: module open/close, Ad
+837a6c6f0a	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-mem: RwFreeListForAllUsed (0x003E18C0, the fifteenth retail address: a block at a time from the head, each block's bitmap copied first, 
+c5cb5b8cc8	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden mode: the Velvet Room sprites with the same words or shapes in Golden's sheets (labels, digits, ornaments) are filled from them
+eaec179660	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden mode: the converted Velvet Room sprite files pass the native-SPR family gate (they are PS2-layout files rebuilt from Golden's art, like SF_TIME00.SPR)
+03cf978bd9	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden mode: Velvet Room sprite files from Golden's art: FACILITY/GATTAI_BU01.SPR (Margaret's portrait from chara_magax2.spr) and FACILITY/VELVET01.SPR (the PS2
+7b4c17cd33	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden mode: the Velvet Room's message banks (P4_COMBINE_MSG.BMD, CMB_CMM_MES.BMD) are rebuilt in the PS2 record order from Golden's msg_combine.bmd and msg_com
+9a773defd3	2026-12-06	plat/other	C	p4-only	-	izsync1	Delta time: the roster tables are declared in dt.c (a declaration in dt.h adds two foreign declarations to every including unit's census), port64_task_test stub
+8d8834709a	2026-12-06	plat/other	C	p4-only	-	izsync1	Delta time: tick-aligned start and end of the mode, the roster tables in dt_core.c with a name test, P4PC_DT_BFLOG
+b110d4f10c	2026-12-06	render	C	p4-only	-	izsync1	Widescreen: the void past the end of a level's geometry is filled in the margins (#29)
+41cfcd6af8	2026-12-06	plat/other	C	p4-only	-	izsync1	Delta time: the mode drops only the wakeups it queued (the game thread's timed flip wait), a real pending wakeup survives
+e9df1cbe33	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden mode: BF 4149 restores a play-data checkpoint taken when a dungeon field is ready
+7f5a368274	2026-12-06	render	C	p4-only	-	izsync1	Widescreen: the battle party portraits keep their size and place in Rush (#12)
+3828d2cb21	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore: the cold-start findings (Orpheus, Persona 3): _rwMemoryOpen empties the list of lists before creating the descriptors' list and copies 
+be5c792dd2	2026-12-06	plat/other	C	p4-only	-	izsync1	Delta time slice 3: Inaba town (the event marker's debug draw tasks on the roster)
+768a98bc54	2026-12-06	plat/other	C	p4-only	-	izsync1	Roster: the dungeon loader's task name ends in a space
+29942f0d23	2026-12-06	plat/other	C	p4-only	-	izsync1	Delta time slice 2: the TV dungeon floors (the party panel, the camera turn, the TV-world static and the loader on the roster; the CHECK icon on a float clock, 
+dac821ce0c	2026-12-06	render	A	ported	fix/izsync-render-detail	izsync1	Persona fire and sparks in the Compendium and fusion pages stand where the model does (public issue 12)
+a36bf81057	2026-12-06	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-bastream (default off): the stream core (bastream.c: module open/close, RwStreamOpen/Read/Write/Skip/Close, memory/file/custom stream in
+5ca2cc1c16	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-res: the resource arena entries (baresour.c) exact on seeded engine scenarios (S:res, 3000 seeds); the heap init refuses a heap with no 
+07afa3dca2	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-res (default off): the resource heap (resmem.c) exact on seeded heap scenarios (S:resheap, 3000 seeds); rw_clean_bind test skips p3-only
+2a0709cea3	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-stream (default off): the babinary.c chunk functions exact on seeded memory-stream scenarios (S:stream, 2000 seeds); plcore-error correc
+b8789f65a7	2026-12-06	cri,plat/other	C	p4-only	-	izsync1	Delta time: the plain update after the mode paces at two vsyncs again (the CRI handshake dropped the wakeups the mode queued), fixes the speed bursts at a field
+0c95531683	2026-12-06	plat/golden	C	p4-only	-	izsync1	Golden battle scripts: BF 8477 (the boss act-start camera wait, i386 0x43bdb0) runs: a boss script's PS2 interpreter answers it from the Golden-only command tab
+57a9011633	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden VFS: SOUND/BATTLE SK_100..102, EM10E_ST and EM10F_END .ADX streams play Golden's cues 1900..1917 (the Yukiko fight's SK_101.ADX was refused every frame);
+df2ea85930	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden AI: a battle-list action without a unit (no visual or DatUnit) is skipped by the native roster refresh instead of failing it (castle 7F em047/em04F: requ
+f5c4f515a2	2026-12-05	plat/config,plat/other	C	p4-only	-	izsync1	Revert "Delta time: opt-in, the default frame rate is 30 in a player run too (60/90/120/144 by video.framerate, P4PC_FRAMERATE or the Config row)"
+27613fb0cb	2026-12-05	render	D	already-in-orpheus	-	izsync1	Exact ADD/SUB (0x48, 0x42, 0x68, 0x62) of the Im2D draws without a read of the frame buffer, on by default; the 4080 witnesses that move are re-pinned (-zf)
+871eafa7bd	2026-12-05	render	D	already-in-orpheus	-	izsync1	render: exact Im2D GS blend modes (zero-fetch ADD/SUB, Ad / FIX / OVER through the destination copy or the framebuffer fetch), opt-in
+4b6a0c1787	2026-12-05	port64	C	p4-only	-	izsync1	Retire the a64 lane: drop its scripts, census, images, CMake and Zig profile
+947b030dc8	2026-12-05	render	D	already-in-orpheus	-	izsync1	p4gl_atomic fill_vertices: the bounds' start values are written out, not stored in a loop (Apple clang made the loop a memset_pattern16 call, which the CRT guar
+297afcccf5	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden mode: the Shuffle Time stopgap is removed (no btlShuffleCreate bit drop, no p4_golden_shuffle_time_skipped, no P4PC_GOLDEN_SHUFFLE opt-out); the PSC_BASI
+16d07def9c	2026-12-05	plat/golden	C	p4-only	-	izsync1	Shuffle Time: arcana id 0x15, tests (shuffle pack, card faces), public paths, deviation row, spec
+d0cb4d537f	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden mode: Shuffle Time card faces (persona, arcana, back, glass, X) converted from Golden's card textures; shuffle spec
+1b9300228c	2026-12-05	plat/golden	C	p4-only	-	izsync1	Shuffle pack: bank padding up to 63 bytes
+57ad662407	2026-12-05	plat/golden	C	p4-only	-	izsync1	Shuffle pack: Golden message banks are padded to 16 bytes; names out of comments
+feeeff2984	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden VFS: the generated SF_TIME00.SPR is not a Golden SPR (not gated)
+5e000737c9	2026-12-05	plat/golden	C	p4-only	-	izsync1	Golden mode: Shuffle Time on Golden's shuffle.arc (PS2-shaped SHUFFLE_W/S.BIN, PSC_BASIC.BIN, SF_TIME00.SPR; transparent sprite art), default on, P4PC_GOLDEN_SH
+40e4f8ccea	2026-12-05	plat/mods	C	p4-only	-	izsync1	Golden mode: item kinds 6..9 have no registered category (name/icon): the drop list of a result screen refused (unresolved table reference); mirror contracts
+12039031e9	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean math-stream (default off): RwMatrixStreamRead for Persona 3 (FUN_P3_004C19F0), recorded behaviour tested with fake stream entry points
+75677df186	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-mem: creation (the worker and its two thunks), _RwFreeListFree, purge, PurgeAll, _rwMemoryOpen/Close; bamemory.c leaves the build when s
+5448da7de2	2026-12-04	plat/golden	C	p4-only	-	izsync1	Golden battles: Shuffle Time is not offered (the result task drops its shuffle bit: the card art is not converted, the first Shuffle Time of a castle fight cras
+5b383f70e6	2026-12-04	render	D	already-in-orpheus	-	izsync1	Im2D quad batcher and instanced cell-rect merging on by default (P4PC_IM2D_BATCH=0 / P4PC_RT_MERGE_INST=0 turn them off); notes in performance.md and render_thr
+5330b43914	2026-12-04	render	D	already-in-orpheus	-	izsync1	raster: flush the Im2D batcher before a texture's pixels or mip settings change or its slot dies (quads it holds sample the texture as drawn)
+ac6fa1a53b	2026-12-04	render	D	already-in-orpheus	-	izsync1	render: fix Im2D cell VAO ping-pong, cache ActiveTexture, add RT instanced merge and Im2D quad batcher
+be69c2d047	2026-12-05	plat/other	D	already-in-orpheus	-	izsync1	EE division and square root on AArch64 through the host's double-precision fdiv/fsqrt in the EE float mode (bit-identical to the integer versions)
+b8b14ff9a4	2026-12-05	rwclean	D	already-in-orpheus	-	izsync1	rw_clean_bind: // FUN_P3_<addr8> marks a Persona 3-only function (id p3_<addr>, bound to its own address, method p3only)
+c5462116ef	2026-12-04	plat/other	C	p4-only	-	izsync1	HUD filter: tests (config parsing, render_smoke coverage and sharp texels, the Config row in settings_native)
+17f7fb0b3d	2026-12-04	plat/config,plat/diag,render	C	p4-only	-	izsync1	HUD filter: video.hud_filter = pixel | smooth | sharp, the interface drawn continuously above the native grid (player default sharp)
+fc94c8287e	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-mem: memset declared where it is used, with size_t (the Windows build includes rwc.h beside <string.h>)
+4e6a77fc7e	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore: the new bindings and externs only for the plcore sources (RWC_PLCORE), so the default math units' census rows stay as measured
+f5f9d0f71c	2026-12-04	gen_port,rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-mem (default off): _rwFreeListAllocReal/_rwFreeListFreeReal/RwFreeListDestroy exact against retail on seeded call sequences; ovdiff scen
+192c0573d6	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-list (default off): the RwSList functions, exact against retail on the started engine (growth, out-of-memory and release paths)
+b3d009adca	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean plcore-error (default off): _rwErrorOpen/Close, RwErrorSet/Get, _rwerror; ovdiff proves them on the started engine
+05ec7014a8	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean math: an invalid combine value reports core error 0x80000003 and returns NULL (RwMatrixRotate returns the matrix); found by the started-engine 
+f407736b76	2026-12-05	render	D	already-in-orpheus	-	izsync1	GPU skinning: no message when the program fails (the CRT guard allows host output only from reviewed functions)
+50b9a0f63c	2026-12-05	render	D	already-in-orpheus	-	izsync1	GPU skinning: a skinning program that does not build switches it off (CPU route afterwards); notes on GLES 3.0 uniform block limits
+2660e34294	2026-12-05	render	D	already-in-orpheus	-	izsync1	GPU skinning on by default (P4PC_GPU_SKIN=0 keeps the CPU blend): DIV-RENDER-GPU-SKIN accepted
+8edfe08903	2026-12-04	plat/pad	B	ported	fix/izsync-b-walk	izsync2	Walk checks: an area's facing target (edge index and the point the player must face within 120 degrees)
+a8a7093fc5	2026-12-04	plat/golden	C	p4-only	-	izsync1	Golden mode: the in-game motion route (the T-posed party): a layer-0 request selects a Golden clip that the model tick poses
+5ca9300e95	2026-12-04	plat/pad	B	ported	fix/izsync-b-walk	izsync2	Walk planner: the nav grid covers the town streets (negative x/z) as well as the dungeon floors
+f7961c72fd	2026-12-04	plat/pad	B	deferred	LOG date/slot/flags374 uses P4 guest addresses; P3 LOG fields differ (route format owned by P3 lanes)	izsync2	Walk checks: the LOG line carries the date index, the time slot and the flag word of 3392..3423
+d87deb3296	2026-12-04	plat/golden	C	p4-only	-	izsync1	Golden mode: the victory result screen carries Golden's art (SIMPLE_W/S.BIN real sprites instead of blank packs)
+dd0bdcc978	2026-12-04	plat/golden	C	p4-only	-	izsync1	Golden models: a collision proxy material (atari:...) is not drawn in the stage-A lenient build (flat red slabs in the dungeon floors)
+8056ef6946	2026-12-04	plat/pad	B	ported	fix/izsync-b-walk	izsync2	Walk checks: the CHECK dump lists the resource lists 2..9 (NPC models) with the shared header position
+4312f85be9	2026-12-04	plat/golden	C	p4-only	-	izsync1	Golden mode: the night NPC table and script (n###_###_yoru.bin / .bf) at time slot 5, as P4G.exe loads them
+2358a7c29b	2026-12-04	plat/golden,plat/mods	C	p4-only	-	izsync1	Golden mode: the flag bank and the script-value table past the PS2 arrays (0x1A00 flags, 0x100 values), saved in Golden images
+a338b1d0c4	2026-12-04	render	D	already-in-orpheus	-	izsync1	Draws across the camera plane copy the mesh's vertices instead of filling them again
+c67c216d44	2026-12-04	render	A	ported	fix/izsync-gs-exact	izsync2	scene_near_fog64: the NVIDIA limit row is 3.47 (the exact blend's value), and a limit row matches GL_VENDOR as well as GL_RENDERER, so the Colab T4 has the NVID
+dfc8a5635e	2026-12-04	plat/battle_sim,render	D	already-in-orpheus	-	izsync1	Skinning on the GPU, opt-in (P4PC_GPU_SKIN=1): a static bind-pose buffer with four bone indices and weights, the bone palette in a uniform block, bounds from pe
+77bfc4539f	2026-12-04	rwclean	D	already-in-orpheus	-	izsync1	RenderWare clean VU0 transform: the host's own vector instructions in the EE float mode when that is provably the emulation's result
+69451c86de	2026-12-03	render	A	ported	fix/izsync-gs-colour	izsync1	Untextured prelit atomics show their vertex colour as it is
+ff77e25eaa	2026-12-02	render	A	ported	fix/izsync-ptank-fog	izsync2	Im3D and PTank draws: fog like atomics, integer fragment alpha
+0c8590a442	2026-12-02	plat/config,render	A	ported	fix/izsync-plat-config	izsync2	video.aspect / P4PC_ASPECT: any N:M is a fixed aspect, unknown values warn
+2cc4405c77	2026-12-04	plat/sound	A	ported	fix/izsync-se-voice	izsync2	SE voice model of the synthesizer module
+eb6dfc1a24	2026-12-04	plat/sound	A	ported	fix/izsync-se-voice	izsync2	SE notes run on the SE voice and release the way the SPU2 does
+5b5524b4de	2026-12-03	render	A	deferred	old Not-taken: 1024x512 frame rasters + Im2D frame-read scale; needs P3 title fade A/B	izsync2	Frame rasters declared 1024x512; Im2D frame reads scale to 640x448
+f6edd7630d	2026-12-03	render	A	deferred	old Not-taken: title crossfade frame read (issue 22)	izsync2	Title menu-to-title cross-fade frame reads cover the 640x448 frame
+23b68bb299	2026-12-03	render	B	deferred	P3 kwlnGetAmbientLight/Directional/Secondary + P3 RwGlobals world-sector lighting	izsync1	p4gl atomic: light world sectors of an rpWORLDLIGHT world
+8cc0b3dc57	2026-12-04	render	C	p4-only	-	izsync1	Blend the TV world frame feedback the way the GS does
+74bed07a62	2026-12-04	render	D	already-in-orpheus	-	izsync1	DATE snapshot rectangle
+1c24b0fd2e	2026-12-02	render	D	already-in-orpheus	-	izsync1	SIMD skinning
+9f8123ba85	2026-12-02	plat/sound	D	already-in-orpheus	-	izsync1	Android AAudio output
+f2f937eebc	2026-12-17	render	C	p4-only	P4 widescreen layout-table group (P3 has no layout table)	izsync2	Widescreen groups: date-change calendar moves to the layout table
+8de286cc1e	2026-12-17	plat/other	C	p4-only	P4 lockstep disc/filer tape-only build; P3 has no lockstep route	izsync2	lockstep disc/filer: tape-only build hands timing over to natural
+b37d3ccaed	2026-12-17	plat/other	C	p4-only	P4 F12 report gate menu harness	izsync2	f12_report gate: harness checks saved report

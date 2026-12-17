@@ -53,6 +53,7 @@ static const char kImVertexSource[] =
     "layout(location = 6) in vec2 aNextUV;\n"
     "layout(location = 7) in float aNextRecipZ;\n"
     "flat out vec4 vLine;\n"
+    "flat out ivec4 vLine16;\n"
     "flat out vec2 vLineBounds;\n"
     "/* The diamond |dx| + |dy| = 1/2 is an exact tie in the GS's 12.4 coordinates, so the rule is decided in integer sixteenths: NVIDIA 621.40's\n"
     " * compiler evaluated the float form (distance >= 0.5 with distance exactly 0.5) as false, which swapped a line's first and last pixel. */\n"
@@ -96,6 +97,9 @@ static const char kImVertexSource[] =
     "    float lo = min(first, last), hi = max(first, last);\n"
     "    vLineBounds = majorDelta == 0.0 || direction * (last - first) < 0.0 ? vec2(1.0, 0.0) : vec2(lo, hi);\n"
     "    vLine = vec4(start, dependent, slope, sx ? 1.0 : 0.0);\n"
+    "    /* the same line in whole GS sixteenths (start and dependent coordinate of the first end, major and minor delta), taken from the floored endpoints as integers: p0 above is floor(x) / 16, whose float round trip (x16 again) was a sixteenth short on an ES driver */\n"
+    "    ivec2 q0 = ivec2(floor(aPos.xy * 16.0)), q1 = ivec2(floor(aNextPos.xy * 16.0)), dq = q1 - q0;\n"
+    "    vLine16 = ivec4(sx ? q0.x : q0.y, sx ? q0.y : q0.x, sx ? dq.x : dq.y, sx ? dq.y : dq.x);\n"
     "    float dep0 = dependent + slope * (lo - start), dep1 = dependent + slope * (hi - start);\n"
     "    vec2 lower = vec2(lo - 0.5, floor(min(dep0, dep1)) - 0.5);\n"
     "    vec2 upper = vec2(hi + 0.5, ceil(max(dep0, dep1)) + 0.5);\n"
@@ -223,6 +227,7 @@ static const char kImFragmentSource[] =
     "#endif\n"
     "#ifdef P4_AA_LINE\n"
     "flat in vec4 vLine;\n"
+    "flat in ivec4 vLine16;\n"
     "flat in vec2 vLineBounds;\n"
     "uniform vec2 uLinePixelScale;\n"
     "uniform int uLineABE;\n"
@@ -330,15 +335,35 @@ static const char kImFragmentSource[] =
     "    pixel = floor(pixel);\n"
     "    float major = vLine.w != 0.0 ? pixel.x : pixel.y;\n"
     "    float minor = vLine.w != 0.0 ? pixel.y : pixel.x;\n"
-    "    float coverage = 1.0 - abs(minor - (vLine.y + vLine.z * (major - vLine.x)));\n"
-    "    if (major < vLineBounds.x || major > vLineBounds.y || coverage <= 0.0) discard;\n"
+    "    if (major < vLineBounds.x || major > vLineBounds.y) discard;\n"
+    "    /* The coverage is the exact rational 1 - |minor - line| in whole integers (no float slope, whose multiply-add a GPU may or may not fuse: that flipped the 7-bit alpha of 12 in 50,000\n"
+    "     * random lines): rem / denom with denom = 16 |major delta| and rem = denom - |cross product| of the pixel and the line in sixteenths, and the 7-bit alpha floor(65535 rem / (512 denom)),\n"
+    "     * which is q = (128 rem) / denom less one when the remainder r has 512 r < rem (65535 = 128 * 512 - 1). The products stay below 2^31 for lines up to 640 pixels (the major delta is at most\n"
+    "     * 10240 sixteenths, and so is the minor one); longer lines keep the float form. The quotient is a float division corrected by its remainder: an integer divide is not exact everywhere. */\n"
+    "    int aa7;\n"
+    "    if (abs(vLine16.z) <= 10240) {\n"
+    "        int denom = abs(vLine16.z) * 16;\n"
+    "        int err = abs((int(minor) * 16 - vLine16.y) * vLine16.z - vLine16.w * (int(major) * 16 - vLine16.x));\n"
+    "        if (err >= denom) discard;\n"
+    "        int rem = denom - err;\n"
+    "        int num = rem * 128;\n"
+    "        int q = int(float(num) / float(denom));\n"
+    "        q -= (q * denom > num) ? 1 : 0;\n"
+    "        q += ((q + 1) * denom <= num) ? 1 : 0;\n"
+    "        aa7 = q - (((num - q * denom) * 512 < rem) ? 1 : 0);\n"
+    "    } else {\n"
+    "        float coverage = 1.0 - abs(minor - (vLine.y + vLine.z * (major - vLine.x)));\n"
+    "        if (coverage <= 0.0) discard;\n"
+    "        aa7 = int(floor(min(coverage, 1.0) * 65535.0 / 512.0));\n"
+    "    }\n"
     "    /* GS AA1 substitutes coverage only for full source alpha when ABE is set.\n"
     "     * The software-GS edge coverage is 16 bits, converted to the GS 7-bit factor. */\n"
-    "    if (uLineABE == 0 || p4GsAlpha(c.a) >= 128.0) c.a = floor(min(coverage, 1.0) * 65535.0 / 512.0) / 128.0;\n"
+    "    if (uLineABE == 0 || p4GsAlpha(c.a) >= 128.0) c.a = float(aa7) / 128.0;\n"
     "#endif\n"
     "    if (uAlphaFunc != 0 && alphaPasses(c.a) == (uAlphaInvert != 0)) {\n"
     "        discard;\n"
     "    }\n"
+    "    c.a = p4GsAlphaOut(c.a);\n"
     "#ifdef P4_ROUND_BIAS\n"
     "    c.rgb = p4GsTruncate(c.rgb);\n"
     "#endif\n"
@@ -411,6 +436,12 @@ static const char kExactVertexSource[] =
     "    cells=clamp(cells,vec4(-4.0),vec4(uCellNative+vec2(4.0),uCellNative+vec2(4.0)).xyxy*vec4(1.0));\n"
     "    vec2 corner=vec2(float(gl_VertexID&1), float(gl_VertexID>>1));\n"
     "    vec2 px=pixelEdge(mix(cells.xy, cells.zw, corner));\n"
+    "#ifdef P4_X_OVER\n"
+    "    /* An edge on the target's border moves one pixel outside it: the pixels the rectangle covers are the same (what lies outside the target is clipped), but no edge of the geometry\n"
+    "     * sits on the border itself, where a GPU that snaps or clips an edge lying exactly on the viewport can leave the border row or column of a full-screen fade unwritten. */\n"
+    "    px-=vec2(lessThanEqual(px,vec2(0.0)));\n"
+    "    px+=vec2(greaterThanEqual(px,uCellPhysical));\n"
+    "#endif\n"
     "    vColor0=aColor0/255.0;\n"
     "#ifndef P4_X_CONSTC\n"
     "    vColor1=aColor1/255.0; vColor2=aColor2/255.0; vColor3=aColor3/255.0;\n"
@@ -542,6 +573,7 @@ static const char kExactFragmentSource[] =
     "        discard;\n"
     "    }\n"
     "#endif\n"
+    "    c.a = p4GsAlphaOut(c.a);\n"
     "#ifdef P4_ROUND_BIAS\n"
     "    c.rgb = p4GsTruncate(c.rgb);\n"
     "#endif\n"
@@ -934,6 +966,17 @@ static void cell_bind(uint32_t first)
     }
 }
 
+/* Whether the exact-cell vertex shader moves an edge on the target's border one pixel outside it (P4PC_IM2D_OVERCOVER=0 keeps the edge on the border). */
+static int overcover_on(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        v = p4gl_gl_feature("P4PC_IM2D_OVERCOVER");
+    }
+    return v;
+}
+
 /* The stage's source with the defines of its feature set in front, in memory the caller frees (NULL when there is none). */
 static char *stage_text(const char *source, int features, int fragDepth, int exact)
 {
@@ -949,11 +992,12 @@ static char *stage_text(const char *source, int features, int fragDepth, int exa
     static const char *const kExact[6] = {"#define P4_X_CONSTC\n", "#define P4_X_TEX\n", "#define P4_X_CONT\n", "#define P4_X_NOALPHA\n", "", "#define P4_X_INT\n"};
     const size_t featureLength = strlen(defines[features]), depthLength = fragDepth ? sizeof kFragDepth - 1 : 0, length = strlen(source) + 1;
     size_t exactLength = 0, at;
+    static const char kOver[] = "#define P4_X_OVER\n";
 
     for (int i = 0; i < 6; i++) {
         if ((exact & 16) && (exact & (1 << i))) exactLength += strlen(kExact[i]);
     }
-    combined = malloc(featureLength + depthLength + exactLength + length);
+    combined = malloc(featureLength + depthLength + exactLength + sizeof kOver + length);
     if (combined == NULL) {
         return NULL;
     }
@@ -967,6 +1011,10 @@ static char *stage_text(const char *source, int features, int fragDepth, int exa
             memcpy(combined + at, kExact[i], n);
             at += n;
         }
+    }
+    if ((exact & 16) && overcover_on()) {
+        memcpy(combined + at, kOver, sizeof kOver - 1);
+        at += sizeof kOver - 1;
     }
     memcpy(combined + at, source, length);
     return combined;
@@ -1324,6 +1372,14 @@ static GLint filter_mode(uint32_t mode)
     return mode == 1 ? GL_NEAREST : GL_LINEAR;
 }
 
+/* P4PC_GS_TEX_EXACT=1 (off by default): every bilinear textured draw filters in the fragment shader as the GS does (p4SampleBorder, mode bit 32: the
+ * position in 1/16 texel, 4-bit weights, whole 8-bit texels and a flooring shift, in fp32), where a GPU's GL_LINEAR weighs with fewer bits and rounds.
+ * The cost is the four texture taps (textureGather on ES 3.1/GL 4.0, else four texelFetch). */
+static int tex_exact_on(void)
+{
+    return p4gl_gl_tex_exact();
+}
+
 static int sBorderMode;
 static int sBorderAddressing; /* the bound texture reads transparent black outside its image (hardware or emulated border addressing) */
 
@@ -1380,20 +1436,30 @@ int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler)
     sBorderMode = 0;
     sBorderAddressing = addressU == 4u || addressV == 4u;
     p4gl_glBindTexture(GL_TEXTURE_2D, texture);
-    if ((addressU == 4u || addressV == 4u) && !p4gl_gl_border_native()) {
-        static int told;
+    {
+        const int exact = tex_exact_on() && filter_mode(filter) == GL_LINEAR;
+        const int emulate = (addressU == 4u || addressV == 4u) && !p4gl_gl_border_native();
+        const int gather = exact && !emulate && p4gl_gl_tex_gather(); /* the sampler's own wrap serves the four textureGather taps */
 
-        if (!told) {
-            fprintf(stderr, "p4gl: texture border addressing, emulated in the shader\n");
-            told = 1;
+        if (gather) {
+            sBorderMode = 16 | 32 | 64;
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, address_mode(addressU));
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, address_mode(addressV));
+        } else if (emulate || exact) {
+            static int told;
+
+            if (!told && (addressU == 4u || addressV == 4u)) {
+                fprintf(stderr, "p4gl: texture border addressing, emulated in the shader\n");
+                told = 1;
+            }
+            sBorderMode = border_code(addressU) | (border_code(addressV) << 2) |
+                          (filter_mode(filter) == GL_LINEAR ? 16 : 0) | (exact ? 32 : 0);
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        } else {
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, address_mode(addressU));
+            p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, address_mode(addressV));
         }
-        sBorderMode = border_code(addressU) | (border_code(addressV) << 2) |
-                      (filter_mode(filter) == GL_LINEAR ? 16 : 0);
-        p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    } else {
-        p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, address_mode(addressU));
-        p4gl_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, address_mode(addressV));
     }
     {
         GLint minFilter = filter_mode(filter);
@@ -2233,10 +2299,15 @@ static const P4Sky2Vertex *party_warp_vertices(const P4Sky2Vertex *vertices, int
 /* Each shadow projects several meshes onto the opaque part of the scene.
  * One initial alpha texture seeds the mask. A successful shadow fragment has
  * alpha below the DATE threshold, so the next mesh must not cover it again.
- * With descending stencil references and GEQUAL, all triangles in this mesh
- * still see its entry mask (equal passes), unlike a stencil bit flipped at the
- * first fragment. The optional RGB_ONLY pass tests but never stamps. Only this
- * code uses stencil: write mask 0xff, clear value 0, no scissor. */
+ * The GS applies the DATE test per fragment against the live destination alpha,
+ * so a second overlapping fragment is rejected even inside the same mesh: the
+ * shadow blends Ad down to its source alpha (160/255), below the opaque
+ * threshold, and a later fragment sees that. With descending stencil
+ * references and GREATER an accepted fragment stamps the pixel once; equal
+ * references no longer pass (GEQUAL let every triangle of a mesh overlap
+ * itself and double-darkened the shadows into torn patches). The optional
+ * RGB_ONLY pass tests but never stamps (it preserves Ad, as the GS does). Only
+ * this code uses stencil: write mask 0xff, clear value 0, no scissor. */
 int p4gl_date_stencil_available(void)
 {
     return p4gl_date_stencil_enabled() && !sTargetOverrideW &&
@@ -2261,7 +2332,7 @@ unsigned p4gl_date_stencil_begin(int width, int height)
         --tag;
     }
     p4gl_glEnable(GL_STENCIL_TEST);
-    p4gl_glStencilFunc(GL_GEQUAL, (GLint)tag, 255);
+    p4gl_glStencilFunc(GL_GREATER, (GLint)tag, 255);
     p4gl_glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     return tag;
 }
@@ -2932,6 +3003,20 @@ static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t nu
     const int32_t primCount = indices != NULL ? numIndices : numVertices;
     const int isQuad = (mode == GL_TRIANGLES && primCount == 6) ||
                        ((mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN) && primCount == 4);
+    P4Sky2Vertex clean[64];
+
+    /* An untextured draw does not read the texture coordinates of its vertices, and the game leaves them as they were: nLineSetLayer (the stripes behind a menu)
+     * stores the position, the reciprocal and the colour of a corner, and the other words of the 64-byte vertex are stack residue (a NaN on one update, a denormal
+     * on the next). The rectangle's path through the cell transport followed that residue (cell_same_attributes fails on a NaN), and its edges moved by one
+     * physical pixel from one update to the next (the camp menu's stripes). Zero them: the draw is then a function of what it draws. */
+    if (numVertices > 0 && numVertices <= 64 && p4gl_render_state_or(P4GL_RS_TEXTURERASTER, 0u) == 0u) {
+        memcpy(clean, vertices, (size_t)numVertices * sizeof clean[0]);
+        for (int32_t i = 0; i < numVertices; i++) {
+            clean[i].u = 0.0f;
+            clean[i].v = 0.0f;
+        }
+        vertices = clean;
+    }
 
     if (!nb_im2d_batch_on() || sInFlush || !isQuad || p4gl_drawlog_wanted() || p4gl_gs_log_on()) {
         p4gl_im2d_flush();

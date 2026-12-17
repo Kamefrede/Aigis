@@ -447,12 +447,15 @@ int p4gl_camera_object_matrix(const void *ltm, const void *camera, float m[4][4]
 }
 
 /* The projection constants that turn a camera-space point (x, y, z) into clip space: clip =
- * (x * out[0] + z * out[4], y * out[1] + z * out[5], z * out[2] + out[3], z). The same perspective
+ * (x * out[0] + z * out[4] + out[6], y * out[1] + z * out[5] + out[7], z * out[2] + out[3], z). The same perspective
  * as the matrix above: out[0] = -1 / viewWindow.x (camera +x is the screen's left), out[1] =
  * 1 / viewWindow.y, out[2], out[3] map the near and far planes to GL depth, and out[4], out[5] are
- * the half-pixel GS-centre shift (right and down, as in p4gl_camera_object_matrix). Returns 0 for a
- * degenerate camera. */
-int p4gl_camera_projection(const void *camera, float out[6])
+ * the half-pixel GS-centre shift (right and down, as in p4gl_camera_object_matrix). A camera with a view
+ * offset (the Compendium and fusion pages stand their 3D Persona right of the text box with it) also has
+ * (offset / viewWindow) * (z - 1) in x and y, as the matrix has: out[4], out[5] gain the slope and out[6],
+ * out[7] hold the constant, so that billboards (PTank: the Persona's fire, sparks) land where the model does.
+ * Returns 0 for a degenerate camera. */
+int p4gl_camera_projection(const void *camera, float out[8])
 {
     float view[2];
     float offset[2];
@@ -481,8 +484,7 @@ int p4gl_camera_projection(const void *camera, float out[6])
     }
     out[2] = (farPlane + nearPlane) / (farPlane - nearPlane);
     out[3] = -2.0f * farPlane * nearPlane / (farPlane - nearPlane);
-    out[4] = 0.0f;
-    out[5] = 0.0f;
+    out[4] = out[5] = out[6] = out[7] = 0.0f;
     {
         int width = 0;
         int height = 0;
@@ -491,6 +493,16 @@ int p4gl_camera_projection(const void *camera, float out[6])
             out[4] = 1.0f / (float)width;
             out[5] = -1.0f / (float)height;
         }
+    }
+    if (camera_projection(camera) != P4_PROJECTION_PARALLEL && (offset[0] != 0.0f || offset[1] != 0.0f)) {
+        const float fit = p4gl_layout_model_scale();
+        const float kx = fit * offset[0] / vwX;
+        const float ky = fit * offset[1] / vwY;
+
+        out[4] += kx;
+        out[5] += ky;
+        out[6] = -kx;
+        out[7] = -ky;
     }
     return 1;
 }

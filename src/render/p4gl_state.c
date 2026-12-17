@@ -23,6 +23,18 @@
  * sets them (sky2hook measured that against PCSX2); atomics default both on. */
 static uint32_t sRenderState[P4GL_RENDERSTATE_COUNT];
 static uint32_t sRenderStateHit;   /* bit per id the game has set */
+static uint32_t sSkyAlpha1 = 0x44u; /* the ALPHA_1 word RpSkyRenderStateSet(2, ...) and the blend-factor states below write (defined with the RpSky state) */
+
+/* RwRenderState ids of the blend factors and the factor values the game sets (rwBLEND*): the pair (source alpha, inverse source alpha) is the ordinary
+ * alpha blend. RenderWare's sky device turns the two factors into the GS ALPHA_1 register as they are set, so a draw that sets them after a pass that wrote
+ * ALPHA_1 directly (the scene's additive glow tiles: 0x48) draws with the ordinary blend again. The port draws from ALPHA_1 only, and left the factors as
+ * recorded values: the shop's black cover (fclFadeRectSetRenderStates sets the pair) was composited additively, i.e. not at all, over the room
+ * (public issue 46). The other factor pairs the game sets (none today) stay recorded only. */
+#define P4GL_RS_SRCBLEND 10
+#define P4GL_RS_DESTBLEND 11
+#define P4GL_BLEND_SRCALPHA 5u
+#define P4GL_BLEND_INVSRCALPHA 6u
+#define P4GL_ALPHA1_SOURCE_ALPHA 0x44u /* SCE_GS_SET_ALPHA_1(0,1,0,1,0) */
 
 /* fpRenderStateSet: returns 1 for a known state id, 0 otherwise. The value is a 32-bit register word: an integer
  * (filter, address mode, a flag) or the guest address of a raster, never converted. */
@@ -33,6 +45,11 @@ int32_t func_004d6b90(int32_t state, uint32_t value)
     }
     sRenderState[state] = value;
     sRenderStateHit |= 1u << (unsigned)state;
+    if ((state == P4GL_RS_SRCBLEND || state == P4GL_RS_DESTBLEND) &&
+        sRenderState[P4GL_RS_SRCBLEND] == P4GL_BLEND_SRCALPHA && sRenderState[P4GL_RS_DESTBLEND] == P4GL_BLEND_INVSRCALPHA &&
+        (sRenderStateHit & (1u << P4GL_RS_SRCBLEND)) != 0u && (sRenderStateHit & (1u << P4GL_RS_DESTBLEND)) != 0u) {
+        sSkyAlpha1 = P4GL_ALPHA1_SOURCE_ALPHA;
+    }
     return 1;
 }
 
@@ -113,7 +130,6 @@ int32_t RpSkySelectDeepZBuffer(int32_t arg0)
  * blend that Im2D drew with before this state existed. TEST_1 0 leaves the alpha test off.
  * MAXMIP 0 means never set. */
 static uint32_t sSkyDither;
-static uint32_t sSkyAlpha1 = 0x44u;
 static uint32_t sSkyTest1;
 
 /* Diagnostic only. Return PCs relative to the PE image, for the symbol table of

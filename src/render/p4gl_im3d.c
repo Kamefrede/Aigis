@@ -31,6 +31,8 @@
 #include "p4gl.h"
 #include "p4gl_gl.h"
 #include "p4gl_profile.h"
+#include "p4gl_date_rect.h"
+#include "p4gl_gsblend.h"
 
 #define P4_IM3D_VERTEX_BYTES 36u
 #define P4_IM3D_OFF_COLOR 12u
@@ -50,48 +52,122 @@ static const char kIm3DVertexSource[] =
     "out vec4 vCol;\n"
     "out float vColorW;\n"
     "out vec2 vUv;\n"
+    "out float vFog;\n"
+    "uniform vec4 uFog;\n"
     "void main() {\n"
     "    gl_Position = aPos;\n"
+    "    /* The vertex fog byte, linear in the camera depth as the atomic shader computes it (affine in screen space like the colour). */\n"
+    "    vFog = clamp((uFog.y - aPos.w) / max(uFog.y - uFog.x, 1e-3), 0.0, 1.0) * aPos.w;\n"
     "    /* Screen-affine GS RGBA, without a GLES noperspective extension. */\n"
     "    vCol = aCol * aPos.w;\n"
     "    vColorW = aPos.w;\n"
     "    vUv = aUv;\n"
     "}\n";
 
-static const char kIm3DFragmentSource[] =
-    "in vec4 vCol;\n"
-    "in float vColorW;\n"
-    "in vec2 vUv;\n"
-    "uniform sampler2D uTex;\n"
-    "uniform int uTextured;\n"
-    "uniform int uBorder;\n"
-    "uniform vec4 uMatColor;\n"
-    "uniform int uAlphaFunc;\n"
-    "uniform float uAlphaRef;\n"
-    "uniform int uAlphaInvert;\n"
-    "bool alphaPasses(float a) {\n"
-    "    float t = p4GsAlpha(a);\n"
-    "    if (uAlphaFunc == 8) return false;\n"
-    "    if (uAlphaFunc == 2) return t < uAlphaRef;\n"
-    "    if (uAlphaFunc == 3) return t <= uAlphaRef;\n"
-    "    if (uAlphaFunc == 4) return t == uAlphaRef;\n"
-    "    if (uAlphaFunc == 5) return t >= uAlphaRef;\n"
-    "    if (uAlphaFunc == 6) return t > uAlphaRef;\n"
-    "    if (uAlphaFunc == 7) return t != uAlphaRef;\n"
-    "    return true;\n"
+/* The Im3D fragment program and its exact-blend variant share everything up to the output stage (IM3D_FS_HEAD, IM3D_FS_MAIN). */
+#define IM3D_FS_HEAD \
+    "in vec4 vCol;\n" \
+    "in float vColorW;\n" \
+    "in vec2 vUv;\n" \
+    "in float vFog;\n" \
+    "uniform vec4 uFog;\n" \
+    "uniform vec3 uFogColor;\n" \
+    "uniform sampler2D uTex;\n" \
+    "uniform int uTextured;\n" \
+    "uniform int uBorder;\n" \
+    "uniform vec4 uMatColor;\n" \
+    "uniform int uAlphaFunc;\n" \
+    "uniform float uAlphaRef;\n" \
+    "uniform int uAlphaInvert;\n" \
+    "bool alphaPasses(float a) {\n" \
+    "    float t = p4GsAlpha(a);\n" \
+    "    if (uAlphaFunc == 8) return false;\n" \
+    "    if (uAlphaFunc == 2) return t < uAlphaRef;\n" \
+    "    if (uAlphaFunc == 3) return t <= uAlphaRef;\n" \
+    "    if (uAlphaFunc == 4) return t == uAlphaRef;\n" \
+    "    if (uAlphaFunc == 5) return t >= uAlphaRef;\n" \
+    "    if (uAlphaFunc == 6) return t > uAlphaRef;\n" \
+    "    if (uAlphaFunc == 7) return t != uAlphaRef;\n" \
+    "    return true;\n" \
     "}\n"
-    "out vec4 fragColor;\n"
-    "void main() {\n"
-    "    vec4 c = (vCol / vColorW) * uMatColor;\n"
-    "    if (uTextured != 0) {\n"
-    "        c *= (uBorder != 0) ? p4SampleBorder(uTex, vUv, uBorder) : texture(uTex, vUv);\n"
+
+#define IM3D_FS_MAIN \
+    "void main() {\n" \
+    "    ivec3 q = ivec3(0);\n" \
+    "    vec4 c = (vCol / vColorW) * uMatColor;\n" \
+    "    if (uTextured != 0) {\n" \
+    "        c *= (uBorder != 0) ? p4SampleBorder(uTex, vUv, uBorder) : texture(uTex, vUv);\n" \
+    "    }\n" \
+    "    /* The GS computes the fragment alpha as an integer (texel alpha * vertex alpha >> 7): the PTank rain haze (texel alpha 2 to 4 of 128) blends a third less than the float product. */\n" \
+    "    c.a = floor(p4GsAlpha(c.a)) / 128.0;\n" \
+    "    if (uAlphaFunc != 0 && alphaPasses(c.a) == (uAlphaInvert != 0)) {\n" \
+    "        discard;\n" \
+    "    }\n" \
+    "    if (uFog.z != 0.0) {\n" \
+    "        /* The GS fog stage as the atomic shader applies it: C = FOGCOL + ((C - FOGCOL) * F >> 8) on the 8-bit colour and fog byte. */\n" \
+    "        ivec3 c8 = ivec3(floor(clamp(c.rgb, 0.0, 1.0) * 255.0 + 1.0 / 512.0));\n" \
+    "        int f8 = int(floor(clamp(vFog / vColorW, 0.0, 1.0) * 255.0 + 0.5));\n" \
+    "        ivec3 fc8 = ivec3(floor(uFogColor * 255.0 + 0.5));\n" \
+    "        q = fc8 + (((c8 - fc8) * f8) >> 8);\n" \
+    "        c.rgb = (vec3(q) + 1.0 / 128.0) / 255.0;\n" \
     "    }\n"
-    "    if (uAlphaFunc != 0 && alphaPasses(c.a) == (uAlphaInvert != 0)) {\n"
-    "        discard;\n"
+
+static const char kIm3DFragmentSource[] =
+    IM3D_FS_HEAD
+    "uniform int uBlended;\n"
+    "out vec4 fragColor;\n"
+    IM3D_FS_MAIN
+    "    if (uBlended == 0) {\n"
+    "        /* An opaque draw is the frame buffer's colour: the 8-bit step, written a quarter step above it, which truncating and rounding conversions both turn into the step. */\n"
+    "        if (uFog.z == 0.0) q = clamp(ivec3(floor(c.rgb * 255.0 + 1.0 / 512.0)), ivec3(0), ivec3(255));\n"
+    "        fragColor = vec4((vec3(q) + 0.25) / 255.0, c.a);\n"
+    "        return;\n"
     "    }\n"
     "#ifdef P4_ROUND_BIAS\n"
     "    c.rgb = p4GsTruncate(c.rgb);\n"
     "#endif\n"
+    "    fragColor = c;\n"
+    "}\n";
+
+/* The GS's alpha blend of a PTank draw (ALPHA_1 0x44: Cd + ((Cs - Cd) * As >> 7) in whole 8-bit steps, arithmetic shift, so every layer floors) computed here instead of by the GL
+ * blend, which rounds each layer to nearest: the rain's haze is dozens of layers of fragment alpha 2 to 4 of 128 over one pixel, and the rounding made them 2.5 levels brighter than
+ * the PS2 and, where one more layer overlapped, columns (public issue 34). The destination is the frame buffer through GL_EXT_shader_framebuffer_fetch (P4_FETCH, ES) or a copy of the
+ * pixels the draw covers on texture unit 1 (the draw is split into layers of quads that overlap no earlier quad of their layer: clip_draw_exact). The result is written a quarter step
+ * above its step, which truncating and rounding conversions both turn into the exact integer step; the alpha is the source's, as the GL blend wrote it. mediump (s16 on Adreno 650) holds
+ * every product: |cs - cd| * as <= 255 * 128 = 32640. */
+static const char kIm3DExactFragmentSource[] =
+    IM3D_FS_HEAD
+    "#ifdef P4_FETCH\n"
+    "layout(location = 0) inout vec4 fragColor;\n"
+    "#define P4_MP mediump\n"
+    "#else\n"
+    "uniform sampler2D uDest;\n"
+    "out vec4 fragColor;\n"
+    "#define P4_MP\n"
+    "#endif\n"
+    IM3D_FS_MAIN
+    "    {\n"
+    "#ifdef P4_FETCH\n"
+    "        P4_MP ivec3 cd = ivec3(fragColor.rgb * 255.0 + 0.5);\n"
+    "#else\n"
+    "        P4_MP ivec3 cd = ivec3(texelFetch(uDest, ivec2(gl_FragCoord.xy), 0).rgb * 255.0 + 0.5);\n"
+    "#endif\n"
+    "        P4_MP ivec3 cs = clamp(ivec3(floor(c.rgb * 255.0 + 1.0 / 512.0)), ivec3(0), ivec3(255));\n"
+    "        P4_MP int w = clamp(int(floor(c.a * 128.0 + 0.5)), 0, 128);\n"
+    "        P4_MP ivec3 r = clamp(cd + (((cs - cd) * w) >> 7), ivec3(0), ivec3(255));\n"
+    "        fragColor = vec4((vec3(r) + 0.25) / 255.0, c.a);\n"
+    "    }\n"
+    "}\n";
+
+/* The cheap form of the exact PTank blend (P4PC_PTANK_EXACT=0): the GL blend (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) rounds a layer to nearest where the GS floors it, and rounding the real
+ * sum x = Cd + (Cs - Cd) * a minus half a step is floor(x), so the program lowers the source colour by half a step over a (64 / As steps, As the 0..128 fragment alpha): no frame buffer
+ * read at all. Exact while the lowered colour stays inside 0..255 and the blend's own factor and sum are not coarser than the step (the PTank haze: As 2 to 4); with As above 16 (the
+ * source quantisation would no longer be small against a step) or a source darker than the bias the layer rounds as the plain blend does. */
+static const char kIm3DBiasFragmentSource[] =
+    IM3D_FS_HEAD
+    "out vec4 fragColor;\n"
+    IM3D_FS_MAIN
+    P4GL_PTANK_BIAS_STMT
     "    fragColor = c;\n"
     "}\n";
 
@@ -103,13 +179,17 @@ static int sUploaded;             /* sVbo holds sClip */
 static int sReady;
 static int sFailed;
 static GLuint sProgram;
-static GLint sLocTex;
-static GLint sLocTextured;
-static GLint sLocBorder;
-static GLint sLocMatColor;
-static GLint sLocAlphaFunc;
-static GLint sLocAlphaRef;
-static GLint sLocAlphaInvert;
+/* The uniform locations of one of the two programs (the plain one, and the exact-blend one of the PTank draws). */
+typedef struct Im3DLocs {
+    GLint tex, textured, border, matColor, alphaFunc, alphaRef, alphaInvert, fog, fogColor, dest, blended;
+} Im3DLocs;
+static Im3DLocs sPlainLocs;
+static Im3DLocs sExactLocs;
+static GLuint sExactProgram;
+static int sExactState;   /* the exact-blend program: 0 not built yet, 1 ready, -1 failed */
+static int sExactFetch;   /* the exact program reads the frame buffer (P4_FETCH) instead of a copy */
+static int sExactBias;    /* the "bias" program (kIm3DBiasFragmentSource) stands in for the exact one: the GL blend stays on */
+static int sExactMode;    /* the draw in progress blends exactly: 0 no, 1 with the fetch program, 2 with the copy (set by clip_draw_exact) */
 static GLuint sVao;
 static GLuint sVbo;
 static GLuint sEbo;
@@ -185,6 +265,21 @@ void p4gl_im3d_end(void)
     sUploaded = 0;
 }
 
+static void im3d_locations(GLuint program, Im3DLocs *lo)
+{
+    lo->tex = p4gl_glGetUniformLocation(program, "uTex");
+    lo->textured = p4gl_glGetUniformLocation(program, "uTextured");
+    lo->border = p4gl_glGetUniformLocation(program, "uBorder");
+    lo->matColor = p4gl_glGetUniformLocation(program, "uMatColor");
+    lo->alphaFunc = p4gl_glGetUniformLocation(program, "uAlphaFunc");
+    lo->alphaRef = p4gl_glGetUniformLocation(program, "uAlphaRef");
+    lo->alphaInvert = p4gl_glGetUniformLocation(program, "uAlphaInvert");
+    lo->fog = p4gl_glGetUniformLocation(program, "uFog");
+    lo->fogColor = p4gl_glGetUniformLocation(program, "uFogColor");
+    lo->dest = p4gl_glGetUniformLocation(program, "uDest");
+    lo->blended = p4gl_glGetUniformLocation(program, "uBlended");
+}
+
 static int ensure_ready(void)
 {
     if (sReady) {
@@ -198,13 +293,7 @@ static int ensure_ready(void)
         sFailed = 1;
         return 0;
     }
-    sLocTex = p4gl_glGetUniformLocation(sProgram, "uTex");
-    sLocTextured = p4gl_glGetUniformLocation(sProgram, "uTextured");
-    sLocBorder = p4gl_glGetUniformLocation(sProgram, "uBorder");
-    sLocMatColor = p4gl_glGetUniformLocation(sProgram, "uMatColor");
-    sLocAlphaFunc = p4gl_glGetUniformLocation(sProgram, "uAlphaFunc");
-    sLocAlphaRef = p4gl_glGetUniformLocation(sProgram, "uAlphaRef");
-    sLocAlphaInvert = p4gl_glGetUniformLocation(sProgram, "uAlphaInvert");
+    im3d_locations(sProgram, &sPlainLocs);
 
     p4gl_glGenVertexArrays(1, &sVao);
     p4gl_glGenBuffers(1, &sVbo);
@@ -221,7 +310,7 @@ static int ensure_ready(void)
     p4gl_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(P4ClipVertex),
                                (const void *)offsetof(P4ClipVertex, uv));
     p4gl_glUseProgram(sProgram);
-    p4gl_glUniform1i(sLocTex, 0);
+    p4gl_glUniform1i(sPlainLocs.tex, 0);
     sReady = 1;
     return 1;
 }
@@ -524,7 +613,8 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
                                                 &failFunc, &failRef);
     static int cullEnabled = -1;
     int never;
-
+    const int exact = sExactMode != 0 && sExactState > 0;
+    const Im3DLocs *lo = exact ? &sExactLocs : &sPlainLocs;
 
     /* ATST NEVER with a failure mode that writes colour: the first draw discards every fragment, so only the second one is drawn, and its test (inverted NEVER) cannot
      * discard anything, so it runs with the alpha function off (the same exact shortcut as the atomic and Im2D draws; P4PC_PASSCULL=0 keeps both). */
@@ -555,34 +645,44 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
                           verts, GL_STREAM_DRAW);
         *uploaded = 1;
     }
-    p4gl_glUseProgram(sProgram);
+    p4gl_glUseProgram(exact ? sExactProgram : sProgram);
 
     {
         const int textured = dp->raster != 0 && p4gl_texture_bind(dp->raster);
 
-        p4gl_glUniform1i(sLocTextured, textured);
-        p4gl_glUniform1i(sLocBorder, textured ? p4gl_texture_border_mode() : 0);
+        p4gl_glUniform1i(lo->textured, textured);
+        p4gl_glUniform1i(lo->border, textured ? p4gl_texture_border_mode() : 0);
     }
-    p4gl_glUniform4f(sLocMatColor, dp->color[0], dp->color[1], dp->color[2], dp->color[3]);
+    p4gl_glUniform4f(lo->matColor, dp->color[0], dp->color[1], dp->color[2], dp->color[3]);
+    {
+        float fogStart, fogEnd, fogRgb[3];
+        const int fogOn = p4gl_fog_state(&fogStart, &fogEnd, fogRgb);
+
+        p4gl_glUniform4f(lo->fog, fogStart, fogEnd, fogOn ? 1.0f : 0.0f, 0.0f);
+        p4gl_glUniform3f(lo->fogColor, fogRgb[0], fogRgb[1], fogRgb[2]);
+    }
     if (dp->own) {
-        if (dp->blend) {
+        if (dp->blend && (!exact || sExactBias)) {
             p4gl_gs_alpha_apply(dp->alpha);
+            p4gl_glUniform1i(lo->blended, 1);
         } else {
             p4gl_glDisable(GL_BLEND);
+            p4gl_glUniform1i(lo->blended, 0);
         }
-        p4gl_glUniform1i(sLocAlphaFunc, p4gl_gs_test_func(dp->test));
-        p4gl_glUniform1f(sLocAlphaRef, p4gl_gs_test_ref(dp->test));
+        p4gl_glUniform1i(lo->alphaFunc, p4gl_gs_test_func(dp->test));
+        p4gl_glUniform1f(lo->alphaRef, p4gl_gs_test_ref(dp->test));
         p4gl_depth_apply_values(dp->zTest, dp->zWrite);
     } else {
         p4gl_sky_apply_blend();
-        p4gl_glUniform1i(sLocAlphaFunc, p4gl_sky_alpha_func());
-        p4gl_glUniform1f(sLocAlphaRef, p4gl_sky_alpha_ref());
+        p4gl_glUniform1i(lo->blended, 1);
+        p4gl_glUniform1i(lo->alphaFunc, p4gl_sky_alpha_func());
+        p4gl_glUniform1f(lo->alphaRef, p4gl_sky_alpha_ref());
         p4gl_depth_apply();
     }
-    p4gl_glUniform1i(sLocAlphaInvert, 0);
+    p4gl_glUniform1i(lo->alphaInvert, 0);
     if (colorFail) {
-        p4gl_glUniform1i(sLocAlphaFunc, never ? 0 : failFunc);
-        p4gl_glUniform1f(sLocAlphaRef, never ? 0.0f : failRef);
+        p4gl_glUniform1i(lo->alphaFunc, never ? 0 : failFunc);
+        p4gl_glUniform1f(lo->alphaRef, never ? 0.0f : failRef);
     }
     p4gl_frame_mask_apply();
     if (dp->own) {
@@ -634,7 +734,7 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
         }
     }
     if (colorFail) {
-        if (!never) p4gl_glUniform1i(sLocAlphaInvert, 1);
+        if (!never) p4gl_glUniform1i(lo->alphaInvert, 1);
         p4gl_glDepthMask(GL_FALSE);
         if (colorFail == 3) {
             p4gl_frame_mask_rgb_only();
@@ -644,7 +744,7 @@ static int draw_common(GLenum mode, const P4ClipVertex *verts, uint32_t numVerts
         } else {
             p4gl_glDrawElements(mode, count, indexType, NULL);
         }
-        if (!never) p4gl_glUniform1i(sLocAlphaInvert, 0);
+        if (!never) p4gl_glUniform1i(lo->alphaInvert, 0);
     }
 
     p4gl_frame_mask_restore();
@@ -706,6 +806,273 @@ int p4gl_im3d_draw(int32_t primType, const uint16_t *indices, int32_t numIndices
                        (uint32_t)sizeof(uint16_t), numIndices, &dp);
 }
 
+/* Whether the PTank blend takes its cheap form (kIm3DBiasFragmentSource) instead of reading the destination: on an ES context that has the frame buffer fetch (a phone: the exact form costs 18 to
+ * 40 percent of a rain or fog scene's frame time on an Adreno 650, the bias form 1 to 4) and whose colour output rounds to nearest, the way its blend does (not llvmpipe, which floors both and takes
+ * the exact form). P4PC_PTANK_EXACT=0 forces the bias form, P4PC_PTANK_BIAS=0 the exact one. The form also has to be exact on this GPU's own blend: p4gl_gl_ptank_bias_ok is the startup
+ * probe's verdict (an Adreno 619 showed the rain's columns with the bias form on, public issue 34); a GPU that fails it takes the exact form. */
+static int bias_form_on(void)
+{
+    return !p4gl_gl_feature("P4PC_PTANK_EXACT") || (p4gl_gl_feature("P4PC_PTANK_BIAS") && p4gl_gl_is_es() && p4gl_gl_round_bias() && p4gl_gl_ptank_bias_ok());
+}
+
+/* Builds the exact-blend program (kIm3DExactFragmentSource): with the frame buffer fetch where the context has it, else the copy's. 1 when it can draw. */
+static int ensure_exact_ready(void)
+{
+    if (sExactState != 0) {
+        return sExactState > 0;
+    }
+    if (!ensure_ready()) {
+        return 0;
+    }
+    if (bias_form_on()) {
+        sExactProgram = p4gl_gl_build_program(kIm3DVertexSource, kIm3DBiasFragmentSource, "Im3D PTank bias");
+        if (sExactProgram == 0) {
+            sExactState = -1;
+            return 0;
+        }
+        sExactBias = 1;
+    }
+    if (!sExactBias) {
+        sExactProgram = p4gl_gl_build_program(kIm3DVertexSource, kIm3DExactFragmentSource, "Im3D exact");
+        if (sExactProgram == 0) {
+            sExactState = -1;
+            return 0;
+        }
+        sExactFetch = 0;
+    }
+    im3d_locations(sExactProgram, &sExactLocs);
+    p4gl_glUseProgram(sExactProgram);
+    p4gl_glUniform1i(sExactLocs.tex, 0);
+    if (sExactLocs.dest >= 0) {
+        p4gl_glUniform1i(sExactLocs.dest, 1);
+    }
+    sExactState = 1;
+    return 1;
+}
+
+/* Whether PTank draws blend as the GS does (ALPHA_1 0x44, see kIm3DExactFragmentSource): on unless P4PC_GS_BLEND=0 (every exact blend) or P4PC_GS_BLEND_PTANK=0 (this one). */
+static int exact_over_on(void)
+{
+    static int v = -1;
+
+    if (v < 0) {
+        v = p4gl_gl_feature("P4PC_GS_BLEND") && p4gl_gl_feature("P4PC_GS_BLEND_PTANK");
+    }
+    return v;
+}
+
+/* The layers of a draw of quads (six indices each) for the copy of the destination: a quad is in a layer above every earlier quad whose pixels it may share, so the quads of one layer
+ * overlap none of each other, and a layer can read one copy of the pixels it covers. The grid is the target in cells of 32 pixels; a quad's box (its clip-space vertices through the
+ * viewport, two pixels of margin, the whole viewport for a quad that reaches the camera plane) covers cells, and its layer is one above the highest layer any of them holds. */
+#define IM3D_CELL 32
+#define IM3D_MAX_LAYERS 64
+static uint16_t *sCellLayer;
+static uint32_t sCellCap;
+static uint8_t *sQuadLayer;
+static float *sQuadBox;       /* x0, y0, x1, y1 (target pixels) per quad */
+static uint32_t sQuadCap;
+static uint32_t *sLayerIndices;
+static uint32_t sLayerIndexCap;
+static struct {
+    uint32_t count[IM3D_MAX_LAYERS + 1];   /* quads in the layer */
+    float box[IM3D_MAX_LAYERS + 1][4];     /* the union of their boxes */
+} sLayerStats;
+
+/* Grows the layer scratch and clears what a draw starts from. Not inlined: the CRT guard names a host call (this function's realloc and memset) after the function that holds it, and the
+ * reviewed caller list (config/crt_host_adapters.json) must not depend on a compiler's inlining. */
+__attribute__((noinline)) static int layers_reserve(uint32_t quads, uint32_t cells, uint32_t indices)
+{
+    if (cells > sCellCap) {
+        uint16_t *c = realloc(sCellLayer, (size_t)cells * sizeof *c);
+
+        if (c == NULL) return 0;
+        sCellLayer = c;
+        sCellCap = cells;
+    }
+    if (quads > sQuadCap) {
+        uint8_t *l = realloc(sQuadLayer, (size_t)quads * sizeof *l);
+        float *b;
+
+        if (l == NULL) return 0;
+        sQuadLayer = l;
+        b = realloc(sQuadBox, (size_t)quads * 4u * sizeof *b);
+        if (b == NULL) return 0;
+        sQuadBox = b;
+        sQuadCap = quads;
+    }
+    if (indices > sLayerIndexCap) {
+        uint32_t *i = realloc(sLayerIndices, (size_t)indices * sizeof *i);
+
+        if (i == NULL) return 0;
+        sLayerIndices = i;
+        sLayerIndexCap = indices;
+    }
+    memset(sCellLayer, 0, (size_t)cells * sizeof *sCellLayer);
+    memset(&sLayerStats, 0, sizeof sLayerStats);
+    return 1;
+}
+
+/* The first index of each layer in sLayerIndices and its write cursor: statics, because a local array here is cleared by the pattern auto-init build with a memset the CRT guard has not reviewed. */
+static uint32_t sLayerStart[IM3D_MAX_LAYERS + 2];
+static uint32_t sLayerCursor[IM3D_MAX_LAYERS + 1];
+
+static float clamp_pixel(float v, float lo, float hi)
+{
+    return !(v > lo) ? lo : v > hi ? hi : v;
+}
+
+/* A PTank draw with ALPHA_1 0x44 blended as the GS does (kIm3DExactFragmentSource). Returns -1 when this draw cannot be done exactly (nothing was drawn: the caller draws it with the GL blend). */
+static int clip_draw_exact(const P4ClipVertex *verts, uint32_t numVerts, const uint32_t *indices, uint32_t numIndices, const P4ClipDrawParams *params)
+{
+    int uploaded = 0;
+    int result = 1;
+    int width = 0, height = 0, vp[4];
+    uint32_t quads, gx, gy, q, k, layers = 0;
+
+    if (!p4gl_gl_prepare_draw()) {
+        return 1; /* a dropped draw (P4PC_TURBO=2) does no work, and no layer copy of the target either: the copies went out for every layer of every dropped PTank draw */
+    }
+    if (!ensure_exact_ready()) {
+        return -1;
+    }
+    if (sExactFetch || sExactBias) {
+        sExactMode = 1;
+        result = draw_cut_common(GL_TRIANGLES, verts, numVerts, &uploaded, indices, GL_UNSIGNED_INT, (uint32_t)sizeof(uint32_t), (int32_t)numIndices, params);
+        sExactMode = 0;
+        sUploaded = 0;
+        return result;
+    }
+    if (numIndices % 6u != 0u || !p4gl_target_pixel_size(&width, &height)) {
+        return -1;
+    }
+    if (!p4gl_gl_viewport(vp)) {
+        vp[0] = 0;
+        vp[1] = 0;
+        vp[2] = width;
+        vp[3] = height;
+    }
+    quads = numIndices / 6u;
+    gx = ((uint32_t)width + IM3D_CELL - 1u) / IM3D_CELL;
+    gy = ((uint32_t)height + IM3D_CELL - 1u) / IM3D_CELL;
+    if (gx == 0u || gy == 0u || gx > 1024u || gy > 1024u || !layers_reserve(quads, gx * gy, numIndices)) {
+        return -1;
+    }
+    for (q = 0; q < quads; q++) {
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+        int whole = 0;
+        uint32_t c0, c1, r0, r1, cx, cy, layer = 0;
+
+        for (k = 0; k < 6u; k++) {
+            const P4ClipVertex *v = &verts[indices[q * 6u + k]];
+            const float w = v->pos[3];
+
+            if (!(w > P4GL_DATE_RECT_MIN_W) || !p4gl_date_finite(v->pos[0]) || !p4gl_date_finite(v->pos[1])) {
+                whole = 1;
+                break;
+            }
+            {
+                const float px = (float)vp[0] + (v->pos[0] / w * 0.5f + 0.5f) * (float)vp[2];
+                const float py = (float)vp[1] + (v->pos[1] / w * 0.5f + 0.5f) * (float)vp[3];
+
+                x0 = px < x0 ? px : x0;
+                x1 = px > x1 ? px : x1;
+                y0 = py < y0 ? py : y0;
+                y1 = py > y1 ? py : y1;
+            }
+        }
+        if (whole) {
+            x0 = (float)vp[0];
+            y0 = (float)vp[1];
+            x1 = (float)(vp[0] + vp[2]);
+            y1 = (float)(vp[1] + vp[3]);
+        }
+        x0 = clamp_pixel(x0 - 2.0f, 0.0f, (float)width);
+        y0 = clamp_pixel(y0 - 2.0f, 0.0f, (float)height);
+        x1 = clamp_pixel(x1 + 2.0f, 0.0f, (float)width);
+        y1 = clamp_pixel(y1 + 2.0f, 0.0f, (float)height);
+        sQuadBox[q * 4u] = x0;
+        sQuadBox[q * 4u + 1u] = y0;
+        sQuadBox[q * 4u + 2u] = x1;
+        sQuadBox[q * 4u + 3u] = y1;
+        if (!(x1 > x0) || !(y1 > y0)) {
+            sQuadLayer[q] = 0; /* off the target: nothing to order */
+            continue;
+        }
+        c0 = (uint32_t)p4gl_date_floor(x0) / IM3D_CELL;
+        c1 = ((uint32_t)p4gl_date_ceil(x1) - 1u) / IM3D_CELL;
+        r0 = (uint32_t)p4gl_date_floor(y0) / IM3D_CELL;
+        r1 = ((uint32_t)p4gl_date_ceil(y1) - 1u) / IM3D_CELL;
+        c1 = c1 >= gx ? gx - 1u : c1;
+        r1 = r1 >= gy ? gy - 1u : r1;
+        for (cy = r0; cy <= r1; cy++) {
+            for (cx = c0; cx <= c1; cx++) {
+                const uint32_t l = sCellLayer[cy * gx + cx];
+
+                layer = l > layer ? l : layer;
+            }
+        }
+        layer = layer + 1u > IM3D_MAX_LAYERS ? IM3D_MAX_LAYERS : layer + 1u;   /* a deeper stack shares the last layer (its overlaps read the copy as it was) */
+        for (cy = r0; cy <= r1; cy++) {
+            for (cx = c0; cx <= c1; cx++) {
+                sCellLayer[cy * gx + cx] = (uint16_t)layer;
+            }
+        }
+        sQuadLayer[q] = (uint8_t)layer;
+        layers = layer > layers ? layer : layers;
+    }
+    /* stable counting sort of the quads by layer (layer 0: quads off the target, not drawn) */
+    for (q = 0; q < quads; q++) {
+        const uint32_t l = sQuadLayer[q];
+        const float *b = &sQuadBox[q * 4u];
+        float *u = sLayerStats.box[l];
+
+        if (l == 0u) {
+            continue;
+        }
+        if (sLayerStats.count[l]++ == 0u) {
+            u[0] = b[0];
+            u[1] = b[1];
+            u[2] = b[2];
+            u[3] = b[3];
+        } else {
+            u[0] = b[0] < u[0] ? b[0] : u[0];
+            u[1] = b[1] < u[1] ? b[1] : u[1];
+            u[2] = b[2] > u[2] ? b[2] : u[2];
+            u[3] = b[3] > u[3] ? b[3] : u[3];
+        }
+    }
+    sLayerStart[1] = 0;
+    for (k = 1; k <= layers; k++) {
+        sLayerStart[k + 1u] = sLayerStart[k] + sLayerStats.count[k] * 6u;
+        sLayerCursor[k] = sLayerStart[k];   /* the write cursor of layer k */
+    }
+    for (q = 0; q < quads; q++) {
+        const uint32_t l = sQuadLayer[q];
+
+        if (l != 0u) {
+            for (k = 0; k < 6u; k++) {
+                sLayerIndices[sLayerCursor[l]++] = indices[q * 6u + k];
+            }
+        }
+    }
+    sExactMode = 2;
+    for (k = 1; k <= layers; k++) {
+        int x, y;
+
+        if (sLayerStart[k + 1u] == sLayerStart[k]) {
+            continue;
+        }
+        x = p4gl_date_floor(sLayerStats.box[k][0]);
+        y = p4gl_date_floor(sLayerStats.box[k][1]);
+        p4gl_dest_alpha_snapshot_rect(width, height, x, y, p4gl_date_ceil(sLayerStats.box[k][2]) - x, p4gl_date_ceil(sLayerStats.box[k][3]) - y);
+        result = draw_cut_common(GL_TRIANGLES, verts, numVerts, &uploaded, sLayerIndices + sLayerStart[k], GL_UNSIGNED_INT, (uint32_t)sizeof(uint32_t),
+                                 (int32_t)(sLayerStart[k + 1u] - sLayerStart[k]), params) && result;
+    }
+    sExactMode = 0;
+    sUploaded = 0;
+    return result;
+}
+
 int p4gl_clip_draw_triangles(const P4ClipVertex *verts, uint32_t numVerts, const uint32_t *indices,
                              uint32_t numIndices, const P4ClipDrawParams *params)
 {
@@ -720,6 +1087,13 @@ int p4gl_clip_draw_triangles(const P4ClipVertex *verts, uint32_t numVerts, const
             fprintf(stderr, "p4gl_clip_draw: index %u out of range (%u vertices)\n",
                     (unsigned)indices[i], (unsigned)numVerts);
             return 0;
+        }
+    }
+    if (params->own && params->blend && (params->alpha & 0xffu) == 0x44u && exact_over_on() && ((params->test >> 14) & 1u) == 0u) {
+        const int r = clip_draw_exact(verts, numVerts, indices, numIndices, params);
+
+        if (r >= 0) {
+            return r;
         }
     }
     sUploaded = 0;   /* the draw replaced the shared vertex buffer */
@@ -742,6 +1116,9 @@ int32_t func_0049c8c0(void)
 void p4gl_im3d_context_lost(void)
 {
     sProgram = 0;
+    sExactProgram = 0;
+    sExactState = 0;
+    sExactBias = 0;
     sVao = sVbo = sEbo = 0;
     sLineEbo = 0;
     sLineGpuCapacity = 0;
