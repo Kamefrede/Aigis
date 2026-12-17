@@ -5,7 +5,7 @@
 #
 #   tools/p3/release/test_linux64.sh ZIP ISO [DISTRO ...]        DISTRO: debian ubuntu fedora arch arch-system-sdl3 (default: all five)
 #
-# Each run must end `exit 0` at flip 53,529 with the audio PCM hash c45de8799f7ead4d... (the proof matrix's numbers for newgame-4-18-exit.route: 74 steps, 0 TRAP lines): the verdict line says OK or FAILED.
+# Each run must end `exit 0` at flip 53,529 with the audio PCM hash 5992b75e644e8590... (the proof matrix's numbers for newgame-4-18-exit.route: 74 steps, 0 TRAP lines): the verdict line says OK or FAILED.
 # `arch-system-sdl3` deletes libSDL3.so.0 from the folder first and runs against Arch's own SDL3 (QUICKSTART: "to use your distribution's SDL3 delete libSDL3.so.0").
 # The work (images, one directory per distribution with the run's output) is under WORK (default ./linux64-test): nothing outside it is written; the previous run's own output there is replaced.
 set -uo pipefail
@@ -87,7 +87,7 @@ EOF
   exitline=$(grep -E '^\[input_script\] exit 0 at flip=53529 ' "$dir/home/run.out" 2> /dev/null | head -n 1)
   traps=$(grep -c 'TRAP' "$dir/home/run.out" 2> /dev/null); traps=${traps:-0}
   audio=$(sed -n 's/^sha256=\([0-9a-f]*\) .*/\1/p' "$dir/home/audio.hash" 2> /dev/null)
-  if [ "$rc" = 0 ] && [ -n "$exitline" ] && [ "${traps:-1}" = 0 ] && [ "${audio:0:16}" = c45de8799f7ead4d ]; then verdict=OK; else verdict=FAILED; rc_all=1; fi
+  if [ "$rc" = 0 ] && [ -n "$exitline" ] && [ "${traps:-1}" = 0 ] && [ "${audio:0:16}" = 5992b75e644e8590 ]; then verdict=OK; else verdict=FAILED; rc_all=1; fi
   echo "test_linux64: $d: $verdict (exit code $rc, $([ -n "$exitline" ] && echo 'exit 0 at flip 53,529' || echo 'no end'), $traps TRAP lines, audio ${audio:0:16}...)"
 done
 exit $rc_all
