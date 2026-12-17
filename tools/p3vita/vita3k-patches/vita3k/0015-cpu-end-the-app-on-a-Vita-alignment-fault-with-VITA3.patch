@@ -1,0 +1,55 @@
+From 09c31d5d04ea91d02d200f89c1ba41d63d4bc334 Mon Sep 17 00:00:00 2001
+From: Aigis contributors <noreply@example.com>
+Date: Thu, 17 Dec 2026 00:32:08 +0000
+Subject: [PATCH] cpu: end the app on a Vita alignment fault with
+ VITA3K_STRICT_ALIGNMENT=1
+
+With VITA3K_STRICT_ALIGNMENT=1, dynarmic checks alignment as the Vita's Cortex-A9 does with SCTLR.A=0, and a
+misaligned LDRD/STRD, LDM/STM, VLDR/VSTR, exclusive or hinted VLDn/VSTn logs its PC, address and context and ends the
+app, as on hardware. Without the variable nothing changes. Needs the dynarmic check_alignment patch.
+---
+ vita3k/cpu/src/dynarmic_cpu.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/vita3k/cpu/src/dynarmic_cpu.cpp b/vita3k/cpu/src/dynarmic_cpu.cpp
+index aed4eda..11b1eec 100644
+--- a/vita3k/cpu/src/dynarmic_cpu.cpp
++++ b/vita3k/cpu/src/dynarmic_cpu.cpp
+@@ -28,9 +28,11 @@
+ #include <dynarmic/interface/exclusive_monitor.h>
+ 
+ #include <bit>
++#include <cstdlib>
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ 
+ class ArmDynarmicCP15 : public Dynarmic::A32::Coprocessor {
+ public:
+@@ -231,6 +233,11 @@ public:
+         LOG_ERROR("Unimplemented instruction at address {}:\n{}", log_hex(addr), cpu.get_context().description());
+     }
+ 
++    void AlignmentFault(uint32_t pc, uint32_t addr) override {
++        LOG_CRITICAL("Alignment fault at PC 0x{:x} on address 0x{:x} in thread {}, ending the app\n{}", pc, addr, cpu.thread_id, cpu.get_context().description());
++        cpu.jit->HaltExecution(HALT_FAULT);
++    }
++
+     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
+         switch (exception) {
+         case Dynarmic::A32::Exception::Breakpoint:
+@@ -294,6 +301,10 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+         config.fastmem_pointer = std::bit_cast<uintptr_t>(mem.memory.get());
+     }
+     config.hook_hint_instructions = true;
++    // A retail Vita's Cortex-A9 runs with SCTLR.A=0, yet faults on misaligned LDRD/STRD, LDM/STM, VLDR/VSTR,
++    // exclusives and hinted VLDn/VSTn. The host lets them through, so a game can pass here and crash on hardware.
++    const char *strict_alignment = std::getenv("VITA3K_STRICT_ALIGNMENT");
++    config.check_alignment = strict_alignment && std::string_view(strict_alignment) == "1";
+     config.global_monitor = &shared_monitor;
+     config.coprocessors[arm::CP15] = cp15;
+     config.processor_id = processor_id;
+-- 
+2.53.0
+

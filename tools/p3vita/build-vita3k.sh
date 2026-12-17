@@ -41,6 +41,10 @@
 #   gl-region-clip-fbo          the OpenGL backend clips a region at its own rows whatever the viewport's y sign: inside a framebuffer it flipped
 #                               the clip upside down, so a scissored cell of the shadow-camera atlas was clipped to the mirrored cell and its
 #                               shadow vanished. The Vulkan backend already clips this way. Upstreamable.
+#   strict-alignment            with VITA3K_STRICT_ALIGNMENT=1, an access the Vita's Cortex-A9 faults on when misaligned (SCTLR.A=0: LDRD/STRD,
+#                               LDM/STM, VLDR/VSTR/VLDM/VSTM, exclusives, VLDn/VSTn with an alignment qualifier) ends the app with its PC and
+#                               address in the log; x86 let them through, so a hardware-only crash in p4pkt_end passed in Vita3K. A dynarmic
+#                               patch (a check_alignment option, x64 backend only) and a vita3k one. Off and unchanged without the variable.
 # Qt 6.11 (newer than Ubuntu's) comes from aqtinstall through uvx, as in Vita3K's CI. A binary built from another commit is rebuilt.
 #
 # The build is shared with other Vita projects on this machine (one Vita3K binary for all): it lives in ~/.cache/vita-shared/vita3k, with its
