@@ -1750,8 +1750,13 @@ static struct {
 } sBench;
 static float sDrawArea[MAX_DRAWS];
 
+/* Indices live in the arena (mesh) or the frame ring (Im, quads). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
+ * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Exiting with a line in the log is the better failure. */
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
+    const uint8_t *at = indices;
+    const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing && at + count * 2u <= sRing + RING_SIZE;
+    if (!inArena && !inRing) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
     sBench.gxmDraws++;
     sBench.fragments += sBench.area;
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
@@ -1781,7 +1786,7 @@ static void bench_issue(const Draw *d, const Program *vp, const void *indices)
     }
 }
 
-static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode)
+static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode, const void *indices)
 {
     void *ub;
     sceGxmSetFragmentProgram(sCtx, fp);
@@ -1793,7 +1798,7 @@ static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode)
         sceGxmSetUniformDataF(ub, sTest, 0, 4, test);
         sceGxmSetUniformDataF(ub, sFix, 0, 1, &d->fix);
     }
-    gxm_draw(d->primitive, d->indices, d->indexCount);
+    gxm_draw(d->primitive, indices, d->indexCount);
 }
 
 /* One frame, every draw in record order; a group in `skip` is left out (the per-kind split is the difference). */
@@ -1873,17 +1878,19 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         if (!d->date) seeded = 0;
         sBench.area = sDrawArea[i];
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
+        /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
+        const void *stream = d->kind == MESH ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
+        const void *idx = d->kind == MESH ? d->indices : ring(&used, d->indices, d->indexCount * 2);
         sceGxmSetVertexProgram(sCtx, d->vp);
         sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+        sceGxmSetVertexStream(sCtx, 0, stream);
         if (d->kind == MESH) {
             void *ub;
-            sceGxmSetVertexStream(sCtx, 0, d->vertices);
             sceGxmReserveVertexDefaultUniformBuffer(sCtx, &ub);
             sceGxmSetUniformDataF(ub, sMeshU, 0, 60, d->u);
             sceGxmSetVertexUniformBuffer(sCtx, 0, ring(&used, d->bones, d->boneCount * 12 * sizeof(float)));
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
         } else {
-            sceGxmSetVertexStream(sCtx, 0, ring(&used, d->vertices, d->vertexBytes));
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
         }
         if (d->date) {
@@ -1900,19 +1907,17 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sceGxmSetFragmentProgram(sCtx, sSeedFp);
                 gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(&used, quadIdx, sizeof quadIdx), 4);
                 sceGxmSetVertexProgram(sCtx, d->vp);
-                sceGxmSetVertexStream(sCtx, 0, d->vertices);
+                sceGxmSetVertexStream(sCtx, 0, stream);
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
                 seeded = 1;
             }
             set_depth(1, 0);
-            if (dateRoute == DATE_NATIVE) issue(d, sDateFp, 0.0f);
-            else issue(d, d->fp[0], 0.0f);
+            if (dateRoute == DATE_NATIVE) issue(d, sDateFp, 0.0f, idx);
+            else issue(d, d->fp[0], 0.0f, idx);
             continue;
         }
         if (seeded == 0) sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
         if (d->kind != MESH) {
-            d = &sDraws[i];
-            void *idx = ring(&used, d->indices, d->indexCount * 2);
             set_depth(d->depthTest, d->depthWrite);
             override_state(i);
             if (override_fp(i, d) != NULL) {
@@ -1955,18 +1960,18 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         override_state(i);
         if (override_fp(i, d) != NULL) {
             sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
-            gxm_draw(d->primitive, d->indices, d->indexCount);
+            gxm_draw(d->primitive, idx, d->indexCount);
             continue;
         }
         if (bench_draws_differ()) {
-            bench_issue(d, &sMeshProg, d->indices);
+            bench_issue(d, &sMeshProg, idx);
             continue;
         }
-        issue(d, d->fp[0], d->testMode == 0 ? 0.0f : 1.0f);
+        issue(d, d->fp[0], d->testMode == 0 ? 0.0f : 1.0f, idx);
         if (d->testMode == 1) {
             /* The failing half: colour (RGB only for RGB_ONLY), never Z. */
             set_depth(d->depthTest, 0);
-            issue(d, d->fp[1], -1.0f);
+            issue(d, d->fp[1], -1.0f, idx);
         }
     }
     *ringUsed = used;
