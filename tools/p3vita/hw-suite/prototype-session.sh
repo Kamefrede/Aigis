@@ -25,15 +25,35 @@ declare -A save=([date94]=entrance-1-31 [battle]=tartarus-entrance-4-20 [town]=d
 
 va_ok() { "$agent" "$@" | tail -n 1 | jq -e 'if has("status") then .status | IN("ok", "accepted") else (.code // 0) == 0 end' >/dev/null || { echo "vita-agent $* failed" >&2; exit 1; }; }
 exists() { [[ "$("$agent" fs stat "$1" | tail -n 1 | jq -r .status)" == ok ]]; }
-# The save's files under $data/save/, as scenario.sh lays them out (P4PC_SAVE_DIR); a file already there is replaced.
+remove() { # trash, then purge: a trashed file still takes its space
+    local id
+    id="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+    va_ok fs trash "$1" --yes --operation-id "$id"
+    va_ok fs purge "$1" --trash-id "$id" --yes
+}
+files_under() { # every file below a Vita directory, recursively
+    "$agent" fs list "$1" | tail -n 1 | jq -r '.result.entries[]? | "\(.kind) \(.name)"' | while read -r kind name; do
+        if [[ "$kind" == directory ]]; then files_under "$1/$name"; else echo "$1/$name"; fi
+    done
+}
+# The save's files under $data/save/, as scenario.sh lays them out (P4PC_SAVE_DIR). Every file an earlier save left there is removed first.
+# Each upload gets a fresh resume state and is read back byte for byte: vita-agent reuses a completed state per source and destination, and
+# a second upload of the same pair replied verified without writing anything (2026-12-17: every run loaded the same save).
 upload_save() {
-    local dir="$saves/$1" file path
+    local dir="$saves/$1" file path state back
     [[ -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }
+    if exists "$data/save"; then
+        while IFS= read -r path; do remove "$path"; done < <(files_under "$data/save")
+    fi
     for path in ux0:data/Orpheus "$data" "$data/save" $(cd "$dir" && find . -mindepth 1 -type d | sed "s|^\./|$data/save/|"); do
         exists "$path" || va_ok fs mkdir "$path"
     done
     while IFS= read -r file; do
-        if exists "$data/save/$file"; then va_ok fs upload "$dir/$file" "$data/save/$file" --overwrite --yes; else va_ok fs upload "$dir/$file" "$data/save/$file"; fi
+        state="$(mktemp -u)" back="$(mktemp -u)"
+        va_ok fs upload "$dir/$file" "$data/save/$file" --transfer-state "$state"
+        va_ok fs download "$data/save/$file" "$back"
+        cmp -s "$dir/$file" "$back" || { rm -f "$state" "$back"; echo "save $1: the Vita's $file differs from the upload" >&2; exit 1; }
+        rm -f "$state" "$back"
     done < <(cd "$dir" && find . -type f | sed 's|^\./||')
 }
 

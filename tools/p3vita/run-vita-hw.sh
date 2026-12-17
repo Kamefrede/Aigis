@@ -79,13 +79,22 @@ remove() {
     local id
     id="$(operation_id)"
     va_ok fs trash "$1" --yes --operation-id "$id" >/dev/null
-    va_ok fs purge "$1" --trash-id "$id" --yes >/dev/null
+    # The trash already moved the file out of the run's way. vita-agent's file policy has denied the purge of a 2 MB shot (an ACL it wants
+    # approved on the Vita), so a failed purge costs only space and is reported, not fatal.
+    (va_ok fs purge "$1" --trash-id "$id" --yes >/dev/null) || echo "run-vita-hw.sh: $1 stays in vita-agent's trash (purge refused)" >&2
 }
-# A hashed upload is done when it is complete and verified (the Vita compared the SHA-256).
+# vita-agent keeps an upload's resume state per source and destination (pc/transfers/) and reuses a completed one: a second upload of the
+# same pair then replied complete and verified without writing anything (2026-12-17: every run loaded the same save, and a rerun ran the
+# previous run's route). Each upload gets a fresh state file, and the file is read back byte for byte.
 upload() {
-    local reply
-    if exists "$2"; then reply="$(va_ok fs upload "$1" "$2" --overwrite --yes)"; else reply="$(va_ok fs upload "$1" "$2")"; fi
+    local state back reply
+    state="$(mktemp -u)" back="$(mktemp -u)"
+    if exists "$2"; then reply="$(va_ok fs upload "$1" "$2" --overwrite --yes --transfer-state "$state")"; else reply="$(va_ok fs upload "$1" "$2" --transfer-state "$state")"; fi
+    rm -f "$state"
     jq -e '(.result // .) | .complete == true and .verified == true' <<<"$reply" >/dev/null || { echo "vita-agent fs upload $1 $2: not verified: $reply" >&2; exit 1; }
+    va_ok fs download "$2" "$back" >/dev/null
+    cmp -s "$1" "$back" || { rm -f "$back"; echo "vita-agent fs upload $1 $2: the Vita's copy differs" >&2; exit 1; }
+    rm -f "$back"
 }
 download() { # PATH OUTPUT: --live for the logs a running app may still append to
     case "$1" in
