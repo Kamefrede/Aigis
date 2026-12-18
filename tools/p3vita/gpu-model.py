@@ -24,7 +24,9 @@ when it writes depth alone, with the fragment program disabled (costed as no fra
 seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target; a stamp writing alpha alone and the layer blended
 by that alpha after it (gxm.c clip_to_support) shade only inside the stamp's alpha-support polygon, which a stencil draw with the fragment
 program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write, unless a later draw rewrites
-every alpha before any draw reads it (gxm.c alpha_rewritten).
+every alpha before any draw reads it (gxm.c alpha_rewritten); blending is off where it cannot change a pixel (gxm.c new_draw, main_blend): on a
+draw writing alpha alone (costed as the bench's no-blend saving, measured with every channel written: UNVERIFIED for an alpha-only write)
+and on an over-blend whose every fragment has alpha 1, which is then opaque.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -246,6 +248,7 @@ class Draw:
         self.depthTest = self.depthWrite = 0
         self.mask_all = True
         self.mask_none = False
+        self.mask_alpha = False  # gxm.c SCE_GXM_COLOR_MASK_A: GS FBMSK 0x00ffffff, alpha written alone
         self.date = False
         self.feedback = False
         self.textured = False
@@ -270,6 +273,7 @@ class Draw:
         self.cut_polygon = None  # the stamp's support polygon on its target
         self.after_stamp = False  # gxm.c Draw.afterStamp: blended by Ad over the pixels of the stamp drawn just before
         self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a cut layer whose alpha redraw is left out
+        self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -414,11 +418,13 @@ class Capture:
     def _state(self, d, s, slot_of, assets, vertex_alpha_min):
         d.depthTest, d.depthWrite, d.date = s.zTest, s.zWrite, s.date != 0
         d.mask_all = s.frameMask == 0
+        d.mask_alpha = s.frameMask == 0x00FFFFFF
         a = s.alpha1 & 0xFF
         if a == 0x64:
             d.blend = 8 if s.alphaFix == 0 else 0 if s.alphaFix == 0x80 else 1
         else:
             d.blend = BLEND.get(a, 1)
+        d.recorded_blend = d.blend
         if a in (0x68, 0x62):
             d.fix = (s.alphaFix & 0xFF) / 128.0
         d.fog = bool(s.fog)
@@ -575,6 +581,7 @@ class Capture:
         if effects in (4, 6) and dual_tex != NONE and slot_of(dual_tex) >= 0:
             p = extra_pass(base, "dual")
             p.blend = 1 if (dsrc, ddst) == (5, 6) else 2
+            p.recorded_blend = p.blend
             p.depthWrite = 0
             _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
             p.mesh_switches = base.mesh_switches & ~MV_PRELIT_SCALE | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
@@ -582,6 +589,7 @@ class Capture:
         if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and (env_alpha & 0xFF) == 0x68 and env_fix == 0x80:
             p = extra_pass(base, "env")
             p.blend = 3
+            p.recorded_blend = p.blend
             p.mesh_switches = None
             _, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
             self.draws.append(p)
@@ -1142,6 +1150,8 @@ def build_passes(cap, as_of, bench=None):
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features)."""
     bench = bench or {}
     features = None
+    for d in cap.draws:
+        d.blend = main_blend(d) if as_of == "main" else d.recorded_blend
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
     walk_buckets(cap, as_of)
@@ -1215,6 +1225,17 @@ def build_passes(cap, as_of, bench=None):
             if p.draw.kind == MESH:
                 p.instructions = program_instructions(p.draw, as_of)
     return passes
+
+
+def main_blend(d):
+    """gxm.c new_draw at main: blending off where it cannot change a pixel: alpha written alone (As under every blend), or (Cs - Cd) * As +
+    Cd with every fragment's As 1 and no test. An RpMatFX pass keeps its own blend."""
+    if d.extra is not None or d.kind == CLEAR:
+        return d.recorded_blend
+    mode = 0 if d.date else alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0]
+    if d.mask_alpha or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
+        return 0
+    return d.recorded_blend
 
 
 def seed_draw(cap, target, first=None):
@@ -1416,7 +1437,7 @@ def klass(p, d):
     if p.features is not None:
         textured, discard, fog, fix = p.features
         program = "fp" + "-tex" * textured + "-fog" * fog + "-fix" * fix + "-test" * discard
-    feats = [program, "blend" if p.blend else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
+    feats = [program, "blend" if p.blend else "alpha-alone" if d.mask_alpha else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
     if p.second:
         feats.append("fail-half")
     return kind + " " + " ".join(feats)

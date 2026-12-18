@@ -1105,6 +1105,11 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
         d->alphaThreshold = test.threshold;
         if (test.noDepthWrite) d->depthWrite = 0;
     }
+    /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
+     * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
+     * every texel and vertex gives As 1 and no test drops a fragment. That draw is then opaque, so the GPU's hidden-surface removal can skip
+     * what a later opaque draw hides. */
+    if (d->mask == SCE_GXM_COLOR_MASK_A || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
     return d;
 }
 
