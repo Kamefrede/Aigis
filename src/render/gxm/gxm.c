@@ -351,6 +351,8 @@ static const char kUntestedSource[] =
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
  * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
  * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on,
+ * and (w) the prelit scale: an unlit prelit colour drawn textured is a GS vertex colour, 0x80 is 1.0, so its byte b becomes
+ * (b * 255 + 64) / 128, clamped, as p4gl_atomic.c uPrelitScale does; an untextured draw shows the byte as it is (the Shuffle Time pool),
  * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
  * the UV set (z: 1 the second) and the environment-map colour (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
@@ -405,6 +407,7 @@ static const char *mesh_source(unsigned v)
              "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
              "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
              "    float4 c = prelit;\n"
+             "    if (u[10].w > 0.5f) c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n"
              "    if (u[4].w > 0.5f) c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n"
              "    oCol = c * u[9];\n"
              "    float2 t = %s;\n"
@@ -976,13 +979,6 @@ static MeshVertex *mesh_vertices(const Geometry *g)
         else v[i].uv2[0] = v[i].uv2[1] = 0.0f;
         if (prelit) memcpy(v[i].col, g->prelit + i * 4, 4);
         else v[i].col[0] = v[i].col[1] = v[i].col[2] = lit ? 0 : 255, v[i].col[3] = 255;
-        /* An unlit prelit colour is a GS vertex colour, 0x80 is 1.0: scaled by 255/128 as p4gl_atomic.c prelit_colour does. A lit geometry's
-         * prelit colour stays as recorded (the lights bring the GS range). */
-        if (prelit && !lit)
-            for (int c = 0; c < 3; c++) {
-                const unsigned scaled = ((unsigned)v[i].col[c] * 255u + 64u) / 128u;
-                v[i].col[c] = (uint8_t)(scaled > 255u ? 255u : scaled);
-            }
         for (int k = 0; k < 4; k++) {
             const int skinned = h->boneCount > 0 && g->boneIndices[i * 4 + k] < h->boneCount;
             v[i].boneIndex[k] = skinned ? g->boneIndices[i * 4 + k] : 0;
@@ -1068,6 +1064,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->u[40] = cam->fogPlane;
     d->u[41] = cam->farPlane;
     d->u[42] = m->state.fog ? 1.0f : 0.0f;
+    const int prelitUnlit = h->prelitBytes != 0 && !lit;
+    d->u[43] = prelitUnlit && m->state.texture != P4PKT_NONE ? 1.0f : 0.0f;
     for (int c = 0; c < 3; c++) {
         d->u[44 + c] = cam->frameLtm[c];
         d->u[48 + c] = cam->frameLtm[4 + c];
@@ -1090,6 +1088,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->blend = over ? 1 : 2;
         p->depthWrite = 0;
         uv_transform(p, mat->dualUv);
+        p->u[43] = prelitUnlit ? 1.0f : 0.0f;
         p->u[58] = 1.0f;
     }
     if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u) {
