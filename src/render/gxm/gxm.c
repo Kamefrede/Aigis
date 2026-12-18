@@ -573,6 +573,22 @@ static uint32_t sAssetGuest[MAX_ASSETS]; /* a raster's guest address: the movie 
  * -1 unknown: a target the GPU renders into, a raster not scanned. */
 static int16_t sAlphaMin[MAX_ASSETS];
 
+/* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
+ * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
+#define CONTEXTS 2
+static unsigned sBuildSerial, sFrameContext;
+
+/* P3GXM_AUDIT builds (design-pipeline test 3) check the fence: each asset remembers the last frame that drew it. */
+#ifndef P3GXM_AUDIT
+#define P3GXM_AUDIT 0
+#endif
+#if P3GXM_AUDIT
+static unsigned sAssetUse[MAX_ASSETS];
+static void asset_used(int slot) { sAssetUse[slot] = sBuildSerial; }
+#else
+static void asset_used(int slot) { (void)slot; }
+#endif
+
 static int asset_slot(uint32_t index)
 {
     const uint32_t slot = index % MAX_ASSETS;
@@ -862,6 +878,7 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
         return sWhite;
     } else {
         t = sTexture[slot];
+        asset_used(slot);
         if (sAlphaMin[slot] >= 0) *alphaMin = (float)sAlphaMin[slot] / 255.0f;
     }
     /* rwFILTERNEAREST 1, else linear; rwTEXTUREADDRESSWRAP 1, MIRROR 2, CLAMP 3 */
@@ -1101,6 +1118,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     uint16_t *indices = mesh_indices(slot, g, m, &indexCount);
     if (indices == NULL) return 0;
     if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
+    asset_used(slot);
 
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
     Draw *d = new_draw(&m->state, MESH, g->prelitAlphaMin < 0.0f ? -1.0f : g->prelitAlphaMin * materialAlpha);
@@ -1302,17 +1320,65 @@ static void add_clear(const P4PktClear *c)
     d->mask = (c->flags & 1u) ? SCE_GXM_COLOR_MASK_ALL : SCE_GXM_COLOR_MASK_NONE;
 }
 
-/* Frees a slot's copies. The GPU is idle here: p3gxm_live_frame waits (sceGxmFinish) for the frame before it to finish before it reads
- * a stream, and the front half sends a release only in the stream after the last one that could draw the asset. */
+/* What the GPU may still read of a freed asset: its memblock and its index span. A frame still in flight may draw an asset the stream
+ * being read releases or replaces (a release comes only in the stream after the last one that could draw the asset), so asset_free
+ * queues them on the context being built, and the context frees them when it is next acquired: after its fence, so after every frame
+ * that could have drawn them. */
+typedef struct {
+    void *gpu;         /* a raster's palette and texels, a target's texels, or a geometry's mesh vertices */
+    uint16_t *indices; /* the geometry's index span in sIndexPool */
+    int texels;        /* gpu holds texels (the audit poisons it magenta) rather than vertices (zeroed) */
+    unsigned lastUse;  /* P3GXM_AUDIT: the last frame that drew the asset; in quarantine, the frame the memory is really freed at */
+} Freed;
+typedef struct {
+    Freed *entry;
+    unsigned count, cap;
+} FreedList;
+static FreedList sFreed[CONTEXTS];
+#if P3GXM_AUDIT
+#define QUARANTINE_FRAMES (CONTEXTS + 8)
+static FreedList sQuarantine;
+static unsigned sAuditTrips, sPoisoned;
+static int sFenceSkip;
+
+/* 1 when at lies in an index span freed or waiting to be. */
+static int freed_span(const FreedList *l, const uint8_t *at)
+{
+    for (unsigned i = 0; i < l->count; i++) {
+        const uint8_t *span = (const uint8_t *)l->entry[i].indices;
+        if (span != NULL && at >= span && at < span - SPAN_HEADER + ((const Span *)(span - SPAN_HEADER))->size) return 1;
+    }
+    return 0;
+}
+#endif
+
+static void freed_add(FreedList *l, Freed f)
+{
+    if (l->count == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 256;
+        l->entry = realloc(l->entry, l->cap * sizeof *l->entry);
+        if (l->entry == NULL) fail("deferred free list", (int)l->cap);
+    }
+    l->entry[l->count++] = f;
+}
+
+/* Frees a slot's copies; its GPU-visible ones once no frame in flight can draw them. */
 static void asset_free(int slot)
 {
     pool_free(&sGeomPool, sAssetBody[slot]);
     sMemory.geometryCopies -= sAssetBodyBytes[slot];
     sAssetBodyBytes[slot] = 0;
-    if (sAssetGpu[slot] != NULL) gpu_free(sAssetGpu[slot]);
+    if (sAssetGpu[slot] != NULL || sMeshIndices[slot] != NULL) {
+#if P3GXM_AUDIT
+        const unsigned lastUse = sAssetUse[slot];
+        sAssetUse[slot] = 0;
+#else
+        const unsigned lastUse = 0;
+#endif
+        freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshIndices[slot], sAssetBody[slot] == NULL, lastUse});
+    }
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
-    pool_free(&sIndexPool, sMeshIndices[slot]);
     free(sMeshBucketEnd[slot]);
     sMeshIndices[slot] = NULL;
     sMeshBucketEnd[slot] = NULL;
@@ -1439,6 +1505,7 @@ static int read_capture(const uint8_t *data, size_t size)
             }
             sPassSlot[sPassCount] = slot;
             sPass = sPassCount++;
+            asset_used(slot);
             break;
         }
         case P4PKT_TARGET_END: sPass = 0; break;
@@ -1903,6 +1970,10 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
     const uint8_t *at = indices;
     const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing && at + count * 2u <= sRing + RING_SIZE;
     if (!inArena && !inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
+#if P3GXM_AUDIT
+    if ((freed_span(&sFreed[0], at) || freed_span(&sFreed[1], at) || freed_span(&sQuarantine, at)) && sAuditTrips++ < 20)
+        say("p3gxm: audit: frame %u draws from a freed index span\n", sBuildSerial);
+#endif
     sBench.gxmDraws++;
     sBench.fragments += sBench.area;
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
@@ -2402,6 +2473,11 @@ int p3gxm_live_open(int gpuTiming)
     sNotify = sceGxmGetNotificationRegion();
     for (int i = 0; i < 2 + CONTEXTS; i++) sNotify[i] = 0;
     say("p3gxm: live back half open, %ux%u, shaders ready\n", WIDTH, HEIGHT);
+#if P3GXM_AUDIT
+    const char *skip = getenv("P3GXM_FENCE_TEST_SKIP");
+    sFenceSkip = skip != NULL && strcmp(skip, "1") == 0;
+    say("p3gxm: audit build: frees poisoned at the fence, unmapped %d frames later%s\n", QUARANTINE_FRAMES, sFenceSkip ? "; fence wait SKIPPED" : "");
+#endif
     sDualPass = env_on("P4PC_GXM_DUAL_PASS");
     sDualSampler = env_on("P4PC_GXM_DUAL_SAMPLER");
     sUv2Fallback = env_on("P4PC_GXM_UV2_FALLBACK");
@@ -2442,11 +2518,87 @@ static void fence_wait(unsigned serial)
     sceGxmNotificationWait(&retired);
 }
 
+#if P3GXM_AUDIT
+/* The fence audit (design-pipeline test 3 and its addendum): freed memory is poisoned when the fence says no frame can read it any more
+ * (index spans zeroed, texels magenta, vertices zeroed) and really freed CONTEXTS + 8 frames later, so a wrong fence shows as magenta or a
+ * missing mesh in a shot instead of an unmapped read that hangs the Vita. P3GXM_FENCE_TEST_SKIP=1 skips the fence wait: the negative
+ * control, which must trip the audit. */
+
+static int retired(unsigned serial) { return serial == 0 || (int)(sNotify[2 + serial % CONTEXTS] - serial) >= 0; }
+
+static void audit(unsigned serial, const char *what)
+{
+    if (retired(serial)) return;
+    if (sAuditTrips++ < 20)
+        say("p3gxm: audit: %s of frame %u while it is in flight (building %u; fences %u %u)\n", what, serial, sBuildSerial, sNotify[2], sNotify[3]);
+}
+
+static void poison(uint32_t *base, uint32_t word)
+{
+    SceKernelMemBlockInfo info = {.size = sizeof info};
+    if (sceKernelGetMemBlockInfoByAddr(base, &info) < 0) return;
+    for (SceSize i = 0; i < info.mappedSize / 4; i++) base[i] = word;
+}
+
+static void quarantine(const Freed *f)
+{
+    audit(f->lastUse, "an asset freed");
+    if (f->gpu != NULL) poison(f->gpu, f->texels ? 0xffff00ffu : 0u);
+    if (f->indices != NULL) memset(f->indices, 0, ((Span *)((uint8_t *)f->indices - SPAN_HEADER))->size - SPAN_HEADER);
+    sPoisoned++;
+    Freed later = *f;
+    later.lastUse = sBuildSerial + QUARANTINE_FRAMES;
+    freed_add(&sQuarantine, later);
+}
+
+static void quarantine_release(void)
+{
+    unsigned kept = 0;
+    for (unsigned i = 0; i < sQuarantine.count; i++) {
+        const Freed *f = &sQuarantine.entry[i];
+        if (f->lastUse > sBuildSerial) {
+            sQuarantine.entry[kept++] = *f;
+            continue;
+        }
+        if (f->gpu != NULL) gpu_free(f->gpu);
+        pool_free(&sIndexPool, f->indices);
+    }
+    sQuarantine.count = kept;
+}
+#endif
+
+/* Before building frame `serial`: its context's frees, queued while the context built frame serial - 2 (or an attempt at it that read no
+ * frame), are of assets no frame after serial - 3 draws. The caller has waited for serial - 2 at least. */
+static void context_acquire(unsigned serial)
+{
+    sBuildSerial = serial;
+    sFrameContext = serial % CONTEXTS;
+    FreedList *l = &sFreed[sFrameContext];
+    for (unsigned i = 0; i < l->count; i++) {
+#if P3GXM_AUDIT
+        quarantine(&l->entry[i]);
+#else
+        if (l->entry[i].gpu != NULL) gpu_free(l->entry[i].gpu);
+        pool_free(&sIndexPool, l->entry[i].indices);
+#endif
+    }
+    l->count = 0;
+#if P3GXM_AUDIT
+    quarantine_release();
+#endif
+}
+
 void p3gxm_live_frame(const uint8_t *data, size_t size)
 {
     const SceUInt64 start = sceKernelGetProcessTimeWide();
-    fence_wait(sLiveSerial);
+    const unsigned serial = sLiveSerial + 1;
+#if P3GXM_AUDIT
+    if (!sFenceSkip) fence_wait(serial - 1);
+#else
+    fence_wait(serial - 1);
+#endif
     const SceUInt64 finished = sceKernelGetProcessTimeWide();
+    if (sBuildSerial != serial) context_acquire(serial);
     frame_reset();
     sLiveFirstAsset = sNextAsset;
     if (!read_capture(data, size)) return;
@@ -2483,6 +2635,9 @@ void p3gxm_live_close(void)
 {
     sceGxmFinish(sCtx);
     sceGxmDisplayQueueFinish();
+#if P3GXM_AUDIT
+    say("p3gxm: audit done after frame %u: %u frees poisoned, %u trips\n", sBuildSerial, sPoisoned, sAuditTrips);
+#endif
 }
 
 /* ---- The GPU cost bench: one capture replayed BENCH_FRAMES times per variant, each variant switching one mechanism off or swapping it ---- */
