@@ -23,7 +23,8 @@ classes, the fog and FIX split UNVERIFIED); a clear joins the clear before it in
 when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE run's stencil
 seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target; a stamp writing alpha alone and the layer blended
 by that alpha after it (gxm.c clip_to_support) shade only inside the stamp's alpha-support polygon, which a stencil draw with the fragment
-program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write.
+program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write, unless a later draw rewrites
+every alpha before any draw reads it (gxm.c alpha_rewritten).
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -235,6 +236,8 @@ class Draw:
         self.screen_uv = self.corners = self.support = None  # Im2D: gxm.c clip_to_support's inputs
         self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
         self.cut_polygon = None  # the stamp's support polygon on its target
+        self.after_stamp = False  # gxm.c Draw.afterStamp: blended by Ad over the pixels of the stamp drawn just before
+        self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a cut layer whose alpha redraw is left out
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -899,9 +902,12 @@ def cut_pairs(cap):
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
         return mode == 0 and (no_depth_write or not d.depthWrite)
     for a, b in zip(cap.draws, cap.draws[1:]):
-        if not (plain(a) and not a.mask_all and a.support and a.cut is None and plain(b) and b.blend in (5, 6, 7) and a.target == b.target
-                and a.depthTest == b.depthTest and sorted(sorted(t[i:i + 3] for i in (0, 3, 6)) for t in a.triangles)
+        if not (plain(a) and not a.mask_all and plain(b) and b.blend in (5, 6, 7) and a.target == b.target and a.depthTest == b.depthTest
+                and sorted(sorted(t[i:i + 3] for i in (0, 3, 6)) for t in a.triangles)
                 == sorted(sorted(t[i:i + 3] for i in (0, 3, 6)) for t in b.triangles)):
+            continue
+        b.after_stamp = True
+        if not a.support or a.cut is not None:
             continue
         if sum(triangle_area(t) for t in a.triangles) * (1.0 - a.support[3]) < CLIP_MIN_PIXELS:
             continue
@@ -909,6 +915,40 @@ def cut_pairs(cap):
         if poly is None:
             continue
         a.cut, b.cut, a.cut_polygon = "stamp", "layer", poly
+    alpha_rewritten(cap)
+
+
+def rewrites_all_alpha(d, size):
+    """gxm.c rewrites_all_alpha: a colour clear, or an untested Im2D rectangle past the target's corners in two triangles along a diagonal."""
+    if d.kind == CLEAR:
+        return d.mask_all
+    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or len(d.triangles) != 2 or \
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0] != 0:
+        return False
+    w, h = size
+    missing = []
+    for t in d.triangles:
+        seen = set()
+        for x, y in ((t[0], t[1]), (t[3], t[4]), (t[6], t[7])):
+            if 0 < x < w or 0 < y < h:
+                return False
+            seen.add((x >= w, y >= h))
+        if len(seen) != 3:
+            return False
+        missing.append(({(False, False), (True, False), (False, True), (True, True)} - seen).pop())
+    return missing[0][0] != missing[1][0] and missing[0][1] != missing[1][1]
+
+
+def alpha_rewritten(cap):
+    """gxm.c alpha_rewritten: a cut layer leaves out its alpha redraw when a draw rewriting every alpha follows it before any alpha reader."""
+    ahead = {}
+    for d in reversed(cap.draws):
+        if d.cut == "layer":
+            d.alpha_rewritten = ahead.get(d.target, False)
+        if d.date or d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
+            ahead[d.target] = False
+        elif rewrites_all_alpha(d, cap.targets[d.target]):
+            ahead[d.target] = True
 
 
 def split_by_polygon(triangles, poly):
@@ -1041,7 +1081,10 @@ def build_passes(cap, as_of, bench=None):
         elif cutting and d.cut == "layer":
             out.append(Pass(with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 1].cut_polygon)[0]), program, blend, depth_test, dw,
                             features=features))
-            # its alpha write alone outside the polygon, blending off: the vertex colour, or the texture too when its alpha is not 1
+            # its alpha write alone outside the polygon, blending off: the vertex colour, or the texture too when its alpha is not 1;
+            # none when a later draw rewrites every alpha before any draw reads it
+            if d.alpha_rewritten:
+                continue
             fill = with_triangles(d, outside, d.label + " alpha outside the support")
             fill.mask_all = fill.mask_none = False
             out.append(Pass(fill, "fp", 0, depth_test, 0, features=(not d.texture_opaque, False, False, False)))
