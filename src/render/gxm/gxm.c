@@ -1486,7 +1486,55 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
     return drawable;
 }
 
-static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, float canvasW, float canvasH)
+/* The target pixel edge of the GS pixels from x on, as p4gl_im2d.c draws its exact rectangles on a target larger than the canvas
+ * (kExactVertexSource pixelEdge): the first of `pixels` pixels whose centre lies in GS pixel ceil(x) or past it, on a canvas `cells` GS
+ * pixels wide; an edge on the target's border moves one pixel out (P4_X_OVER). Every edge sits between pixels, never on a centre. */
+static float cell_edge(float x, int cells, int pixels)
+{
+    const int64_t cell = (int64_t)ceilf(fminf(fmaxf(x, -4096.0f), 4096.0f));
+    const int64_t numerator = 2 * cell * pixels - cells, denominator = 2 * (int64_t)cells;
+    int64_t edge = numerator >= 0 ? (numerator + denominator - 1) / denominator : -(-numerator / denominator);
+    if (edge <= 0) edge -= 1;
+    else if (edge >= pixels) edge += 1;
+    return (float)edge;
+}
+
+static float *vertex_attribute(ImVertex *v, int a) { return a == 0 ? &v->pos[2] : a < 5 ? &v->col[a - 1] : &v->uv[a - 5]; }
+
+/* The Im2D vertices that cell_edge moved by shift (canvas pixels) take the depth, colour and texture coordinates their first triangle with an
+ * area has where they now lie, so a pixel's attributes stay those at its centre's canvas position and only the coverage moves: a texture
+ * sampled where the moved vertex was shifted the HUD's text and sprites by up to a GS pixel. Exact for a draw whose attributes are affine
+ * across its triangles (a sprite, a flat or linear fill); a vertex in no triangle with an area keeps its own. */
+static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2], uint32_t vertexCount, const uint16_t *order,
+                                 uint32_t count, SceGxmPrimitiveType primitive)
+{
+    ImVertex *before = malloc(vertexCount * sizeof *before);
+    uint8_t *done = calloc(vertexCount, 1);
+    memcpy(before, v, vertexCount * sizeof *before);
+    const uint32_t triangles = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
+    for (uint32_t t = 0; t < triangles; t++) {
+        const uint32_t k[3] = {primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[t],
+                               primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 1] : order[t + 1],
+                               primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 2] : order[t + 2]};
+        if (done[k[0]] && done[k[1]] && done[k[2]]) continue;
+        const float e1x = at[k[1]][0] - at[k[0]][0], e1y = at[k[1]][1] - at[k[0]][1];
+        const float e2x = at[k[2]][0] - at[k[0]][0], e2y = at[k[2]][1] - at[k[0]][1];
+        const float det = e1x * e2y - e1y * e2x;
+        if (fabsf(det) < 1.0f / 256.0f) continue;
+        for (int a = 0; a < 7; a++) {
+            const float a0 = *vertex_attribute(&before[k[0]], a);
+            const float d1 = *vertex_attribute(&before[k[1]], a) - a0, d2 = *vertex_attribute(&before[k[2]], a) - a0;
+            const float perX = (d1 * e2y - d2 * e1y) / det, perY = (d2 * e1x - d1 * e2x) / det;
+            for (int j = 0; j < 3; j++)
+                if (!done[k[j]]) *vertex_attribute(&v[k[j]], a) = *vertex_attribute(&before[k[j]], a) + perX * shift[k[j]][0] + perY * shift[k[j]][1];
+        }
+        done[k[0]] = done[k[1]] = done[k[2]] = 1;
+    }
+    free(done);
+    free(before);
+}
+
+static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, float canvasW, float canvasH, int pixelsW, int pixelsH)
 {
     const uint8_t *vertices = (const uint8_t *)(im + 1);
     const uint8_t *indices = vertices + im->vertexCount * im->vertexSize;
@@ -1496,6 +1544,23 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         say("p3replay: Im draw primitive %u, index size %u skipped\n", (unsigned)im->primitive, (unsigned)im->indexSize);
         return 0;
     }
+    const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
+    uint16_t *order = malloc(count * 2);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t index = i;
+        if (im->indexCount > 0 && im->indexSize == 2) {
+            uint16_t narrow;
+            memcpy(&narrow, indices + i * 2, 2);
+            index = narrow;
+        } else if (im->indexCount > 0) {
+            memcpy(&index, indices + i * 4, 4);
+        }
+        if (index >= im->vertexCount) index = 0;
+        order[i] = (uint16_t)index;
+    }
+    const int cellEdges = tag == P4PKT_DRAW_IM2D && primitive != SCE_GXM_PRIMITIVE_LINES && ((int)canvasW != pixelsW || (int)canvasH != pixelsH);
+    float (*at)[2] = cellEdges ? malloc(im->vertexCount * sizeof *at) : NULL;
+    float (*shift)[2] = cellEdges ? malloc(im->vertexCount * sizeof *shift) : NULL;
     ImVertex *out = malloc(im->vertexCount * sizeof *out);
     for (uint32_t i = 0; i < im->vertexCount; i++) {
         const float *f = (const float *)(vertices + i * im->vertexSize);
@@ -1504,10 +1569,25 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
              * RenderWare's byte, alpha too: 255 is the GS's 0x80 (1.0), as p4gl_im2d.c and Im3D below read it, and as RenderWare scales
              * its own alpha reference (rwcore.c FUN_004d6b90, rwRENDERSTATEALPHATESTFUNCTIONREF: AREF = ref * 128 / 255). Read as a GS
              * byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %)
-             * hid the battle it fades in over. */
-            const float x = floorf(f[0] * 16.0f) / 16.0f + 0.5f, y = floorf(f[1] * 16.0f) / 16.0f + 0.5f;
+             * hid the battle it fades in over.
+             * On a target larger than the canvas (the main target), each pixel shows the GS pixel its centre lies in, as p4gl_im2d.c's exact
+             * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (cell_edge), which for an edge along an axis
+             * is the GS's coverage exactly, and keeps the attributes each pixel had (keep_attribute_field). The pixel centre scaled up put a
+             * full-canvas quad 0.75 pixel in, and the frame showed through a one-pixel border on the left and top (date94's banner: 1,503
+             * pixels). A line stays on its GS pixels' centres. */
+            const float gx = floorf(f[0] * 16.0f) / 16.0f, gy = floorf(f[1] * 16.0f) / 16.0f;
+            const float x = gx + 0.5f, y = gy + 0.5f;
             const float depth = (1.0f - fminf(fmaxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
-            const float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
+            float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
+            if (cellEdges) {
+                const float ex = cell_edge(gx, (int)canvasW, pixelsW), ey = cell_edge(gy, (int)canvasH, pixelsH);
+                p[0] = ex / (float)pixelsW * 2.0f - 1.0f;
+                p[1] = 1.0f - ey / (float)pixelsH * 2.0f;
+                at[i][0] = gx;
+                at[i][1] = gy;
+                shift[i][0] = ex * canvasW / (float)pixelsW - x;
+                shift[i][1] = ey * canvasH / (float)pixelsH - y;
+            }
             const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, f[11] / 255.0f};
             memcpy(out[i].pos, p, sizeof p);
             memcpy(out[i].col, c, sizeof c);
@@ -1525,6 +1605,11 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
             out[i].fog = im->state.fog ? fminf(fmaxf((cam->farPlane - f[3]) / fmaxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
         }
     }
+    if (cellEdges) {
+        keep_attribute_field(out, at, shift, im->vertexCount, order, count, primitive);
+        free(at);
+        free(shift);
+    }
     float alphaMin = 1.0f;
     for (uint32_t i = 0; i < im->vertexCount; i++) {
         for (int k = 0; k < 4; k++) out[i].col[k] *= (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
@@ -1535,20 +1620,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
     if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;
     if (tag == P4PKT_DRAW_IM2D) d->feedback = samples_frame_1to1(im, canvasW, canvasH);
-    const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
-    d->indices = malloc(count * 2);
-    for (uint32_t i = 0; i < count; i++) {
-        uint32_t index = i;
-        if (im->indexCount > 0 && im->indexSize == 2) {
-            uint16_t narrow;
-            memcpy(&narrow, indices + i * 2, 2);
-            index = narrow;
-        } else if (im->indexCount > 0) {
-            memcpy(&index, indices + i * 4, 4);
-        }
-        if (index >= im->vertexCount) index = 0;
-        d->indices[i] = (uint16_t)index;
-    }
+    d->indices = order;
     d->vertices = out;
     d->vertexBytes = im->vertexCount * sizeof *out;
     d->indexCount = count;
@@ -1823,7 +1895,7 @@ static int read_capture(const uint8_t *data, size_t size)
             const int onTarget = sPass > 0 && sPass < MAX_PASSES;
             const float canvasW = onTarget ? (float)sTargetW[sPassSlot[sPass]] : (float)file->canvasWidth;
             const float canvasH = onTarget ? (float)sTargetH[sPassSlot[sPass]] : (float)file->canvasHeight;
-            if (!add_im(chunk->tag, im, &camera, canvasW, canvasH)) break;
+            if (!add_im(chunk->tag, im, &camera, canvasW, canvasH, onTarget ? (int)canvasW : WIDTH, onTarget ? (int)canvasH : HEIGHT)) break;
             ims++;
             afterAlphaWrite = im->state.frameMask == 0x00ffffffu;
             if (afterAlphaWrite) sDraws[sDrawCount - 1].group = G_DATE;

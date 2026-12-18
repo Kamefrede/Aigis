@@ -269,6 +269,12 @@ def alpha_test_c0f(test1, date):
 BLEND = {0x00: 0, 0x44: 1, 0x48: 2, 0x68: 3, 0x42: 4, 0x62: 9, 0x52: 5, 0x54: 6, 0x58: 7, 0x6A: 8}
 
 
+def cell_edge(x, cells, pixels):
+    """gxm.c cell_edge: the pixel edge of the GS pixels from x on, on a target `pixels` wide for a canvas `cells` wide."""
+    edge = -(-(2 * math.ceil(min(max(x, -4096.0), 4096.0)) * pixels - cells) // (2 * cells))
+    return edge - 1 if edge <= 0 else edge + 1 if edge >= pixels else edge
+
+
 class Capture:
     def __init__(self, path):
         self.path = Path(path)
@@ -401,10 +407,13 @@ class Capture:
         for i in range(vc):
             f = struct.unpack_from("<12f", data, verts + i * vsize)
             if tag == 9:
-                x = math.floor(f[0] * 16.0) / 16.0 + 0.5
-                y = math.floor(f[1] * 16.0) / 16.0 + 0.5
+                gx, gy = math.floor(f[0] * 16.0) / 16.0, math.floor(f[1] * 16.0) / 16.0
                 depth = (1.0 - min(max(f[2], 0.0), 65535.0) / 65535.0) * 0.999
-                pos.append((x / canvas[0] * 2.0 - 1.0, 1.0 - y / canvas[1] * 2.0, depth * 2.0 - 1.0, 1.0))
+                if prim != 1 and canvas != tsize:
+                    pos.append((cell_edge(gx, canvas[0], tsize[0]) / tsize[0] * 2.0 - 1.0, 1.0 - cell_edge(gy, canvas[1], tsize[1]) / tsize[1] * 2.0,
+                                depth * 2.0 - 1.0, 1.0))
+                else:
+                    pos.append(((gx + 0.5) / canvas[0] * 2.0 - 1.0, 1.0 - (gy + 0.5) / canvas[1] * 2.0, depth * 2.0 - 1.0, 1.0))
                 va = f32(f[11] / 255.0)
             else:
                 pos.append(f[0:4])
