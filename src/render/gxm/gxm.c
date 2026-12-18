@@ -425,10 +425,10 @@ enum { FUSE_OFF, FUSE_RAW, FUSE_ROUND, FUSE_FLOOR, FUSE_MODES };
 static int sFuse = P3GXM_FUSE;
 #define FUSED_VARIANTS ((FP_TEXTURE | FP_FOG | FP_FIX) + 1)
 
-/* A haze drawn at half resolution (P3GXM_HAZE_LOWRES=1, a prototype; off by default). The Thebel guardian's fight draws 62 PTank smoke
+/* A haze drawn at reduced resolution (P3GXM_HAZE_LOWRES=1, a prototype; off by default). The Thebel guardian's fight draws 62 PTank smoke
  * sprites of a 32 x 32 texture, each larger than the screen, one after another (Cs - Cd) * As + Cd: about ten screens of fragments for a
  * haze with nothing finer than a texel 30 pixels wide. Over-blending N layers onto Cd gives P + Cd * T, where T is the product of every
- * (1 - As) and P the layers blended the same way onto black, so the group (find_haze) is drawn on a half-size target cleared to black with
+ * (1 - As) and P the layers blended the same way onto black, so the group (find_haze) is drawn on a smaller target cleared to black with
  * alpha 1: colour blended as the draws blend it, alpha multiplied by (1 - As) (P in RGB, T in A). One full-size draw then blends that
  * target, filtered, onto the frame as Cs + Cd * As. The draws test depth against the frame's: the main scene ends before the group, its
  * depth stored, the group's program compares each fragment's depth with it (kHazeFragmentSource), and a new main scene loads it back. */
@@ -436,11 +436,18 @@ static int sFuse = P3GXM_FUSE;
 #define P3GXM_HAZE_LOWRES 0
 #endif
 static const int sHazeLowres = P3GXM_HAZE_LOWRES;
-#define HAZE_W (WIDTH / 2)
-#define HAZE_H (HEIGHT / 2)
+/* The target's width and height are a 1/P3GXM_HAZE_SCALE of the frame's: 2 or 4. At 4 a texel of the smoke still spans about 7 of its
+ * pixels. */
+#ifndef P3GXM_HAZE_SCALE
+#define P3GXM_HAZE_SCALE 2
+#endif
+#define HAZE_W (WIDTH / P3GXM_HAZE_SCALE)
+#define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)
 /* The split costs about 5 ms (a full-size scene's load and store, the depth's, the composite: gpu-model.py --haze-lowres), so only a group
- * whose cut draws cover this many pixels inside their cells (Draw.cutPixels, off-screen parts too) pays it back: the model breaks even
- * between 5.0 M (bossfine-2831) and 6.6 M (-2828). */
+ * whose cut draws cover this many pixels inside their cells (Draw.cutPixels, off-screen parts too) pays it back: at half size the model
+ * breaks even between 5.0 M (bossfine-2831) and 6.6 M (-2828). At a quarter it breaks even below 3.1 M (-2849), but the group's depth
+ * test, made per quarter-size pixel, then lights a fringe along the boss's spikes (-2837: 384 pixels over 16 levels, max 51) in frames
+ * that fit the budget at full size, so the gate stays. */
 #define HAZE_MIN_PIXELS 6.0e6f
 
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
@@ -672,7 +679,7 @@ static const char kHazeVertexSource[] =
     "}\n";
 
 /* fragment_source's textured variant with the draw's LESS_EQUAL depth test made against the frame's stored depth: a failing fragment gets
- * alpha 0, which leaves both channels of the half-size target as they were. */
+ * alpha 0, which leaves both channels of the haze target as they were. */
 static const char kHazeFragmentSource[] =
     "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float3 at : TEXCOORD3, uniform sampler2D tex, uniform sampler2D depth) : COLOR\n"
     "{\n"
@@ -2827,7 +2834,7 @@ static SceGxmShaderPatcher *sPatcher;
 static SceGxmRenderTarget *sTarget;
 static SceGxmColorSurface sColour, sLiveColour[LIVE_SURFACES];
 static SceGxmDepthStencilSurface sDepth;
-/* P3GXM_HAZE_LOWRES: the frame's depth as a texture, the half-size target (its colour surface and texture) and its stencil for the cells. */
+/* P3GXM_HAZE_LOWRES: the frame's depth as a texture, the haze target (its colour surface and texture) and its stencil for the cells. */
 static SceGxmTexture sDepthTexture, sHazeTexture;
 static SceGxmColorSurface sHazeColour;
 static SceGxmDepthStencilSurface sHazeDepth;
@@ -3100,7 +3107,7 @@ static SceGxmVertexProgram *sMeshVp, *sImVp;
 static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sMeshU, *sTex;
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
-/* P3GXM_HAZE_LOWRES (draw_haze): the group's programs on the half-size target, the depth texture's unit, and the composite's program. */
+/* P3GXM_HAZE_LOWRES (draw_haze): the group's programs on the haze target, the depth texture's unit, and the composite's program. */
 static Program sHazeVertexProg, sHazeProg;
 static SceGxmVertexProgram *sHazeVp;
 static SceGxmFragmentProgram *sHazeFp, *sHazeCompositeFp;
@@ -3775,9 +3782,9 @@ static int find_haze(void)
     return 0;
 }
 
-/* P3GXM_HAZE_LOWRES: the haze group on the half-size target, then the main scene again with it blended on (the comment at the switch). The
+/* P3GXM_HAZE_LOWRES: the haze group on the haze target, then the main scene again with it blended on (the comment at the switch). The
  * main scene before the group ends with its depth stored (replay_frame), and the one after loads that depth and stencil back. Each run of
- * a cut draw is drawn inside its cells, as draw_pass draws it, with the half-size target's own stencil; an uncut one is drawn whole, or
+ * a cut draw is drawn inside its cells, as draw_pass draws it, with the haze target's own stencil; an uncut one is drawn whole, or
  * only its triangles drop_unseen keeps: the rest have alpha 0, which changes nothing here. */
 static void draw_haze(unsigned *stencilRef, SceSize *used)
 {
