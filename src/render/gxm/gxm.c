@@ -128,6 +128,9 @@ typedef struct {
 static Pool sGeomPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, .blockSize = 4 * 1024 * 1024};
 /* Mesh index blocks (mesh_indices): uncached, as only the GPU reads them once they are written. */
 static Pool sIndexPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blockSize = 1024 * 1024};
+/* Mesh vertices (mesh_vertices), uncached for the same reason. Vertex-animating effects send their geometry again every flip: a memblock
+ * each cost an allocation, a map, an unmap and a free per send (scratch-resend: about 10 sends per flip in Tartarus). */
+static Pool sVertexPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blockSize = 1024 * 1024};
 
 static int pool_grow(Pool *p, size_t need)
 {
@@ -738,7 +741,7 @@ static int sHasTexture[MAX_ASSETS];
 static SceGxmTexture sWhite;
 static uint32_t sAssetKey[MAX_ASSETS];  /* index + 1; 0: empty */
 static void *sAssetBody[MAX_ASSETS];    /* a geometry's packet, copied into a geometry block (the stream buffer is reused) */
-static void *sAssetGpu[MAX_ASSETS];     /* a raster's palette and texels, or a geometry's mesh vertices */
+static void *sAssetGpu[MAX_ASSETS];     /* a raster's palette and texels */
 static size_t sAssetBodyBytes[MAX_ASSETS];
 static uint32_t sNextAsset;
 static uint32_t sAssetGuest[MAX_ASSETS]; /* a raster's guest address: the movie picture names its raster by it */
@@ -1501,7 +1504,8 @@ static MeshVertex *mesh_vertices(const Geometry *g)
 {
     const P4PktGeometry *h = g->head;
     const int lit = geometry_lit(h), prelit = h->prelitBytes != 0;
-    MeshVertex *v = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, h->vertexCount * sizeof *v, SCE_GXM_MEMORY_ATTRIB_READ);
+    MeshVertex *v = pool_alloc(&sVertexPool, h->vertexCount * sizeof *v);
+    if (v == NULL) fail("mesh vertex block", sVertexPool.count);
     for (uint32_t i = 0; i < h->vertexCount; i++) {
         memcpy(v[i].pos, g->positions + i * 3, 12);
         if (h->normalBytes) memcpy(v[i].nrm, g->normals + i * 3, 12);
@@ -1789,7 +1793,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         if (sMeshIndices[slot] == NULL) free(indices);
         return -1;
     }
-    if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
+    if (sMeshVertices[slot] == NULL) sMeshVertices[slot] = mesh_vertices(g);
     asset_used(slot);
 
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
@@ -2561,14 +2565,14 @@ static void add_clear(const P4PktClear *c)
     d->mask = (c->flags & 1u) ? SCE_GXM_COLOR_MASK_ALL : SCE_GXM_COLOR_MASK_NONE;
 }
 
-/* What the GPU may still read of a freed asset: its memblock and its index span. A frame still in flight may draw an asset the stream
+/* What the GPU may still read of a freed asset: its memblock, its vertex span and its index span. A frame still in flight may draw an asset the stream
  * being read releases or replaces (a release comes only in the stream after the last one that could draw the asset), so asset_free
  * queues them on the context being built, and the context frees them when it is next acquired: after its fence, so after every frame
  * that could have drawn them. */
 typedef struct {
-    void *gpu;         /* a raster's palette and texels, a target's texels, or a geometry's mesh vertices */
-    uint16_t *indices; /* the geometry's index span in sIndexPool */
-    int texels;        /* gpu holds texels (the audit poisons it magenta) rather than vertices (zeroed) */
+    void *gpu;            /* a raster's palette and texels, or a target's texels */
+    MeshVertex *vertices; /* the geometry's vertex span in sVertexPool */
+    uint16_t *indices;    /* the geometry's index span in sIndexPool */
     unsigned lastUse;  /* P3GXM_AUDIT: the last frame that drew the asset; in quarantine, the frame the memory is really freed at */
 } Freed;
 typedef struct {
@@ -2615,16 +2619,16 @@ static void asset_free(int slot)
     pool_free(&sGeomPool, sAssetBody[slot]);
     sMemory.geometryCopies -= sAssetBodyBytes[slot];
     sAssetBodyBytes[slot] = 0;
-    if (sAssetGpu[slot] != NULL || sMeshIndices[slot] != NULL) {
+    if (sAssetGpu[slot] != NULL || sMeshVertices[slot] != NULL || sMeshIndices[slot] != NULL) {
 #if P3GXM_AUDIT
         const unsigned lastUse = sAssetUse[slot];
         sAssetUse[slot] = 0;
 #else
         const unsigned lastUse = 0;
 #endif
-        freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshIndices[slot], sAssetBody[slot] == NULL, lastUse});
+        freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshVertices[slot], sMeshIndices[slot], lastUse});
         for (uint32_t b = 0; b < buckets; b++)
-            if (sMeshBuckets[slot][b].asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, sMeshBuckets[slot][b].asRecorded, 0, lastUse});
+            if (sMeshBuckets[slot][b].asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, sMeshBuckets[slot][b].asRecorded, lastUse});
     }
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
@@ -4687,7 +4691,8 @@ static void poison(uint32_t *base, uint32_t word)
 static void quarantine(const Freed *f)
 {
     audit(f->lastUse, "an asset freed");
-    if (f->gpu != NULL) poison(f->gpu, f->texels ? 0xffff00ffu : 0u);
+    if (f->gpu != NULL) poison(f->gpu, 0xffff00ffu);
+    if (f->vertices != NULL) memset(f->vertices, 0, ((Span *)((uint8_t *)f->vertices - SPAN_HEADER))->size - SPAN_HEADER);
     if (f->indices != NULL) memset(f->indices, 0, ((Span *)((uint8_t *)f->indices - SPAN_HEADER))->size - SPAN_HEADER);
     sPoisoned++;
     Freed later = *f;
@@ -4705,6 +4710,7 @@ static void quarantine_release(void)
             continue;
         }
         if (f->gpu != NULL) gpu_free(f->gpu);
+        pool_free(&sVertexPool, f->vertices);
         pool_free(&sIndexPool, f->indices);
     }
     sQuarantine.count = kept;
@@ -4728,6 +4734,7 @@ static void context_acquire(unsigned serial)
         quarantine(&l->entry[i]);
 #else
         if (l->entry[i].gpu != NULL) gpu_free(l->entry[i].gpu);
+        pool_free(&sVertexPool, l->entry[i].vertices);
         pool_free(&sIndexPool, l->entry[i].indices);
 #endif
     }
