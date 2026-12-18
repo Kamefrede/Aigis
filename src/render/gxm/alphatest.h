@@ -59,11 +59,15 @@ static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float 
     return t;
 }
 
-/* The smallest alpha of the palette entries a P8 or P4 texture's texels use (palette as GXM reads it: RGBA, entry i at i * 4). */
+/* The smallest alpha of the palette entries a P8 or P4 texture's texels use (palette as GXM reads it: RGBA, entry i at i * 4). The scan
+ * stops at the palette's smallest alpha: no texel can go below it. */
 static inline uint8_t gxm_palette_alpha_min(const uint8_t *palette, const uint8_t *texels, uint32_t bytes, int depth)
 {
+    uint8_t bound = 255;
+    for (int i = 0; i < (depth == 8 ? 256 : 16); i++)
+        if (palette[i * 4 + 3] < bound) bound = palette[i * 4 + 3];
     uint8_t least = 255;
-    for (uint32_t i = 0; i < bytes; i++) {
+    for (uint32_t i = 0; i < bytes && least > bound; i++) {
         const uint8_t first = depth == 8 ? texels[i] : texels[i] & 15u, second = depth == 8 ? texels[i] : texels[i] >> 4;
         if (palette[first * 4 + 3] < least) least = palette[first * 4 + 3];
         if (palette[second * 4 + 3] < least) least = palette[second * 4 + 3];

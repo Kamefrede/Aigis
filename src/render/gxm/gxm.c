@@ -887,14 +887,18 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     uint8_t *texels = gxmPalette + 1024;
     sAssetGpu[asset] = gxmPalette;
     for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowBytes, pixels + (uint32_t)y * (uint32_t)r->stride, rowBytes);
+    /* The scans below read cached copies: the palette built here, and the stream's texels when their rows are the copy's. Reading the
+     * GPU's uncached copy costs a memory access a byte. */
+    uint8_t rgba[256 * 4];
     for (uint32_t i = 0; i < entries; i++) {
         const uint32_t from = depth == 8 ? ((i & ~0x18u) | ((i & 8u) << 1) | ((i & 16u) >> 1)) : i;
         const uint8_t *p = palette + from * 4;
-        gxmPalette[i * 4] = p[0];
-        gxmPalette[i * 4 + 1] = p[1];
-        gxmPalette[i * 4 + 2] = p[2];
-        gxmPalette[i * 4 + 3] = p[3] >= 128 ? 255 : (uint8_t)(p[3] * 2);
+        rgba[i * 4] = p[0];
+        rgba[i * 4 + 1] = p[1];
+        rgba[i * 4 + 2] = p[2];
+        rgba[i * 4 + 3] = p[3] >= 128 ? 255 : (uint8_t)(p[3] * 2);
     }
+    memcpy(gxmPalette, rgba, entries * 4u);
     const SceGxmTextureFormat format = depth == 8 ? SCE_GXM_TEXTURE_FORMAT_P8_ABGR : SCE_GXM_TEXTURE_FORMAT_P4_ABGR;
     int err = sceGxmTextureInitLinear(&sTexture[asset], texels, format, (unsigned)r->width, (unsigned)r->height, 0);
     if (err < 0) {
@@ -906,17 +910,21 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     /* The palette entries the texels use, and where their alpha lies. At a width that is not a multiple of 16, GXM's row stride may differ
      * from the copy's rowBytes, and the sampler read bytes the scan did not: unknown. */
     if (r->width % 16 != 0) return;
-    sAlphaMin[asset] = gxm_palette_alpha_min(gxmPalette, texels, rowBytes * (uint32_t)r->height, depth);
-    GxmSupportVertex outline[GXM_SUPPORT_MAX];
+    const uint8_t *scan = (uint32_t)r->stride == rowBytes ? pixels : texels;
+    sAlphaMin[asset] = gxm_palette_alpha_min(rgba, scan, rowBytes * (uint32_t)r->height, depth);
+    int *lo = malloc((size_t)(2 * (r->height + 1)) * sizeof *lo), *hi = lo + r->height + 1;
+    gxm_alpha_cells(rgba, scan, depth, r->width, r->height, 0, lo, hi);
     GxmSupportBand *bands = malloc((size_t)(r->height + 1) * sizeof *bands);
-    const int bandCount = gxm_alpha_bands(gxmPalette, texels, depth, r->width, r->height, 0, bands, &sBandArea[asset]);
+    const int bandCount = gxm_cells_bands(lo, hi, r->width, r->height, bands, &sBandArea[asset]);
     if (bandCount > 0) {
         sBands[asset] = realloc(bands, (size_t)bandCount * sizeof *bands);
         sBandCount[asset] = (uint16_t)bandCount;
     } else {
         free(bands);
     }
-    const int count = gxm_alpha_support(gxmPalette, texels, depth, r->width, r->height, outline, &sSupportArea[asset]);
+    GxmSupportVertex outline[GXM_SUPPORT_MAX];
+    const int count = gxm_cells_support(lo, hi, r->width, r->height, outline, &sSupportArea[asset]);
+    free(lo);
     if (count == 0) return;
     sSupport[asset] = malloc((size_t)count * sizeof *outline);
     memcpy(sSupport[asset], outline, (size_t)count * sizeof *outline);
@@ -1255,8 +1263,20 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
     return d;
 }
 
-/* Buckets the geometry's triangles by matIndex as the front half does (p4gl_atomic.c gather_triangles_geometry), in triangle order within a
- * bucket: bucket b of all is [b == 0 ? 0 : end[b - 1], end[b]). end has materialCount + 1 entries, all zero on entry. */
+/* Triangle t's vertices into v and its bucket by matIndex, as the front half buckets (p4gl_atomic.c gather_triangles_geometry): a matIndex
+ * past the materials goes to the last bucket, materialCount. -1 for a triangle naming a vertex past the geometry's, which no bucket holds. */
+static int64_t triangle_bucket(const Geometry *g, uint32_t t, uint16_t v[3])
+{
+    const P4PktGeometry *h = g->head;
+    int16_t mat;
+    memcpy(v, g->triangles + t * 8, 6);
+    memcpy(&mat, g->triangles + t * 8 + 6, 2);
+    if (v[0] >= h->vertexCount || v[1] >= h->vertexCount || v[2] >= h->vertexCount) return -1;
+    return (mat >= 0 && (uint32_t)mat < h->materialCount) ? (int64_t)mat : (int64_t)h->materialCount;
+}
+
+/* Buckets the geometry's triangles (triangle_bucket), in triangle order within a bucket: bucket b of all is [b == 0 ? 0 : end[b - 1],
+ * end[b]). end has materialCount + 1 entries, all zero on entry. */
 static void mesh_buckets(const Geometry *g, uint32_t *end, uint16_t *all)
 {
     const P4PktGeometry *h = g->head;
@@ -1273,11 +1293,8 @@ static void mesh_buckets(const Geometry *g, uint32_t *end, uint16_t *all)
         }
         for (uint32_t t = 0; t < h->triangleCount; t++) {
             uint16_t v[3];
-            int16_t mat;
-            memcpy(v, g->triangles + t * 8, 6);
-            memcpy(&mat, g->triangles + t * 8 + 6, 2);
-            if (v[0] >= h->vertexCount || v[1] >= h->vertexCount || v[2] >= h->vertexCount) continue;
-            const uint32_t b = (mat >= 0 && (uint32_t)mat < h->materialCount) ? (uint32_t)mat : h->materialCount;
+            const int64_t b = triangle_bucket(g, t, v);
+            if (b < 0) continue;
             if (pass == 1) memcpy(all + end[b], v, sizeof v);
             end[b] += 3;
         }
@@ -1310,34 +1327,44 @@ static void mesh_index_block(int slot, const Geometry *g)
         if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
                          (unsigned)(sAssetKey[slot] - 1u), (unsigned)(total * sizeof *block));
     }
+    /* Each bucket's bounds, over its vertices once each: a vertex is in about six of its bucket's triangles, and a bound is the same
+     * however often a vertex is seen. */
     float (*box)[6] = malloc(buckets * sizeof *box);
-    for (uint32_t b = 0, i = 0; b < buckets; b++) {
+    if (h->boneCount > 0) sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
+    uint32_t *seenIn = calloc(h->vertexCount, sizeof *seenIn); /* the bucket + 1 that last listed the vertex */
+    uint16_t *vertices = malloc((size_t)total * sizeof *vertices);
+    for (uint32_t b = 0, first = 0; b < buckets; first = end[b++]) {
+        uint32_t count = 0;
+        for (uint32_t i = first; i < end[b]; i++) {
+            if (seenIn[all[i]] == b + 1u) continue;
+            seenIn[all[i]] = b + 1u;
+            vertices[count++] = all[i];
+        }
         for (int c = 0; c < 3; c++) box[b][c] = INFINITY, box[b][3 + c] = -INFINITY;
-        for (; i < end[b]; i++) {
-            const float *p = g->positions + all[i] * 3u;
+        for (uint32_t i = 0; i < count; i++) {
+            const float *p = g->positions + vertices[i] * 3u;
             for (int c = 0; c < 3; c++) box[b][c] = gxm_minf(box[b][c], p[c]), box[b][3 + c] = gxm_maxf(box[b][3 + c], p[c]);
         }
+        if (h->boneCount > 0)
+            sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, vertices, count);
     }
-    if (h->boneCount > 0) {
-        sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
-        for (uint32_t b = 0, first = 0; b < buckets; first = end[b++])
-            sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, all + first, end[b] - first);
-    }
+    free(vertices);
+    free(seenIn);
     free(all);
     sMeshBucketEnd[slot] = end;
     sMeshBucketBox[slot] = box;
     sMeshIndices[slot] = block;
 }
 
-/* Indices [first, first + count) of the geometry's buckets as mesh_buckets lays them out: a bucket in RW's triangle order. */
-static void as_recorded(const Geometry *g, uint32_t first, uint32_t count, uint16_t *out)
+/* The geometry's bucket as mesh_buckets lays it out: its triangles in RW's order. */
+static void as_recorded(const Geometry *g, uint32_t bucket, uint16_t *out)
 {
-    uint32_t *end = calloc(g->head->materialCount + 1, sizeof *end);
-    uint16_t *all = malloc((size_t)g->head->triangleCount * 3 * sizeof *all);
-    mesh_buckets(g, end, all);
-    memcpy(out, all + first, count * sizeof *out);
-    free(end);
-    free(all);
+    for (uint32_t t = 0, n = 0; t < g->head->triangleCount; t++) {
+        uint16_t v[3];
+        if (triangle_bucket(g, t, v) != bucket) continue;
+        memcpy(out + n, v, sizeof v);
+        n += 3;
+    }
 }
 
 /* The draw's indices: format 4 names the geometry's material bucket (materialIndex), so the GL cache's ranges never enter the stream. */
@@ -1358,7 +1385,7 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
     if (*count == 0) return NULL;
     if (sMeshIndices[slot] != NULL) return sMeshIndices[slot] + first;
     uint16_t *out = malloc(*count * 2);
-    as_recorded(g, first, *count, out);
+    as_recorded(g, d->materialIndex, out);
     return out;
 }
 
@@ -1449,17 +1476,16 @@ static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t materi
         if (orderFree) tipsify(d->indices, d->indexCount / 3u, g->head->vertexCount);
     }
     if (b->order == BUCKET_AS_RECORDED || orderFree) return;
-    const uint32_t first = (uint32_t)(d->indices - sMeshIndices[slot]);
     if (b->asRecorded == NULL) {
         b->asRecorded = pool_alloc(&sIndexPool, d->indexCount * sizeof *d->indices);
-        if (b->asRecorded != NULL) as_recorded(g, first, d->indexCount, b->asRecorded);
+        if (b->asRecorded != NULL) as_recorded(g, material, b->asRecorded);
     }
     if (b->asRecorded != NULL) {
         d->indices = b->asRecorded;
         return;
     }
     d->indices = malloc(d->indexCount * sizeof *d->indices);
-    as_recorded(g, first, d->indexCount, d->indices);
+    as_recorded(g, material, d->indices);
     d->heapIndices = 1;
 }
 
@@ -1544,8 +1570,10 @@ static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
 static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
 /* The draw's palette of boneCount bones: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An
- * unskinned geometry, and a skinned one drawn without bones, is placed by the world matrix. */
-static float *mesh_palette(const P4PktDrawMesh *m, const Geometry *g, uint32_t boneCount)
+ * unskinned geometry, and a skinned one drawn without bones, is placed by the world matrix. Kept out of line: GCC inlined it into
+ * read_capture once mesh_buckets lost a caller, and read_capture then ran 0.15 M more instructions a flip than the call had cost
+ * (Vita3K block counts, date94-1370: 0.07 M). */
+__attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, const Geometry *g, uint32_t boneCount)
 {
     const float *nodes = (const float *)(m + 1);
     const P4PktDrawMesh *last = sPaletteMesh;

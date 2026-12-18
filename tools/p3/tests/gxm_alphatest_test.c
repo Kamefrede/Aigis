@@ -89,6 +89,10 @@ int main(void)
     assert(gxm_palette_alpha_min(palette, p8, sizeof p8, 8) == 0x90);
     assert(gxm_palette_alpha_min(palette, p4Low, sizeof p4Low, 4) == 0x90);
     assert(gxm_palette_alpha_min(palette, p4High, sizeof p4High, 4) == 0);
+    /* A texel at the palette's smallest alpha ends the scan; the bound does not depend on where that texel lies. */
+    const uint8_t floorFirst[] = {7, 3, 200}, floorLast[] = {3, 200, 7};
+    assert(gxm_palette_alpha_min(palette, floorFirst, sizeof floorFirst, 8) == 0);
+    assert(gxm_palette_alpha_min(palette, floorLast, sizeof floorLast, 8) == 0);
 
     puts("gxm_alphatest_test: ok");
     return 0;

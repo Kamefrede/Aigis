@@ -34,6 +34,14 @@ static void texture(int depth)
         }
 }
 
+/* The texture's support, as upload_raster finds it: its cells above alpha 0, then their outline. */
+static int support(int depth, GxmSupportVertex *outline, float *area)
+{
+    int lo[H + 1], hi[H + 1];
+    gxm_alpha_cells(sPalette, sTexels, depth, W, H, 0, lo, hi);
+    return gxm_cells_support(lo, hi, W, H, outline, area);
+}
+
 static int address(int i, int n, int mode)
 {
     if (i >= 0 && i < n) return i;
@@ -210,7 +218,7 @@ int main(void)
             texture(depth);
             GxmSupportVertex outline[GXM_SUPPORT_MAX];
             float area;
-            const int count = gxm_alpha_support(sPalette, sTexels, depth, W, H, outline, &area);
+            const int count = support(depth, outline, &area);
             if (count == 0) continue; /* nothing to clip to: the draw stays whole */
             assert(area > 0.0f && area <= GXM_SUPPORT_MAX_AREA);
             shapes++;
@@ -227,7 +235,7 @@ int main(void)
     texture(8);
     GxmSupportVertex outline[GXM_SUPPORT_MAX];
     float area;
-    const int count = gxm_alpha_support(sPalette, sTexels, 8, W, H, outline, &area);
+    const int count = support(8, outline, &area);
     assert(count > 0 && misses(outline, count, 0.5f, 40) == 0);
     assert(misses(outline, count, -0.5f, 40) > 0);
     for (int k = 0; k < count; k++) {
@@ -261,7 +269,7 @@ int main(void)
                 assert(!in_band(band, bands, 0.0f, 0.0f, 0.5f, 31.0f / H));
                 GxmSupportVertex hull[GXM_SUPPORT_MAX];
                 float hullArea;
-                gxm_alpha_support(sPalette, sTexels, depth, W, H, hull, &hullArea);
+                support(depth, hull, &hullArea);
                 assert(bandArea < hullArea);
             }
         }
