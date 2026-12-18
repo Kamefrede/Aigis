@@ -2355,8 +2355,9 @@ static int sLiveDate = DATE_STENCIL;
 /* The fence (design-pipeline section 5): live frames are numbered from 1 as they are submitted, and frame F's main scene, the frame's last,
  * ends with a fragment notification writing F to word 2 + F % 2 of the notification region. One word per context: GXM's wait is for an
  * equal value (Vita3K's, at least), and frame F is the next writer of its word only after the render thread waited for F - 2 on it.
- * Before building frame F the render thread waits for frame F - 1 to retire. */
-#define CONTEXTS 2
+ * Before building frame F the render thread waits for frame F - sInflight to retire: with 2, it builds F while the GPU runs F - 1.
+ * P3GXM_INFLIGHT=1 waits for F - 1, the old serial behaviour, for comparing the two on hardware. */
+static unsigned sInflight = 2;
 
 /* Live timing (P3VITA_DIAG=gpu): the main scene also ends with a vertex notification on word 0. A watcher thread on another core polls the
  * vertex word and the fence words every 100 us and stamps a word whenever it changed, whatever value it reached: it never waits for one
@@ -2547,6 +2548,9 @@ int p3gxm_live_open(int gpuTiming)
     float refresh = 0.0f;
     const int refreshErr = sceDisplayGetRefreshRate(&refresh);
     say("p3gxm: display refresh rate %.6f Hz (0x%08x), %d surfaces\n", (double)refresh, (unsigned)refreshErr, LIVE_SURFACES);
+    const char *inflight = getenv("P3GXM_INFLIGHT");
+    if (inflight != NULL && strcmp(inflight, "1") == 0) sInflight = 1;
+    say("p3gxm: inflight %u (P3GXM_INFLIGHT=1 waits for the frame before; any other value or none, 2)\n", sInflight);
 #if P3GXM_AUDIT
     const char *skip = getenv("P3GXM_FENCE_TEST_SKIP");
     sFenceSkip = skip != NULL && strcmp(skip, "1") == 0;
@@ -2676,9 +2680,9 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     const SceUInt64 start = sceKernelGetProcessTimeWide();
     const unsigned serial = sLiveSerial + 1;
 #if P3GXM_AUDIT
-    if (!sFenceSkip) fence_wait(serial - 1);
+    if (!sFenceSkip && serial > sInflight) fence_wait(serial - sInflight);
 #else
-    fence_wait(serial - 1);
+    if (serial > sInflight) fence_wait(serial - sInflight);
 #endif
     const SceUInt64 fenced = sceKernelGetProcessTimeWide();
     if (sBuildSerial != serial) context_acquire(serial);
