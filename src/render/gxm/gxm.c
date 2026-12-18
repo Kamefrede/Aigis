@@ -1358,9 +1358,29 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     return 1;
 }
 
-/* A clear: one full-canvas quad. Colour (flags 1) writes the RwRGBA, depth (flags 2) writes the far plane with the colour masked. */
+/* The last draw of the pass being read, NULL when it has none yet. */
+static Draw *last_in_pass(void)
+{
+    for (unsigned i = sDrawCount; i > 0; i--)
+        if (sDraws[i - 1].pass == sPass) return &sDraws[i - 1];
+    return NULL;
+}
+
+/* A clear: one full-canvas quad. Colour (flags 1) writes the RwRGBA, depth (flags 2) writes the far plane with the colour masked. A clear
+ * that follows another clear of the same pass with no draw of that pass between joins it: both cover the whole target with depth always
+ * and the same far depth, so the pair leaves the later colour (or the earlier one, when the later masks colour) and the far depth wherever
+ * either wrote depth. */
 static void add_clear(const P4PktClear *c)
 {
+    Draw *before = last_in_pass();
+    if (before != NULL && before->kind == CLEAR) {
+        ImVertex *q = before->vertices;
+        for (int i = 0; i < 4 && (c->flags & 1u); i++)
+            for (int k = 0; k < 4; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
+        if (c->flags & 1u) before->mask = SCE_GXM_COLOR_MASK_ALL;
+        if (c->flags & 2u) before->depthWrite = 1;
+        return;
+    }
     Draw *d = new_draw(NULL, CLEAR, -1.0f);
     ImVertex *q = malloc(4 * sizeof *q);
     const float xy[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
@@ -1879,7 +1899,9 @@ static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
 
 #define BLENDS 10
 
-/* The bench's stand-ins for kFragmentSource, no discard and no uniforms: the vertex colour alone, and the texture times it. */
+/* The vertex colour alone: the colour clears' program (a clear's texture is white, its fog factor 1 and fog colour 0, its FIX 1, so
+ * kUntestedSource gave the same colour), and the bench's stand-in for kFragmentSource with no texture. The bench's other stand-in is the
+ * texture times the vertex colour, with no discard and no uniforms. */
 static const char kColourSource[] = "float4 main(float4 col : TEXCOORD2) : COLOR\n{\n    return col;\n}\n";
 static const char kTexturedSource[] =
     "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, uniform sampler2D tex) : COLOR\n{\n    return tex2D(tex, uv) * col;\n}\n";
@@ -1921,7 +1943,7 @@ static void build_programs(void)
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("frag", kFragmentSource, 1, &sFragProg) ||
-        !program("frag-untested", kUntestedSource, 1, &sUntestedProg))
+        !program("frag-untested", kUntestedSource, 1, &sUntestedProg) || !program("colour", kColourSource, 1, &sColourProg))
         fail("shaders", 0);
     SceGxmVertexAttribute mesh[7], im[4];
     attribute(&mesh[0], &sMeshProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
@@ -1961,6 +1983,10 @@ static void assign_programs(void)
         Draw *d = &sDraws[i];
         const Program *vp = d->kind == MESH ? &sMeshProg : &sImProg;
         d->vp = d->kind == MESH ? sMeshVp : sImVp;
+        if (d->kind == CLEAR) {
+            d->fp[0] = blended_with(&sColourProg, vp, 0, d->mask);
+            continue;
+        }
         d->fp[0] = blended_with(d->testMode == ALPHA_TEST_OFF ? &sUntestedProg : &sFragProg, vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
             d->fp[1] = blended_with(&sFragProg, vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
@@ -2081,6 +2107,21 @@ static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode, cons
     sceGxmSetFragmentProgram(sCtx, fp);
     if (fp != sDateFp) fragment_uniforms(d, testMode);
     gxm_draw(d->primitive, indices, d->indexCount);
+}
+
+/* A clear writes colour with the colour program, or only depth with the fragment program disabled: the ISP writes the depth and no
+ * fragment is shaded, as vitaGL's glClear clears depth. The bench's switches leave clears as they are. */
+static void draw_clear(const Draw *d, const void *indices)
+{
+    set_depth(0, d->depthWrite);
+    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
+    if (d->mask != SCE_GXM_COLOR_MASK_NONE) {
+        gxm_draw(d->primitive, indices, d->indexCount);
+        return;
+    }
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    gxm_draw(d->primitive, indices, d->indexCount);
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
 
 /* One frame, every draw in record order; a group in `skip` is left out (the per-kind split is the difference). */
@@ -2205,6 +2246,10 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             continue;
         }
         if (seeded == 0) sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+        if (d->kind == CLEAR) {
+            draw_clear(d, idx);
+            continue;
+        }
         if (d->kind != MESH) {
             set_depth(d->depthTest, d->depthWrite);
             override_state(i);
@@ -2959,7 +3004,7 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
 {
     const SceUID thread = replay_open(data, size, source);
     if (thread < 0) return 1;
-    if (!program("bench-colour", kColourSource, 1, &sColourProg) || !program("bench-textured", kTexturedSource, 1, &sTexturedProg)) fail("bench shaders", 0);
+    if (!program("bench-textured", kTexturedSource, 1, &sTexturedProg)) fail("bench shaders", 0);
     const SceGxmProgramParameter *texturedTex = param(sTexturedProg.gxp, "tex");
     if (texturedTex == NULL || sceGxmProgramParameterGetResourceIndex(texturedTex) != sceGxmProgramParameterGetResourceIndex(sTex))
         fail("bench-textured sampler unit", 0);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise|clears|seed-bbox ...]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise|seed-bbox ...]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_vertex_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes, the what-ifs
@@ -18,7 +18,8 @@ buffer, so a fragment is counted shaded only when the GPU would shade it:
 
 `--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
 FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter,
-and kUntestedSource (no discard) for a draw with no test.
+and kUntestedSource (no discard) for a draw with no test; a clear joins the clear before it in its pass, and is drawn with the colour-only
+program, or, when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware).
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -615,7 +616,8 @@ def triangles_from(prim, idx, pos, size, cull):
 # ---- How a build draws the capture -------------------------------------------------------------------------------------------------------
 
 class Pass:
-    """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed."""
+    """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
+    the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
     __slots__ = ("draw", "program", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded")
 
     def __init__(self, draw, program, blend, depth_test, depth_write, second=False):
@@ -625,10 +627,20 @@ class Pass:
         self.rasterised = self.shaded = 0.0
 
 
+def joined_clear(before, clear):
+    """gxm.c add_clear: a clear following a clear of the same pass joins it."""
+    d = Draw(CLEAR, before.target)
+    for k, v in vars(before).items():
+        setattr(d, k, v)
+    d.depthWrite = before.depthWrite or clear.depthWrite
+    d.mask_all = before.mask_all or clear.mask_all
+    d.mask_none = not d.mask_all
+    return d
+
+
 def build_passes(cap, as_of, bench=None, what_if=()):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
-    what_if (main only): "clears" draws a depth-only clear with the fragment program disabled and a colour clear with a colour-only
-    program; "seed-bbox" clips each stencil seed to its DATE run's bounding box (32-pixel tiles)."""
+    what_if (main only): "seed-bbox" clips each stencil seed to its DATE run's bounding box (32-pixel tiles)."""
     bench = bench or {}
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
@@ -638,11 +650,15 @@ def build_passes(cap, as_of, bench=None, what_if=()):
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
+        if d.kind == CLEAR and as_of == "main":
+            # gxm.c draw_clear: the colour program, or depth alone with the fragment program disabled; the bench's switches leave it
+            seeded[d.target] = False
+            if out and out[-1].draw.kind == CLEAR:
+                d = joined_clear(out.pop().draw, d)
+            out.append(Pass(d, "colour" if d.mask_all else "none", 0, 0, d.depthWrite))
+            continue
         if d.kind == CLEAR:
-            mode, depth_write = 0, d.depthWrite
-            program = "uber" if as_of == "c0f545a" else "untested"
-            if "clears" in what_if:
-                program = "none" if d.mask_none else "colour"
+            mode, depth_write, program = 0, d.depthWrite, "uber"
         elif as_of == "c0f545a":
             mode, nodw = alpha_test_c0f(d.test1, d.date) if d.extra is None else (0, 0)
             depth_write = 0 if nodw else d.depthWrite
@@ -740,6 +756,15 @@ def rasterise(passes, size, scale):
                 if i1 <= i0:
                     continue
                 raster += i1 - i0
+                if p.program == "none":
+                    if dw:
+                        zr = B * y + C
+                        drow = depth[j]
+                        for i in range(i0, i1):
+                            z = A * ((i + 0.5) * scale) + zr
+                            if not dt or z <= drow[i]:
+                                drow[i] = z
+                    continue
                 if not dt and not dw and not opaque:
                     # every fragment shades; the deferred opaque fragments under it shade first, so none stays deferred
                     pending[j][i0:i1] = [None] * (i1 - i0)
@@ -847,7 +872,6 @@ def klass(p, d):
 
 WHAT_IFS = {
     "specialise": "per-feature fragment programs (design-fp-specialise change 2): texture, discard, fog, FIX only where the draw uses them",
-    "clears": "depth-only clears with the fragment program disabled, the colour clear with a colour-only program",
     "seed-bbox": "each DATE stencil seed clipped to its DATE run's bounding box instead of the whole target",
 }
 
@@ -1120,7 +1144,7 @@ def table(params, scale):
             alt = totals(predict(cap, "main", params, scale, (k,))[2])
             what[k].append((name, sum(new), sum(alt)))
         both = totals(predict(cap, "main", params, scale, tuple(WHAT_IFS))[2])
-        what.setdefault("all three", []).append((name, sum(new), sum(both)))
+        what.setdefault("together", []).append((name, sum(new), sum(both)))
     print("what-if at main (ms per frame with target scenes: main -> with the change):")
     for k, got in what.items():
         print(f"  {k}: {WHAT_IFS.get(k, 'every change above together')}")
