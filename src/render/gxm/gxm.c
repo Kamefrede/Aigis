@@ -20,6 +20,7 @@
 
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
+#include "cover.h"
 #include "gxm.h"
 
 #include "png.h"
@@ -845,7 +846,10 @@ typedef struct {
     float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
     uint8_t clip;          /* enum Clip */
     uint8_t afterStamp;    /* Im2D blended by Ad over the pixels of a stamp drawn just before: reads only the alpha the stamp wrote */
-    uint8_t alphaRewritten; /* CLIP_LAYER: a later draw rewrites every pixel's alpha before any draw reads it (alpha_rewritten) */
+    uint8_t alphaRewritten; /* CLIP_LAYER: a later draw rewrites every pixel's alpha before any draw reads it (alpha_reads) */
+    uint8_t alphaAlone;     /* writes alpha alone, and no stamp's layer reads it: drawn only over alphaRead (alpha_reads) */
+    uint16_t alphaRead[4];  /* alphaAlone: x0, y0, x1, y1 (ends exclusive), the pixels whose alpha a later draw reads before a draw rewrites
+                             * them all; empty (x1 <= x0) when none */
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support */
@@ -1755,7 +1759,7 @@ static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2],
  * pass only where the stencil holds it, and the layer is drawn again where it does not with its alpha write alone, blending off (Draw.fill:
  * the vertex colour, or the texture too when the texture's alpha is not 1 everywhere: the As it wrote). A pixel's stencil holds the value
  * when its centre is in the polygon, and every fragment whose texture position can read alpha has its centre there; the rest are the
- * fragments drawn again for alpha, unless a later draw rewrites every alpha before any draw reads it (alpha_rewritten). Both draws keep
+ * fragments drawn again for alpha, unless a later draw rewrites every alpha before any draw reads it (alpha_reads). Both draws keep
  * their depth test and write no depth, so they cover the same pixels.
  * A stamp is a candidate when it writes alpha alone, with no alpha test and no depth write, on a texture with a support, and the polygon
  * spares about CLIP_MIN_PIXELS or more: the stencil draw and the alpha draw cost two draws' vertex work (about 4 us, gpu-model.py
@@ -1867,46 +1871,96 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     d->supportCount = (uint8_t)count;
 }
 
-/* 1 when draw d writes alpha at every pixel of its target, whatever was there: a colour clear, or an Im2D rectangle reaching past the
- * target's four corners in two triangles split along a diagonal, with no depth test, no alpha test and no stencil cut. */
-static int rewrites_all_alpha(const Draw *d)
+/* Draw d's corner triangles (cover.h) into out, when it writes alpha at every pixel they cover, whatever was there: an Im2D draw of one or
+ * two triangles with no depth test, no alpha test and no stencil cut. Returns how many; 0 for any other draw. */
+static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
 {
-    if (d->kind == CLEAR) return d->mask == SCE_GXM_COLOR_MASK_ALL;
-    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest ||
-        triangle_count(d->primitive, d->indexCount) != 2)
-        return 0;
+    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
+    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
+    if (triangles == 0 || triangles > 2) return 0;
     uint16_t corner[2][3];
     triangle_corners(d->primitive, d->indices, d->indexCount, corner);
     const ImVertex *v = d->vertices;
-    unsigned missing[2];
-    for (int t = 0; t < 2; t++) {
-        unsigned seen = 0;
-        for (int k = 0; k < 3; k++) {
-            const float *p = v[corner[t][k]].pos;
-            if (p[3] != 1.0f || (p[0] > -1.0f && p[0] < 1.0f) || (p[1] > -1.0f && p[1] < 1.0f)) return 0;
-            seen |= 1u << ((p[0] >= 1.0f) | (p[1] >= 1.0f) << 1);
-        }
-        if (seen == 15u || __builtin_popcount(seen) != 3) return 0;
-        missing[t] = 15u & ~seen;
+    for (uint32_t t = 0; t < triangles; t++) {
+        const float *const p[3] = {v[corner[t][0]].pos, v[corner[t][1]].pos, v[corner[t][2]].pos};
+        if (!gxm_corner_triangle(p, &out[t])) return 0;
     }
-    /* corner bits 0 (-,-), 1 (+,-), 2 (-,+), 3 (+,+): the triangles miss opposite corners, so they meet along the other diagonal */
-    return (missing[0] | missing[1]) == 9u || (missing[0] | missing[1]) == 6u;
+    return (int)triangles;
 }
 
-/* Each cut layer's alphaRewritten: walking each pass backwards, whether a draw that rewrites every alpha comes after it before any draw
- * that reads alpha (a DATE draw, a feedback draw, one blended by Ad other than a stamp's layer). The layer's alpha outside the stamp's
- * support is then never read: its alpha redraw can be left out. A frame's last alpha is read by the next frame's frame raster, so a
- * layer with no such draw after it keeps its redraw. */
-static void alpha_rewritten(void)
+/* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
+ * empty when x1 <= x0), and the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover
+ * together rewrites them all at the earlier one). */
+typedef struct {
+    uint16_t read[4];
+    GxmCornerTriangle corner[4];
+    uint8_t corners;
+} AlphaAhead;
+
+static void box_union(uint16_t box[4], const uint16_t add[4])
 {
-    uint8_t ahead[MAX_PASSES] = {0};
+    if (add[2] <= add[0] || add[3] <= add[1]) return;
+    if (box[2] <= box[0] || box[3] <= box[1]) {
+        memcpy(box, add, 4 * sizeof *box);
+        return;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (add[k] < box[k]) box[k] = add[k];
+        if (add[k + 2] > box[k + 2]) box[k + 2] = add[k + 2];
+    }
+}
+
+/* Draw d's alpha writes, then its reads, into what the draws from d on read of the alpha before d. */
+static void alpha_ahead(AlphaAhead *a, const Draw *d)
+{
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
+    GxmCornerTriangle corner[2];
+    const int triangles = corner_triangles(d, corner);
+    int rewrites = d->kind == CLEAR && d->mask == SCE_GXM_COLOR_MASK_ALL;
+    for (int t = 0; t < triangles && !rewrites; t++) {
+        const GxmCornerTriangle *opposite = &a->corner[corner[t].missing ^ 3u];
+        rewrites = (a->corners & 1u << (corner[t].missing ^ 3u)) && gxm_corner_triangles_cover(&corner[t], opposite);
+        a->corner[corner[t].missing] = corner[t];
+        a->corners |= (uint8_t)(1u << corner[t].missing);
+    }
+    if (rewrites) {
+        memset(a->read, 0, sizeof a->read);
+        a->corners = 0;
+    }
+    /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments); a feedback draw and a draw
+     * blended by Ad, other than a stamp's layer, wherever they land. */
+    if (d->date) box_union(a->read, d->box);
+    else if (d->feedback || ((d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp)) memcpy(a->read, whole, sizeof whole);
+    else return;
+    a->corners = 0;
+}
+
+/* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
+ * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
+ * cut layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when its alpha redraw is left out. */
+static void alpha_reads(void)
+{
+    static AlphaAhead ahead[MAX_PASSES];
+    for (unsigned p = 0; p < MAX_PASSES; p++) {
+        unsigned width, height;
+        target_size(p, &width, &height);
+        const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
+        memcpy(ahead[p].read, whole, sizeof whole);
+        ahead[p].corners = 0;
+    }
     for (unsigned i = sDrawCount; i-- > 0;) {
         Draw *d = &sDraws[i];
         if (d->pass >= MAX_PASSES) continue;
-        if (d->clip == CLIP_LAYER) d->alphaRewritten = ahead[d->pass];
-        const int reads = d->date || d->feedback || ((d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp);
-        if (reads) ahead[d->pass] = 0;
-        else if (rewrites_all_alpha(d)) ahead[d->pass] = 1;
+        AlphaAhead *a = &ahead[d->pass];
+        if (d->clip == CLIP_LAYER) d->alphaRewritten = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
+        const int stamp = i + 1 < sDrawCount && sDraws[i + 1].afterStamp;
+        if (writes_alpha_alone(d) && d->clip == CLIP_NONE && !stamp) {
+            d->alphaAlone = 1;
+            memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
+        }
+        alpha_ahead(a, d);
     }
 }
 
@@ -2309,13 +2363,17 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u\n", (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims,
         dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight);
     if (!sLive) say_alpha_tests("p3replay");
-    alpha_rewritten();
-    unsigned pairs = 0, rewritten = 0;
+    alpha_reads();
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
-        pairs += sDraws[i].clip == CLIP_STAMP;
-        rewritten += sDraws[i].alphaRewritten;
+        const Draw *d = &sDraws[i];
+        pairs += d->clip == CLIP_STAMP;
+        rewritten += d->alphaRewritten;
+        alone += d->alphaAlone;
+        unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
     }
-    if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw\n", pairs, rewritten);
+    if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
+                    " drawn where it is read, %u of them left out\n", pairs, rewritten, alone, unread);
     return sDrawCount > 0;
 }
 
@@ -3063,7 +3121,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     int seeded = 0;
     unsigned stencilRef = 0; /* the stencil value the scene took last (next_stencil_ref) */
     unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
-    /* alpha_rewritten holds when every draw is drawn: a variant that leaves one out may leave out the draw that rewrites alpha */
+    /* alpha_reads holds when every draw is drawn: a variant that leaves one out may leave out a draw that rewrites or reads alpha */
     const int everyDraw = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u;
     const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
     const void *palette = NULL;
@@ -3137,6 +3195,21 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             }
             if (bench_draws_differ()) {
                 bench_issue(d, &sImProg, idx);
+                continue;
+            }
+            if (d->alphaAlone && everyDraw) {
+                const uint16_t *box = d->alphaRead;
+                if (box[2] <= box[0] || box[3] <= box[1]) continue;
+                /* The region clip works in whole tiles: the box widened to them, so no rounding of its edges can drop a pixel it holds
+                 * (Vita3K rounds an inclusive end on a tile edge down to the tile before). */
+                unsigned width, height;
+                target_size(pass, &width, &height);
+                const unsigned x1 = (box[2] + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u);
+                const unsigned y1 = (box[3] + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u);
+                sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, box[0] & ~(SCE_GXM_TILE_SIZEX - 1u), box[1] & ~(SCE_GXM_TILE_SIZEY - 1u),
+                                    (x1 < width ? x1 : width) - 1u, (y1 < height ? y1 : height) - 1u);
+                issue(d, 0, idx);
+                sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, width - 1, height - 1);
                 continue;
             }
             /* A pair is cut only when both its draws are drawn: a stamp alone writes Ad = 0 where its support is not, and a layer alone

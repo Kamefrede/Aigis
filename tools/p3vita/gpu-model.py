@@ -24,9 +24,11 @@ when it writes depth alone, with the fragment program disabled (costed as no fra
 seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target; a stamp writing alpha alone and the layer blended
 by that alpha after it (gxm.c clip_to_support) shade only inside the stamp's alpha-support polygon, which a stencil draw with the fragment
 program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write, unless a later draw rewrites
-every alpha before any draw reads it (gxm.c alpha_rewritten); blending is off where it cannot change a pixel (gxm.c new_draw, main_blend): on a
+every alpha before any draw reads it (gxm.c alpha_reads); blending is off where it cannot change a pixel (gxm.c new_draw, main_blend): on a
 draw writing alpha alone (costed as the bench's no-blend saving, measured with every channel written: UNVERIFIED for an alpha-only write)
-and on an over-blend whose every fragment has alpha 1, which is then opaque.
+and on an over-blend whose every fragment has alpha 1, which is then opaque; a draw writing alpha alone that no stamp's layer reads is
+drawn only over the box where a later draw reads that alpha before a rewrite, through a region clip of whole 32 x 32 tiles, and not at all
+when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw).
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -273,6 +275,7 @@ class Draw:
         self.cut_polygon = None  # the stamp's support polygon on its target
         self.after_stamp = False  # gxm.c Draw.afterStamp: blended by Ad over the pixels of the stamp drawn just before
         self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a cut layer whose alpha redraw is left out
+        self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
 
 
@@ -965,40 +968,74 @@ def cut_pairs(cap):
         if poly is None:
             continue
         a.cut, b.cut, a.cut_polygon = "stamp", "layer", poly
-    alpha_rewritten(cap)
+    alpha_reads(cap)
 
 
-def rewrites_all_alpha(d, size):
-    """gxm.c rewrites_all_alpha: a colour clear, or an untested Im2D rectangle past the target's corners in two triangles along a diagonal."""
-    if d.kind == CLEAR:
-        return d.mask_all
-    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or len(d.triangles) != 2 or \
+def corner_triangles(d, size):
+    """gxm.c corner_triangles (cover.h gxm_corner_triangle): for an untested Im2D draw of one or two triangles with no depth test and no
+    stencil cut, each triangle's (missing corner, its diagonal's ends) when every one has its vertices at or beyond three target corners;
+    [] for any other draw."""
+    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or not 0 < len(d.triangles) <= 2 or \
             alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0] != 0:
-        return False
+        return []
     w, h = size
-    missing = []
+    out = []
     for t in d.triangles:
-        seen = set()
+        at = {}
         for x, y in ((t[0], t[1]), (t[3], t[4]), (t[6], t[7])):
             if 0 < x < w or 0 < y < h:
-                return False
-            seen.add((x >= w, y >= h))
-        if len(seen) != 3:
-            return False
-        missing.append(({(False, False), (True, False), (False, True), (True, True)} - seen).pop())
-    return missing[0][0] != missing[1][0] and missing[0][1] != missing[1][1]
+                return []
+            at[(x >= w) | (y >= h) << 1] = (x, y)
+        if len(at) != 3:
+            return []
+        missing = ({0, 1, 2, 3} - set(at)).pop()
+        out.append((missing, {at[missing ^ 1], at[missing ^ 2]}))
+    return out
 
 
-def alpha_rewritten(cap):
-    """gxm.c alpha_rewritten: a cut layer leaves out its alpha redraw when a draw rewriting every alpha follows it before any alpha reader."""
-    ahead = {}
-    for d in reversed(cap.draws):
+def box_union(box, add):
+    """gxm.c box_union: the box holding both (an empty one, x1 <= x0 or y1 <= y0, adds nothing)."""
+    if add[2] <= add[0] or add[3] <= add[1]:
+        return box
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return add
+    return (min(box[0], add[0]), min(box[1], add[1]), max(box[2], add[2]), max(box[3], add[3]))
+
+
+def alpha_reads(cap):
+    """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
+    whose alpha some later draw reads before a rewrite: a colour clear, or two corner triangles missing opposite corners on one diagonal,
+    rewrite it all; a DATE draw reads its box, a feedback draw or one blended by Ad (other than a stamp's layer) the whole target. A draw
+    writing alpha alone that no stamp's layer reads gets that box (alpha_read); a cut layer leaves out its alpha redraw when it is empty."""
+    ahead = {t: [(0, 0) + size, {}] for t, size in cap.targets.items()}
+    for n in range(len(cap.draws) - 1, -1, -1):
+        d = cap.draws[n]
+        a = ahead[d.target]
+        w, h = cap.targets[d.target]
+        empty = a[0][2] <= a[0][0] or a[0][3] <= a[0][1]
         if d.cut == "layer":
-            d.alpha_rewritten = ahead.get(d.target, False)
-        if d.date or d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
-            ahead[d.target] = False
-        elif rewrites_all_alpha(d, cap.targets[d.target]):
-            ahead[d.target] = True
+            d.alpha_rewritten = empty
+        stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
+        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
+        d.alpha_read = None
+        if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
+                and not d.cut and not stamp:
+            d.alpha_read = a[0]
+        rewrites = d.kind == CLEAR and d.mask_all
+        for missing, ends in corner_triangles(d, (w, h)):
+            if rewrites:
+                break
+            rewrites = a[1].get(missing ^ 3) == ends
+            a[1][missing] = ends
+        if rewrites:
+            a[0], a[1] = (0, 0, 0, 0), {}
+        if d.date:
+            a[0] = box_union(a[0], d.box)
+        elif d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
+            a[0] = (0, 0, w, h)
+        else:
+            continue
+        a[1] = {}
 
 
 def split_by_polygon(triangles, poly):
@@ -1197,7 +1234,15 @@ def build_passes(cap, as_of, bench=None):
             program, features = bench["fp"], None
         blend = 0 if bench.get("no_blend") else d.blend
         depth_test, dw = (0, 0) if bench.get("no_depth") else (d.depthTest, depth_write)
-        if cutting and d.cut == "stamp":
+        if cutting and d.alpha_read is not None:
+            # gxm.c draw_pass: drawn only over the pixels whose alpha is read, through a region clip of whole 32 x 32 tiles
+            x0, y0, x1, y1 = d.alpha_read
+            if x1 <= x0 or y1 <= y0:
+                continue
+            w, h = cap.targets[d.target]
+            x0, y0, x1, y1 = x0 // 32 * 32, y0 // 32 * 32, min(w, -(-x1 // 32) * 32), min(h, -(-y1 // 32) * 32)
+            d = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
+        elif cutting and d.cut == "stamp":
             # gxm.c stencil_support: the polygon into the stencil, the ISP alone; then the stamp and its layer inside it
             poly = [(x, y, 0.5) for x, y in d.cut_polygon]
             stencil = with_triangles(d, [poly[0] + poly[k] + poly[k + 1] for k in range(1, len(poly) - 1)], "support stencil")
