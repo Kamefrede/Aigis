@@ -743,6 +743,7 @@ typedef struct {
     uint8_t cull;        /* SceGxmCullMode */
     float fogColour[4];
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
+    uint16_t box[4];     /* DATE: x0, y0, x1, y1 (ends exclusive), pixels of its target holding every fragment it can draw */
 } Draw;
 
 typedef struct {
@@ -1156,6 +1157,171 @@ static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
     return 1;
 }
 
+/* ---- DATE boxes: where a DATE draw's fragments can land, so its stencil seed covers only that (draw_pass) ---- */
+
+/* A geometry's bounds for the box of a skinned draw without skinning its vertices: each bone's sphere around the geometry-space positions of
+ * the vertices it moves (weight other than 0; radius -1 for none), and the range of the vertices' weight sums (weightMin -1: a negative
+ * weight, which no box bounds). Built from the vertices the GPU reads (mesh_vertices), at the geometry's first DATE draw. */
+typedef struct {
+    float (*sphere)[4]; /* centre x, y, z, radius */
+    float weightMin, weightMax;
+} BoneBounds;
+static BoneBounds sBoneBounds[MAX_ASSETS];
+
+static BoneBounds bone_bounds(const MeshVertex *v, uint32_t count, uint32_t bones)
+{
+    BoneBounds b = {calloc(bones, sizeof *b.sphere), INFINITY, -INFINITY};
+    float(*lo)[3] = malloc(bones * sizeof *lo), (*hi)[3] = malloc(bones * sizeof *hi);
+    for (uint32_t i = 0; i < bones; i++)
+        for (int c = 0; c < 3; c++) lo[i][c] = INFINITY, hi[i][c] = -INFINITY;
+    for (uint32_t i = 0; i < count; i++) {
+        float sum = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            const float w = v[i].boneWeight[k];
+            const uint8_t bone = v[i].boneIndex[k];
+            sum += w;
+            if (w < 0.0f) b.weightMin = -1.0f;
+            if (w == 0.0f) continue;
+            for (int c = 0; c < 3; c++) {
+                lo[bone][c] = fminf(lo[bone][c], v[i].pos[c]);
+                hi[bone][c] = fmaxf(hi[bone][c], v[i].pos[c]);
+            }
+        }
+        if (b.weightMin >= 0.0f) b.weightMin = fminf(b.weightMin, sum);
+        b.weightMax = fmaxf(b.weightMax, sum);
+    }
+    for (uint32_t i = 0; i < bones; i++) {
+        b.sphere[i][3] = -1.0f;
+        if (lo[i][0] > hi[i][0]) continue;
+        float r2 = 0.0f, size = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            b.sphere[i][c] = 0.5f * (lo[i][c] + hi[i][c]);
+            const float half = 0.5f * (hi[i][c] - lo[i][c]);
+            r2 += half * half;
+            size += fabsf(b.sphere[i][c]) + half;
+        }
+        b.sphere[i][3] = sqrtf(r2) + 1e-5f * size; /* the half diagonal, plus the rounding of the centre and the root */
+    }
+    free(lo);
+    free(hi);
+    return b;
+}
+
+static void target_size(unsigned pass, unsigned *width, unsigned *height)
+{
+    const int onTarget = pass > 0 && pass < MAX_PASSES;
+    *width = onTarget ? sTargetW[sPassSlot[pass]] : WIDTH;
+    *height = onTarget ? sTargetH[sPassSlot[pass]] : HEIGHT;
+}
+
+/* The box from bounds on the clip coordinates of every point the draw can rasterise: x in [x0, x1], y in [y0, y1], w in [w0, w1]. The
+ * viewport maps x / w and y / w to pixels (begin_scene); with w > 0 throughout, the extremes of x / w lie at the corners. A point with w
+ * near 0 or below may need clipping that no box from these bounds holds: the whole target. One pixel of margin covers the GPU's rounding. */
+static void full_box(Draw *d)
+{
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    d->box[0] = d->box[1] = 0;
+    d->box[2] = (uint16_t)width;
+    d->box[3] = (uint16_t)height;
+}
+
+/* A pixel edge from a normalised device coordinate, rounded outward by `out` (-1 or 1) with a pixel to spare, within the target. */
+static uint16_t box_edge(float ndc, float size, float out)
+{
+    const float pixel = size * 0.5f * (1.0f + fminf(fmaxf(ndc, -2.0f), 2.0f));
+    const float edge = out < 0.0f ? floorf(pixel) - 1.0f : ceilf(pixel) + 1.0f;
+    return (uint16_t)fminf(fmaxf(edge, 0.0f), size);
+}
+
+static void clip_box(Draw *d, const float x[2], const float y[2], const float w[2])
+{
+    if (!(w[0] > 1e-6f) || !isfinite(x[0] + x[1] + y[0] + y[1] + w[1])) {
+        full_box(d);
+        return;
+    }
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    const float nx0 = fminf(x[0] / w[0], x[0] / w[1]), nx1 = fmaxf(x[1] / w[0], x[1] / w[1]);
+    const float ny0 = fminf(y[0] / w[0], y[0] / w[1]), ny1 = fmaxf(y[1] / w[0], y[1] / w[1]);
+    d->box[0] = box_edge(nx0, (float)width, -1.0f);
+    d->box[2] = box_edge(nx1, (float)width, 1.0f);
+    d->box[1] = box_edge(-ny1, (float)height, -1.0f); /* the viewport flips y */
+    d->box[3] = box_edge(-ny0, (float)height, 1.0f);
+}
+
+/* A mesh draw's box. The vertex program puts a vertex at clip row . (sum of w_k B_k g, 1) for its bones' palette rows B_k and geometry-space
+ * position g: with s the weight sum and x_k = row . (B_k g, 1), that is s * (a mix of the x_k with weights w_k / s) + (1 - s) * t, t the
+ * row's constant. Bone k's g lie in its sphere, so x_k lies within the row through B_k of the sphere's centre, give or take the radius
+ * times the length of the row's linear part through B_k; the mix lies within the bones' extremes, and the whole is bilinear in s and the
+ * mix, so its extremes are at the corners of the weight sums' range. */
+static void mesh_box(Draw *d, const BoneBounds *b)
+{
+    const float *row[3] = {d->u, d->u + 4, d->u + 12}; /* clip x, y, w */
+    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (uint32_t i = 0; i < d->boneCount && b->weightMin >= 0.0f; i++) {
+        const float *s = b->sphere[i], *m = d->bones + i * 12;
+        if (s[3] < 0.0f) continue;
+        float world[3];
+        for (int r = 0; r < 3; r++) world[r] = m[r * 4] * s[0] + m[r * 4 + 1] * s[1] + m[r * 4 + 2] * s[2] + m[r * 4 + 3];
+        for (int a = 0; a < 3; a++) {
+            const float *c = row[a];
+            const float centre = c[0] * world[0] + c[1] * world[1] + c[2] * world[2] + c[3];
+            float length2 = 0.0f;
+            for (int col = 0; col < 3; col++) {
+                const float g = c[0] * m[col] + c[1] * m[4 + col] + c[2] * m[8 + col];
+                length2 += g * g;
+            }
+            const float extent = s[3] * sqrtf(length2);
+            lo[a] = fminf(lo[a], centre - extent);
+            hi[a] = fmaxf(hi[a], centre + extent);
+        }
+    }
+    if (b->weightMin < 0.0f) {
+        full_box(d);
+        return;
+    }
+    if (lo[0] > hi[0]) {
+        memset(d->box, 0, sizeof d->box);
+        return;
+    }
+    float x[3][2];
+    for (int a = 0; a < 3; a++) {
+        const float t = row[a][3], sums[2] = {b->weightMin, b->weightMax}, ends[2] = {lo[a], hi[a]};
+        x[a][0] = INFINITY;
+        x[a][1] = -INFINITY;
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++) {
+                const float v = sums[i] * ends[j] + (1.0f - sums[i]) * t;
+                x[a][0] = fminf(x[a][0], v);
+                x[a][1] = fmaxf(x[a][1], v);
+            }
+        const float slack = 1e-5f * (fabsf(x[a][0]) + fabsf(x[a][1])); /* this arithmetic's rounding against the vertex program's */
+        x[a][0] -= slack;
+        x[a][1] += slack;
+    }
+    clip_box(d, x[0], x[1], x[2]);
+}
+
+/* The last DATE mesh draw's palette, clip rows and box: an atomic's material draws share a palette (add_mesh), and under one camera a box.
+ * Reset with the palette, per stream. */
+static const float *sBoxBones;
+static float sBoxClip[16];
+static uint16_t sBoxLast[4];
+
+/* An Im draw's box, from its clip-space vertices. */
+static void im_box(Draw *d)
+{
+    const ImVertex *v = d->vertices;
+    float x[2] = {INFINITY, -INFINITY}, y[2] = {INFINITY, -INFINITY}, w[2] = {INFINITY, -INFINITY};
+    for (uint32_t i = 0; i < d->vertexBytes / sizeof *v; i++) {
+        x[0] = fminf(x[0], v[i].pos[0]), x[1] = fmaxf(x[1], v[i].pos[0]);
+        y[0] = fminf(y[0], v[i].pos[1]), y[1] = fmaxf(y[1], v[i].pos[1]);
+        w[0] = fminf(w[0], v[i].pos[3]), w[1] = fmaxf(w[1], v[i].pos[3]);
+    }
+    clip_box(d, x, y, w);
+}
+
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
     const int slot = asset_slot(m->geometry);
@@ -1226,6 +1392,17 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
     uv_transform(d, mat ? mat->uv : noTransform);
+    if (d->date) {
+        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = bone_bounds(v, h->vertexCount, d->boneCount);
+        if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
+            memcpy(d->box, sBoxLast, sizeof d->box);
+        } else {
+            mesh_box(d, &sBoneBounds[slot]);
+            sBoxBones = d->bones;
+            memcpy(sBoxClip, d->u, sizeof sBoxClip);
+            memcpy(sBoxLast, d->box, sizeof sBoxLast);
+        }
+    }
     if (mat == NULL) return 1;
 
     /* RpMatFX, in p4gl_atomic.c's order: the dual pass (effects 4 and 6), then the environment pass (2). Both draw the same triangles
@@ -1355,6 +1532,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->vertexBytes = im->vertexCount * sizeof *out;
     d->indexCount = count;
     d->primitive = primitive;
+    if (d->date) im_box(d);
     return 1;
 }
 
@@ -1466,6 +1644,8 @@ static void asset_free(int slot)
     free(sMeshBucketEnd[slot]);
     sMeshIndices[slot] = NULL;
     sMeshBucketEnd[slot] = NULL;
+    free(sBoneBounds[slot].sphere);
+    sBoneBounds[slot].sphere = NULL;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
     sAlphaMin[slot] = -1;
     sAssetGuest[slot] = 0;
@@ -1512,6 +1692,7 @@ static int read_capture(const uint8_t *data, size_t size)
 
     if (size < sizeof(P4PktChunk) + sizeof *file || file->magic != P4PKT_MAGIC || file->version != P4PKT_VERSION) return 0;
     sPaletteMesh = NULL;
+    sBoxBones = NULL;
     sPassCount = 1;
     sPass = 0;
     for (size_t at = 0; at + sizeof(P4PktChunk) <= size;) {
@@ -2188,18 +2369,66 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
     live_end_scene(firstEnd);
 }
 
+/* 1 when draw i is not drawn in this pass: another pass's, a group in `skip`, a variant's or the probe's. */
+static int left_out(unsigned i, unsigned pass, unsigned skip)
+{
+    const Draw *d = &sDraws[i];
+    return d->pass != pass || (skip & (1u << d->group)) || (sSkipBlend & (1u << d->blend)) || (sSkipKind & (1u << d->kind)) ||
+           (sOv.only != ~0u && i != 0 && i != sOv.only);
+}
+
+/* The union of the boxes of the DATE run draw `first` starts: the DATE draws drawn after it until a draw drawn that is not DATE. */
+static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4])
+{
+    memcpy(box, sDraws[first].box, 4 * sizeof *box);
+    for (unsigned i = first + 1; i < sDrawCount && i < sLimit; i++) {
+        if (left_out(i, pass, skip)) continue;
+        const Draw *d = &sDraws[i];
+        if (!d->date) break;
+        if (d->box[2] <= d->box[0] || d->box[3] <= d->box[1]) continue;
+        if (box[2] <= box[0] || box[3] <= box[1]) {
+            memcpy(box, d->box, 4 * sizeof *box);
+            continue;
+        }
+        for (int k = 0; k < 2; k++) {
+            if (d->box[k] < box[k]) box[k] = d->box[k];
+            if (d->box[k + 2] > box[k + 2]) box[k + 2] = d->box[k + 2];
+        }
+    }
+}
+
+/* A stencil quad over a box of the pass's target, stencil always replaced by `ref`, which stays the reference: the DATE seed (ref > 0), where
+ * the seed program keeps only fragments whose live alpha has GS bit 7, or a reset to 0 with the fragment program disabled. An empty box
+ * draws nothing. */
+static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, SceSize *used)
+{
+    sceGxmSetFrontStencilRef(sCtx, ref);
+    if (box[2] <= box[0] || box[3] <= box[1]) return;
+    unsigned width, height;
+    target_size(pass, &width, &height);
+    const float x0 = (float)box[0] / (float)width * 2.0f - 1.0f, x1 = (float)box[2] / (float)width * 2.0f - 1.0f;
+    const float y0 = 1.0f - (float)box[3] / (float)height * 2.0f, y1 = 1.0f - (float)box[1] / (float)height * 2.0f;
+    const ImVertex quad[4] = {{{x0, y0, 0, 1}, {0}, {0}, 1}, {{x1, y0, 0, 1}, {0}, {0}, 1}, {{x0, y1, 0, 1}, {0}, {0}, 1}, {{x1, y1, 0, 1}, {0}, {0}, 1}};
+    static const uint16_t quadIdx[4] = {0, 1, 2, 3};
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, quad, sizeof quad));
+    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    sceGxmSetFragmentProgram(sCtx, sSeedFp);
+    if (ref == 0) sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, quadIdx, sizeof quadIdx), 4);
+    if (ref == 0) sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+}
+
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
 {
     SceSize used = *ringUsed;
     int seeded = 0;
+    unsigned dateRef = 0; /* the stencil value of the scene's last DATE run */
     const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
     const void *palette = NULL;
     for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
         const Draw *d = &sDraws[i];
-        if (d->pass != pass) continue;
-        if (skip & (1u << d->group)) continue;
-        if ((sSkipBlend & (1u << d->blend)) || (sSkipKind & (1u << d->kind))) continue;
-        if (sOv.only != ~0u && i != 0 && i != sOv.only) continue;
+        if (left_out(i, pass, skip)) continue;
         if (!d->date) seeded = 0;
         sBench.area = sDrawArea[i];
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
@@ -2225,16 +2454,20 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         if (d->date) {
             set_depth(0, 0);
             if (dateRoute == DATE_STENCIL && !seeded) {
-                /* Stencil 1 where the live alpha has GS bit 7; the DATE meshes then pass EQUAL 1 and ZERO it, so a later fragment fails, as
-                 * on the GS, where the shadow's own alpha write (below 0x80) makes it fail. */
-                static const ImVertex quad[4] = {{{-1, -1, 0, 1}, {0}, {0}, 1}, {{1, -1, 0, 1}, {0}, {0}, 1}, {{-1, 1, 0, 1}, {0}, {0}, 1}, {{1, 1, 0, 1}, {0}, {0}, 1}};
-                static uint16_t quadIdx[4] = {0, 1, 2, 3};
-                sceGxmSetVertexProgram(sCtx, sImVp);
-                sceGxmSetVertexStream(sCtx, 0, ring(&used, quad, sizeof quad));
-                sceGxmSetFrontStencilRef(sCtx, 1);
-                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
-                sceGxmSetFragmentProgram(sCtx, sSeedFp);
-                gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(&used, quadIdx, sizeof quadIdx), 4);
+                /* The run's own stencil value where the live alpha has GS bit 7, over the pixels its draws can reach; the DATE meshes then
+                 * pass EQUAL and ZERO it, so a later fragment fails, as on the GS, where the shadow's own alpha write (below 0x80) makes it
+                 * fail. A value no earlier run of the scene used: a pixel the seed leaves alone (alpha below 255, or outside the box) holds
+                 * no earlier seed's value, so it fails as on the GS. The scene starts at the background stencil, 0. */
+                if (dateRef == 255) {
+                    unsigned width, height;
+                    target_size(pass, &width, &height);
+                    const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
+                    stencil_quad(whole, pass, 0, &used);
+                    dateRef = 0;
+                }
+                uint16_t box[4];
+                run_box(i, pass, skip, box);
+                stencil_quad(box, pass, ++dateRef, &used);
                 sceGxmSetVertexProgram(sCtx, d->vp);
                 sceGxmSetVertexStream(sCtx, 0, stream);
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);

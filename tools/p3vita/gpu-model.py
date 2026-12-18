@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise|seed-bbox ...]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_vertex_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes, the what-ifs
@@ -19,7 +19,8 @@ buffer, so a fragment is counted shaded only when the GPU would shade it:
 `--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
 FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter,
 and kUntestedSource (no discard) for a draw with no test; a clear joins the clear before it in its pass, and is drawn with the colour-only
-program, or, when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware).
+program, or, when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE
+run's stencil seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target.
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -164,6 +165,7 @@ class Geometry:
         if self.prelitBytes != 0 and self.prelitBytes >= self.vertexCount * 4:
             self.prelit_alpha_min = f32(min(data[self.prelit + i * 4 + 3] for i in range(self.vertexCount)) / 255.0)
         self.buckets = None
+        self.bone_bounds = None
 
     def bucket(self, material):
         """gxm.c mesh_buckets: the triangles with matIndex == material in triangle order (out-of-range matIndex in the last bucket)."""
@@ -225,6 +227,7 @@ class Draw:
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
+        self.box = None       # DATE: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment it can draw
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -425,6 +428,8 @@ class Capture:
             idx = list(range(vc))
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
+        if d.date:
+            d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         self.draws.append(d)
 
@@ -463,10 +468,13 @@ class Capture:
         self._state(d, s, slot_of, assets, vmin)
         d.skinned = g.boneCount > 0 and bone_count > 0
         key = (geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
-        projected = palette_cache.get(key)
-        if projected is None:
-            projected = project_mesh(g, world, data, nodes_at, bone_count, clip)
-            palette_cache[key] = projected
+        cached = palette_cache.get(key)
+        if cached is None:
+            bones = palette(g, world, data, nodes_at, bone_count)
+            cached = palette_cache[key] = (project_mesh(g, bones, data, clip), bones)
+        projected, bones = cached
+        if d.date:
+            d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
         idx = [i for t in tris for i in t]
         d.indices = len(idx)
         d.vertices = len(set(idx))
@@ -504,8 +512,8 @@ def extra_pass(base, what):
     return p
 
 
-def project_mesh(g, world, data, nodes_at, bone_count, clip):
-    """Clip-space positions of every vertex: gxm.c mesh program's skinning (palette from add_mesh) times the camera's clip rows."""
+def palette(g, world, data, nodes_at, bone_count):
+    """gxm.c add_mesh's bone palette: three rows per bone; None for a bone the draw does not carry (zero rows)."""
     nb = g.boneCount if g.boneCount > 0 else 1
     bones = []
     for i in range(nb):
@@ -517,6 +525,98 @@ def project_mesh(g, world, data, nodes_at, bone_count, clip):
             bones.append(bone_rows(a, b))
         else:
             bones.append(None)
+    return bones
+
+
+def bone_bounds(g):
+    """gxm.c bone_bounds over the vertices as gxm.c mesh_vertices builds them: per bone (centre, radius) or None, and the weight sums'
+    (min, max); min -1 for a negative weight."""
+    if g.bone_bounds is not None:
+        return g.bone_bounds
+    n = g.boneCount if g.boneCount > 0 else 1
+    lo = [[math.inf] * 3 for _ in range(n)]
+    hi = [[-math.inf] * 3 for _ in range(n)]
+    pos = struct.unpack_from("<%df" % (g.vertexCount * 3), g.data, g.positions)
+    if g.boneCount > 0:
+        bidx = g.data[g.boneIndices:g.boneIndices + 4 * g.vertexCount]
+        bw = struct.unpack_from("<%df" % (4 * g.vertexCount), g.data, g.boneWeights)
+    wmin, wmax = math.inf, -math.inf
+    for v in range(g.vertexCount):
+        if g.boneCount > 0:
+            ws = [(bidx[v * 4 + k], bw[v * 4 + k]) if bidx[v * 4 + k] < g.boneCount else (0, 0.0) for k in range(4)]
+        else:
+            ws = [(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]
+        total = sum(w for _, w in ws)
+        if any(w < 0.0 for _, w in ws):
+            wmin = -1.0
+        elif wmin >= 0.0:
+            wmin = min(wmin, total)
+        wmax = max(wmax, total)
+        for b, w in ws:
+            if w != 0.0:
+                for c in range(3):
+                    lo[b][c] = min(lo[b][c], pos[v * 3 + c])
+                    hi[b][c] = max(hi[b][c], pos[v * 3 + c])
+    spheres = []
+    for b in range(n):
+        if lo[b][0] > hi[b][0]:
+            spheres.append(None)
+            continue
+        centre = [0.5 * (lo[b][c] + hi[b][c]) for c in range(3)]
+        half = [0.5 * (hi[b][c] - lo[b][c]) for c in range(3)]
+        spheres.append((centre, math.sqrt(sum(h * h for h in half)) + 1e-5 * sum(abs(centre[c]) + half[c] for c in range(3))))
+    g.bone_bounds = (spheres, wmin, wmax)
+    return g.bone_bounds
+
+
+def full_box(size):
+    return (0, 0, size[0], size[1])
+
+
+def clip_box(x, y, w, size):
+    """gxm.c clip_box: pixel box (x0, y0, x1, y1) from clip-coordinate bounds."""
+    if not w[0] > 1e-6 or not all(math.isfinite(v) for v in (*x, *y, *w)):
+        return full_box(size)
+
+    def edge(ndc, n, out):
+        pixel = n * 0.5 * (1.0 + min(max(ndc, -2.0), 2.0))
+        e = math.floor(pixel) - 1.0 if out < 0 else math.ceil(pixel) + 1.0
+        return int(min(max(e, 0.0), n))
+    nx0, nx1 = min(x[0] / w[0], x[0] / w[1]), max(x[1] / w[0], x[1] / w[1])
+    ny0, ny1 = min(y[0] / w[0], y[0] / w[1]), max(y[1] / w[0], y[1] / w[1])
+    return (edge(nx0, size[0], -1), edge(-ny1, size[1], -1), edge(nx1, size[0], 1), edge(-ny0, size[1], 1))
+
+
+def mesh_box(g, bones, clip, size):
+    """gxm.c mesh_box: a DATE mesh draw's box from its geometry's bone spheres, its palette and the clip rows."""
+    spheres, wmin, wmax = bone_bounds(g)
+    if wmin < 0.0:
+        return full_box(size)
+    rows = (clip[0], clip[1], clip[3])
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for sphere, m in zip(spheres, bones):
+        if sphere is None:
+            continue
+        m = m or [[0.0] * 4] * 3
+        (cx, cy, cz), r = sphere
+        world = [m[k][0] * cx + m[k][1] * cy + m[k][2] * cz + m[k][3] for k in range(3)]
+        for a, c in enumerate(rows):
+            centre = c[0] * world[0] + c[1] * world[1] + c[2] * world[2] + c[3]
+            length = math.sqrt(sum((c[0] * m[0][col] + c[1] * m[1][col] + c[2] * m[2][col]) ** 2 for col in range(3)))
+            lo[a], hi[a] = min(lo[a], centre - r * length), max(hi[a], centre + r * length)
+    if lo[0] > hi[0]:
+        return (0, 0, 0, 0)
+    x = []
+    for a in range(3):
+        t = rows[a][3]
+        v = [s * e + (1.0 - s) * t for s in (wmin, wmax) for e in (lo[a], hi[a])]
+        slack = 1e-5 * (abs(min(v)) + abs(max(v)))
+        x.append((min(v) - slack, max(v) + slack))
+    return clip_box(x[0], x[1], x[2], size)
+
+
+def project_mesh(g, bones, data, clip):
+    """Clip-space positions of every vertex: gxm.c mesh program's skinning (palette from add_mesh) times the camera's clip rows."""
     c0, c1, c2, c3 = clip
     out = []
     pos = struct.unpack_from("<%df" % (g.vertexCount * 3), data, g.positions)
@@ -640,7 +740,7 @@ def joined_clear(before, clear):
 
 def build_passes(cap, as_of, bench=None, what_if=()):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
-    what_if (main only): "seed-bbox" clips each stencil seed to its DATE run's bounding box (32-pixel tiles)."""
+    what_if (main only): "specialise" gives each draw a fragment program with only the features it uses."""
     bench = bench or {}
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
@@ -671,7 +771,7 @@ def build_passes(cap, as_of, bench=None, what_if=()):
             seeded[d.target] = False
         if d.date:
             if not seeded[d.target]:
-                out.append(Pass(seed_draw(cap, d.target, n if "seed-bbox" in what_if else None), "seed", 0, 0, 0))
+                out.append(Pass(seed_draw(cap, d.target, n if as_of == "main" else None), "seed", 0, 0, 0))
                 seeded[d.target] = True
             out.append(Pass(d, program if as_of == "main" else "uber", d.blend, 1, 0))
             continue
@@ -689,26 +789,26 @@ def build_passes(cap, as_of, bench=None, what_if=()):
 
 
 def seed_draw(cap, target, first=None):
-    """gxm.c draw_pass's stencil seed: a full-target quad; from draw `first`, the bounding box of the DATE run it starts."""
+    """gxm.c draw_pass's stencil seed: at c0f545a a full-target quad; from draw `first` (main), gxm.c run_box: the union of the boxes of
+    the DATE run it starts."""
     d = Draw(SEED, target)
     d.triangles = quad_triangles(cap.targets[target], 0.5)
     if first is not None:
-        xs, ys = [], []
+        boxes = []
         for e in cap.draws[first:]:
             if e.target != target:
                 continue
             if not e.date:
                 break
-            for t in e.triangles:
-                xs += [t[0], t[3], t[6]]
-                ys += [t[1], t[4], t[7]]
-        W, H = cap.targets[target]
-        if not xs:
+            if e.box[2] > e.box[0] and e.box[3] > e.box[1]:
+                boxes.append(e.box)
+        if not boxes:
             d.triangles = []
             return d
-        x0, y0 = max(0, math.floor(min(xs) / 32) * 32), max(0, math.floor(min(ys) / 32) * 32)
-        x1, y1 = min(W, math.ceil(max(xs) / 32) * 32), min(H, math.ceil(max(ys) / 32) * 32)
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
         d.triangles = [(x0, y0, 0.5, x1, y0, 0.5, x0, y1, 0.5), (x1, y0, 0.5, x0, y1, 0.5, x1, y1, 0.5)]
+        d.box = (x0, y0, x1, y1)
     d.indices = d.vertices = 4
     d.label = "DATE stencil seed"
     return d
@@ -872,7 +972,6 @@ def klass(p, d):
 
 WHAT_IFS = {
     "specialise": "per-feature fragment programs (design-fp-specialise change 2): texture, discard, fog, FIX only where the draw uses them",
-    "seed-bbox": "each DATE stencil seed clipped to its DATE run's bounding box instead of the whole target",
 }
 
 
