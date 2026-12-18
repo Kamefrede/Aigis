@@ -156,6 +156,13 @@ int p4gl_atomic_draw(void *atomic)
     if (atomic == NULL) return 0;
     const int sector = *(const uint8_t *)atomic == P4_SECTOR_TYPE_ATOMIC;
     if (!sector && *(const uint8_t *)atomic != P4_OBJECT_ATOMIC) return 0;
+    if (!sector) {
+        /* RenderWare's pipeline reads the atomic's LTM through RwFrameGetLTM, which brings a dirty frame up to date, as p4gl_atomic.c
+         * does: a frame moved inside the camera update (the critical hit's line nova) has only its modelling matrix current here. */
+        extern void *func_004cb2f0(void *frame);
+        void *frame = (void *)ptr_at(atomic, P4_ATOMIC_PARENT);
+        if (frame != NULL) func_004cb2f0(frame);
+    }
     if (sector) {
         if (!p4rw_view_sector(&gv, atomic)) return 0;
     } else {
