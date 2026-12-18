@@ -2379,6 +2379,12 @@ int p3gxm_live_shot(const char *path)
     return err;
 }
 
+void p3gxm_live_close(void)
+{
+    sceGxmFinish(sCtx);
+    sceGxmDisplayQueueFinish();
+}
+
 /* ---- The GPU cost bench: one capture replayed BENCH_FRAMES times per variant, each variant switching one mechanism off or swapping it ---- */
 
 #define BENCH_FRAMES 30

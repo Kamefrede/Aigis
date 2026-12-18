@@ -20,7 +20,8 @@ typedef struct {
 static Slot sSlot[2];
 extern uint32_t p4pc_flip_count(void);
 static unsigned sWrite;
-static SceUID sFree = -1, sFull = -1;
+static SceUID sFree = -1, sFull = -1, sThread = -1;
+static volatile int sQuit;
 static char sShotPath[256];
 static volatile int sShotAsked, sShotDone;
 static uint32_t sShotFlip; /* the flip the shot was asked on: the shot is that flip, as Linux captures the next present */
@@ -33,6 +34,10 @@ static int render_thread(SceSize args, void *argp)
     p3gxm_live_open(p3vita_diag("gpu"));
     for (;;) {
         sceKernelWaitSema(sFull, 1, NULL);
+        if (__atomic_load_n(&sQuit, __ATOMIC_ACQUIRE)) {
+            p3gxm_live_close();
+            return 0;
+        }
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
         p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
@@ -51,6 +56,22 @@ static int render_thread(SceSize args, void *argp)
     return 0;
 }
 
+/* Runs at exit: the render thread finishes the flips handed to it, waits for the GPU and returns. A process that exits with the thread inside
+ * GXM tears its memory down under it (2026-12-18 hardware session: every clean exit left a data abort in sceGxmFinish). A thread stuck for
+ * two seconds is left to the exit. */
+static void stop_at_exit(void)
+{
+    SceUInt timeout = 2 * 1000 * 1000;
+    if (sceKernelWaitSema(sFree, 2, &timeout) < 0) {
+        p3gxm_say("p3gxm: render thread still busy at exit\n");
+        return;
+    }
+    __atomic_store_n(&sQuit, 1, __ATOMIC_RELEASE);
+    sceKernelSignalSema(sFull, 1);
+    timeout = 2 * 1000 * 1000;
+    if (sceKernelWaitThreadEnd(sThread, NULL, &timeout) < 0) p3gxm_say("p3gxm: render thread did not stop at exit\n");
+}
+
 static void start(void)
 {
     sFree = sceKernelCreateSema("p3gxm-free", 0, 2, 2, NULL);
@@ -62,6 +83,8 @@ static void start(void)
         return;
     }
     sceKernelStartThread(thread, 0, NULL);
+    sThread = thread;
+    atexit(stop_at_exit);
 }
 
 void p3gxm_submit(const uint8_t *data, size_t size)

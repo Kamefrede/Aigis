@@ -19,11 +19,12 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source);
 int p3gxm_bench(const uint8_t *data, size_t size, const char *source);
 
 /* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
- * surface as a PNG (0 on success). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
+ * surface as a PNG (0 on success); wait for the GPU and the display queue to go idle (before the process exits). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
  * frames (GPU and render-thread times). */
 int p3gxm_live_open(int gpuTiming);
 void p3gxm_live_frame(const uint8_t *data, size_t size);
 int p3gxm_live_shot(const char *path);
+void p3gxm_live_close(void);
 
 /* The game's side (live.c): hand a finished flip's stream to the render thread; ask for and poll a shot of the next presented frame. */
 void p3gxm_submit(const uint8_t *data, size_t size);
