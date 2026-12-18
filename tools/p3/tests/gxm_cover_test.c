@@ -54,6 +54,52 @@ int main(void)
     const float behind[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -10};
     assert(gxm_box_outside(lo, hi, behind, clip));
 
+    /* A skinned bucket: the cube's eight corners on bone 0 (weight 1), and a vertex on bone 1 that only the second bucket names. Bone 2
+     * past the skin's two bones counts as weight 0. */
+    const float corners[9 * 3] = {-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1, 0, 0, 0};
+    uint8_t boneIndex[9 * 4] = {0};
+    float boneWeight[9 * 4] = {0};
+    for (int v = 0; v < 8; v++) boneWeight[v * 4] = 1.0f, boneIndex[v * 4 + 1] = 2, boneWeight[v * 4 + 1] = 5.0f;
+    boneIndex[8 * 4] = 1, boneWeight[8 * 4] = 1.0f;
+    const uint16_t cube[8] = {0, 1, 2, 3, 4, 5, 6, 7}, withBone1[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    GxmBucketBones bones = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, cube, 8);
+    assert(bones.count == 1 && bones.sphere[0].bone == 0 && bones.weightMin == 1.0f && bones.weightMax == 1.0f);
+    assert(bones.sphere[0].radius >= sqrtf(3.0f));
+    float palette[24] = {0};
+    memcpy(palette, right, sizeof right);
+    assert(gxm_spheres_outside(&bones, palette, clip));
+    memcpy(palette, below, sizeof below);
+    assert(gxm_spheres_outside(&bones, palette, clip));
+    memcpy(palette, ahead, sizeof ahead);
+    assert(!gxm_spheres_outside(&bones, palette, clip));
+    memcpy(palette, edge, sizeof edge);
+    assert(!gxm_spheres_outside(&bones, palette, clip));
+    /* Bone 1 not carried (zero rows) puts its vertex at the world origin, w 0: on every side plane, so never past one. */
+    GxmBucketBones both = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, withBone1, 9);
+    assert(both.count == 2);
+    memcpy(palette, right, sizeof right);
+    assert(!gxm_spheres_outside(&both, palette, clip));
+
+    /* A weight sum below 1 pulls a vertex toward the world origin: through clip x = 2x - 10, w = z, the cube at (12, 0, 10) lies past +x at
+     * weight 1 (x 12..16, w 9..11) and not at weight 0.5 (x 1..3, w 4.5..5.5). */
+    const float scaled[16] = {2, 0, 0, -10, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float far[12] = {1, 0, 0, 12, 0, 1, 0, 0, 0, 0, 1, 10};
+    memcpy(palette, far, sizeof far);
+    assert(gxm_spheres_outside(&bones, palette, scaled));
+    boneWeight[0] = 0.5f;
+    GxmBucketBones half = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, cube, 8);
+    assert(half.weightMin == 0.5f && half.weightMax == 1.0f);
+    assert(!gxm_spheres_outside(&half, palette, scaled));
+    /* A negative weight: no bound. */
+    boneWeight[0] = -0.5f;
+    GxmBucketBones negative = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, cube, 8);
+    memcpy(palette, right, sizeof right);
+    assert(negative.weightMin < 0.0f && !gxm_spheres_outside(&negative, palette, clip));
+    free(bones.sphere);
+    free(both.sphere);
+    free(half.sphere);
+    free(negative.sphere);
+
     puts("gxm_cover_test: ok");
     return 0;
 }

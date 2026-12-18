@@ -28,8 +28,9 @@ every alpha before any draw reads it (gxm.c alpha_reads); blending is off where 
 draw writing alpha alone (costed as the bench's no-blend saving, measured with every channel written: UNVERIFIED for an alpha-only write)
 and on an over-blend whose every fragment has alpha 1, which is then opaque; a draw writing alpha alone that no stamp's layer reads is
 drawn only over the box where a later draw reads that alpha before a rewrite, through a region clip of whole 32 x 32 tiles, and not at all
-when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw); an
-unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside);
+when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw); a
+mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh; unskinned, its box: cover.h
+gxm_box_outside; skinned, its bone spheres placed by the draw's palette: cover.h gxm_spheres_outside);
 an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
 vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
 triangle list blended by As, with no test and no depth write, is drawn run by run (a particle's quad), each run inside its texture's cells
@@ -228,7 +229,7 @@ class Geometry:
         if self.prelitBytes != 0 and self.prelitBytes >= self.vertexCount * 4:
             self.prelit_alpha_min = f32(min(data[self.prelit + i * 4 + 3] for i in range(self.vertexCount)) / 255.0)
         self.buckets = None
-        self.bone_bounds = None
+        self.bone_bounds = {}  # bone_bounds per bucket, None for every vertex
 
     def bucket(self, material):
         """gxm.c mesh_buckets: the triangles with matIndex == material in triangle order (out-of-range matIndex in the last bucket)."""
@@ -311,7 +312,7 @@ class Draw:
         self.fused = False    # gxm.c Draw.fused: a stamp, or its layer, of a pair drawn as one draw (fuse_pairs)
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
-        self.culled = False   # gxm.c add_mesh: an unskinned bucket wholly beyond one side of the view, left out at main
+        self.culled = False   # gxm.c add_mesh: a bucket wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
         self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
@@ -625,7 +626,10 @@ class Capture:
             bones = palette(g, world, data, nodes_at, bone_count)
             cached = palette_cache[key] = (project_mesh(g, bones, data, clip), bones)
         projected, bones = cached
-        d.culled = g.boneCount == 0 and box_outside(g.bucket_box(material_index), bones[0], clip)
+        if g.boneCount == 0:
+            d.culled = box_outside(g.bucket_box(material_index), bones[0], clip)
+        else:
+            d.culled = spheres_outside(bone_bounds(g, material_index), bones, clip)
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
         idx = [i for t in tris for i in t]
@@ -687,11 +691,11 @@ def palette(g, world, data, nodes_at, bone_count):
     return bones
 
 
-def bone_bounds(g):
-    """gxm.c bone_bounds over the vertices as gxm.c mesh_vertices builds them: per bone (centre, radius) or None, and the weight sums'
-    (min, max); min -1 for a negative weight."""
-    if g.bone_bounds is not None:
-        return g.bone_bounds
+def bone_bounds(g, material=None):
+    """gxm.c bone_bounds (material None: every vertex) or cover.h gxm_bucket_bones (the bucket's vertices), over the vertices as gxm.c
+    mesh_vertices builds them: per bone (centre, radius) or None, and the weight sums' (min, max); min -1 for a negative weight."""
+    if material in g.bone_bounds:
+        return g.bone_bounds[material]
     n = g.boneCount if g.boneCount > 0 else 1
     lo = [[math.inf] * 3 for _ in range(n)]
     hi = [[-math.inf] * 3 for _ in range(n)]
@@ -700,7 +704,7 @@ def bone_bounds(g):
         bidx = g.data[g.boneIndices:g.boneIndices + 4 * g.vertexCount]
         bw = struct.unpack_from("<%df" % (4 * g.vertexCount), g.data, g.boneWeights)
     wmin, wmax = math.inf, -math.inf
-    for v in range(g.vertexCount):
+    for v in range(g.vertexCount) if material is None else sorted({v for t in g.bucket(material) for v in t}):
         if g.boneCount > 0:
             ws = [(bidx[v * 4 + k], bw[v * 4 + k]) if bidx[v * 4 + k] < g.boneCount else (0, 0.0) for k in range(4)]
         else:
@@ -724,8 +728,8 @@ def bone_bounds(g):
         centre = [0.5 * (lo[b][c] + hi[b][c]) for c in range(3)]
         half = [0.5 * (hi[b][c] - lo[b][c]) for c in range(3)]
         spheres.append((centre, math.sqrt(sum(h * h for h in half)) + 1e-5 * sum(abs(centre[c]) + half[c] for c in range(3))))
-    g.bone_bounds = (spheres, wmin, wmax)
-    return g.bone_bounds
+    g.bone_bounds[material] = (spheres, wmin, wmax)
+    return g.bone_bounds[material]
 
 
 def full_box(size):
@@ -791,6 +795,35 @@ def box_outside(box, rows, clip):
                 if not side * at[a] - at[2] > slack:
                     outside.discard((a, side))
     return bool(outside)
+
+
+def spheres_outside(bounds, bones, clip):
+    """cover.h gxm_spheres_outside: every point a skinned bucket's vertices can reach (gxm.c mesh_box's bound: the weight sum s times a mix
+    of its bones' placed spheres, plus 1 - s times the world origin) beyond one side plane of the view (clip x or y past w or -w) by more
+    than 1e-5 of the magnitudes of the terms."""
+    spheres, wmin, wmax = bounds
+    if wmin < 0.0:
+        return False
+    for a in (0, 1):
+        for side in (1.0, -1.0):
+            row = [side * clip[a][k] - clip[3][k] for k in range(4)]
+            least, magnitude = math.inf, 0.0
+            for sphere, m in zip(spheres, bones):
+                if sphere is None:
+                    continue
+                m = m or [[0.0] * 4] * 3
+                centre, r = sphere
+                world = [m[k][0] * centre[0] + m[k][1] * centre[1] + m[k][2] * centre[2] + m[k][3] for k in range(3)]
+                length = math.sqrt(sum((row[0] * m[0][c] + row[1] * m[1][c] + row[2] * m[2][c]) ** 2 for c in range(3)))
+                least = min(least, row[0] * world[0] + row[1] * world[1] + row[2] * world[2] - r * length)
+                magnitude = max(magnitude, sum(abs(row[k]) * (abs(m[k][3]) + sum(abs(m[k][j]) * (abs(centre[j]) + r) for j in range(3)))
+                                               for k in range(3)))
+            if least == math.inf:
+                continue
+            reach = min(wmin * least, wmax * least) + row[3]
+            if reach > 1e-5 * (wmax * magnitude + abs(row[3])):
+                return True
+    return False
 
 
 def project_mesh(g, bones, data, clip):

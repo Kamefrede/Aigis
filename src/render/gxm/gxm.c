@@ -1002,6 +1002,7 @@ static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its firs
 static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
 static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
 static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
+static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, per bucket: where its vertices can go */
 /* Per bucket of a geometry with an index block: the order the block keeps its triangles in (bucket_indices), and, for a bucket kept
  * reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first later draw whose order shows. */
 enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
@@ -1317,6 +1318,11 @@ static void mesh_index_block(int slot, const Geometry *g)
             for (int c = 0; c < 3; c++) box[b][c] = fminf(box[b][c], p[c]), box[b][3 + c] = fmaxf(box[b][3 + c], p[c]);
         }
     }
+    if (h->boneCount > 0) {
+        sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
+        for (uint32_t b = 0, first = 0; b < buckets; first = end[b++])
+            sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, all + first, end[b] - first);
+    }
     free(all);
     sMeshBucketEnd[slot] = end;
     sMeshBucketBox[slot] = box;
@@ -1517,9 +1523,12 @@ static Draw *extra_pass(const Draw *base)
 }
 
 /* The stream carries an atomic's nodes with each of its material draws: consecutive draws with the same geometry, world matrix and nodes
- * share one palette (design-pipeline section 6, option A). The last mesh draw that built a palette, in the stream being read. */
+ * share one palette (design-pipeline section 6, option A). The last mesh draw that built a palette, in the stream being read; a palette no
+ * draw holds yet (its draws left out so far: add_mesh) is spare, freed when the next palette is built or the next stream starts, and the
+ * draws free the rest (frame_reset). */
 static const P4PktDrawMesh *sPaletteMesh;
 static float *sPalette;
+static int sPaletteSpare;
 
 /* n words, a multiple of 4. Not memcmp: comparing the nodes with newlib's memcmp cost more render-thread instructions than the bone_rows
  * calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). */
@@ -1528,6 +1537,29 @@ static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
     for (size_t i = 0; i < n; i += 4)
         if ((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3])) return 0;
     return 1;
+}
+
+static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+/* The draw's palette of boneCount bones: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An
+ * unskinned geometry, and a skinned one drawn without bones, is placed by the world matrix. */
+static float *mesh_palette(const P4PktDrawMesh *m, const Geometry *g, uint32_t boneCount)
+{
+    const float *nodes = (const float *)(m + 1);
+    const P4PktDrawMesh *last = sPaletteMesh;
+    if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
+        words_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, (size_t)m->boneCount * 16))
+        return sPalette;
+    if (sPaletteSpare) free(sPalette);
+    float *bones = calloc(boneCount * 12, sizeof(float));
+    for (uint32_t i = 0; i < boneCount; i++) {
+        if (g->head->boneCount == 0 || m->boneCount == 0) bone_rows(kIdentity, m->world, bones + i * 12);
+        else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, bones + i * 12);
+    }
+    sPaletteMesh = m;
+    sPalette = bones;
+    sPaletteSpare = 1;
+    return bones;
 }
 
 /* ---- DATE boxes: where a DATE draw's fragments can land, so its stencil seed covers only that (draw_pass) ---- */
@@ -1703,7 +1735,6 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const Geometry *g = &sGeometry[slot];
     const P4PktGeometry *h = g->head;
     if (h->triangleBytes == 0) return 0;
-    const float *nodes = (const float *)(m + 1);
     const int lit = geometry_lit(h);
     if (h->boneCount > MAX_BONES) {
         say("p3replay: geometry %u has %u bones, over %u\n", (unsigned)m->geometry, (unsigned)h->boneCount, MAX_BONES);
@@ -1712,16 +1743,21 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     uint32_t indexCount;
     uint16_t *indices = mesh_indices(slot, g, m, &indexCount);
     if (indices == NULL) return 0;
-    static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    /* A bucket wholly beyond one side of the view has no pixel to draw, nor have its RpMatFX passes: left out. */
     if (h->boneCount == 0) {
-        /* An unskinned bucket wholly beyond one side of the view has no pixel to draw, nor have its RpMatFX passes: left out. */
         float world[12];
-        bone_rows(identity, m->world, world);
+        bone_rows(kIdentity, m->world, world);
         const float *box = sMeshBucketBox[slot][m->materialIndex];
         if (gxm_box_outside(box, box + 3, world, clip)) {
             if (sMeshIndices[slot] == NULL) free(indices);
             return -1;
         }
+    }
+    const uint32_t boneCount = h->boneCount > 0 ? h->boneCount : 1;
+    float *bones = mesh_palette(m, g, boneCount);
+    if (h->boneCount > 0 && gxm_spheres_outside(&sMeshBucketBones[slot][m->materialIndex], bones, clip)) {
+        if (sMeshIndices[slot] == NULL) free(indices);
+        return -1;
     }
     if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
     asset_used(slot);
@@ -1729,23 +1765,10 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
     Draw *d = new_draw(&m->state, MESH, g->prelitAlphaMin < 0.0f ? -1.0f : g->prelitAlphaMin * materialAlpha);
     MeshVertex *v = sMeshVertices[slot];
-    /* The palette: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An unskinned geometry,
-     * and a skinned one drawn without bones, is placed by the world matrix. */
-    d->boneCount = h->boneCount > 0 ? h->boneCount : 1;
+    d->boneCount = boneCount;
     d->rigid = h->boneCount == 0;
-    const P4PktDrawMesh *last = sPaletteMesh;
-    if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
-        words_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, (size_t)m->boneCount * 16)) {
-        d->bones = sPalette;
-    } else {
-        d->bones = calloc(d->boneCount * 12, sizeof(float));
-        for (uint32_t i = 0; i < d->boneCount; i++) {
-            if (h->boneCount == 0 || m->boneCount == 0) bone_rows(identity, m->world, d->bones + i * 12);
-            else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, d->bones + i * 12);
-        }
-        sPaletteMesh = m;
-        sPalette = d->bones;
-    }
+    d->bones = bones;
+    sPaletteSpare = 0;
     d->vertices = v;
     d->indices = indices;
     d->heapIndices = sMeshIndices[slot] == NULL;
@@ -2496,6 +2519,11 @@ static void freed_add(FreedList *l, Freed f)
 static void asset_free(int slot)
 {
     const uint32_t buckets = sMeshBuckets[slot] != NULL ? sGeometry[slot].head->materialCount + 1 : 0;
+    if (sMeshBucketBones[slot] != NULL) {
+        for (uint32_t b = 0; b < sGeometry[slot].head->materialCount + 1; b++) free(sMeshBucketBones[slot][b].sphere);
+        free(sMeshBucketBones[slot]);
+        sMeshBucketBones[slot] = NULL;
+    }
     pool_free(&sGeomPool, sAssetBody[slot]);
     sMemory.geometryCopies -= sAssetBodyBytes[slot];
     sAssetBodyBytes[slot] = 0;
@@ -2579,6 +2607,9 @@ static int read_capture(const uint8_t *data, size_t size)
 
     if (size < sizeof(P4PktChunk) + sizeof *file || file->magic != P4PKT_MAGIC || file->version != P4PKT_VERSION) return 0;
     sPaletteMesh = NULL;
+    if (sPaletteSpare) free(sPalette);
+    sPalette = NULL;
+    sPaletteSpare = 0;
     sBoxBones = NULL;
     sPassCount = 1;
     sPass = 0;
