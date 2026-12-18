@@ -138,10 +138,10 @@ extern char __executable_start[], _end[];
 const SceSize sceUserMainThreadStackSize = 1024 * 1024;
 
 /* newlib's heap, taken before main, from the same 256 MiB budget as the executable, the stacks, the guest block and the GPU's pools
- * (research/vita-port-lessons.md). It holds the game's state only: movie pictures live in mpeg2_dec.c's frame pool (a memblock) and
- * geometry copies in gxm.c's blocks. Measured on rooftop in Vita3K (P3VITA_DIAG=memory, slice 21, to t=246): sbrk peak 15,784 KiB, set
- * by the t=80 loads, not by a movie (a movie now moves the heap by about 0.2 MiB). The earlier run's 4/9 movie, less its 4.5 MiB of
- * FFmpeg frames, comes to the same 15.6-15.8 MiB. 18 MiB leaves 2.6 MiB (17%) for scenes not measured. When it runs out, memory_vita.c
+ * (research/vita-port-lessons.md). It holds the game's state only: movie pictures live in mpeg2_dec.c's frame pool (a memblock), geometry
+ * copies in gxm.c's blocks, and every block of 1 MiB and up in a memblock of its own (memory_vita.c). Measured on rooftop in Vita3K
+ * (P3VITA_DIAG=memory, to the end of the fight): sbrk peak 6,476 KiB, large blocks peak 10.9 MiB. Before the large blocks moved out, the
+ * packet streams' growing buffers split the heap until its top passed 17 MiB with 11-13 MiB in use. When it runs out, memory_vita.c
  * stops the game with a line (the _sbrk_r wrap). */
 int _newlib_heap_size_user = 18 * 1024 * 1024;
 

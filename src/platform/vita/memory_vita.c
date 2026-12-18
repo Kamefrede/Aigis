@@ -150,6 +150,117 @@ void *__wrap__sbrk_r(struct _reent *reent, ptrdiff_t increment)
     return old;
 }
 
+/* Blocks of LARGE_BLOCK bytes and up get a memblock of their own, as glibc gives them an mmap on Linux. In the heap, the stream buffers
+ * that grow by realloc as bigger flips come (p4pkt_front.c's 1, 2 then 4 MiB, each of live.c's two slots in steps from 0.3 to 2.4 MB)
+ * left a hole at each move that small blocks then split: on rooftop the heap's top passed 17 MiB with 11-13 MiB in use, and the next
+ * 2.8 MB grow failed. Everything the port and its libraries allocate goes through these wrappers (the link wraps malloc, calloc, realloc
+ * and free); newlib's own internal calls stay in the heap, and so does memalign. */
+#define LARGE_BLOCK (1024u * 1024u)
+#define PAGE 4096u
+
+typedef struct {
+    SceUID block;
+    size_t size;     /* the bytes asked for */
+    size_t capacity; /* the bytes after the header the block holds */
+    uint32_t pad;    /* 16 bytes, so a block keeps malloc's alignment */
+} LargeHeader;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *pointer, size_t size);
+void __real_free(void *pointer);
+void __wrap_free(void *pointer);
+static unsigned free_user(void);
+
+static atomic_uintptr_t sHeapBase, sHeapEnd;
+static atomic_uint sLargeBytes, sLargePeak;
+
+/* newlib's heap is one memblock, taken before main. */
+static int in_heap(const void *pointer)
+{
+    if (atomic_load(&sHeapEnd) == 0) {
+        SceKernelMemBlockInfo info = {.size = sizeof info};
+        void *probe = __real_malloc(1);
+        sceKernelGetMemBlockInfoByAddr(probe, &info);
+        __real_free(probe);
+        atomic_store(&sHeapBase, (uintptr_t)info.mappedBase);
+        atomic_store(&sHeapEnd, (uintptr_t)info.mappedBase + info.mappedSize);
+    }
+    return (uintptr_t)pointer >= atomic_load(&sHeapBase) && (uintptr_t)pointer < atomic_load(&sHeapEnd);
+}
+
+static LargeHeader *header_of(void *pointer) { return (LargeHeader *)pointer - 1; }
+
+/* A failed block is a sizing bug, as a failed heap grow is (__wrap__sbrk_r): the game stops with the line. */
+static void *large_alloc(size_t size)
+{
+    const size_t blockSize = (sizeof(LargeHeader) + size + PAGE - 1u) & ~(size_t)(PAGE - 1u);
+    const SceUID block = sceKernelAllocMemBlock("p3vita large", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, blockSize, NULL);
+    void *base = NULL;
+    if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+        char line[160];
+        snprintf(line, sizeof line, "p3vita: no memblock for a %u-byte block (0x%08x), free user RW %u KiB: stopping\n", (unsigned)size, (unsigned)block,
+                 free_user() / 1024u);
+        fputs(line, stderr);
+        abort();
+    }
+    LargeHeader *header = base;
+    *header = (LargeHeader){block, size, blockSize - sizeof *header, 0};
+    const unsigned bytes = atomic_fetch_add(&sLargeBytes, (unsigned)blockSize) + (unsigned)blockSize;
+    unsigned peak = atomic_load(&sLargePeak);
+    while (bytes > peak && !atomic_compare_exchange_weak(&sLargePeak, &peak, bytes)) {
+    }
+    return header + 1;
+}
+
+static void large_free(void *pointer)
+{
+    const LargeHeader *header = header_of(pointer);
+    atomic_fetch_sub(&sLargeBytes, (unsigned)(header->capacity + sizeof *header));
+    sceKernelFreeMemBlock(header->block);
+}
+
+void *__wrap_malloc(size_t size)
+{
+    return size >= LARGE_BLOCK ? large_alloc(size) : __real_malloc(size);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    size_t bytes;
+    if (__builtin_mul_overflow(count, size, &bytes)) return NULL;
+    if (bytes < LARGE_BLOCK) return __real_calloc(count, size);
+    void *pointer = large_alloc(bytes);
+    memset(pointer, 0, bytes);
+    return pointer;
+}
+
+void *__wrap_realloc(void *pointer, size_t size)
+{
+    if (pointer == NULL) return __wrap_malloc(size);
+    const int heap = in_heap(pointer);
+    if (heap && size < LARGE_BLOCK) return __real_realloc(pointer, size);
+    if (!heap && size >= LARGE_BLOCK && size <= header_of(pointer)->capacity) {
+        header_of(pointer)->size = size;
+        return pointer;
+    }
+    const size_t old = heap ? malloc_usable_size(pointer) : header_of(pointer)->size;
+    void *moved = size >= LARGE_BLOCK ? large_alloc(size) : __real_malloc(size);
+    if (moved == NULL) return NULL;
+    memcpy(moved, pointer, old < size ? old : size);
+    __wrap_free(pointer);
+    return moved;
+}
+
+void __wrap_free(void *pointer)
+{
+    if (pointer == NULL || in_heap(pointer)) {
+        __real_free(pointer);
+        return;
+    }
+    large_free(pointer);
+}
+
 static unsigned free_user(void)
 {
     SceKernelFreeMemorySizeInfo info = {.size = sizeof info};
@@ -194,7 +305,8 @@ static void report(const char *why)
                  (unsigned long long)(sceKernelGetProcessTimeWide() / 1000000u), free_user() / 1024u, sFreeMin / 1024u, heap_size() / 1024u,
                  (unsigned)heap.uordblks / 1024u, sHeapPeak / 1024u, sSbrkPeak / 1024u);
     if (n < (int)sizeof line) {
-        n += snprintf(line + n, sizeof line - (size_t)n, " | guest stack arena %u of %u, port storage %u of %u |", p4_guest_stack_arena_peak() / 1024u,
+        n += snprintf(line + n, sizeof line - (size_t)n, " | large blocks %u/%u | guest stack arena %u of %u, port storage %u of %u |", atomic_load(&sLargeBytes) / 1024u,
+                      atomic_load(&sLargePeak) / 1024u, p4_guest_stack_arena_peak() / 1024u,
                       P4_GUEST_STACKS_SIZE / 1024u, p4_gport_used() / 1024u, (P4_GUEST_SIZE - P4_GUEST_STACKS - P4_GUEST_STACKS_SIZE) / 1024u);
     }
     if (n < (int)sizeof line) {

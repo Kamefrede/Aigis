@@ -23,7 +23,8 @@ foreach(_p4_thread IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKerne
   target_link_options(p3pc PRIVATE "-Wl,--wrap=${_p4_thread}")
 endforeach()
 # memory_vita.c says when newlib's heap cannot grow (malloc is about to return NULL).
-target_link_options(p3pc PRIVATE "-Wl,--wrap=_sbrk_r")
+# It also gives blocks of 1 MiB and up their own memblock: the link sends every malloc, calloc, realloc and free through it.
+target_link_options(p3pc PRIVATE "-Wl,--wrap=_sbrk_r" "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc" "-Wl,--wrap=free")
 set(_p4_vita_bin "${VITASDK}/bin")
 set(_p4_vita_out "${CMAKE_BINARY_DIR}/vita")
 # The Vita's loader applies R_ARM_JUMP24 as a plain `b<cond>`, so a conditional `bl` carrying one loses its link (docs/p3/bug-classes.md class 31). The game code is
