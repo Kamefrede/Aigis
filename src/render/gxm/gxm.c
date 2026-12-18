@@ -1142,6 +1142,20 @@ static Draw *extra_pass(const Draw *base)
     return p;
 }
 
+/* The stream carries an atomic's nodes with each of its material draws: consecutive draws with the same geometry, world matrix and nodes
+ * share one palette (design-pipeline section 6, option A). The last mesh draw that built a palette, in the stream being read. */
+static const P4PktDrawMesh *sPaletteMesh;
+static float *sPalette;
+
+/* n words, a multiple of 4. Not memcmp: comparing the nodes with newlib's memcmp cost more render-thread instructions than the bone_rows
+ * calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). */
+static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i += 4)
+        if ((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3])) return 0;
+    return 1;
+}
+
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
     const int slot = asset_slot(m->geometry);
@@ -1168,10 +1182,18 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
      * and a skinned one drawn without bones, is placed by the world matrix. */
     static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     d->boneCount = h->boneCount > 0 ? h->boneCount : 1;
-    d->bones = calloc(d->boneCount * 12, sizeof(float));
-    for (uint32_t i = 0; i < d->boneCount; i++) {
-        if (h->boneCount == 0 || m->boneCount == 0) bone_rows(identity, m->world, d->bones + i * 12);
-        else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, d->bones + i * 12);
+    const P4PktDrawMesh *last = sPaletteMesh;
+    if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
+        words_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, (size_t)m->boneCount * 16)) {
+        d->bones = sPalette;
+    } else {
+        d->bones = calloc(d->boneCount * 12, sizeof(float));
+        for (uint32_t i = 0; i < d->boneCount; i++) {
+            if (h->boneCount == 0 || m->boneCount == 0) bone_rows(identity, m->world, d->bones + i * 12);
+            else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, d->bones + i * 12);
+        }
+        sPaletteMesh = m;
+        sPalette = d->bones;
     }
     d->vertices = v;
     d->indices = indices;
@@ -1469,6 +1491,7 @@ static int read_capture(const uint8_t *data, size_t size)
     unsigned frameClear = ~0u;
 
     if (size < sizeof(P4PktChunk) + sizeof *file || file->magic != P4PKT_MAGIC || file->version != P4PKT_VERSION) return 0;
+    sPaletteMesh = NULL;
     sPassCount = 1;
     sPass = 0;
     for (size_t at = 0; at + sizeof(P4PktChunk) <= size;) {
@@ -2128,6 +2151,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
 {
     SceSize used = *ringUsed;
     int seeded = 0;
+    const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
+    const void *palette = NULL;
     for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
         const Draw *d = &sDraws[i];
         if (d->pass != pass) continue;
@@ -2147,7 +2172,11 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             void *ub;
             sceGxmReserveVertexDefaultUniformBuffer(sCtx, &ub);
             sceGxmSetUniformDataF(ub, sMeshU, 0, 60, d->u);
-            sceGxmSetVertexUniformBuffer(sCtx, 0, ring(&used, d->bones, d->boneCount * 12 * sizeof(float)));
+            if (d->bones != paletteBones) {
+                palette = ring(&used, d->bones, d->boneCount * 12 * sizeof(float));
+                paletteBones = d->bones;
+            }
+            sceGxmSetVertexUniformBuffer(sCtx, 0, palette);
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
         } else {
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
@@ -2572,10 +2601,12 @@ int p3gxm_live_open(int gpuTiming)
     return 0;
 }
 
-/* The draws of the frame before: Im vertices and indices, mesh bones and heap indices, are the frame's own (an extra pass shares its
- * base's bones and indices). */
+/* The draws of the frame before: Im vertices and indices, mesh bones and heap indices, are the frame's own. Mesh draws sharing bones (a
+ * palette reused, an extra pass) or heap indices (an extra pass) follow each other among the mesh draws. */
 static void frame_reset(void)
 {
+    const float *freedBones = NULL;
+    const uint16_t *freedIndices = NULL;
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         if (d->kind != MESH) {
@@ -2583,9 +2614,14 @@ static void frame_reset(void)
             free(d->indices);
             continue;
         }
-        const Draw *before = i > 0 ? &sDraws[i - 1] : NULL;
-        if (before == NULL || d->bones != before->bones) free(d->bones);
-        if (d->heapIndices && (before == NULL || d->indices != before->indices)) free(d->indices);
+        if (d->bones != freedBones) {
+            freedBones = d->bones;
+            free(d->bones);
+        }
+        if (d->heapIndices && d->indices != freedIndices) {
+            freedIndices = d->indices;
+            free(d->indices);
+        }
     }
     sDrawCount = 0;
 }
