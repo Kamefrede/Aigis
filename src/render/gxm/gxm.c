@@ -991,7 +991,7 @@ typedef struct {
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support; restoreAlpha: its alpha */
-    ImVertex *cells;        /* Im3D blended by As: its texture's alpha cells on its target (cut_to_cells), four corners a band, cellBands
+    ImVertex *cells;        /* Im blended by As: its texture's alpha cells on its target (cut_to_cells), four corners a band, cellBands
                              * bands a run of triangles */
     uint16_t *cellOrder;    /* the triangles of one run's bands, two a band */
     uint16_t cellBands;     /* 0: no texel gives a fragment alpha, nothing drawn */
@@ -1000,7 +1000,7 @@ typedef struct {
                              * (restore_alpha), through `fill` */
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
-    uint32_t cutTexture;    /* cut: the texture's asset index, to cut it again at another level (alpha_reads) */
+    uint32_t cutTexture;    /* Im: its texture's asset index, for alpha_reads to cut it (again) at level 0 */
 } Draw;
 
 typedef struct {
@@ -2068,22 +2068,25 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
 
 #define CUT_TRIANGLES 64
 
-/* An Im3D draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
+/* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
  * alphatest.h gxm_gs_alpha, as p4gl_im3d.c floors it): 0 wherever the texture's sample alpha times the vertex alpha is under one step, so
  * wherever the sample's taps are all at or under the draw's dead level (support.h gxm_dead_alpha of its largest vertex alpha). The PS2 and
  * GL leave those pixels as they were; the float alpha here blended them by up to 1/128. The draw needs only the pixels of its texture's
  * cells above that level (gxm_alpha_bands, cached per raster for the level asked for last), which draw_pass marks in the stencil first;
  * none, when no texel is above it. It still writes its alpha outside them: where a later draw reads it, draw_pass writes it again after the
- * run of cut draws (alpha_reads, restore_alpha). A run of triangles that each share a vertex with the one before (a particle's quad) has one map
- * from UV to the target, affine when all its vertices have one w (a sprite facing the camera, as the PTank's are), and is drawn on its own,
- * in the draw's order, inside its own cells: a pixel of one particle inside another's cells would be shaded for nothing. The Thebel
- * guardian's fight draws its haze as dozens of PTank sprites larger than the screen, each a smoke texture at a vertex alpha of 1 to 64 of
- * 255 under a material alpha of 0x27: at 2 of 255 a texel needs alpha 221 of 255 for a step. */
+ * run of cut draws (alpha_reads, restore_alpha). A run of triangles that each share a vertex with the one before (a particle's quad; an
+ * Im2D list repeats a quad's shared vertices, so there a position and texture coordinates) has one map from UV to the target, affine when
+ * all its vertices have one w (a sprite facing the camera, as the PTank's are), and is drawn on its own, in the draw's order, inside its
+ * own cells: a pixel of one particle inside another's cells would be shaded for nothing. The Thebel guardian's fight draws its haze as
+ * dozens of PTank sprites larger than the screen, each a smoke texture at a vertex alpha of 1 to 64 of 255 under a material alpha of 0x27:
+ * at 2 of 255 a texel needs alpha 221 of 255 for a step. With anyAlpha the cells are those above 0, where a fragment's float alpha is 0
+ * exactly: an Im2D draw is cut so (its float alpha was always blended), and only where no later draw reads its alpha (alpha_reads cuts it).
+ * date94-1370's particles of the stamps' soft blob drawn Cd - Cs * As shaded 0.46 M fragments in one draw. */
 static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, int anyAlpha)
 {
     const int slot = asset_slot(texture);
-    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
+    if (d->kind == MESH || d->feedback || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
         d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 || sBandCount[slot] == 0 ||
         sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
         return;
@@ -2145,7 +2148,9 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
             const uint16_t *a = corner[end - 1], *b = corner[end];
             int shared = 0;
             for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++) shared |= a[i] == b[j];
+                for (int j = 0; j < 3; j++)
+                    shared |= a[i] == b[j] || (d->kind == IM2D && memcmp(v[a[i]].pos, v[b[j]].pos, sizeof v->pos) == 0 &&
+                                               memcmp(v[a[i]].uv, v[b[j]].uv, sizeof v->uv) == 0);
             if (!shared || v[b[0]].pos[3] != v[a[0]].pos[3]) break;
         }
         float map[6], ga, gb;
@@ -2177,7 +2182,6 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     d->cellBands = (uint16_t)bands;
     d->cellRuns = (uint8_t)runs;
     d->cellRunEnd = runEnd;
-    d->cutTexture = texture;
 }
 
 static void uncut(Draw *d)
@@ -2354,8 +2358,10 @@ static void alpha_reads(void)
             memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
         }
         if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
-        /* A cut draw drop_unseen leaves triangles out of is cut again at level 0, then keeps its runs that keep a triangle (keep_seen_runs). */
-        if (d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0) {
+        /* Cut at level 0: again, a cut Im3D draw drop_unseen leaves triangles out of, then kept to its runs that keep a triangle
+         * (keep_seen_runs); an Im2D draw where no later draw reads its alpha (writing it again would cost what the cut saves). */
+        const int recut = d->kind == IM3D && d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0;
+        if (recut || (d->kind == IM2D && (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]))) {
             unsigned width, height;
             target_size(d->pass, &width, &height);
             uncut(d);
@@ -2487,6 +2493,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->indexCount = count;
     d->primitive = primitive;
     if (d->date) im_box(d);
+    d->cutTexture = im->state.texture;
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
     else cut_to_cells(d, im->state.texture, pixelsW, pixelsH, 0);
     return 1;
@@ -2840,7 +2847,7 @@ static int read_capture(const uint8_t *data, size_t size)
                     " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
                     rewritten, alone, unread, thinned, dropped);
     if (!sLive) say("p3replay: %u stamp and layer pairs can be drawn as one draw; P3GXM_FUSE %d\n", fusable, sFuse);
-    if (!sLive) say("p3replay: %u Im3D draws cut to their texture's alpha cells, %u of them with their alpha written again\n", cut, restored);
+    if (!sLive) say("p3replay: %u Im draws cut to their texture's alpha cells, %u of them with their alpha written again\n", cut, restored);
     return sDrawCount > 0;
 }
 

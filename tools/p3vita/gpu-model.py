@@ -35,7 +35,8 @@ an Im triangle list whose alpha nothing reads, writing no depth, leaves out each
 vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
 triangle list blended by As, with no test and no depth write, is drawn run by run (a particle's quad), each run inside its texture's cells
 above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under its largest vertex alpha), which a stencil draw with the
-fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells); one that drop_unseen leaves
+fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells), and so is such an Im2D list, at
+level 0, where no later draw reads its alpha; one that drop_unseen leaves
 triangles out of is cut at level 0 instead, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
 the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
 reach it, less each run inside the outline of a run drawn before it and farther (gxm.c restore_alpha, cover.h gxm_run_hides).
@@ -575,6 +576,11 @@ class Capture:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
             d.support = alpha_support(data, r) if d.textured and isinstance(r, Raster) else None
+            if not d.feedback:
+                # gxm.c add_im: an Im2D draw cut at level 0, its float alpha 0 outside its cells
+                raster = r if d.textured and isinstance(r, Raster) else None
+                d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, [0.0] * vc, raster, data, tsize, any_alpha=True)
+                d.any_cut = (d.cut_cells, d.cut_runs, getattr(d, "cut_pixels", 0.0))
         if tag == 10:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
@@ -1160,9 +1166,13 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     d.cut_pixels = covered * area
     runs, first = [], 0
     d.cut_runs = []
+
+    def shares(a, b):
+        """a vertex in common; in an Im2D list, which repeats a quad's shared vertices, a position and texture coordinates"""
+        return set(a) & set(b) or (d.kind == IM2D and any(tuple(pos[i]) == tuple(pos[j]) and tuple(uv[i]) == tuple(uv[j]) for i in a for j in b))
     while first < len(corners):
         end = first + 1
-        while end < len(corners) and set(corners[end]) & set(corners[end - 1]) and pos[corners[end][0]][3] == pos[corners[end - 1][0]][3]:
+        while end < len(corners) and shares(corners[end - 1], corners[end]) and pos[corners[end][0]][3] == pos[corners[end - 1][0]][3]:
             end += 1
         fit = support_map(w, h, screen_uv, corners[first:end])
         if fit is None:
@@ -1368,6 +1378,9 @@ def alpha_reads(cap):
                 d.cell_runs = [runs[k] for k in kept]
                 d.cut_pixels = pixels
                 d.seen = None
+        if d.kind == IM2D and d.cells is not None and not empty:
+            # gxm.c alpha_reads: an Im2D draw whose alpha a later draw reads is drawn uncut
+            d.cells = None
         d.restore = d.cells is not None and not empty
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
