@@ -577,6 +577,7 @@ static int16_t sAlphaMin[MAX_ASSETS];
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
 #define CONTEXTS 2
 static unsigned sBuildSerial, sFrameContext;
+static unsigned sLiveSerial; /* the live frames submitted */
 
 /* P3GXM_AUDIT builds (design-pipeline test 3) check the fence: each asset remembers the last frame that drew it. */
 #ifndef P3GXM_AUDIT
@@ -770,22 +771,43 @@ static int sPassSlot[MAX_PASSES]; /* the target raster's asset slot of each pass
 static unsigned sPassCount = 1, sPass;
 
 /* The movie picture. The game's movie raster has no pixels (rwRASTERDONTALLOCATE): the decoder's three planes are its picture. The game
- * thread copies each drawn picture into the next of three YUV420P3 textures, padded to the GS's power-of-two size the guest UVs address
- * (641/1024 by 449/512 for 640x448); GXM's sampler converts it to RGB (CSC0: BT.601, video range, as the IPU). Three, because the flip the
- * GPU draws, the flip queued behind it and the flip the game is recording may each hold a different picture. */
-#define PICTURES 3
+ * thread copies each drawn picture into a free one of the YUV420P3 textures, padded to the GS's power-of-two size the guest UVs address
+ * (641/1024 by 449/512 for 640x448); GXM's sampler converts it to RGB (CSC0: BT.601, video range, as the IPU). A picture is free once no
+ * submitted flip waits to be walked with it and the last frame that drew it has retired (its fence); the game thread waits when none is
+ * (design-pipeline addendum 2). Four: two frames on the GPU, the frame being built and the flip waiting in a live slot may each hold
+ * a different picture, and the game thread then still finds one free. */
+#define PICTURES 4
 #define PICTURE_W 1024u
 #define PICTURE_H 512u
+#define PICTURE_WAIT_US 200
 typedef struct {
     uint8_t *mem;
     uint32_t guest, width, height; /* the raster's guest address and the texture's padded size */
     uint32_t flip;                 /* the flip the game thread copied it on, for the movie trace */
+    unsigned bound;                /* flips submitted with it that the render thread has not walked yet */
+    unsigned serial;               /* the last live frame that draws it; 0: none */
 } Picture;
 static Picture sPicture[PICTURES];
 extern uint32_t p4pc_flip_count(void);
 static int sPictureLatest = -1; /* written by the game thread, read by it at submit; -1 once its raster is released */
 static int sPictureNext;        /* the game thread's next picture to fill */
 static int sPictureUsed = -1;   /* the picture of the flip the render thread is walking */
+static int frame_retired(unsigned serial);
+
+static int movie_trace(void)
+{
+    static int trace = -1;
+    if (trace < 0) {
+        const char *e = getenv("P4PC_MOVIE_LOG");
+        trace = e != NULL && *e != '\0';
+    }
+    return trace;
+}
+
+static int picture_free(const Picture *p)
+{
+    return __atomic_load_n(&p->bound, __ATOMIC_ACQUIRE) == 0 && frame_retired(__atomic_load_n(&p->serial, __ATOMIC_RELAXED));
+}
 
 static uint32_t pow2(uint32_t v)
 {
@@ -798,7 +820,14 @@ int p3gxm_movie_picture(uint32_t rasterGuest, int32_t rasterW, int32_t rasterH, 
 {
     const uint32_t texW = pow2((uint32_t)rasterW), texH = pow2((uint32_t)rasterH);
     if (w <= 0 || h <= 0 || w > rasterW || h > rasterH || texW > PICTURE_W || texH > PICTURE_H) return -1;
-    const int b = sPictureNext;
+    int b = sPictureNext;
+    const SceUInt64 asked = sceKernelGetProcessTimeWide();
+    while (!picture_free(&sPicture[b])) {
+        b = (b + 1) % PICTURES;
+        if (b == sPictureNext) sceKernelDelayThread(PICTURE_WAIT_US);
+    }
+    const SceUInt64 waited = sceKernelGetProcessTimeWide() - asked;
+    if (waited >= PICTURE_WAIT_US && movie_trace()) p3gxm_say("p3gxm: movie flip %u waited %u us for a free picture\n", (unsigned)p4pc_flip_count(), (unsigned)waited);
     Picture *p = &sPicture[b];
     const size_t lumaBytes = (size_t)texW * texH, chromaBytes = lumaBytes / 4;
     if (p->mem == NULL) {
@@ -836,19 +865,20 @@ void p3gxm_movie_released(uint32_t rasterGuest)
 
 int p3gxm_movie_latest(void)
 {
-    return __atomic_load_n(&sPictureLatest, __ATOMIC_ACQUIRE);
+    const int latest = __atomic_load_n(&sPictureLatest, __ATOMIC_ACQUIRE);
+    if (latest >= 0) __atomic_add_fetch(&sPicture[latest].bound, 1u, __ATOMIC_RELAXED);
+    return latest;
 }
 
 /* P4PC_MOVIE_LOG (mwply.c's per-call log) also turns on one line per presented flip naming the flip its movie picture was copied on. */
 void p3gxm_movie_use(int picture, uint32_t flip)
 {
-    static int trace = -1;
-    if (trace < 0) {
-        const char *e = getenv("P4PC_MOVIE_LOG");
-        trace = e != NULL && *e != '\0';
-    }
     sPictureUsed = picture;
-    if (trace && picture >= 0) p3gxm_say("p3gxm: movie flip %u samples the picture copied on flip %u\n", (unsigned)flip, (unsigned)sPicture[picture].flip);
+    if (picture >= 0) {
+        __atomic_store_n(&sPicture[picture].serial, sLiveSerial + 1u, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&sPicture[picture].bound, 1u, __ATOMIC_RELEASE);
+    }
+    if (movie_trace() && picture >= 0) p3gxm_say("p3gxm: movie flip %u samples the picture copied on flip %u\n", (unsigned)flip, (unsigned)sPicture[picture].flip);
 }
 
 /* A raster asset with a draw's filter and address modes; the 1x1 white texture when there is none. alphaMin: the smallest alpha the texture can give a fragment (doubled, over 255), -1 unknown. Bilinear filtering cannot go below the
@@ -2354,7 +2384,6 @@ typedef struct {
 
 static int sLiveTiming;
 static LiveStamp sLiveStamp[LIVE_SLOTS];
-static unsigned sLiveSerial;
 static LiveWindow sLiveWindow;
 static SceUInt64 sLivePrevStart;
 
@@ -2565,17 +2594,19 @@ static void fence_wait(unsigned serial)
     sceGxmNotificationWait(&retired);
 }
 
+/* 1 once the frame with this serial has retired (0: no frame), on any thread. Frames retire in order, and each fence word holds the
+ * last retired frame of its context. */
+static int frame_retired(unsigned serial) { return serial == 0 || (int)(sNotify[2 + serial % CONTEXTS] - serial) >= 0; }
+
 #if P3GXM_AUDIT
 /* The fence audit (design-pipeline test 3 and its addendum): freed memory is poisoned when the fence says no frame can read it any more
  * (index spans zeroed, texels magenta, vertices zeroed) and really freed CONTEXTS + 8 frames later, so a wrong fence shows as magenta or a
  * missing mesh in a shot instead of an unmapped read that hangs the Vita. P3GXM_FENCE_TEST_SKIP=1 skips the fence wait: the negative
  * control, which must trip the audit. */
 
-static int retired(unsigned serial) { return serial == 0 || (int)(sNotify[2 + serial % CONTEXTS] - serial) >= 0; }
-
 static void audit(unsigned serial, const char *what)
 {
-    if (retired(serial)) return;
+    if (frame_retired(serial)) return;
     if (sAuditTrips++ < 20)
         say("p3gxm: audit: %s of frame %u while it is in flight (building %u; fences %u %u)\n", what, serial, sBuildSerial, sNotify[2], sNotify[3]);
 }
