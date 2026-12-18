@@ -2221,6 +2221,7 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
 
 static SceSize sArenaMark;
 static unsigned sLiveFrames;
+static uint32_t sLiveFirstAsset; /* the asset number the last live stream started at */
 static int sLiveDate = DATE_STENCIL;
 
 /* Live timing (P3VITA_DIAG=gpu): the main scene ends with vertex and fragment notifications carrying the frame's serial. A watcher thread on
@@ -2433,6 +2434,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     sceGxmFinish(sCtx);
     const SceUInt64 finished = sceKernelGetProcessTimeWide();
     frame_reset();
+    sLiveFirstAsset = sNextAsset;
     if (!read_capture(data, size)) return;
     assign_programs();
     const unsigned back = sLiveBuffer ^ 1u;
@@ -2450,6 +2452,8 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     }
     if (sLiveTiming) live_account(start, finished, queued, sceKernelGetProcessTimeWide());
 }
+
+void p3gxm_live_rewind_assets(void) { sNextAsset = sLiveFirstAsset; }
 
 int p3gxm_live_shot(const char *path)
 {

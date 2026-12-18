@@ -25,6 +25,8 @@ int p3gxm_live_open(int gpuTiming);
 void p3gxm_live_frame(const uint8_t *data, size_t size);
 int p3gxm_live_shot(const char *path);
 void p3gxm_live_close(void);
+/* The replay app's churn loop only: the next stream's assets take the numbers, and so the slots, of the last stream's. */
+void p3gxm_live_rewind_assets(void);
 
 /* The game's side (live.c): hand a finished flip's stream to the render thread; ask for and poll a shot of the next presented frame. */
 void p3gxm_submit(const uint8_t *data, size_t size);

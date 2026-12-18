@@ -1,23 +1,35 @@
 /* The capture replay app: reads a recorded flip and the optional compiler bisect or bench request from ux0:data/p3replay, and hands them to
- * the GXM back half (src/render/gxm/). bench.txt names a capture in that folder (one word) and runs the GPU cost bench on it instead. */
+ * the GXM back half (src/render/gxm/). bench.txt names a capture in that folder (one word) and runs the GPU cost bench on it instead.
+ * live.txt runs the capture through the live path instead (p3gxm_live_open, p3gxm_live_frame LIVE_FRAMES times, a shot of the last frame
+ * as live.png): its first word "live" sends the capture's assets once and then only its draws, as a live flip does once its assets are
+ * resident; "churn" sends the whole capture every frame and rewinds the asset numbers first, so every frame replaces, and frees, the
+ * assets of the frame before while that frame may still be on the GPU (design-pipeline test 2). Later words NAME=VALUE are set in the
+ * environment first (the Vita has none), for the back half's switches. */
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gxm.h"
+#include "p4pkt.h"
 
 #define DATA_DIR "ux0:data/p3replay"
 #define CAPTURE DATA_DIR "/date94-1583-v4fmt.p3f"
 #define VARIANT_FILE DATA_DIR "/variant.txt"
 #define BENCH_FILE DATA_DIR "/bench.txt"
 #define BENCH_LOG DATA_DIR "/bench.log"
+#define LIVE_FILE DATA_DIR "/live.txt"
+#define LIVE_FRAMES 300
 
 /* gxm.c stamps a movie picture with the game's flip count; the replay app has no game and no movie. */
 uint32_t p4pc_flip_count(void);
 uint32_t p4pc_flip_count(void) { return 0; }
+
+/* The block counter's flip word (tools/p3vita/blockprof.py): the live loop's frames. */
+volatile uint32_t p3live_flips;
 
 static uint8_t *read_file(const char *path, size_t *size)
 {
@@ -48,6 +60,40 @@ static int first_word(const char *path, char *word, size_t size)
     return 1;
 }
 
+/* The stream without its asset chunks. */
+static size_t strip_assets(const uint8_t *data, size_t size, uint8_t *out)
+{
+    size_t n = 0;
+    for (size_t at = 0; at + sizeof(P4PktChunk) <= size;) {
+        const P4PktChunk *c = (const P4PktChunk *)(data + at);
+        const size_t whole = sizeof *c + c->size;
+        if (c->tag != P4PKT_RASTER && c->tag != P4PKT_GEOMETRY && c->tag != P4PKT_RELEASE) {
+            memcpy(out + n, data + at, whole);
+            n += whole;
+        }
+        at += whole;
+    }
+    return n;
+}
+
+static void live_loop(const char *mode, const uint8_t *data, size_t size)
+{
+    const int churn = strcmp(mode, "churn") == 0;
+    p3gxm_live_open(1);
+    p3gxm_live_frame(data, size);
+    uint8_t *draws = malloc(size);
+    const size_t drawBytes = churn ? size : strip_assets(data, size, draws);
+    p3gxm_say("p3replay: live loop (%s), %u of %u bytes a frame\n", mode, (unsigned)drawBytes, (unsigned)size);
+    for (int f = 0; f < LIVE_FRAMES; f++) {
+        if (churn) p3gxm_live_rewind_assets();
+        p3gxm_live_frame(churn ? data : draws, drawBytes);
+        p3live_flips++;
+    }
+    p3gxm_live_shot(DATA_DIR "/live.png");
+    p3gxm_live_close();
+    p3gxm_say("p3replay: live loop done, %u frames\n", (unsigned)p3live_flips + 1u);
+}
+
 int main(void)
 {
     size_t size = 0;
@@ -76,6 +122,23 @@ int main(void)
     if (data == NULL) {
         p3gxm_say("p3replay: no capture at %s\n", CAPTURE);
         return 1;
+    }
+    size_t liveBytes = 0;
+    char *live = (char *)read_file(LIVE_FILE, &liveBytes);
+    if (live != NULL) {
+        live = realloc(live, liveBytes + 1);
+        live[liveBytes] = '\0';
+        const char *mode = strtok(live, " \t\r\n");
+        for (char *word = strtok(NULL, " \t\r\n"); word != NULL; word = strtok(NULL, " \t\r\n")) {
+            char *equals = strchr(word, '=');
+            if (equals == NULL) continue;
+            *equals = '\0';
+            setenv(word, equals + 1, 1);
+            p3gxm_say("p3replay: %s=%s\n", word, equals + 1);
+        }
+        live_loop(mode != NULL ? mode : "live", data, size);
+        sceKernelExitProcess(0);
+        return 0;
     }
     const int rc = p3gxm_replay(data, size, CAPTURE);
     sceKernelExitProcess(0);
