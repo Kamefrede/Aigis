@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse raw|round|floor]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse raw|round|floor] [--haze-lowres]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
@@ -41,6 +41,10 @@ reach it (gxm.c restore_alpha).
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
 stencil cut when the pair is cut.
+`--haze-lowres` draws main as built with gxm.c P3GXM_HAZE_LOWRES=1 (off by default): the haze group (find_haze) on a half-size target (its
+clear, each run inside its cells, every fragment shaded, as its program tests depth: one more texture read and HAZE_INSTRUCTIONS), one
+full-size composite, the group's alpha written again where read; the scene split costs the main scene's frame_ms again, its depth's store
+and load as frame_ms more and an empty vertex phase (UNVERIFIED), all counted in the main scene.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -71,6 +75,14 @@ COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
+# gxm.c P3GXM_HAZE_LOWRES: the half-size target's key in Capture.targets and its size; the pixels a group's cut draws must cover inside
+# their cells for gxm.c find_haze to take it (HAZE_MIN_PIXELS, the break-even of this model on the bossfine sweep); the haze
+# program's instructions beyond fp-tex's other than the depth read, costed as one more texture read (7 primary instructions against 5, the
+# GXP headers Vita3K compiled; UNVERIFIED split)
+HAZE = "haze"
+HAZE_SIZE = (WIDTH // 2, HEIGHT // 2)
+HAZE_MIN_PIXELS = 6.0e6
+HAZE_INSTRUCTIONS = 1
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -305,6 +317,7 @@ class Draw:
         self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
+        self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
 
 
 def gs_alpha(a):
@@ -1102,6 +1115,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size):
                       (screen_uv[c][0] - screen_uv[a][0]) * (screen_uv[b][1] - screen_uv[a][1])) / 2 for a, b, c in corners)
     if covered * (1.0 - area) < CLIP_MIN_PIXELS:
         return None
+    d.cut_pixels = covered * area
     runs, first = [], 0
     while first < len(corners):
         end = first + 1
@@ -1405,10 +1419,49 @@ def walk_buckets(cap, as_of):
             d.walk = reordered[id(d.tris)]
 
 
-def build_passes(cap, as_of, bench=None, fuse=None):
+def haze_draw(d):
+    """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
+    program the texture alone, with one w at the three vertices of each triangle (a cut draw has)."""
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+    if d.kind != IM3D or d.im_list is None or d.blend != 1 or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
+            or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
+        return False
+    if d.cells is not None:
+        return True
+    idx, pos = d.im_list[0], d.im_list[1]
+    return all(pos[idx[i + 1]][3] == pos[idx[i]][3] == pos[idx[i + 2]][3] for i in range(0, len(idx) - 2, 3))
+
+
+def find_haze(cap):
+    """gxm.c find_haze: (first, end) in cap.draws of the first run of main-target haze_draw draws whose cut draws cover HAZE_MIN_PIXELS
+    inside their cells (cut_pixels); draws of other targets leave the run whole. None when there is none."""
+    first = end = count = 0
+    pixels = 0.0
+    for n, d in enumerate(cap.draws + [None]):
+        if d is not None and d.target != 0:
+            continue
+        if d is not None and haze_draw(d):
+            if count == 0:
+                first = n
+            count += 1
+            end = n + 1
+            pixels += d.cut_pixels if d.cells is not None else 0.0
+            continue
+        if count and pixels >= HAZE_MIN_PIXELS:
+            return first, end
+        count, pixels = 0, 0.0
+    return None
+
+
+def halved(t):
+    return tuple(v * 0.5 if k % 3 != 2 else v for k, v in enumerate(t))
+
+
+def build_passes(cap, as_of, bench=None, fuse=None, haze=False):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
-    P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off, as main builds."""
+    P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off, as main builds. haze: as
+    built with gxm.c P3GXM_HAZE_LOWRES, the haze group (find_haze) on the half-size target, passes[HAZE] (draw_haze)."""
     bench = bench or {}
     features = None
     cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
@@ -1423,6 +1476,10 @@ def build_passes(cap, as_of, bench=None, fuse=None):
         fuse_pairs(cap)
     fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
+    group = find_haze(cap) if cutting and haze else None
+    if group is not None:
+        cap.targets[HAZE] = HAZE_SIZE
+        passes[HAZE] = []
     restoring = {t: [] for t in cap.targets}  # per target, the run of cut draws whose alpha restore_alpha writes again after its last
 
     def restore_alpha(t):
@@ -1438,12 +1495,59 @@ def build_passes(cap, as_of, bench=None, fuse=None):
                 passes[t].append(Pass(run, "fp", 0, c.depthTest, 0, features=(c.textured, False, c.fog, c.fix != 1.0), once=once))
         restoring[t] = []
 
+    def haze_passes(group):
+        """gxm.c draw_haze: on the half-size target, a clear, then each run inside its cells (the stencil marks first), every fragment
+        shaded (the program tests depth); on the main target, the composite over the whole frame, then the group's alpha written again
+        (restore_alpha) when a later draw reads it. The scene split's own cost is cost()'s."""
+        if restoring[0]:
+            restore_alpha(0)
+        hz = passes[HAZE]
+        clear = Draw(CLEAR, HAZE)
+        clear.triangles = quad_triangles(HAZE_SIZE, 1.0)
+        clear.indices = clear.vertices = 4
+        clear.label = "haze target clear"
+        hz.append(Pass(clear, "colour", 0, 0, 0))
+        for c in cap.draws[group[0]:group[1]]:
+            if c.target != 0:
+                continue
+            if c.restore:
+                restoring[0].append(c)
+            if c.cells is None:
+                # uncut: whole, or only the triangles drop_unseen keeps (the rest have alpha 0)
+                run = with_triangles(c, [halved(t) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (haze)")
+                hz.append(Pass(run, "haze", 1, 0, 0))
+                continue
+            if not c.cells[0][1]:
+                continue
+            for triangles, drawn, disjoint in c.cells:
+                stencil = with_triangles(c, [tuple(v for p in (q[0], q[k], q[k + 1]) for v in (p[0] * 0.5, p[1] * 0.5, 0.5)) for q in drawn
+                                             for k in (1, 2)], "alpha cells stencil (haze)")
+                stencil.indices, stencil.vertices = 6 * len(drawn), 4 * len(drawn)
+                hz.append(Pass(stencil, "none", 0, 0, 0))
+                run = with_triangles(c, [halved(t) for q in disjoint for t in split_by_polygon(triangles, q)[0]], c.label + " (haze)")
+                run.indices = run.vertices = 0
+                hz.append(Pass(run, "haze", 1, 0, 0))
+            hz[-1].draw.indices, hz[-1].draw.vertices = c.indices, c.vertices
+        composite = Draw(IM2D, 0)
+        composite.triangles = quad_triangles((WIDTH, HEIGHT), 0.5)
+        composite.indices = composite.vertices = 4
+        composite.textured = True
+        composite.mask_all = False
+        composite.label = "haze composite"
+        passes[0].append(Pass(composite, "fp", 1, 0, 0, features=(True, False, False, False)))
+        if restoring[0]:
+            restore_alpha(0)
+
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
             break
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
+        if group is not None and d.target == 0 and group[0] <= n < group[1]:
+            if n == group[0]:
+                haze_passes(group)
+            continue
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
         if d.kind == CLEAR and as_of == "main":
@@ -1709,6 +1813,9 @@ def fragment_ns(program, blend, params, features=None):
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
         return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
+    if program == "haze":
+        # gxm.c kHazeFragmentSource: fp-tex, the frame's depth read and its compare (HAZE_INSTRUCTIONS; UNVERIFIED)
+        return fragment_ns("fp", blend, params, (True, False, False, False)) + tex + HAZE_INSTRUCTIONS * INSTRUCTION_NS
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
@@ -1763,6 +1870,19 @@ def cost(cap, passes, params):
             vert += v_ms
             rows.append((f_ms + v_ms, f_ms, v_ms, p, klass(p, d)))
         out[t] = (vert, frag, rows)
+    if HAZE in out:
+        # gxm.c draw_haze: the half-size scene (its tile setup and store by its area) and the split, both in the main scene's GPU time: the
+        # main scene again (frame_ms), its depth stored and loaded back (costed as frame_ms again, as many bytes as the colour's load and
+        # store: UNVERIFIED), and each extra scene's empty vertex phase (vertex0_ms; UNVERIFIED that it does not overlap)
+        vert, frag, rows = out.pop(HAZE)
+        frag += params["frame_ms"] * (HAZE_SIZE[0] * HAZE_SIZE[1] / (WIDTH * HEIGHT) - 1.0)
+        split = Draw(SEED, 0)
+        split.label = "haze scene split (main scene again, depth stored and loaded)"
+        split_pass = Pass(split, "none", 0, 0, 0)
+        split_f, split_v = 2 * params["frame_ms"], params["vertex0_ms"]
+        main_v, main_f, main_rows = out[0]
+        out[0] = (main_v + vert + split_v, main_f + frag + split_f,
+                  main_rows + rows + [(split_f + split_v, split_f, split_v, split_pass, "haze split")])
     return out
 
 
@@ -1780,9 +1900,9 @@ def klass(p, d):
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale, fuse=None):
+def predict(path, as_of, params, scale, fuse=None, haze=False):
     cap = path if isinstance(path, Capture) else Capture(path)
-    passes = build_passes(cap, as_of, fuse=fuse)
+    passes = build_passes(cap, as_of, fuse=fuse, haze=haze)
     for t, plist in passes.items():
         rasterise(plist, cap.targets[t], scale)
     return cap, passes, cost(cap, passes, params)
@@ -1997,12 +2117,13 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, fuse=None):
-    cap, passes, c = predict(path, as_of, params, scale, fuse)
+def report(path, as_of, params, scale, top, fuse=None, haze=False):
+    cap, passes, c = predict(path, as_of, params, scale, fuse, haze)
     v, f, targets = totals(c)
     tw, dc, cf, cm = apply_alpha_counts(cap)
     fused = sum(d.fused for d in cap.draws) // 2
-    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}" + (f", {fused} stamp and layer pairs fused ({fuse})" if fuse else "") + ":")
+    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}" + (f", {fused} stamp and layer pairs fused ({fuse})" if fuse else "") +
+          (" with the haze at half size" if haze else "") + ":")
     print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
     print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
     print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
@@ -2056,6 +2177,8 @@ def main():
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--fuse", choices=("raw", "round", "floor"), help="as main built with gxm.c P3GXM_FUSE: each fusable stamp and layer "
                     "pair one draw, its alpha quantised so (default: off, as main builds)")
+    ap.add_argument("--haze-lowres", action="store_true", help="as main built with gxm.c P3GXM_HAZE_LOWRES=1: the haze group drawn on a "
+                    "half-size target and composited (default: off, as main builds)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
@@ -2066,7 +2189,7 @@ def main():
     if a.table:
         table(params, a.scale)
     if a.capture:
-        report(a.capture, a.as_of, params, a.scale, a.top, a.fuse)
+        report(a.capture, a.as_of, params, a.scale, a.top, a.fuse, a.haze_lowres)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2

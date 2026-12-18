@@ -425,6 +425,24 @@ enum { FUSE_OFF, FUSE_RAW, FUSE_ROUND, FUSE_FLOOR, FUSE_MODES };
 static int sFuse = P3GXM_FUSE;
 #define FUSED_VARIANTS ((FP_TEXTURE | FP_FOG | FP_FIX) + 1)
 
+/* A haze drawn at half resolution (P3GXM_HAZE_LOWRES=1, a prototype; off by default). The Thebel guardian's fight draws 62 PTank smoke
+ * sprites of a 32 x 32 texture, each larger than the screen, one after another (Cs - Cd) * As + Cd: about ten screens of fragments for a
+ * haze with nothing finer than a texel 30 pixels wide. Over-blending N layers onto Cd gives P + Cd * T, where T is the product of every
+ * (1 - As) and P the layers blended the same way onto black, so the group (find_haze) is drawn on a half-size target cleared to black with
+ * alpha 1: colour blended as the draws blend it, alpha multiplied by (1 - As) (P in RGB, T in A). One full-size draw then blends that
+ * target, filtered, onto the frame as Cs + Cd * As. The draws test depth against the frame's: the main scene ends before the group, its
+ * depth stored, the group's program compares each fragment's depth with it (kHazeFragmentSource), and a new main scene loads it back. */
+#ifndef P3GXM_HAZE_LOWRES
+#define P3GXM_HAZE_LOWRES 0
+#endif
+static const int sHazeLowres = P3GXM_HAZE_LOWRES;
+#define HAZE_W (WIDTH / 2)
+#define HAZE_H (HEIGHT / 2)
+/* The split costs about 5 ms (a full-size scene's load and store, the depth's, the composite: gpu-model.py --haze-lowres), so only a group
+ * whose cut draws cover this many pixels inside their cells (Draw.cutPixels, off-screen parts too) pays it back: the model breaks even
+ * between 5.0 M (bossfine-2831) and 6.6 M (-2828). */
+#define HAZE_MIN_PIXELS 6.0e6f
+
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
 
 /* A fused pair's program: fragment_source's variant v of the layer (no test: a layer has none), then the stamp's texel times its colour, as
@@ -639,6 +657,28 @@ static const char kFeedbackSource[] =
     "    float4 s = d * saturate(vcol);\n"
     "    float3 rgb = min(d.rgb + s.rgb * (d.a / 255.0f), 255.0f);\n"
     "    col = (unsigned char4)float4(rgb + 0.5f, s.a + 0.5f);\n"
+    "}\n";
+
+/* P3GXM_HAZE_LOWRES: kImSource with the vertex's place in the frame's depth texture and its depth there (begin_scene's viewport: z / w *
+ * 0.5 + 0.5). Every run draw_haze draws has one w at every vertex (cut_to_cells), so these interpolate as the rasteriser's own do. */
+static const char kHazeVertexSource[] =
+    "void main(float4 position, float4 colour, float2 uv,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float3 out oFrame : TEXCOORD3)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = colour;\n"
+    "    oUv = uv;\n"
+    "    oFrame = position.xyz / position.w * float3(0.5f, -0.5f, 0.5f) + 0.5f;\n"
+    "}\n";
+
+/* fragment_source's textured variant with the draw's LESS_EQUAL depth test made against the frame's stored depth: a failing fragment gets
+ * alpha 0, which leaves both channels of the half-size target as they were. */
+static const char kHazeFragmentSource[] =
+    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float3 at : TEXCOORD3, uniform sampler2D tex, uniform sampler2D depth) : COLOR\n"
+    "{\n"
+    "    float4 c = tex2D(tex, uv) * col;\n"
+    "    c.a *= step(at.z, tex2D(depth, at.xy).x);\n"
+    "    return c;\n"
     "}\n";
 
 /* World to clip, as p4gl_camera_object_matrix builds it for a perspective camera (GL clip depth; camera +x is the screen's left). The layout
@@ -948,6 +988,7 @@ typedef struct {
     uint8_t restoreAlpha;   /* cut, and a later draw reads the alpha it writes: draw_pass writes it again after the run of such draws
                              * (restore_alpha), through `fill` */
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
+    float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
 } Draw;
 
 typedef struct {
@@ -2055,6 +2096,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
         covered += fabsf(gxm_support_cross(screen[t * 3], screen[t * 3 + 1], screen[t * 3 + 2])) * 0.5f;
     }
     if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
+    d->cutPixels = covered * area;
     ImVertex *cells = calloc((size_t)triangles * bands * 4u, sizeof *cells);
     uint8_t *runEnd = malloc(triangles);
     float (*at)[2] = malloc((size_t)bands * 4u * sizeof *at);
@@ -2713,6 +2755,10 @@ static SceGxmShaderPatcher *sPatcher;
 static SceGxmRenderTarget *sTarget;
 static SceGxmColorSurface sColour, sLiveColour[LIVE_SURFACES];
 static SceGxmDepthStencilSurface sDepth;
+/* P3GXM_HAZE_LOWRES: the frame's depth as a texture, the half-size target (its colour surface and texture) and its stencil for the cells. */
+static SceGxmTexture sDepthTexture, sHazeTexture;
+static SceGxmColorSurface sHazeColour;
+static SceGxmDepthStencilSurface sHazeDepth;
 static uint32_t *sColourMem;
 static SceGxmSyncObject *sLiveSync[LIVE_SURFACES];
 
@@ -2769,7 +2815,7 @@ static void gxm_init(void)
     SceGxmRenderTargetParams rt = {0};
     rt.width = WIDTH;
     rt.height = HEIGHT;
-    rt.scenesPerFrame = 1;
+    rt.scenesPerFrame = sHazeLowres ? 2 : 1;
     rt.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rt.driverMemBlock = -1;
     err = sceGxmCreateRenderTarget(&rt, &sTarget);
@@ -2786,6 +2832,25 @@ static void gxm_init(void)
     if (err < 0) fail("sceGxmDepthStencilSurfaceInit", err);
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&sDepth, 1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&sDepth, 0);
+    if (sHazeLowres) {
+        err = sceGxmTextureInitTiled(&sDepthTexture, depth, SCE_GXM_TEXTURE_FORMAT_X8U24_SD, depthWidth, depthHeight, 0);
+        if (err < 0) fail("sceGxmTextureInitTiled (depth)", err);
+        void *haze = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, HAZE_W * HAZE_H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+        err = sceGxmColorSurfaceInit(&sHazeColour, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, HAZE_W, HAZE_H, HAZE_W, haze);
+        if (err >= 0) err = sceGxmTextureInitLinear(&sHazeTexture, haze, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, HAZE_W, HAZE_H, 0);
+        if (err < 0) fail("haze target", err);
+        sceGxmTextureSetMinFilter(&sHazeTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&sHazeTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&sHazeTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&sHazeTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        const unsigned hazeDepthWidth = (HAZE_W + 31) & ~31u, hazeDepthHeight = (HAZE_H + 31) & ~31u;
+        void *hazeDepth = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, hazeDepthWidth * hazeDepthHeight * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+        err = sceGxmDepthStencilSurfaceInit(&sHazeDepth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, hazeDepthWidth, hazeDepth, NULL);
+        if (err < 0) fail("sceGxmDepthStencilSurfaceInit (haze)", err);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&sHazeDepth, 1.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&sHazeDepth, 0);
+    }
 
     SceGxmShaderPatcherParams pp = {0};
     pp.hostAllocCallback = patcher_host_alloc;
@@ -2963,6 +3028,11 @@ static SceGxmVertexProgram *sMeshVp, *sImVp;
 static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sMeshU, *sTex;
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
+/* P3GXM_HAZE_LOWRES (draw_haze): the group's programs on the half-size target, the depth texture's unit, and the composite's program. */
+static Program sHazeVertexProg, sHazeProg;
+static SceGxmVertexProgram *sHazeVp;
+static SceGxmFragmentProgram *sHazeFp, *sHazeCompositeFp;
+static const SceGxmProgramParameter *sHazeTex, *sHazeDepthTex;
 /* mesh_program_source's programs by switches; vp NULL for a set no draw takes (lit and prelit-scaled) */
 static struct {
     Program program;
@@ -3128,6 +3198,30 @@ static void build_mesh_programs(void)
     }
 }
 
+/* P3GXM_HAZE_LOWRES: P in RGB as the draws blend it, (Cs - Cd) * As + Cd, and T in alpha, Ad * (1 - As); the composite Cs + Cd * As over
+ * RGB, the frame's alpha left to restore_alpha. */
+static void build_haze(void)
+{
+    if (!program("haze-vertex", kHazeVertexSource, 0, &sHazeVertexProg) || !program("haze", kHazeFragmentSource, 1, &sHazeProg)) fail("haze shaders", 0);
+    SceGxmVertexAttribute im[3];
+    attribute(&im[0], &sHazeVertexProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[1], &sHazeVertexProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[2], &sHazeVertexProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    const SceGxmVertexStream imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+    const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sHazeVertexProg.id, im, 3, &imStream, 1, &sHazeVp);
+    if (err < 0) fail("haze vertex program", err);
+    sHazeTex = param(sHazeProg.gxp, "tex");
+    sHazeDepthTex = param(sHazeProg.gxp, "depth");
+    if (sHazeTex == NULL || sHazeDepthTex == NULL) fail("haze samplers", 0);
+    const SceGxmBlendInfo layer = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+                                   SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+    sHazeFp = fragment_program(&sHazeProg, &sHazeVertexProg, &layer);
+    const SceGxmBlendInfo composite = {SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B, SCE_GXM_BLEND_FUNC_ADD,
+                                       SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
+                                       SCE_GXM_BLEND_FACTOR_ZERO};
+    sHazeCompositeFp = fragment_program(&sFragment[FP_TEXTURE].program, &sImProg, &composite);
+}
+
 static void build_programs(void)
 {
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
@@ -3151,6 +3245,7 @@ static void build_programs(void)
     if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
     sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
     if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
+    if (sHazeLowres) build_haze();
 }
 
 /* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source). */
@@ -3257,6 +3352,7 @@ static void set_depth(int test, int write)
 }
 
 static unsigned sLimit = ~0u; /* the probe replays only the draws below this index */
+static unsigned sHazeFirst, sHazeEnd; /* P3GXM_HAZE_LOWRES: this frame's haze group (find_haze); empty when sHazeEnd <= sHazeFirst */
 static unsigned sSkipBlend, sSkipKind; /* replay variants: Draw.blend and Draw.kind bits whose draws are left out */
 
 /* Probe overrides: replay only draw 0 (the frame-start clear) and `only`, with that draw's state changed. fp[0] serves Im draws, fp[1] meshes;
@@ -3404,9 +3500,10 @@ static SceGxmRenderTarget *render_target(unsigned width, unsigned height)
     return made[i].rt;
 }
 
-static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmColorSurface *colour, unsigned width, unsigned height)
+static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmColorSurface *colour, unsigned width, unsigned height,
+                        SceGxmDepthStencilSurface *depth)
 {
-    const int err = sceGxmBeginScene(sCtx, 0, rt, NULL, NULL, sync, colour, &sDepth);
+    const int err = sceGxmBeginScene(sCtx, 0, rt, NULL, NULL, sync, colour, depth);
     if (err < 0) fail("sceGxmBeginScene", err);
     sceGxmSetViewport(sCtx, width / 2.0f, width / 2.0f, height / 2.0f, -(float)height / 2.0f, 0.5f, 0.5f);
     sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, width - 1, height - 1);
@@ -3415,6 +3512,7 @@ static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmCo
 }
 
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed);
+static int find_haze(void);
 
 /* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. */
 static void live_end_scene(SceUInt64 firstEnd);
@@ -3427,14 +3525,19 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
     for (unsigned p = 1; p < sPassCount && !sBench.noTargetScenes; p++) {
         const int slot = sPassSlot[p];
         sBench.scenes++;
-        begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot]);
+        begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot], &sDepth);
         draw_pass(p, skip, dateRoute, &used);
         if (p == 1) firstEnd = sceKernelGetProcessTimeWide();
         const int err = sceGxmEndScene(sCtx, NULL, NULL);
         if (err < 0) fail("sceGxmEndScene (target)", err);
     }
     sBench.scenes++;
-    begin_scene(sTarget, sSceneSync, sSceneColour, WIDTH, HEIGHT);
+    const int haze = sHazeLowres && skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u && !bench_draws_differ() &&
+                     find_haze();
+    if (!haze) sHazeFirst = sHazeEnd = 0;
+    /* draw_haze ends the scene before the group: its depth must reach memory */
+    if (haze) sceGxmDepthStencilSurfaceSetForceStoreMode(&sDepth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+    begin_scene(sTarget, sSceneSync, sSceneColour, WIDTH, HEIGHT, &sDepth);
     draw_pass(0, skip, dateRoute, &used);
     if (t != NULL) {
         end_scene(begin, t);
@@ -3561,6 +3664,115 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
     }
 }
 
+/* P3GXM_HAZE_LOWRES: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, its program the
+ * texture alone, with one w at the three vertices of each triangle (kHazeVertexSource). A cut draw (cut_to_cells) has. */
+static int haze_draw(const Draw *d)
+{
+    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || d->blend != 1 || !d->depthTest || d->depthWrite || d->date ||
+        d->mask != SCE_GXM_COLOR_MASK_ALL || d->variant[0] != FP_TEXTURE)
+        return 0;
+    if (d->cellRuns != 0) return 1;
+    const ImVertex *v = d->vertices;
+    for (uint32_t i = 0; i + 2 < d->indexCount; i += 3)
+        if (v[d->indices[i + 1]].pos[3] != v[d->indices[i]].pos[3] || v[d->indices[i + 2]].pos[3] != v[d->indices[i]].pos[3]) return 0;
+    return 1;
+}
+
+/* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws cover HAZE_MIN_PIXELS; draws of
+ * other targets between them leave the run whole. 1 when there is one: [sHazeFirst, sHazeEnd). */
+static int find_haze(void)
+{
+    unsigned first = 0, count = 0;
+    float pixels = 0.0f;
+    for (unsigned i = 0; i <= sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        if (i < sDrawCount && d->pass != 0) continue;
+        if (i < sDrawCount && haze_draw(d)) {
+            if (count++ == 0) first = i;
+            sHazeEnd = i + 1;
+            pixels += d->cellRuns != 0 ? d->cutPixels : 0.0f;
+            continue;
+        }
+        if (count > 0 && pixels >= HAZE_MIN_PIXELS) {
+            sHazeFirst = first;
+            return 1;
+        }
+        count = 0;
+        pixels = 0.0f;
+    }
+    return 0;
+}
+
+/* P3GXM_HAZE_LOWRES: the haze group on the half-size target, then the main scene again with it blended on (the comment at the switch). The
+ * main scene before the group ends with its depth stored (replay_frame), and the one after loads that depth and stencil back. Each run of
+ * a cut draw is drawn inside its cells, as draw_pass draws it, with the half-size target's own stencil; an uncut one is drawn whole, or
+ * only its triangles drop_unseen keeps: the rest have alpha 0, which changes nothing here. */
+static void draw_haze(unsigned *stencilRef, SceSize *used)
+{
+    int err = sceGxmEndScene(sCtx, NULL, NULL);
+    if (err < 0) fail("sceGxmEndScene (before the haze)", err);
+    begin_scene(render_target(HAZE_W, HAZE_H), NULL, &sHazeColour, HAZE_W, HAZE_H, &sHazeDepth);
+    static const uint16_t strip[4] = {0, 1, 2, 3};
+    const ImVertex clear[4] = {{{-1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1},
+                               {{-1, 1, 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{1, 1, 0, 1}, {0, 0, 0, 1}, {0}, 1}};
+    set_depth(0, 0);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
+    sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
+    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sHazeDepthTex), &sDepthTexture);
+    unsigned ref = 0;
+    int restore = 0;
+    for (unsigned i = sHazeFirst; i < sHazeEnd; i++) {
+        const Draw *d = &sDraws[i];
+        if (d->pass != 0) continue;
+        restore |= d->restoreAlpha;
+        const void *stream = ring(used, d->vertices, d->vertexBytes);
+        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sHazeTex), &d->texture);
+        if (d->cellRuns == 0) {
+            const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
+            const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
+            if (count == 0) continue;
+            set_depth(0, 0);
+            sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+            sceGxmSetVertexProgram(sCtx, sHazeVp);
+            sceGxmSetVertexStream(sCtx, 0, stream);
+            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            sceGxmSetFragmentProgram(sCtx, sHazeFp);
+            gxm_draw(d->primitive, ring(used, kept, count * 2), count);
+            continue;
+        }
+        if (d->cellBands == 0) continue;
+        const uint32_t corners = d->cellBands * 4u;
+        const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
+        for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
+            stencil_mark(d, next_stencil_ref(0, &ref, used), SCE_GXM_PRIMITIVE_TRIANGLES, d->cells + g * corners, corners, d->cellOrder,
+                         d->cellBands * 6u, used);
+            set_depth(0, 0);
+            sceGxmSetVertexProgram(sCtx, sHazeVp);
+            sceGxmSetVertexStream(sCtx, 0, stream);
+            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            sceGxmSetFragmentProgram(sCtx, sHazeFp);
+            gxm_draw(d->primitive, idx + first * 3u, (d->cellRunEnd[g] - first) * 3u);
+        }
+    }
+    err = sceGxmEndScene(sCtx, NULL, NULL);
+    if (err < 0) fail("sceGxmEndScene (the haze)", err);
+    sceGxmDepthStencilSurfaceSetForceStoreMode(&sDepth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+    sceGxmDepthStencilSurfaceSetForceLoadMode(&sDepth, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+    begin_scene(sTarget, sSceneSync, sSceneColour, WIDTH, HEIGHT, &sDepth);
+    sceGxmDepthStencilSurfaceSetForceLoadMode(&sDepth, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+    const ImVertex whole[4] = {{{-1, -1, 0, 1}, {1, 1, 1, 1}, {0, 1}, 1}, {{1, -1, 0, 1}, {1, 1, 1, 1}, {1, 1}, 1},
+                               {{-1, 1, 0, 1}, {1, 1, 1, 1}, {0, 0}, 1}, {{1, 1, 0, 1}, {1, 1, 1, 1}, {1, 0}, 1}};
+    set_depth(0, 0);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, whole, sizeof whole));
+    sceGxmSetFragmentProgram(sCtx, sHazeCompositeFp);
+    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &sHazeTexture);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
+    if (restore) restore_alpha(sHazeFirst, sHazeEnd, 0, 0, stencilRef, used);
+}
+
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
 {
     SceSize used = *ringUsed;
@@ -3579,6 +3791,13 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         if (restoreFrom != ~0u && !(d->restoreAlpha && everyDraw)) {
             restore_alpha(restoreFrom, i, pass, skip, &stencilRef, &used);
             restoreFrom = ~0u;
+        }
+        if (pass == 0 && i == sHazeFirst && sHazeEnd > sHazeFirst) {
+            if (restoreFrom != ~0u) restore_alpha(restoreFrom, i, pass, skip, &stencilRef, &used);
+            restoreFrom = ~0u;
+            draw_haze(&stencilRef, &used);
+            i = sHazeEnd - 1;
+            continue;
         }
         if (!d->date) seeded = 0;
         Draw seenOnly;
@@ -3817,6 +4036,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
     build_programs();
     assign_programs();
+    if (sHazeLowres && find_haze()) say("p3replay: haze group: draws %u to %u at %ux%u\n", sHazeFirst, sHazeEnd - 1, HAZE_W, HAZE_H);
     say_programs("p3replay");
     say_mesh_programs("p3replay");
     say_index_pool("p3replay");
