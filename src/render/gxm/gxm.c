@@ -2224,11 +2224,17 @@ static unsigned sLiveFrames;
 static uint32_t sLiveFirstAsset; /* the asset number the last live stream started at */
 static int sLiveDate = DATE_STENCIL;
 
-/* Live timing (P3VITA_DIAG=gpu): the main scene ends with vertex and fragment notifications carrying the frame's serial. A watcher thread on
- * another core polls the notification words every 100 us and stamps a word whenever it changed, whatever value it reached: it never waits for
- * one value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread never waits on a notification: it
- * reads frame N's stamps two frames later (each live frame starts with sceGxmFinish, so they are long written). Stamps are late by up to one
- * poll. GPU = main scene end to fragment done (the busy time of the lessons); span = first scene end of the frame to fragment done. */
+/* The fence (design-pipeline section 5): live frames are numbered from 1 as they are submitted, and frame F's main scene, the frame's last,
+ * ends with a fragment notification writing F to word 2 + F % 2 of the notification region. One word per context: GXM's wait is for an
+ * equal value (Vita3K's, at least), and frame F is the next writer of its word only after the render thread waited for F - 2 on it.
+ * Before building frame F the render thread waits for frame F - 1 to retire. */
+#define CONTEXTS 2
+
+/* Live timing (P3VITA_DIAG=gpu): the main scene also ends with a vertex notification on word 0. A watcher thread on another core polls the
+ * vertex word and the fence words every 100 us and stamps a word whenever it changed, whatever value it reached: it never waits for one
+ * value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread reads frame N's stamps two frames later,
+ * after frame N - 1's fence. Stamps are late by up to one poll. GPU = main scene end to fragment done (the busy time of the lessons);
+ * span = first scene end of the frame to fragment done. */
 #define LIVE_SLOTS 8
 #define LIVE_WINDOW 150
 #define LIVE_POLL_US 100
@@ -2267,20 +2273,18 @@ static int live_watcher(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
-    unsigned vertex = 0, fragment = 0;
+    unsigned vertex = 0, fragment[CONTEXTS] = {0};
     for (;;) {
         sceKernelDelayThread(LIVE_POLL_US);
         const SceUInt64 now = sceKernelGetProcessTimeWide();
         stamp_change(&vertex, sNotify[0], 0, now);
-        stamp_change(&fragment, sNotify[1], 1, now);
+        for (int c = 0; c < CONTEXTS; c++) stamp_change(&fragment[c], sNotify[2 + c], 1, now);
     }
     return 0;
 }
 
 static void live_timing_open(void)
 {
-    sNotify = sceGxmGetNotificationRegion();
-    sNotify[0] = sNotify[1] = 0;
     const SceUID thread = sceKernelCreateThread("p3gxm-gpu-watch", live_watcher, 0x10000100, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
     if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0) {
         say("p3gxm: gpu timing off: watcher thread not started (0x%08x)\n", (unsigned)thread);
@@ -2292,14 +2296,14 @@ static void live_timing_open(void)
 
 static void live_end_scene(SceUInt64 firstEnd)
 {
+    const unsigned serial = ++sLiveSerial;
+    SceGxmNotification v = {&sNotify[0], serial}, f = {&sNotify[2 + serial % CONTEXTS], serial};
     if (!sLiveTiming) {
-        const int err = sceGxmEndScene(sCtx, NULL, NULL);
+        const int err = sceGxmEndScene(sCtx, NULL, &f);
         if (err < 0) fail("sceGxmEndScene", err);
         return;
     }
-    const unsigned serial = ++sLiveSerial;
     LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS];
-    SceGxmNotification v = {&sNotify[0], serial}, f = {&sNotify[1], serial};
     s->mainEnd = sceKernelGetProcessTimeWide();
     s->firstEnd = firstEnd != 0 ? firstEnd : s->mainEnd;
     __atomic_store_n(&s->serial, serial, __ATOMIC_RELEASE);
@@ -2395,6 +2399,8 @@ int p3gxm_live_open(int gpuTiming)
     live_surfaces();
     build_programs();
     sArenaMark = sArenaUsed;
+    sNotify = sceGxmGetNotificationRegion();
+    for (int i = 0; i < 2 + CONTEXTS; i++) sNotify[i] = 0;
     say("p3gxm: live back half open, %ux%u, shaders ready\n", WIDTH, HEIGHT);
     sDualPass = env_on("P4PC_GXM_DUAL_PASS");
     sDualSampler = env_on("P4PC_GXM_DUAL_SAMPLER");
@@ -2428,10 +2434,18 @@ static void frame_reset(void)
     sArenaUsed = sArenaMark;
 }
 
+/* Waits until the frame with this serial has retired: its main scene's fragment work is done. */
+static void fence_wait(unsigned serial)
+{
+    if (serial == 0) return;
+    const SceGxmNotification retired = {&sNotify[2 + serial % CONTEXTS], serial};
+    sceGxmNotificationWait(&retired);
+}
+
 void p3gxm_live_frame(const uint8_t *data, size_t size)
 {
     const SceUInt64 start = sceKernelGetProcessTimeWide();
-    sceGxmFinish(sCtx);
+    fence_wait(sLiveSerial);
     const SceUInt64 finished = sceKernelGetProcessTimeWide();
     frame_reset();
     sLiveFirstAsset = sNextAsset;
