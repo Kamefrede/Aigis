@@ -15,6 +15,7 @@ add_library(p3port OBJECT
   src/platform/cri_asm_callees.c
   src/platform/rx_heap_realloc.c
   src/platform/ps2_libc.c
+  src/platform/p4rw_mesh_sort.c
   src/platform/ee_bytes.c
   src/platform/ps2_dma.c
   # configuration, diagnostics, input
