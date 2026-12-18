@@ -1,13 +1,13 @@
 #!/bin/sh
 # izsync host tests in the p4pc-ci container (from the repository root):
-#   sh tools/p3/tests/izsync_host_tests.sh [alpha|cull render sdr ...]
+#   sh tools/p3/tests/izsync_host_tests.sh [alpha|cull render sdr vag_decode ...]
 # Builds and runs the port's renderer and sound host tests for x86-64 Linux with clang in the
 # image. Exits 0 when every selected test passes.
 set -eu
 IMAGE=${IMAGE:-localhost/p4pc-ci}
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$root"
-tests=${*:-"alpha_pass_cull render_smoke sdr"}
+tests=${*:-"alpha_pass_cull render_smoke sdr vag_decode"}
 script='
 set -e
 cd /s
@@ -32,6 +32,9 @@ for t in '"$tests"'; do
         src/platform/gport.c src/platform/guest.c src/platform/os/os_posix.c src/platform/content_digest.c \
         -o /tmp/sdr_test -lm -lSDL3
       P4PC_VIRTUAL_CLOCK=1 P4PC_TURBO=0 /tmp/sdr_test ;;
+    vag_decode)
+      clang -std=gnu11 -O1 -Isrc/platform/sound tools/p3/tests/vag_decode_test.c src/platform/sound/vag.c -o /tmp/vag_decode_test
+      /tmp/vag_decode_test ;;
     *) echo "unknown test $t" >&2; exit 2 ;;
   esac
 done

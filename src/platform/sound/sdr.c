@@ -322,14 +322,17 @@ static VagPcm *get_pcm(HsInst *in, int vag)
     if (src == NULL) {
         return NULL;
     }
-    if (p4vag_decode(src, avail, NULL, &info) == 0) {
+    if (p4vag_scan(src, avail, &info) == 0) {
         return NULL;
     }
-    p->buf = malloc((size_t)info.frames * sizeof(int16_t));
+    /* The mixer decodes the PCM as voices reach it (P4SndSample), from a copy of the VAG taken now: decoding it all here
+     * cost the calling thread up to 41 ms on a first play, and the copy keeps the sample what SPU RAM held at that play. */
+    p->buf = malloc((size_t)info.frames * sizeof(int16_t) + info.bytes);
     if (p->buf == NULL) {
         return NULL;
     }
-    p4vag_decode(src, avail, p->buf, &info);
+    memcpy(p->buf + info.frames, src, info.bytes);
+    p->s.vag.src = (const uint8_t *)(p->buf + info.frames);
     p->s.pcm = p->buf;
     p->s.frames = info.frames;
     p->s.loop_start = info.loop_start;

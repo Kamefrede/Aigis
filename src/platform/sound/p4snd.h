@@ -22,6 +22,8 @@
 
 #include <stdint.h>
 
+#include "vag.h"
+
 #define P4SND_RATE 48000
 #define P4SND_MAX_CH 8
 
@@ -191,6 +193,9 @@ typedef struct P4SndSample {
     uint32_t frames;
     uint32_t loop_start;
     int has_loop;
+    /* With vag.src set, pcm holds only the vag.frames decoded so far: the mixer decodes further blocks just before a voice
+     * reads them, so a first play costs a few blocks per chunk instead of the whole sample up front. */
+    P4VagCursor vag;
 } P4SndSample;
 
 /* A voice for sample playback. Created stopped. NULL when none is free. */
@@ -204,7 +209,7 @@ typedef struct P4SndEnv {
     int release_linear;                    /* 1: the release falls linearly to 0 in `release` seconds (the SPU2's release mode 0);
                                               0: exponentially, 60 dB in `release` seconds */
 } P4SndEnv;
-void p4snd_sample_start(P4SndVoice *v, const P4SndSample *s, double rate_hz, const P4SndEnv *env);
+void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4SndEnv *env);
 
 /* Sample-voice resampling. P4SND_INTERP_GAUSS (the default) is the SPU2's: a 12-bit pitch counter, the 4-point Gaussian
  * table indexed by counter bits 4..11, integer taps (tools/spu_gauss_table.py). P4SND_INTERP_LINEAR is the old two-point

@@ -116,7 +116,7 @@ struct P4SndVoice {
     uint32_t dry;        /* output frames since the ring ran empty, after it had been fed (a stream that starved in the middle, not one that has not begun) */
 
     /* sample */
-    const P4SndSample *smp;
+    P4SndSample *smp; /* shared by the voices playing it; they decode it further (P4SndSample.vag) */
     uint32_t spos;
     int interp;     /* P4SND_INTERP_*, fixed when the sample starts */
     uint32_t sp12;  /* gauss path: the SPU2 pitch counter's fraction, 12 bits (a step of 0x1000 is one source frame) */
@@ -806,7 +806,7 @@ static float env_decay(float seconds)
     return p4snd_decay_factor(seconds, (double)P4SND_RATE);
 }
 
-void p4snd_sample_start(P4SndVoice *v, const P4SndSample *s, double rate_hz, const P4SndEnv *env)
+void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4SndEnv *env)
 {
     if (v == NULL || s == NULL || s->pcm == NULL || s->frames == 0) {
         return;
@@ -993,9 +993,29 @@ static inline int gauss_advance(P4SndVoice *v, const P4SndSample *s)
     return 1;
 }
 
+/* Decodes a VAG-backed sample far enough for the voice to mix `frames` output frames: the source frames the chunk can
+ * advance over, plus the three the interpolation reads ahead. A chunk that can reach the end, where a loop goes back
+ * or the reads clamp to the last frame, decodes the rest of the sample. */
+static void sample_decode_ahead(const P4SndVoice *v, P4SndSample *s, int frames)
+{
+    uint64_t advance;
+    uint64_t need;
+
+    if (s->vag.src == NULL || s->vag.frames >= s->frames) {
+        return;
+    }
+    if (v->interp == P4SND_INTERP_GAUSS) {
+        advance = ((uint64_t)v->sp12 + (uint64_t)v->step12 * (uint64_t)frames) >> 12;
+    } else {
+        advance = (uint64_t)(v->frac + v->rate / (double)P4SND_RATE * (double)frames) + 1u;
+    }
+    need = (uint64_t)v->spos + advance + 4u;
+    p4vag_decode_to(&s->vag, s->pcm, need >= s->frames ? s->frames : (uint32_t)need);
+}
+
 static void mix_sample(P4SndVoice *v, float *out, int frames)
 {
-    const P4SndSample *s = v->smp;
+    P4SndSample *s = v->smp;
     const double step = v->rate / (double)P4SND_RATE;
     const float volume = g.category_gain[v->category];
     float l = v->cur_l[0];
@@ -1004,6 +1024,7 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
     const float dr = (v->target_r[0] - r) / (float)frames;
     int i;
 
+    sample_decode_ahead(v, s, frames);
     for (i = 0; i < frames; i++) {
         float a;
         float b;
