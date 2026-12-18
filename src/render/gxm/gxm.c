@@ -530,9 +530,13 @@ static void camera_matrix(const P4PktCamera *cam, float rows[16])
  * written as the three rows of a column-vector matrix, as the mesh program reads them. */
 static void bone_rows(const float *a, const float *b, float rows[12])
 {
+    /* Unrolled: about a third of the instructions per bone, and the same operations in the same order. */
+#pragma GCC unroll 3
     for (int r = 0; r < 3; r++) {
+#pragma GCC unroll 4
         for (int i = 0; i < 4; i++) {
             float sum = i == 3 ? b[12 + r] : 0.0f;
+#pragma GCC unroll 3
             for (int k = 0; k < 3; k++) sum += a[i * 4 + k] * b[k * 4 + r];
             rows[r * 4 + i] = sum;
         }
