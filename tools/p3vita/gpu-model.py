@@ -32,8 +32,11 @@ when none does (gxm.c alpha_reads; two corner triangles of separate draws that s
 unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside);
 an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
 vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
-triangle list blended by As, with no test and no depth write, whose alpha nothing reads, is drawn run by run (a particle's quad), each run
-inside its texture's alpha cells, which a stencil draw with the fragment program disabled marks first (gxm.c cut_to_cells).
+triangle list blended by As, with no test and no depth write, is drawn run by run (a particle's quad), each run inside its texture's cells
+above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under its largest vertex alpha), which a stencil draw with the
+fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells); where a later draw reads its alpha,
+the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
+reach it (gxm.c restore_alpha).
 `--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
@@ -300,7 +303,13 @@ class Draw:
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
         self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
-        self.cells = None     # gxm.c Draw.cells: cut_cells when no later draw reads its alpha and no triangle is left out (alpha_reads)
+        self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
+        self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
+
+
+def gs_alpha(a):
+    """alphatest.h gxm_gs_alpha in float32: the GS's whole fragment alpha of the doubled float product a."""
+    return math.floor(f32(f32(a * 128.0) + 1.0 / 256.0))
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -553,7 +562,8 @@ class Capture:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
             uv = [struct.unpack_from("<2f", data, verts + i * vsize + 32) for i in range(vc)]
-            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, r if d.textured and isinstance(r, Raster) else None, data, tsize)
+            alpha = [f32(f32(struct.unpack_from("<f", data, verts + i * vsize + 28)[0]) * f32(mat[3])) for i in range(vc)]
+            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, r if d.textured and isinstance(r, Raster) else None, data, tsize)
         if d.date:
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -1009,25 +1019,39 @@ def support_polygon(support, screen_uv, corners, margin=0.5):
     return [(ox + xu * (u + su * a) + xv * (v + sv * b), oy + yu * (u + su * a) + yv * (v + sv * b)) for u, v, su, sv in outline]
 
 
-def alpha_bands(data, r):
-    """support.h gxm_alpha_bands: (w, h, bands, area), the sample cells some texel with alpha reaches as UV rectangles (u0, v0, u1, v1), each
-    a run of cell rows spanning the same columns, and their share of the unit square; None for a raster gxm.c scans no support of or one
-    whose every texel has alpha 0."""
-    if hasattr(r, "bands"):
-        return r.bands
-    r.bands = None
+def dead_alpha(vertex_alpha):
+    """support.h gxm_dead_alpha: the largest doubled texel alpha whose fragments get the GS's alpha 0 under vertex_alpha, with 1/16 of a step
+    to spare; 255 when every texel's does."""
+    dead = 0
+    while dead < 255 and gs_alpha(f32(f32(f32((dead + 1) / 255.0) * vertex_alpha) + 1.0 / 16.0 / 128.0)) == 0:
+        dead += 1
+    return dead
+
+
+def alpha_bands(data, r, dead=0):
+    """support.h gxm_alpha_bands: (w, h, bands, area), the sample cells some texel with alpha above dead reaches as UV rectangles (u0, v0, u1,
+    v1), each a run of cell rows spanning the same columns, and their share of the unit square; None for a raster gxm.c scans no support of
+    or one whose every texel has alpha 0; above a dead level the bands may be none."""
+    if not hasattr(r, "bands"):
+        r.bands = {}
+    if dead in r.bands:
+        return r.bands[dead]
+    r.bands[dead] = None
     depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
     if not r.has_texture or r.target or r.frame or depth not in (4, 8) or r.width % 16:
+        return None
+    if dead and alpha_bands(data, r) is None:
         return None
     w, h = r.width, r.height
     alpha = []
     for i in range(256 if depth == 8 else 16):
         src = ((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i
-        alpha.append(data[r.palette + src * 4 + 3])
+        a = data[r.palette + src * 4 + 3]
+        alpha.append(255 if a >= 128 else 2 * a)
     first, last = [w] * h, [-1] * h
     for y in range(h):
         row = data[r.pixels + y * r.stride:r.pixels + y * r.stride + (w if depth == 8 else w // 2)]
-        xs = [x for x in range(w) if alpha[row[x] if depth == 8 else (row[x // 2] >> (4 * (x % 2))) & 15]]
+        xs = [x for x in range(w) if alpha[row[x] if depth == 8 else (row[x // 2] >> (4 * (x % 2))) & 15] > dead]
         if xs:
             first[y], last[y] = xs[0], xs[-1]
     bands, area = [], 0.0
@@ -1043,23 +1067,27 @@ def alpha_bands(data, r):
         else:
             bands.append((u0, v0, u1, v1))
         area += (u1 - u0) * (v1 - v0)
-    if bands:
-        r.bands = (w, h, bands, area)
-    return r.bands
+    if bands or dead:
+        r.bands[dead] = (w, h, bands, area)
+    return r.bands[dead]
 
 
-def cut_to_cells(d, prim, idx, pos, uv, r, data, size):
+def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size):
     """gxm.c cut_to_cells: an Im3D triangle list blended by As with no test and no depth write, colour written, drawn run by run, each only
     over its texture's alpha cells (alpha_bands) grown and mapped through the run's own map from UV; a run is the triangles each sharing a
     vertex with the one before, with one w > 0 at every vertex. Per run: its screen triangles, its bands as quads (four (x, y) corners, as
-    the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None."""
+    the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None. The cells
+    are those above the draw's dead level (dead_alpha of its largest vertex alpha, `alpha` per vertex), none when every texel is at or under
+    it."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
     if prim != 4 or main_blend(d) not in (1, 2, 4) or mode != 0 or (d.depthWrite and not no_depth_write) or d.date or not d.mask_all \
             or r is None:
         return None
-    cells = alpha_bands(data, r)
     corners = triangle_corners(prim, idx)
-    if cells is None or not 0 < len(corners) <= CUT_TRIANGLES or len(cells[2]) * 4 > 0xFFFF:
+    if alpha_bands(data, r) is None or not 0 < len(corners) <= CUT_TRIANGLES:
+        return None
+    cells = alpha_bands(data, r, dead_alpha(max(alpha[k] for t in corners for k in t)))
+    if len(cells[2]) * 4 > 0xFFFF:
         return None
     w, h, bands, area = cells
     W, H = size
@@ -1207,7 +1235,8 @@ def alpha_reads(cap):
         d.seen = None
         if empty:
             drop_unseen(d)
-        d.cells = d.cut_cells if empty and (d.seen is None or d.seen_indices == 0) else None
+        d.cells = d.cut_cells if d.seen is None or d.seen_indices == 0 else None
+        d.restore = d.cells is not None and not empty
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
@@ -1279,15 +1308,17 @@ def with_triangles(d, triangles, label=None):
 class Pass:
     """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
     the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
-    __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded", "instructions")
+    __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded", "instructions",
+                 "once")
 
-    def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None):
+    def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None, once=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
         self.features = features  # program "fp": gxm.c fragment_source's variant, (textured, discard, fog, fix)
         discards_or_reads = program in ("uber", "seed", "feedback") or (features is not None and features[1])
         self.opaque = not discards_or_reads and blend == 0 and (draw.mask_all or draw.mask_none)
         self.rasterised = self.shaded = 0.0
         self.instructions = 0  # mesh: the primary instructions of its vertex program
+        self.once = once  # gxm.c restore_alpha: a dict the passes of one restore share; a sample is shaded by the first of them to reach it
 
 
 def joined_clear(before, clear):
@@ -1392,12 +1423,29 @@ def build_passes(cap, as_of, bench=None, fuse=None):
         fuse_pairs(cap)
     fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
+    restoring = {t: [] for t in cap.targets}  # per target, the run of cut draws whose alpha restore_alpha writes again after its last
+
+    def restore_alpha(t):
+        """gxm.c restore_alpha: each run of the target's last run of cut draws, in reverse, its own program writing alpha alone, blending
+        off, a sample shaded by the first run to pass its depth test there."""
+        once = {}
+        for c in reversed(restoring[t]):
+            for triangles, drawn, disjoint in reversed(c.cells):
+                run = with_triangles(c, triangles, c.label + " alpha written again")
+                run.mask_all = run.mask_none = False
+                run.mask_alpha = True
+                run.indices = run.vertices = 0
+                passes[t].append(Pass(run, "fp", 0, c.depthTest, 0, features=(c.textured, False, c.fog, c.fix != 1.0), once=once))
+        restoring[t] = []
+
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
             break
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
+        if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
+            restore_alpha(d.target)
         if d.kind == CLEAR and as_of == "main":
             # gxm.c draw_clear: the colour program, or depth alone with the fragment program disabled; the bench's switches leave it
             seeded[d.target] = False
@@ -1476,7 +1524,12 @@ def build_passes(cap, as_of, bench=None, fuse=None):
                 continue
             d = with_triangles(d, d.seen)
         if cutting and d.cells is not None:
-            # gxm.c draw_pass: per run, its cells into the stencil, the ISP alone; then the run's triangles inside them
+            if d.restore:
+                restoring[d.target].append(d)
+            # gxm.c draw_pass: per run, its cells into the stencil, the ISP alone; then the run's triangles inside them; nothing when no
+            # texel is above the draw's dead level
+            if not d.cells[0][1]:
+                continue
             for triangles, drawn, disjoint in d.cells:
                 stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],
                                          "alpha cells stencil")
@@ -1491,6 +1544,9 @@ def build_passes(cap, as_of, bench=None, fuse=None):
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
             out.append(Pass(d, fail_program, blend, depth_test, 0, second=True, features=features if fail_program == "fp" else None))
+    for t in passes:
+        if restoring[t]:
+            restore_alpha(t)
     for plist in passes.values():
         for p in plist:
             if p.draw.kind == MESH:
@@ -1548,6 +1604,9 @@ def rasterise(passes, size, scale):
         dt, dw, opaque = p.depthTest, p.depthWrite, p.opaque
         shaded = 0
         raster = 0
+        once = None
+        if p.once is not None:
+            once = p.once.setdefault("grid", bytearray(gw * gh))
         for tri in p.draw.triangles:
             x0, y0, z0, x1, y1, z1, x2, y2, z2 = tri
             ymin, ymax = min(y0, y1, y2), max(y0, y1, y2)
@@ -1586,7 +1645,7 @@ def rasterise(passes, size, scale):
                             if not dt or z <= drow[i]:
                                 drow[i] = z
                     continue
-                if not dt and not dw and not opaque:
+                if not dt and not dw and not opaque and once is None:
                     # every fragment shades; the deferred opaque fragments under it shade first, so none stays deferred
                     pending[j][i0:i1] = [None] * (i1 - i0)
                     shaded += i1 - i0
@@ -1597,6 +1656,10 @@ def rasterise(passes, size, scale):
                     z = A * ((i + 0.5) * scale) + zr
                     if dt and z > drow[i]:
                         continue
+                    if once is not None:
+                        if once[j * gw + i]:
+                            continue
+                        once[j * gw + i] = 1
                     q = prow[i]
                     if opaque:
                         if q is not None:

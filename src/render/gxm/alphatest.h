@@ -14,6 +14,7 @@
 #ifndef P3_GXM_ALPHATEST_H
 #define P3_GXM_ALPHATEST_H
 
+#include <math.h>
 #include <stdint.h>
 
 enum { ALPHA_TEST_OFF, ALPHA_TEST_TWO_PASS, ALPHA_TEST_DISCARD };
@@ -28,6 +29,11 @@ typedef struct {
     uint8_t onePass;      /* ONE_PASS_*: why the test is off though TEST_1 has one; 0 otherwise */
     float threshold;      /* a fragment passes when its alpha >= threshold */
 } GxmAlphaTest;
+
+/* The GS's fragment alpha, texel alpha * vertex alpha >> 7 (0x80 is 1.0), from a, their product as the float the GXM back half carries
+ * (doubled, see above), as p4gl_im3d.c computes it (p4GsAlpha, then floor): a doubled CLUT alpha p is 2p / 255, p + p / 255 on the GS's scale,
+ * so the floor of a on that scale, 1/256 up for the float error of a product that is a whole value, is the GS's floor. */
+static inline float gxm_gs_alpha(float a) { return floorf(a * 128.0f + 1.0f / 256.0f); }
 
 static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float alphaMin)
 {

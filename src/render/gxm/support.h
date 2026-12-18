@@ -13,13 +13,17 @@
  * alone, so gxm_alpha_support works them out once per texture and a draw only adds a and b and maps the points.
  *
  * gxm_alpha_bands keeps the same samples as rectangles of UV, one per run of sample-cell rows: a union, not a hull, so a texture's
- * concave edges stay out. Each band grows by the same a and b. */
+ * concave edges stay out. Each band grows by the same a and b. It takes the largest texel alpha that counts as none (dead): an Im3D
+ * fragment's alpha is the GS's whole value (alphatest.h gxm_gs_alpha), 0 wherever the sample's alpha times the vertex alpha is under one
+ * step (gxm_dead_alpha), and a bilinear sample's alpha is at most its four taps' largest. */
 #ifndef P3_GXM_SUPPORT_H
 #define P3_GXM_SUPPORT_H
 
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+#include "alphatest.h"
 
 #define GXM_SUPPORT_MAX 64
 /* A hull covering more of the texture than this keeps too little out to pay for its stencil draw. */
@@ -39,12 +43,22 @@ static inline float gxm_support_cross(const float *o, const float *a, const floa
 /* The rectangle corners in the order an outward normal meets them turning counter-clockwise: (+, -), (+, +), (-, +), (-, -). */
 static inline int gxm_support_corner(int su, int sv) { return su > 0 ? (sv < 0 ? 0 : 1) : (sv > 0 ? 2 : 3); }
 
+/* The largest texel alpha (a doubled byte, as GXM reads it) that gives every fragment of an Im3D draw whose vertex alpha is at most
+ * vertexAlpha the GS's alpha 0, with 1/16 of a step to spare for the float error of the GPU's filter and product; 255 when every texel's
+ * does. */
+static inline int gxm_dead_alpha(float vertexAlpha)
+{
+    int dead = 0;
+    while (dead < 255 && gxm_gs_alpha((float)(dead + 1) / 255.0f * vertexAlpha + 1.0f / 16.0f / 128.0f) == 0.0f) dead++;
+    return dead;
+}
+
 /* The sample cells of a P8 or P4 texture (palette entries RGBA, as GXM reads them; texels rows of w or w / 2 bytes, a P4 byte's low nibble
- * first) where some texel with alpha can reach a sample. Sample cell (cx, cy): the samples with floor(s) = cx and floor(t) = cy, at u * w in
+ * first) where some texel with alpha above dead can reach a sample. Sample cell (cx, cy): the samples with floor(s) = cx and floor(t) = cy, at u * w in
  * [cx + 0.5, cx + 1.5]. A cell's rows are cy and cy + 1, and past an edge both the wrapped row and the clamped one; its columns any of the
  * rows' span with one more on the left, and across the edge when the span touches it. Cell row cy (-1 to h - 1) spans columns lo[cy + 1]
  * to hi[cy + 1]; hi[cy + 1] is -2 when it holds none. lo and hi hold h + 1 entries. */
-static inline void gxm_alpha_cells(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, int *lo, int *hi)
+static inline void gxm_alpha_cells(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, int dead, int *lo, int *hi)
 {
     const int rowBytes = depth == 8 ? w : w / 2;
     int *first = malloc((size_t)(h + h) * sizeof *first), *last = first + h;
@@ -52,10 +66,10 @@ static inline void gxm_alpha_cells(const uint8_t *palette, const uint8_t *texels
         const uint8_t *row = texels + y * rowBytes;
 #define GXM_SUPPORT_ALPHA(x) palette[(depth == 8 ? row[x] : (x) % 2 == 0 ? row[(x) / 2] & 15u : row[(x) / 2] >> 4) * 4 + 3]
         int x = 0;
-        while (x < w && GXM_SUPPORT_ALPHA(x) == 0) x++;
+        while (x < w && GXM_SUPPORT_ALPHA(x) <= dead) x++;
         first[y] = x;
         x = w - 1;
-        while (x >= first[y] && GXM_SUPPORT_ALPHA(x) == 0) x--;
+        while (x >= first[y] && GXM_SUPPORT_ALPHA(x) <= dead) x--;
         last[y] = first[y] == w ? -1 : x;
 #undef GXM_SUPPORT_ALPHA
     }
@@ -81,7 +95,7 @@ static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texel
     float (*point)[2] = malloc((size_t)(h + 2) * 2 * sizeof *point);
     float (*chain)[2] = malloc((size_t)(h + 2) * 4 * sizeof *chain);
     int count = 0, points = 0;
-    gxm_alpha_cells(palette, texels, depth, w, h, lo, hi);
+    gxm_alpha_cells(palette, texels, depth, w, h, 0, lo, hi);
     /* The hull of the cells' rectangles is that of their corners: at each row boundary v = (b - 0.5) / h, the leftmost and rightmost corner
      * of the cell rows above and below it. In order of v, then u: the order the monotone chain needs, with u and v swapped. */
     for (int b = 0; b <= h + 1; b++) {
@@ -231,13 +245,14 @@ typedef struct {
     float u0, v0, u1, v1;
 } GxmSupportBand;
 
-/* The sample cells where a texel with alpha can reach a sample (gxm_alpha_cells), as rectangles of UV: each run of cell rows that span the
- * same columns, top to bottom, into band (h + 1 at most), and their area in the unit square into *area. Unlike the hull, the bands keep
- * the texture's concave edges out. Returns how many; 0 when every texel's alpha is 0. */
-static inline int gxm_alpha_bands(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, GxmSupportBand *band, float *area)
+/* The sample cells where a texel with alpha above dead can reach a sample (gxm_alpha_cells), as rectangles of UV: each run of cell rows
+ * that span the same columns, top to bottom, into band (h + 1 at most), and their area in the unit square into *area. Unlike the hull, the
+ * bands keep the texture's concave edges out. Returns how many; 0 when no texel's alpha is above dead. */
+static inline int gxm_alpha_bands(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, int dead, GxmSupportBand *band,
+                                  float *area)
 {
     int *lo = malloc((size_t)(2 * (h + 1)) * sizeof *lo), *hi = lo + h + 1;
-    gxm_alpha_cells(palette, texels, depth, w, h, lo, hi);
+    gxm_alpha_cells(palette, texels, depth, w, h, dead, lo, hi);
     int count = 0;
     *area = 0.0f;
     for (int k = 0; k <= h; k++) {

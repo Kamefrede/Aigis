@@ -252,7 +252,7 @@ int main(void)
             texture(depth);
             GxmSupportBand band[H + 1];
             float bandArea;
-            const int bands = gxm_alpha_bands(sPalette, sTexels, depth, W, H, band, &bandArea);
+            const int bands = gxm_alpha_bands(sPalette, sTexels, depth, W, H, 0, band, &bandArea);
             assert(bands > 0 && bands <= H + 1 && bandArea > 0.0f);
             const int missed = band_misses(band, bands, 0.5f, 40);
             if (missed) printf("bands shape %d depth %d: %d samples with alpha outside the bands\n", shape, depth, missed);
@@ -270,19 +270,56 @@ int main(void)
     texture(8);
     GxmSupportBand none[H + 1];
     float noneArea;
-    assert(gxm_alpha_bands(sPalette, sTexels, 8, W, H, none, &noneArea) == 0);
+    assert(gxm_alpha_bands(sPalette, sTexels, 8, W, H, 0, none, &noneArea) == 0);
     /* The check sees bands shrunk by a texel, and corners shrunk by half a pixel instead of grown. */
     blob();
     texture(8);
     GxmSupportBand band[H + 1];
     float bandArea;
-    const int bands = gxm_alpha_bands(sPalette, sTexels, 8, W, H, band, &bandArea);
+    const int bands = gxm_alpha_bands(sPalette, sTexels, 8, W, H, 0, band, &bandArea);
     assert(band_misses(band, bands, -0.5f, 40) > 0);
     for (int k = 0; k < bands; k++) {
         band[k].u0 += 1.0f / W;
         band[k].u1 -= 1.0f / W;
     }
     assert(band_misses(band, bands, 0.5f, 0) > 0);
+
+    /* A texel alpha at or under dead counts as none: the blob's texels take alpha 10 in a ring around a disc of alpha 200; with dead 10 the
+     * bands hold every sample the disc reaches, and less than with dead 0. */
+    float alive[2];
+    for (int k = 0; k < 2; k++) {
+        texture(8);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float dx = (float)x - 31.5f, dy = (float)y - 34.5f;
+                if (sAlpha[y][x]) sTexels[y * W + x] = dx * dx + dy * dy < 12.0f * 12.0f ? 2 : 1;
+            }
+        sPalette[1 * 4 + 3] = 10;
+        sPalette[2 * 4 + 3] = 200;
+        GxmSupportBand cut[H + 1];
+        const int count = gxm_alpha_bands(sPalette, sTexels, 8, W, H, k == 0 ? 0 : 10, cut, &alive[k]);
+        assert(count > 0);
+        if (k == 1) {
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) sAlpha[y][x] = sTexels[y * W + x] == 2;
+            assert(band_misses(cut, count, 0.5f, 40) == 0);
+        }
+    }
+    assert(alive[1] < alive[0] * 0.5f);
+
+    /* gxm_dead_alpha against GL's alpha (p4gl_im3d.c IM3D_FS_MAIN: the vertex colour times the material colour times the texel, floored on
+     * the GS's scale): for every RenderWare vertex and material alpha, each texel alpha up to dead gives 0 with 1e-5 of float error to
+     * spare, and the next one gives 1 or comes within 1/16 of a step of it. */
+    for (int va = 0; va < 256; va++)
+        for (int ma = 0; ma < 256; ma++) {
+            const float vertex = (float)va / 255.0f * ((float)ma / 255.0f);
+            const int dead = gxm_dead_alpha(vertex);
+            for (int b = 0; b <= dead; b++)
+                assert(floorf(floorf((float)b / 255.0f * vertex * (1.0f + 1e-5f) * 128.0f + 1.0f / 256.0f)) == 0.0f);
+            if (dead < 255) assert((float)(dead + 1) / 255.0f * vertex * 128.0f + 1.0f / 256.0f >= 1.0f - 1.0f / 16.0f);
+        }
+    assert(gxm_dead_alpha(0.0f) == 255 && gxm_dead_alpha(1.0f) == 1);
+
     printf("gxm_support_test: ok (%d supports, bands)\n", shapes);
     return 0;
 }

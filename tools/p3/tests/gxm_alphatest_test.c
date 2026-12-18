@@ -1,5 +1,6 @@
-/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_alphatest_test.c -o gxm_alphatest_test && ./gxm_alphatest_test */
+/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_alphatest_test.c -o gxm_alphatest_test -lm && ./gxm_alphatest_test */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include "../../../src/render/gxm/alphatest.h"
 
@@ -69,6 +70,15 @@ int main(void)
                 assert((a >= gxm_alpha_test(test1(GEQUAL, ref, KEEP), 1, -1.0f).threshold) == (k >= ref));
                 assert((a >= gxm_alpha_test(test1(GREATER, ref, KEEP), 1, -1.0f).threshold) == (k > ref));
             }
+
+    /* The GS's alpha of a fragment (gxm_gs_alpha), against GL's p4GsAlpha floored (p4gl_gl.c kGlslGsAlpha, p4gl_im3d.c IM3D_FS_MAIN): a
+     * CLUT alpha p under a vertex alpha of 1.0 is p, as the GS's (p * 0x80) >> 7, and 1e-5 of float error either way does not move it. */
+    for (uint32_t p = 0; p <= 128u; p++)
+        for (int sign = -1; sign <= 1; sign++) {
+            const float a = doubled(p) * (1.0f + (float)sign * 1e-5f);
+            assert(gxm_gs_alpha(a) == floorf(floorf(a * 128.0f + 1.0f / 256.0f)));
+            assert(gxm_gs_alpha(a) == (float)p);
+        }
 
     /* A palette entry no texel uses does not lower the bound; a used one does, in either nibble of a P4 byte. */
     uint8_t palette[256 * 4];
