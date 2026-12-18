@@ -2174,6 +2174,44 @@ static void uncut(Draw *d)
     d->cellRuns = 0;
 }
 
+/* P3GXM_CUT_UNSEEN=1 (a prototype; off by default): a cut draw that drop_unseen left triangles out of stays cut. Its triangles left out
+ * have alpha 0 at every fragment, so inside its cells they change nothing either: a run left out whole goes, its cells with it, and a run
+ * left out in part is drawn whole. bossfine-2819's haze has a draw of 25 sprites, one of them at alpha 0, which uncut shaded 3.8 M
+ * fragments for 0.7 M inside its cells. */
+#ifndef P3GXM_CUT_UNSEEN
+#define P3GXM_CUT_UNSEEN 0
+#endif
+
+/* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their cells moved
+ * down to match; seen goes. */
+static void keep_seen_runs(Draw *d)
+{
+    const uint32_t corners = d->cellBands * 4u;
+    uint16_t *kept = malloc(d->indexCount * sizeof *kept);
+    uint32_t count = 0, seenAt = 0, runs = 0;
+    for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
+        const uint32_t end = d->cellRunEnd[g];
+        int seen = 0;
+        for (uint32_t t = first; t < end && seenAt < d->seenCount; t++) {
+            if (memcmp(d->seen + seenAt, d->indices + t * 3u, 3 * sizeof *kept) != 0) continue;
+            seenAt += 3;
+            seen = 1;
+        }
+        if (!seen) continue;
+        memcpy(kept + count, d->indices + first * 3u, (end - first) * 3u * sizeof *kept);
+        count += (end - first) * 3u;
+        memmove(d->cells + runs * corners, d->cells + g * corners, corners * sizeof *d->cells);
+        d->cellRunEnd[runs++] = (uint8_t)(count / 3u);
+    }
+    free(d->indices);
+    d->indices = kept;
+    d->indexCount = count;
+    d->cellRuns = (uint8_t)runs;
+    free(d->seen);
+    d->seen = NULL;
+    d->seenCount = 0;
+}
+
 /* Draw d's corner triangles (cover.h) into out, when it writes alpha at every pixel they cover, whatever was there: an Im2D draw of one or
  * two triangles with no depth test, no alpha test and no stencil cut. Returns how many; 0 for any other draw. */
 static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
@@ -2301,7 +2339,10 @@ static void alpha_reads(void)
         }
         if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
         /* The runs are the draw's whole triangles; one left out of a run (drop_unseen) would leave its cells to the rest. */
-        if (d->seen != NULL && d->seenCount != 0) uncut(d);
+        if (d->seen != NULL && d->seenCount != 0) {
+            if (P3GXM_CUT_UNSEEN && d->cellRuns != 0) keep_seen_runs(d);
+            else uncut(d);
+        }
         d->restoreAlpha = d->cellRuns != 0 && !(a->read[2] <= a->read[0] || a->read[3] <= a->read[1]);
         alpha_ahead(a, d);
     }
