@@ -1890,12 +1890,14 @@ static void assign_programs(void)
 
 /* ---- The frame ---- */
 
+/* The frame's GPU-visible copies (Im arrays, palettes, quads), one ring per context: frame F fills its context's from the start while the
+ * GPU may still read frame F - 1's in the other. The replay uses context 0 only. */
 #define RING_SIZE (4 * 1024 * 1024)
-static uint8_t *sRing;
+static uint8_t *sRing[CONTEXTS];
 
 static void *ring(SceSize *used, const void *src, SceSize size)
 {
-    void *p = sRing + *used;
+    void *p = sRing[sFrameContext] + *used;
     *used += (size + 15) & ~15u;
     if (*used > RING_SIZE) fail("ring", (int)*used);
     memcpy(p, src, size);
@@ -1968,7 +1970,7 @@ static float sDrawArea[MAX_DRAWS];
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
     const uint8_t *at = indices;
-    const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing && at + count * 2u <= sRing + RING_SIZE;
+    const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing[sFrameContext] && at + count * 2u <= sRing[sFrameContext] + RING_SIZE;
     if (!inArena && !inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
 #if P3GXM_AUDIT
     if ((freed_span(&sFreed[0], at) || freed_span(&sFreed[1], at) || freed_span(&sQuarantine, at)) && sAuditTrips++ < 20)
@@ -2227,7 +2229,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     for (int i = 0; i < 8; i++) white[i] = 0xffffffffu;
     const int whiteErr = sceGxmTextureInitLinear(&sWhite, white, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 1, 1, 0);
     if (whiteErr < 0) fail("sceGxmTextureInitLinear white", whiteErr);
-    sRing = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    sRing[0] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
     sFrameCopy = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_READ);
     memset(sFrameCopy, 0xff, WIDTH * HEIGHT * 4);
 
@@ -2466,7 +2468,7 @@ int p3gxm_live_open(int gpuTiming)
     for (int i = 0; i < 8; i++) white[i] = 0xffffffffu;
     const int whiteErr = sceGxmTextureInitLinear(&sWhite, white, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 1, 1, 0);
     if (whiteErr < 0) fail("sceGxmTextureInitLinear white", whiteErr);
-    sRing = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
+    for (int c = 0; c < CONTEXTS; c++) sRing[c] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
     live_surfaces();
     build_programs();
     sArenaMark = sArenaUsed;
@@ -2567,12 +2569,17 @@ static void quarantine_release(void)
 }
 #endif
 
-/* Before building frame `serial`: its context's frees, queued while the context built frame serial - 2 (or an attempt at it that read no
- * frame), are of assets no frame after serial - 3 draws. The caller has waited for serial - 2 at least. */
+/* Before building frame `serial`: its context's ring was last read by frame serial - 2, and its frees, queued while the context built frame
+ * serial - 2 (or an attempt at it that read no frame), are of assets no frame after serial - 3 draws. The caller has waited for serial - 2
+ * at least. */
 static void context_acquire(unsigned serial)
 {
     sBuildSerial = serial;
     sFrameContext = serial % CONTEXTS;
+#if P3GXM_AUDIT
+    if (serial > CONTEXTS) audit(serial - CONTEXTS, "a ring reused");
+    memset(sRing[sFrameContext], 0, RING_SIZE);
+#endif
     FreedList *l = &sFreed[sFrameContext];
     for (unsigned i = 0; i < l->count; i++) {
 #if P3GXM_AUDIT
