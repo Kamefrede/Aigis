@@ -23,6 +23,9 @@ typedef struct P4Job_003db550 {
 } P4Job_003db550;
 
 extern void p4c_003db490_003db550(void) __asm__("func_004bcb30");
+/* src/platform/p4rw_mipmap_k.c: the sectors' triangles by texture, for the length of the pass */
+extern void p4_mipmap_k_begin(void);
+extern void p4_mipmap_k_end(void);
 
 void func_004bcbf0(u8 *arg0, u8 *arg1)
 {
@@ -49,6 +52,8 @@ void func_004bcbf0(u8 *arg0, u8 *arg1)
     job.zero = 0;
     job.scale = (f32)(s32)(dims[1] * dims[0]) / a;
     if (p4c_003ef6d0_003db550() != 0) {
+        p4_mipmap_k_begin();
         p4c_003ef260_003db550(p4c_003ef6d0_003db550(), p4c_003db490_003db550, &job);
+        p4_mipmap_k_end();
     }
 }

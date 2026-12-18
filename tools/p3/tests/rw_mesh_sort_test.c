@@ -1,12 +1,14 @@
 /* The port's RenderWare mesh work against the retail code it replaces, on random inputs:
  *   - p4_mesh_sort_triangles (src/platform/p4rw_mesh_sort.c) against qsort with SortPolygons (bameshop.c): the same permutation of the
  *     triangle pointers, with shared materials, transparent and opaque ones, a NULL material and colliding indices;
- *   - the pass loop of SortPolygonsInTriListMesh (config/p4rw_fixes.txt) against retail's: the same output indices.
+ *   - the pass loop of SortPolygonsInTriListMesh (config/p4rw_fixes.txt) against retail's: the same output indices;
+ *   - p4_mipmap_k_runs (src/platform/p4rw_mipmap_k.c) against the scan of func_003db360: the same triangles in the same order for every
+ *     sector and texture of a pass, sectors visited again for each texture.
  * The qsort is retail's (decomp/src/libc_core.c, func_005225f8), copied. Built 32-bit, so a guest address is the host pointer and the
  * structures below have the retail layout.
  *
  * Build and run (from the repository root):
- *   clang -m32 -O1 -Iinclude tools/p3/tests/rw_mesh_sort_test.c src/platform/p4rw_mesh_sort.c -o rw_mesh_sort_test \
+ *   clang -m32 -O1 -Iinclude tools/p3/tests/rw_mesh_sort_test.c src/platform/p4rw_mesh_sort.c src/platform/p4rw_mipmap_k.c -o rw_mesh_sort_test \
  *     && ./rw_mesh_sort_test
  * Exit 0 = passes, 1 = a check failed. */
 #include <stddef.h>
@@ -329,10 +331,73 @@ static void test_passes(void)
     }
 }
 
+/* ---- the mipmap K scan of func_003db360 and the port's lists ---- */
+void p4_mipmap_k_begin(void);
+void p4_mipmap_k_end(void);
+const u16 *p4_mipmap_k_runs(const u8 *sector, const u32 *materials, u32 texture, u32 *count);
+
+#define SECTORS 24
+static u8 sectors[SECTORS][0x90];
+static u16 sector_tris[SECTORS][MAX_TRIS * 4];
+static u32 world_materials[40];
+static u32 material_texture[40];
+
+static void test_mipmap_k(void)
+{
+    static u16 expect[MAX_TRIS];
+    u32 textures[30];
+    int trial, s, t;
+    u32 i;
+    CHECK(p4_mipmap_k_runs(sectors[0], world_materials, 0, &i) == NULL);   /* outside a pass the caller scans */
+    for (trial = 0; trial < 60; trial++) {
+        u32 n_textures = 1 + rnd(30), n_materials = 1 + rnd(40), n_sectors = 1 + rnd(SECTORS);
+        for (t = 0; t < (int)n_textures; t++)
+            textures[t] = 0x100000u + (u32)t * 0x40u + rnd(4) * 0x1000u;
+        for (i = 0; i < n_materials; i++) {
+            material_texture[i] = rnd(5) ? textures[rnd(n_textures)] : 0x7000u;    /* some materials have a texture the pass does not visit */
+            world_materials[i] = (u32)(uintptr_t)&material_texture[i];
+        }
+        for (s = 0; s < (int)n_sectors; s++) {
+            u32 count = rnd(trial % 7 == 0 ? MAX_TRIS : 200), run = 0, m = 0;
+            u32 address = (u32)(uintptr_t)sector_tris[s];
+            *(u16 *)(sectors[s] + 0x84) = (u16)count;
+            memcpy(sectors[s] + 4, &address, 4);
+            for (i = 0; i < count; i++) {
+                if (run == 0) {            /* runs of one material, as a sector's triangles mostly come */
+                    m = rnd(n_materials);
+                    run = 1 + rnd(12);
+                }
+                run--;
+                sector_tris[s][i * 4 + 3] = (u16)(rnd(8) ? m : rnd(n_materials));
+            }
+        }
+        p4_mipmap_k_begin();
+        for (t = 0; t < (int)n_textures; t++) {
+            for (s = 0; s < (int)n_sectors; s++) {
+                u32 count = *(u16 *)(sectors[s] + 0x84), n = 0, runs, run, k = 0;
+                const u16 *list;
+                for (i = 0; i < count; i++)
+                    if (*(u32 *)(uintptr_t)world_materials[sector_tris[s][i * 4 + 3]] == textures[t])
+                        expect[n++] = (u16)i;
+                list = p4_mipmap_k_runs(sectors[s], world_materials, textures[t], &runs);
+                CHECK(list != NULL);
+                if (list == NULL)
+                    continue;
+                for (run = 0; run < runs; run++)
+                    for (i = list[2 * run]; i < list[2 * run + 1]; i++, k++)
+                        CHECK(k < n && expect[k] == i);
+                CHECK(k == n);
+            }
+        }
+        p4_mipmap_k_end();
+    }
+}
+
 int main(void)
 {
     test_sort();
     test_passes();
+    test_mipmap_k();
     if (fails) {
         fprintf(stderr, "rw_mesh_sort_test: %d failures\n", fails);
         return 1;
