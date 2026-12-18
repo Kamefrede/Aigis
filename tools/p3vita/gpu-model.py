@@ -29,7 +29,9 @@ draw writing alpha alone (costed as the bench's no-blend saving, measured with e
 and on an over-blend whose every fragment has alpha 1, which is then opaque; a draw writing alpha alone that no stamp's layer reads is
 drawn only over the box where a later draw reads that alpha before a rewrite, through a region clip of whole 32 x 32 tiles, and not at all
 when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw); an
-unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside).
+unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside);
+an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
+vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen).
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -285,6 +287,8 @@ class Draw:
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh: an unskinned bucket wholly beyond one side of the view, left out at main
+        self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
+        self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -496,6 +500,13 @@ class Capture:
             idx = list(range(vc))
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
+        if prim == 4:
+            cols = []
+            for i in range(vc):
+                f = struct.unpack_from("<12f", data, verts + i * vsize)
+                c = (f[8] / 255.0, f[9] / 255.0, f[10] / 255.0, f[11] / 255.0) if tag == 9 else f[4:8]
+                cols.append([c[k] * mat[k] for k in range(4)])
+            d.im_list = (idx, pos, tsize, cols)
         if tag == 9 and prim != 1:
             # gxm.c clip_to_support's inputs: each vertex's target pixel and texture coordinates as the GPU gets them (keep_attribute_field:
             # a vertex cell_edge moved takes the coordinates of its first triangle with an area where it now lies), the triangles' corners,
@@ -1030,6 +1041,30 @@ def box_union(box, add):
     return (min(box[0], add[0]), min(box[1], add[1]), max(box[2], add[2]), max(box[3], add[3]))
 
 
+def drop_unseen(d):
+    """gxm.c drop_unseen: an Im triangle list whose alpha nothing reads, writing no depth, keeps only the triangles that can change a colour
+    (d.seen): one whose three vertices have alpha 0 changes none under blends 1, 2 and 4, one whose three have colour 0 (fog off) none under
+    2, 3, 4 and 9."""
+    d.seen = None
+    no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[2] if not d.date else 0
+    if d.im_list is None or (d.depthWrite and not no_depth_write) or d.date or d.feedback or d.cut:
+        return
+    by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
+    if not by_alpha and not by_colour:
+        return
+    idx, pos, tsize, cols = d.im_list
+    kept = []
+    for k in range(0, len(idx) - 2, 3):
+        t = idx[k:k + 3]
+        if (by_alpha and all(cols[v][3] == 0.0 for v in t)) or (by_colour and all(cols[v][c] == 0.0 for v in t for c in range(3))):
+            continue
+        kept += t
+    if len(kept) < len(idx) - len(idx) % 3:
+        d.seen = triangles_from(4, kept, pos, tsize, d.cull)
+        d.seen_indices = len(kept)
+        d.seen_dropped = (len(idx) - len(idx) % 3 - len(kept)) // 3
+
+
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, or two corner triangles missing opposite corners on one diagonal,
@@ -1044,6 +1079,9 @@ def alpha_reads(cap):
         if d.cut == "layer":
             d.alpha_rewritten = empty
         stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
+        d.seen = None
+        if empty:
+            drop_unseen(d)
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
@@ -1290,6 +1328,10 @@ def build_passes(cap, as_of, bench=None):
             fill.mask_all = fill.mask_none = False
             out.append(Pass(fill, "fp", 0, depth_test, 0, features=(not d.texture_opaque, False, False, False)))
             continue
+        if cutting and d.seen is not None:
+            if d.seen_indices == 0:
+                continue
+            d = with_triangles(d, d.seen)
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")

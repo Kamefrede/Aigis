@@ -850,6 +850,8 @@ typedef struct {
     uint8_t alphaAlone;     /* writes alpha alone, and no stamp's layer reads it: drawn only over alphaRead (alpha_reads) */
     uint16_t alphaRead[4];  /* alphaAlone: x0, y0, x1, y1 (ends exclusive), the pixels whose alpha a later draw reads before a draw rewrites
                              * them all; empty (x1 <= x0) when none */
+    uint16_t *seen;         /* Im: its triangles that can change a colour, when the rest write only an alpha nothing reads (drop_unseen) */
+    uint32_t seenCount;     /* the indices in seen */
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support */
@@ -1958,9 +1960,43 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     a->corners = 0;
 }
 
+/* Leaves out (Draw.seen) the triangles of an Im triangle list that write only an alpha, when no later draw reads its alpha and it writes no
+ * depth: under a blend weighing the source by As ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As), a triangle whose three vertices have
+ * alpha 0 has As 0 at every fragment, whatever the texel; under Cs * As + Cd, Cd - Cs * As, Cs + Cd and Cd - Cs, one whose three vertices
+ * have colour 0 has Cs 0 (with fog off: fog moves Cs toward the fog colour). The title's and the menu's fades draw such triangles over the
+ * whole screen. */
+static void drop_unseen(Draw *d)
+{
+    if ((d->kind != IM2D && d->kind != IM3D) || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || d->depthWrite || d->date || d->feedback ||
+        d->clip != CLIP_NONE)
+        return;
+    const int byAlpha = d->blend == 1 || d->blend == 2 || d->blend == 4;
+    const int byColour = (d->blend == 2 || d->blend == 3 || d->blend == 4 || d->blend == 9) && !d->fog;
+    if (!byAlpha && !byColour) return;
+    const ImVertex *v = d->vertices;
+    uint16_t *seen = malloc(d->indexCount * sizeof *seen);
+    uint32_t count = 0;
+    for (uint32_t t = 0; t + 3u <= d->indexCount; t += 3u) {
+        const float *c[3] = {v[d->indices[t]].col, v[d->indices[t + 1]].col, v[d->indices[t + 2]].col};
+        const int noAlpha = c[0][3] == 0.0f && c[1][3] == 0.0f && c[2][3] == 0.0f;
+        int noColour = 1;
+        for (int k = 0; k < 3; k++) noColour &= c[k][0] == 0.0f && c[k][1] == 0.0f && c[k][2] == 0.0f;
+        if ((byAlpha && noAlpha) || (byColour && noColour)) continue;
+        memcpy(seen + count, d->indices + t, 3 * sizeof *seen);
+        count += 3;
+    }
+    if (count == d->indexCount - d->indexCount % 3u) {
+        free(seen);
+        return;
+    }
+    d->seen = seen;
+    d->seenCount = count;
+}
+
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
- * cut layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when its alpha redraw is left out. */
+ * cut layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when its alpha redraw is left out; and an Im draw
+ * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen). */
 static void alpha_reads(void)
 {
     static AlphaAhead ahead[MAX_PASSES];
@@ -1981,6 +2017,7 @@ static void alpha_reads(void)
             d->alphaAlone = 1;
             memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
         }
+        if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
         alpha_ahead(a, d);
     }
 }
@@ -2394,16 +2431,19 @@ static int read_capture(const uint8_t *data, size_t size)
         (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims, dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight, culled);
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
-    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0;
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         pairs += d->clip == CLIP_STAMP;
         rewritten += d->alphaRewritten;
         alone += d->alphaAlone;
         unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
+        thinned += d->seen != NULL;
+        if (d->seen != NULL) dropped += (d->indexCount - d->seenCount) / 3u;
     }
     if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
-                    " drawn where it is read, %u of them left out\n", pairs, rewritten, alone, unread);
+                    " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
+                    rewritten, alone, unread, thinned, dropped);
     return sDrawCount > 0;
 }
 
@@ -3159,6 +3199,14 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         const Draw *d = &sDraws[i];
         if (left_out(i, pass, skip)) continue;
         if (!d->date) seeded = 0;
+        Draw seenOnly;
+        if (d->seen != NULL && everyDraw && !bench_draws_differ()) {
+            if (d->seenCount == 0) continue;
+            seenOnly = *d;
+            seenOnly.indices = d->seen;
+            seenOnly.indexCount = d->seenCount;
+            d = &seenOnly;
+        }
         sBench.area = sDrawArea[i];
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
         /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
@@ -3653,6 +3701,7 @@ static void frame_reset(void)
         if (d->kind != MESH) {
             free(d->vertices);
             free(d->indices);
+            free(d->seen);
             free(d->supportPolygon);
             continue;
         }
