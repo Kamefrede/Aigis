@@ -10,6 +10,16 @@ static int corner(float x0, float y0, float x1, float y1, float x2, float y2, Gx
     return gxm_corner_triangle(p, out);
 }
 
+/* A sprite quad as two triangles sharing the diagonal 1-3, clip x and y of its corners (counter-clockwise from the lower left), at z and w 1. */
+static int sprite(float x0, float y0, float x1, float y1, float z, int depthTest, GxmRunCover *out)
+{
+    static float v[4][4];
+    const float at[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    for (int k = 0; k < 4; k++) v[k][0] = at[k][0], v[k][1] = at[k][1], v[k][2] = z, v[k][3] = 1.0f;
+    const float *const p[6] = {v[0], v[1], v[3], v[1], v[2], v[3]};
+    return gxm_run_cover(p, 2, 960.0f, 544.0f, depthTest, 0, out);
+}
+
 int main(void)
 {
     /* Two halves of a full-target quad, in two draws: together they cover it, alone neither does. */
@@ -100,6 +110,44 @@ int main(void)
     free(half.sphere);
     free(negative.sphere);
 
+    {
+        /* Restore runs: a nearer sprite over the whole target hides a farther one wholly behind it, not a nearer one or one at its depth. */
+        GxmRunCover big, small, near, same, edge, off, flat;
+        assert(sprite(-2, -2, 2, 2, 0.5f, 1, &big) && big.corners == 4 && big.count == 4 && big.covers);
+        assert(sprite(-0.5f, -0.5f, 0.5f, 0.5f, 0.6f, 1, &small) && small.count == 4);
+        assert(gxm_run_hides(&big, &small) && !gxm_run_hides(&small, &big));
+        assert(sprite(-0.5f, -0.5f, 0.5f, 0.5f, 0.4f, 1, &near) && !gxm_run_hides(&big, &near));
+        assert(sprite(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 1, &same) && !gxm_run_hides(&big, &same));
+        /* Past the target's edge only the part on it counts: a sprite over the right half and beyond hides one inside its on-target part... */
+        GxmRunCover right, inside;
+        assert(sprite(0, -2, 3, 2, 0.5f, 1, &right) && right.count == 4);
+        assert(sprite(0.1f, -0.5f, 5, 0.5f, 0.6f, 1, &inside) && gxm_run_hides(&right, &inside));
+        /* ...but not one that reaches within a pixel of its edge on the target. */
+        assert(sprite(0.001f, -0.5f, 0.5f, 0.5f, 0.6f, 1, &edge) && !gxm_run_hides(&right, &edge));
+        /* A sprite off the target has no pixel to cut. */
+        assert(sprite(1.5f, 1.5f, 2, 2, 0.6f, 1, &off) && off.count == 0);
+        /* With its depth test off a front run hides any run inside it; a back run without one is hidden only by such a run. */
+        GxmRunCover always, back;
+        assert(sprite(-2, -2, 2, 2, 0.9f, 0, &always) && gxm_run_hides(&always, &near));
+        assert(sprite(-0.5f, -0.5f, 0.5f, 0.5f, 0.6f, 0, &back) && !gxm_run_hides(&big, &back) && gxm_run_hides(&always, &back));
+        /* Outside (-1, 1) in z / w, or culled, a run covers nothing for sure. */
+        assert(sprite(-2, -2, 2, 2, 1.5f, 1, &flat) && !flat.covers);
+        /* Two triangles that do not share an edge, or make a concave quad, are not a run it knows. */
+        const float a[4] = {-1, -1, 0, 1}, b[4] = {1, -1, 0, 1}, c[4] = {1, 1, 0, 1}, d[4] = {-1, 1, 0, 1}, e[4] = {0, 0.9f, 0, 1};
+        const float *const square[6] = {a, b, c, a, c, d};
+        GxmRunCover run;
+        assert(gxm_run_cover(square, 2, 960, 544, 1, 0, &run) && run.count == 4);
+        const float *const notShared[6] = {a, b, c, d, e, a};
+        assert(!gxm_run_cover(notShared, 2, 960, 544, 1, 0, &run));
+        const float f[4] = {0.2f, -0.5f, 0, 1};
+        const float *const concave[6] = {a, b, f, b, c, f};
+        assert(!gxm_run_cover(concave, 2, 960, 544, 1, 0, &run));
+        const float behind[4] = {0, 0, 0, -1};
+        const float *const back3[6] = {a, b, behind, NULL, NULL, NULL};
+        assert(!gxm_run_cover(back3, 1, 960, 544, 1, 0, &run));
+        GxmRunCover culled;
+        assert(gxm_run_cover(square, 2, 960, 544, 1, 1, &culled) && !culled.covers && !gxm_run_hides(&culled, &small));
+    }
     puts("gxm_cover_test: ok");
     return 0;
 }

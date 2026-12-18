@@ -3736,15 +3736,39 @@ static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
  * alpha, where the draw writes its own wherever it covers. Each pixel's alpha is its last writer's, so the runs of triangles go in reverse
  * order, each with its own program writing alpha alone, blending off (Draw.fill), and the first to pass the depth test at a pixel writes it
  * and takes the stencil value the walk took: later ones fail there. A pixel is shaded at most once, against every pixel of every run when
- * each draw wrote its own alpha uncut. The boss fight's haze: 64 cut draws whose alpha the frame's end reads (bossfine-2822 to -2858). */
+ * each draw wrote its own alpha uncut. The boss fight's haze: 64 cut draws whose alpha the frame's end reads (bossfine-2822 to -2858).
+ * A run that a run drawn before it in the walk hides (cover.h gxm_run_hides: inside its outline and farther) would fail the stencil at
+ * every pixel, so it is left out: binning the haze's sprites, most larger than half the screen, was most of the walk's cost. */
+#define RESTORE_COVERS 128
+
 static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned skip, unsigned *stencilRef, SceSize *used)
 {
+    static GxmRunCover drawn[RESTORE_COVERS];
+    unsigned drawnCount = 0;
+    unsigned width, height;
+    target_size(pass, &width, &height);
     const unsigned ref = next_stencil_ref(pass, stencilRef, used);
     sceGxmSetFrontStencilRef(sCtx, ref);
     sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
     for (unsigned i = end; i-- > first;) {
         const Draw *d = &sDraws[i];
         if (left_out(i, pass, skip) || !d->restoreAlpha) continue;
+        const ImVertex *v = d->vertices;
+        uint8_t shown[256];
+        unsigned shownCount = 0;
+        for (unsigned g = d->cellRuns; g-- > 0;) {
+            const unsigned from = g == 0 ? 0u : d->cellRunEnd[g - 1], triangles = d->cellRunEnd[g] - from;
+            GxmRunCover run;
+            const float *p[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
+            for (unsigned k = 0; k < triangles * 3u && k < 6u; k++) p[k] = v[d->indices[from * 3u + k]].pos;
+            const int known = gxm_run_cover(p, (int)triangles, (float)width, (float)height, d->depthTest, d->cull != SCE_GXM_CULL_NONE, &run);
+            int hidden = known && run.count == 0;
+            for (unsigned k = 0; known && k < drawnCount && !hidden; k++) hidden = gxm_run_hides(&drawn[k], &run);
+            shown[g] = (uint8_t)!hidden;
+            shownCount += !hidden;
+            if (!hidden && known && run.covers && drawnCount < RESTORE_COVERS) drawn[drawnCount++] = run;
+        }
+        if (shownCount == 0) continue;
         const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
         sceGxmSetVertexProgram(sCtx, d->vp);
         sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
@@ -3754,6 +3778,7 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
         sceGxmSetFragmentProgram(sCtx, d->fill);
         fragment_uniforms(d, 0);
         for (unsigned g = d->cellRuns; g-- > 0;) {
+            if (!shown[g]) continue;
             const unsigned from = g == 0 ? 0u : d->cellRunEnd[g - 1];
             gxm_draw(d->primitive, idx + from * 3u, (d->cellRunEnd[g] - from) * 3u);
         }

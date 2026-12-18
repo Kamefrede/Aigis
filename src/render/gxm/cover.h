@@ -189,4 +189,116 @@ static inline int gxm_spheres_outside(const GxmBucketBones *b, const float *pale
     return outside != 0u;
 }
 
+/* A run of a cut draw's triangles in restore_alpha (gxm.c): one triangle, or two sharing an edge that make a convex quad (a PTank sprite), on
+ * a w x h target in pixels (x right, y down), with the range of its z / w. `quad` is the run's outline, `at` the outline cut to the
+ * target (none: no pixel). covers: its fragments pass wherever its outline holds a pixel centre and its depth test passes (no culling, z / w
+ * inside (-1, 1)); depthTest: it tests depth (LESS_EQUAL), else passes at every pixel it covers. */
+typedef struct {
+    float quad[4][2], at[8][2];
+    int corners, count;
+    float zMin, zMax, box[4];
+    uint8_t covers, depthTest;
+} GxmRunCover;
+
+/* `in` (count vertices, convex) cut to the half plane where coordinate axis is at least (sign 1) or at most (sign -1) edge. */
+static inline int gxm_cut_half(const float in[][2], int count, int axis, float edge, float sign, float out[][2])
+{
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        const float *a = in[(i + count - 1) % count], *b = in[i];
+        const float da = (a[axis] - edge) * sign, db = (b[axis] - edge) * sign;
+        if ((da >= 0.0f) != (db >= 0.0f)) {
+            const float t = da / (da - db);
+            out[n][0] = a[0] + t * (b[0] - a[0]);
+            out[n][1] = a[1] + t * (b[1] - a[1]);
+            out[n][axis] = edge;
+            n++;
+        }
+        if (db >= 0.0f) {
+            out[n][0] = b[0];
+            out[n][1] = b[1];
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The run of `triangles` (1 or 2) triangles whose vertices p (clip x, y, z, w; three a triangle, in order) are given, as a GxmRunCover;
+ * 0 for a run of any other shape, or with a vertex at w 0 or behind. */
+static inline int gxm_run_cover(const float *const p[6], int triangles, float w, float h, int depthTest, int culled, GxmRunCover *out)
+{
+    if (triangles != 1 && triangles != 2) return 0;
+    const float *corner[4];
+    int corners = 3;
+    if (triangles == 1) {
+        corner[0] = p[0], corner[1] = p[1], corner[2] = p[2];
+    } else {
+        /* The quad's outline: the first triangle's vertex the second lacks, a shared one, the second's own, the other shared one. */
+        int sharedA[3] = {0, 0, 0}, sharedB[3] = {0, 0, 0}, shared = 0;
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                if (memcmp(p[a], p[3 + b], 4 * sizeof *p[a]) == 0) sharedA[a] = sharedB[b] = 1, shared++;
+        if (shared != 2) return 0;
+        int ownA = 0, ownB = 0;
+        while (sharedA[ownA]) ownA++;
+        while (sharedB[ownB]) ownB++;
+        corner[0] = p[ownA], corner[1] = p[(ownA + 1) % 3], corner[2] = p[3 + ownB], corner[3] = p[(ownA + 2) % 3];
+        corners = 4;
+    }
+    out->corners = corners;
+    out->zMin = INFINITY, out->zMax = -INFINITY;
+    for (int k = 0; k < corners; k++) {
+        if (!(corner[k][3] > 0.0f)) return 0;
+        out->quad[k][0] = (corner[k][0] / corner[k][3] + 1.0f) * 0.5f * w;
+        out->quad[k][1] = (1.0f - corner[k][1] / corner[k][3]) * 0.5f * h;
+        const float z = corner[k][2] / corner[k][3];
+        out->zMin = gxm_minf(out->zMin, z);
+        out->zMax = gxm_maxf(out->zMax, z);
+    }
+    float turn = 0.0f;
+    for (int k = 0; k < corners; k++) {
+        const float *a = out->quad[k], *b = out->quad[(k + 1) % corners], *c = out->quad[(k + 2) % corners];
+        const float cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if (cross == 0.0f || (turn != 0.0f && (cross > 0.0f) != (turn > 0.0f))) return 0;
+        turn = cross;
+    }
+    float cut[2][8][2];
+    int n = gxm_cut_half((const float (*)[2])out->quad, corners, 0, 0.0f, 1.0f, cut[0]);
+    n = gxm_cut_half((const float (*)[2])cut[0], n, 0, w, -1.0f, cut[1]);
+    n = gxm_cut_half((const float (*)[2])cut[1], n, 1, 0.0f, 1.0f, cut[0]);
+    n = gxm_cut_half((const float (*)[2])cut[0], n, 1, h, -1.0f, out->at);
+    out->count = n;
+    out->box[0] = out->box[1] = INFINITY, out->box[2] = out->box[3] = -INFINITY;
+    for (int k = 0; k < corners; k++) {
+        out->box[0] = gxm_minf(out->box[0], out->quad[k][0]), out->box[2] = gxm_maxf(out->box[2], out->quad[k][0]);
+        out->box[1] = gxm_minf(out->box[1], out->quad[k][1]), out->box[3] = gxm_maxf(out->box[3], out->quad[k][1]);
+    }
+    out->depthTest = (uint8_t)(depthTest != 0);
+    out->covers = (uint8_t)(!culled && (!depthTest || (out->zMin > -1.0f && out->zMax < 1.0f)));
+    return 1;
+}
+
+/* 1 when run back draws no fragment that run front, drawn earlier in restore_alpha's walk, did not: every pixel back can reach lies a pixel
+ * inside front's outline, and front passes its depth test wherever back passes its own, with 1e-5 of z / w to spare for the interpolation's
+ * rounding. */
+static inline int gxm_run_hides(const GxmRunCover *front, const GxmRunCover *back)
+{
+    if (!front->covers || (front->depthTest && !(back->depthTest && front->zMax < back->zMin - 1e-5f))) return 0;
+    const float margin = 1.0f;
+    for (int k = 0; k < back->count; k++)
+        if (back->at[k][0] < front->box[0] + margin || back->at[k][0] > front->box[2] - margin || back->at[k][1] < front->box[1] + margin ||
+            back->at[k][1] > front->box[3] - margin)
+            return 0;
+    for (int e = 0; e < front->corners; e++) {
+        const float *a = front->quad[e], *b = front->quad[(e + 1) % front->corners], *c = front->quad[(e + 2) % front->corners];
+        const float ex = b[0] - a[0], ey = b[1] - a[1];
+        /* inward: the side the next corner lies on */
+        const float inward = ex * (c[1] - a[1]) - ey * (c[0] - a[0]) > 0.0f ? 1.0f : -1.0f;
+        const float length = sqrtf(ex * ex + ey * ey);
+        for (int k = 0; k < back->count; k++)
+            if ((ex * (back->at[k][1] - a[1]) - ey * (back->at[k][0] - a[0])) * inward < margin * length) return 0;
+    }
+    return 1;
+}
+
 #endif

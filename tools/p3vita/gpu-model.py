@@ -38,7 +38,7 @@ above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under
 fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells); one that drop_unseen leaves
 triangles out of is cut at level 0 instead, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
 the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
-reach it (gxm.c restore_alpha).
+reach it, less each run inside the outline of a run drawn before it and farther (gxm.c restore_alpha, cover.h gxm_run_hides).
 `--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
@@ -1180,6 +1180,68 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     return runs
 
 
+def run_cover(corners, size, depth_test, culled):
+    """cover.h gxm_run_cover: a run of restore_alpha (1 or 2 triangles, their vertices' clip positions in order) as (outline, the outline
+    cut to the target, z / w least, greatest, covers, depth test); None for a run of another shape or with a vertex at w 0 or behind."""
+    W, H = size
+    if len(corners) == 3:
+        quad = list(corners)
+    elif len(corners) == 6:
+        a, b = corners[:3], corners[3:]
+        shared_a = [any(tuple(p) == tuple(q) for q in b) for p in a]
+        if sum(shared_a) != 2 or sum(any(tuple(q) == tuple(p) for p in a) for q in b) != 2:
+            return None
+        own_a = shared_a.index(False)
+        own_b = [any(tuple(q) == tuple(p) for p in a) for q in b].index(False)
+        quad = [a[own_a], a[(own_a + 1) % 3], b[own_b], a[(own_a + 2) % 3]]
+    else:
+        return None
+    if any(not p[3] > 0.0 for p in quad):
+        return None
+    outline = [((f32(p[0] / p[3]) + 1.0) * 0.5 * W, (1.0 - f32(p[1] / p[3])) * 0.5 * H) for p in quad]
+    zs = [f32(p[2] / p[3]) for p in quad]
+    turn = 0.0
+    n = len(outline)
+    for k in range(n):
+        (ax, ay), (bx, by), (cx, cy) = outline[k], outline[(k + 1) % n], outline[(k + 2) % n]
+        cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
+        if cross == 0.0 or (turn != 0.0 and (cross > 0.0) != (turn > 0.0)):
+            return None
+        turn = cross
+    cut = outline
+    for axis, edge, sign in ((0, 0.0, 1.0), (0, W, -1.0), (1, 0.0, 1.0), (1, H, -1.0)):
+        out = []
+        for i in range(len(cut)):
+            a, b = cut[i - 1], cut[i]
+            da, db = (a[axis] - edge) * sign, (b[axis] - edge) * sign
+            if (da >= 0.0) != (db >= 0.0):
+                t = da / (da - db)
+                p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+                p[axis] = edge
+                out.append(tuple(p))
+            if db >= 0.0:
+                out.append(b)
+        cut = out
+    covers = not culled and (not depth_test or (min(zs) > -1.0 and max(zs) < 1.0))
+    return outline, cut, min(zs), max(zs), covers, bool(depth_test)
+
+
+def run_hides(front, back, margin=1.0):
+    """cover.h gxm_run_hides: run back (run_cover) draws no fragment run front, drawn before it in restore_alpha's walk, did not."""
+    outline, _, _, z_max, covers, depth_test = front
+    if not covers or (depth_test and not (back[5] and z_max < back[2] - 1e-5)):
+        return False
+    n = len(outline)
+    for e in range(n):
+        (ax, ay), (bx, by), (cx, cy) = outline[e], outline[(e + 1) % n], outline[(e + 2) % n]
+        ex, ey = bx - ax, by - ay
+        inward = 1.0 if ex * (cy - ay) - ey * (cx - ax) > 0.0 else -1.0
+        length = math.hypot(ex, ey)
+        if any((ex * (y - ay) - ey * (x - ax)) * inward < margin * length for x, y in back[1]):
+            return False
+    return True
+
+
 def triangle_area(t):
     return abs((t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1])) / 2
 
@@ -1296,11 +1358,14 @@ def alpha_reads(cap):
         if empty:
             drop_unseen(d)
         d.cells = d.cut_cells if d.seen is None or d.seen_indices == 0 else None
+        d.cell_runs = d.cut_runs
         if d.cut_cells is not None and d.seen is not None and d.seen_indices:
             # gxm.c alpha_reads: cut again at level 0, then keep_seen_runs, less the runs drop_unseen left out whole
             cells, runs, pixels = d.any_cut
             if cells is not None:
-                d.cells = [run for run, (a, b) in zip(cells, runs) if any(t in d.seen_kept for t in range(a, b))]
+                kept = [k for k, (a, b) in enumerate(runs) if any(t in d.seen_kept for t in range(a, b))]
+                d.cells = [cells[k] for k in kept]
+                d.cell_runs = [runs[k] for k in kept]
                 d.cut_pixels = pixels
                 d.seen = None
         d.restore = d.cells is not None and not empty
@@ -1538,10 +1603,17 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
 
     def restore_alpha(t):
         """gxm.c restore_alpha: each run of the target's last run of cut draws, in reverse, its own program writing alpha alone, blending
-        off, a sample shaded by the first run to pass its depth test there."""
+        off, a sample shaded by the first run to pass its depth test there; a run hidden by one drawn before it (run_hides) is left out."""
         once = {}
+        shown = []
         for c in reversed(restoring[t]):
-            for triangles, drawn, disjoint in reversed(c.cells):
+            for (triangles, drawn, disjoint), (a, b) in reversed(list(zip(c.cells, c.cell_runs))):
+                idx, pos = c.im_list[0], c.im_list[1]
+                cover = run_cover([pos[k] for k in idx[a * 3:b * 3]], cap.targets[t], c.depthTest, c.cull != 0)
+                if cover is not None and (not cover[1] or any(run_hides(f, cover) for f in shown)):
+                    continue
+                if cover is not None and cover[4]:
+                    shown.append(cover)
                 run = with_triangles(c, triangles, c.label + " alpha written again")
                 run.mask_all = run.mask_none = False
                 run.mask_alpha = True
