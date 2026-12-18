@@ -1,0 +1,85 @@
+/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_alphatest_test.c -o gxm_alphatest_test && ./gxm_alphatest_test */
+#include <assert.h>
+#include <stdio.h>
+#include "../../../src/render/gxm/alphatest.h"
+
+#define GEQUAL 5u
+#define GREATER 6u
+#define KEEP 0u
+#define FB_ONLY 1u
+#define RGB_ONLY 3u
+
+static uint32_t test1(uint32_t atst, uint32_t ref, uint32_t afail)
+{
+    return 1u | atst << 1 | ref << 4 | afail << 12;
+}
+
+/* A whole GS alpha as the GXM back half carries it: doubled, every value from 0x80 up 1.0. */
+static float doubled(uint32_t k)
+{
+    return k >= 128u ? 1.0f : (float)(2u * k) / 255.0f;
+}
+
+int main(void)
+{
+    /* The smallest texel alpha equal to the reference: GEQUAL cannot fail, GREATER can. */
+    const float texel40 = doubled(0x40);
+    GxmAlphaTest t = gxm_alpha_test(test1(GEQUAL, 0x40, FB_ONLY), 1, texel40);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
+    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, texel40);
+    assert(t.mode == ALPHA_TEST_TWO_PASS && t.onePass == 0);
+    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, doubled(0x41));
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
+
+    /* An unknown bound keeps the test, whatever the reference. */
+    t = gxm_alpha_test(test1(GEQUAL, 0x00, FB_ONLY), 1, -1.0f);
+    assert(t.mode == ALPHA_TEST_TWO_PASS && t.onePass == 0);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, -1.0f);
+    assert(t.mode == ALPHA_TEST_DISCARD);
+
+    /* A discard that cannot fail is off; one that can stays. */
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, texel40);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, KEEP), 0, texel40);
+    assert(t.mode == ALPHA_TEST_DISCARD && t.onePass == 0);
+
+    /* No depth write with FB_ONLY: both halves write the same, one pass. RGB_ONLY keeps the alpha apart, and a depth write the Z. */
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 0, -1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_MATTER);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, RGB_ONLY), 0, -1.0f);
+    assert(t.mode == ALPHA_TEST_TWO_PASS && t.failRgbOnly);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 1, -1.0f);
+    assert(t.mode == ALPHA_TEST_TWO_PASS && !t.failRgbOnly);
+
+    /* GS 0x80 is 1.0: GEQUAL 0x80 passes an opaque fragment, GREATER 0x80 passes none (the doubled alpha stops at 1.0). */
+    t = gxm_alpha_test(test1(GEQUAL, 0x80, FB_ONLY), 1, 1.0f);
+    assert(t.onePass == ONE_PASS_CANNOT_FAIL);
+    t = gxm_alpha_test(test1(GREATER, 0x80, FB_ONLY), 1, 1.0f);
+    assert(t.mode == ALPHA_TEST_TWO_PASS && !(1.0f >= t.threshold));
+
+    /* ATST NEVER with FB_ONLY: no test, no Z. */
+    t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.noDepthWrite && t.onePass == 0);
+
+    /* The threshold splits the whole GS values as the GS compares them, and float error of 1e-5 either side of a value does not move it. */
+    for (uint32_t ref = 0; ref < 256u; ref++)
+        for (uint32_t k = 0; k <= 128u; k++)
+            for (int sign = -1; sign <= 1; sign++) {
+                const float a = doubled(k) * (1.0f + (float)sign * 1e-5f);
+                assert((a >= gxm_alpha_test(test1(GEQUAL, ref, KEEP), 1, -1.0f).threshold) == (k >= ref));
+                assert((a >= gxm_alpha_test(test1(GREATER, ref, KEEP), 1, -1.0f).threshold) == (k > ref));
+            }
+
+    /* A palette entry no texel uses does not lower the bound; a used one does, in either nibble of a P4 byte. */
+    uint8_t palette[256 * 4];
+    for (int i = 0; i < 256; i++) palette[i * 4 + 3] = 255;
+    palette[7 * 4 + 3] = 0;
+    palette[3 * 4 + 3] = 0x90;
+    const uint8_t p8[] = {1, 2, 3, 200}, p4Low[] = {0x13, 0x21}, p4High[] = {0x71, 0x12};
+    assert(gxm_palette_alpha_min(palette, p8, sizeof p8, 8) == 0x90);
+    assert(gxm_palette_alpha_min(palette, p4Low, sizeof p4Low, 4) == 0x90);
+    assert(gxm_palette_alpha_min(palette, p4High, sizeof p4High, 4) == 0);
+
+    puts("gxm_alphatest_test: ok");
+    return 0;
+}
