@@ -27,13 +27,16 @@ program disabled marks first, and the layer is drawn again outside it, blending 
 every alpha before any draw reads it (gxm.c alpha_rewritten).
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
-costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns).
+costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
+gxm.c mesh_program_source's program for its switches (MESH_INSTRUCTIONS) and walks its bucket in the order gxm.c bucket_indices keeps
+(walk_buckets: tipsify where triangle order cannot show).
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
 measured `gpu` leaves them out; at main, with frames in flight, they count. Both are printed.
 """
 import argparse
+import collections
 import math
 import struct
 import sys
@@ -254,7 +257,8 @@ class Draw:
         self.triangles = []   # screen triangles: (x0, y0, z0, x1, y1, z1, x2, y2, z2), GL winding sign kept by vertex order
         self.indices = 0      # indices the GPU walks per pass
         self.vertices = 0     # distinct vertices the GPU shades per pass (mesh: the bucket's; Im: the vertex count)
-        self.tris = None      # mesh: the bucket's triangles (vertex index triples) in the order the GPU walks them
+        self.tris = None      # mesh: the bucket's triangles (vertex index triples) in RW's order
+        self.walk = None      # mesh: the same in the order the GPU walks them (walk_buckets)
         self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
@@ -590,6 +594,7 @@ def extra_pass(base, what):
         setattr(p, k, v)
     p.fix, p.test1, p.date, p.extra = 1.0, 0, False, what
     p.alpha_min = 1.0
+    p.base = base
     p.label = base.label + " +" + what
     return p
 
@@ -1059,6 +1064,79 @@ def joined_clear(before, clear):
     return d
 
 
+def order_free(d):
+    """gxm.c order_free: the draw's triangle order cannot change its pixels. An RpMatFX pass right after its base: when the base is
+    order-free and discards nothing, each pixel holds the depth of the base's nearest triangle there, so only that triangle passes again."""
+    if d.kind != MESH or d.date:
+        return False
+    if d.extra is not None:
+        return order_free(d.base) and alpha_test_main(d.base.test1, d.base.depthWrite, d.base.alpha_min)[0] == 0
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+    opaque = d.blend == 0 or d.blend == 1 and d.alpha_min >= 1.0
+    return opaque and bool(d.depthTest) and bool(d.depthWrite) and not no_depth_write and mode != 1
+
+
+def tipsify(tris, k=VERTEX_CACHE):
+    """gxm.c tipsify: the same triangles in an order a FIFO post-transform cache of k vertices reuses (Sander, Nehab and Barczak, "Fast
+    Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007)."""
+    n = len(tris)
+    adj = collections.defaultdict(list)
+    for j, t in enumerate(tris):
+        for v in t:
+            adj[v].append(j)
+    live = {v: len(a) for v, a in adj.items()}
+    stamp = dict.fromkeys(adj, 0)
+    emitted = [False] * n
+    dead, out = [], []
+    s, cursor = k + 1, 0
+    f = tris[0][0] if n else -1
+    while f >= 0:
+        first = len(dead)
+        for j in adj[f]:
+            if emitted[j]:
+                continue
+            out.append(tris[j])
+            for v in tris[j]:
+                dead.append(v)
+                live[v] -= 1
+                if s - stamp[v] > k:
+                    stamp[v] = s
+                    s += 1
+            emitted[j] = True
+        f, priority = -1, -1
+        for v in dead[first:]:
+            if live[v] > 0:
+                p = s - stamp[v] if s - stamp[v] + 2 * live[v] <= k else 0
+                if p > priority:
+                    f, priority = v, p
+        while f < 0 and dead:
+            v = dead.pop()
+            if live[v] > 0:
+                f = v
+        if f < 0:
+            while cursor < n and emitted[cursor]:
+                cursor += 1
+            f = tris[cursor][0] if cursor < n else -1
+    return out
+
+
+def walk_buckets(cap, as_of):
+    """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a bucket's first draw keeps
+    its RW order, or reorders it (tipsify) when order_free; a later draw walks the reordered triangles only when it is order_free too."""
+    reordered = {}
+    for d in cap.draws:
+        if d.kind != MESH or d.tris is None:
+            continue
+        d.walk = d.tris
+        if as_of != "main":
+            continue
+        free = order_free(d)
+        if id(d.tris) not in reordered:
+            reordered[id(d.tris)] = tipsify(d.tris) if free else None
+        if free and reordered[id(d.tris)] is not None:
+            d.walk = reordered[id(d.tris)]
+
+
 def build_passes(cap, as_of, bench=None):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features)."""
@@ -1066,6 +1144,7 @@ def build_passes(cap, as_of, bench=None):
     features = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
+    walk_buckets(cap, as_of)
     cutting = as_of == "main" and not bench
     if cutting:
         cut_pairs(cap)
@@ -1321,7 +1400,7 @@ def cost(cap, passes, params):
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             v_ms = params["draw_us"] * 1e-3 + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
             if d.kind == MESH:
-                v_ms += (params["mesh_shade_ns"] + params["mesh_instruction_ns"] * p.instructions) * shades(d.tris) * 1e-6
+                v_ms += (params["mesh_shade_ns"] + params["mesh_instruction_ns"] * p.instructions) * shades(d.walk) * 1e-6
             frag += f_ms
             vert += v_ms
             rows.append((f_ms + v_ms, f_ms, v_ms, p, klass(p, d)))
@@ -1495,7 +1574,7 @@ def window(run, frames):
 
 def mesh_shades(passes):
     """Vertices the main scene's mesh passes shade."""
-    return sum(shades(p.draw.tris) for p in passes[0] if p.draw.kind == MESH)
+    return sum(shades(p.draw.walk) for p in passes[0] if p.draw.kind == MESH)
 
 
 def scene_runs(scale, as_of="c0f545a"):

@@ -842,6 +842,7 @@ typedef struct {
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
     uint16_t box[4];     /* DATE: x0, y0, x1, y1 (ends exclusive), pixels of its target holding every fragment it can draw */
     uint8_t textureOpaque; /* every texel alpha the texture can give is 1 (or no texture) */
+    float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
     uint8_t clip;          /* enum Clip */
     uint8_t afterStamp;    /* Im2D blended by Ad over the pixels of a stamp drawn just before: reads only the alpha the stamp wrote */
     uint8_t alphaRewritten; /* CLIP_LAYER: a later draw rewrites every pixel's alpha before any draw reads it (alpha_rewritten) */
@@ -860,6 +861,14 @@ typedef struct {
 static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
 static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
 static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
+/* Per bucket of a geometry with an index block: the order the block keeps its triangles in (bucket_indices), and, for a bucket kept
+ * reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first later draw whose order shows. */
+enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
+typedef struct {
+    uint8_t order;
+    uint16_t *asRecorded;
+} Bucket;
+static Bucket *sMeshBuckets[MAX_ASSETS];
 /* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
  * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
@@ -1087,9 +1096,9 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
     /* GS TEST_1: ATE, ATST GEQUAL/GREATER with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
      * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. The fragment's alpha is the texel's times the
      * vertex colour's (fragment_source; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
+    d->alphaMin = textureAlphaMin < 0.0f || vertexAlphaMin < 0.0f ? -1.0f : textureAlphaMin * vertexAlphaMin;
     if (!d->date) {
-        const float alphaMin = textureAlphaMin < 0.0f || vertexAlphaMin < 0.0f ? -1.0f : textureAlphaMin * vertexAlphaMin;
-        const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, alphaMin);
+        const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, d->alphaMin);
         d->testMode = test.mode;
         d->failRgbOnly = test.failRgbOnly;
         d->onePass = test.onePass;
@@ -1148,6 +1157,7 @@ static void mesh_index_block(int slot, const Geometry *g)
 #endif
     if (block != NULL) {
         memcpy(block, all, total * sizeof *block);
+        sMeshBuckets[slot] = calloc(buckets, sizeof *sMeshBuckets[slot]);
     } else {
         static int told;
         if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
@@ -1158,11 +1168,21 @@ static void mesh_index_block(int slot, const Geometry *g)
     sMeshIndices[slot] = block;
 }
 
+/* Indices [first, first + count) of the geometry's buckets as mesh_buckets lays them out: a bucket in RW's triangle order. */
+static void as_recorded(const Geometry *g, uint32_t first, uint32_t count, uint16_t *out)
+{
+    uint32_t *end = calloc(g->head->materialCount + 1, sizeof *end);
+    uint16_t *all = malloc((size_t)g->head->triangleCount * 3 * sizeof *all);
+    mesh_buckets(g, end, all);
+    memcpy(out, all + first, count * sizeof *out);
+    free(end);
+    free(all);
+}
+
 /* The draw's indices: format 4 names the geometry's material bucket (materialIndex), so the GL cache's ranges never enter the stream. */
 static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *d, uint32_t *count)
 {
-    const P4PktGeometry *h = g->head;
-    const uint32_t buckets = h->materialCount + 1;
+    const uint32_t buckets = g->head->materialCount + 1;
     if (sMeshBucketEnd[slot] == NULL) mesh_index_block(slot, g);
     const uint32_t *end = sMeshBucketEnd[slot];
     uint32_t first = 0;
@@ -1176,15 +1196,110 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
             (unsigned)first, (unsigned)*count, (unsigned)d->indexCount);
     if (*count == 0) return NULL;
     if (sMeshIndices[slot] != NULL) return sMeshIndices[slot] + first;
-
-    uint32_t *again = calloc(buckets, sizeof *again);
-    uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
-    mesh_buckets(g, again, all);
     uint16_t *out = malloc(*count * 2);
-    memcpy(out, all + first, *count * 2);
-    free(again);
-    free(all);
+    as_recorded(g, first, *count, out);
     return out;
+}
+
+/* Tipsify (Sander, Nehab and Barczak, "Fast Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007), in place: the same
+ * triangles in an order a FIFO post-transform cache of VERTEX_CACHE vertices reuses, in time linear in the triangles. Over the captures'
+ * buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's, as the vertex-cost research
+ * prototype ran it, 1.26. gpu-model.py tipsify is the same walk. The index block is uncached: the walk reads a copy. */
+#define VERTEX_CACHE 16
+
+static void tipsify(uint16_t *block, uint32_t count, uint32_t vertexCount)
+{
+    const uint32_t corners = count * 3u;
+    uint16_t *tri = malloc(corners * sizeof *tri);
+    memcpy(tri, block, corners * sizeof *tri);
+    uint32_t *live = calloc(vertexCount, sizeof *live);  /* each vertex's corners not yet emitted */
+    uint32_t *start = malloc((vertexCount + 1u) * sizeof *start);
+    uint32_t *adjacent = malloc(corners * sizeof *adjacent); /* each vertex's triangles, from start[v], in triangle order */
+    uint32_t *stamp = calloc(vertexCount, sizeof *stamp);    /* when the vertex last entered the cache */
+    uint16_t *dead = malloc(corners * sizeof *dead);         /* the vertices of the emitted triangles, latest on top */
+    uint16_t *out = malloc(corners * sizeof *out);
+    uint8_t *emitted = calloc(count, 1);
+    for (uint32_t i = 0; i < corners; i++) live[tri[i]]++;
+    start[0] = 0;
+    for (uint32_t v = 0; v < vertexCount; v++) start[v + 1] = start[v] + live[v];
+    for (uint32_t i = 0; i < corners; i++) adjacent[start[tri[i]] + stamp[tri[i]]++] = i / 3u;
+    memset(stamp, 0, vertexCount * sizeof *stamp);
+
+    uint32_t written = 0, top = 0, cursor = 0, now = VERTEX_CACHE + 1u;
+    int32_t fan = tri[0];
+    while (fan >= 0) {
+        const uint32_t first = top;
+        for (uint32_t a = start[fan]; a < start[fan + 1]; a++) {
+            const uint32_t t = adjacent[a];
+            if (emitted[t]) continue;
+            emitted[t] = 1;
+            for (uint32_t k = 0; k < 3; k++) {
+                const uint16_t v = tri[t * 3u + k];
+                out[written++] = v;
+                dead[top++] = v;
+                live[v]--;
+                if (now - stamp[v] > VERTEX_CACHE) stamp[v] = now++;
+            }
+        }
+        /* The next fan: of the vertices just emitted with triangles left, the longest in the cache of those whose triangles would still
+         * fit in it (else the first); else the latest vertex emitted with triangles left; else the first triangle not yet emitted. */
+        fan = -1;
+        int64_t best = -1;
+        for (uint32_t i = first; i < top; i++) {
+            const uint16_t v = dead[i];
+            if (live[v] == 0) continue;
+            const uint32_t age = now - stamp[v];
+            const int64_t priority = age + 2u * live[v] <= VERTEX_CACHE ? age : 0;
+            if (priority > best) best = priority, fan = v;
+        }
+        while (fan < 0 && top > 0) {
+            const uint16_t v = dead[--top];
+            if (live[v] > 0) fan = v;
+        }
+        while (fan < 0 && cursor < count) {
+            if (!emitted[cursor]) fan = tri[cursor * 3u];
+            else cursor++;
+        }
+    }
+    memcpy(block, out, corners * sizeof *out);
+    free(tri), free(live), free(start), free(adjacent), free(stamp), free(dead), free(out), free(emitted);
+}
+
+/* Triangle order shows in a draw's pixels through blending, through a pass that writes no depth, and through fragments at equal depth.
+ * A draw that tests and writes depth in one pass outside DATE, writing each fragment's colour as it is (opaque, or "over" with every
+ * fragment's alpha 1), leaves each pixel its nearest fragment, whatever came first. At equal depth LESS_EQUAL keeps the later one: no two
+ * triangles of such a draw tie at a pixel in the 10 captures, and 35 of their 4.8 M pixels tie within one D24 step, so the order is let go
+ * there too. */
+static int order_free(const Draw *d)
+{
+    const int opaque = d->blend == 0 || (d->blend == 1 && d->alphaMin >= 1.0f);
+    return opaque && d->depthTest && d->depthWrite && d->testMode != ALPHA_TEST_TWO_PASS && !d->date;
+}
+
+/* Points a draw with indices in its geometry's index block at its bucket reordered (tipsify) when its triangle order cannot show, else in
+ * RW's order. The bucket's first draw fixes the order the block keeps, in place: no frame has drawn the bucket before. A later draw whose
+ * order shows, of a bucket kept reordered, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the
+ * ring takes every frame, as a geometry with no index block does. Only the DATE draws of the captures need that span. */
+static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, int orderFree)
+{
+    Bucket *b = &sMeshBuckets[slot][material];
+    if (b->order == BUCKET_UNDRAWN) {
+        b->order = orderFree ? BUCKET_REORDERED : BUCKET_AS_RECORDED;
+        if (orderFree) tipsify(d->indices, d->indexCount / 3u, g->head->vertexCount);
+    }
+    if (b->order == BUCKET_AS_RECORDED || orderFree) return;
+    const uint32_t first = (uint32_t)(d->indices - sMeshIndices[slot]);
+    if (b->asRecorded == NULL) {
+        b->asRecorded = pool_alloc(&sIndexPool, d->indexCount * sizeof *d->indices);
+        if (b->asRecorded != NULL) as_recorded(g, first, d->indexCount, b->asRecorded);
+    }
+    if (b->asRecorded != NULL) {
+        d->indices = b->asRecorded;
+        return;
+    }
+    d->indices = malloc(d->indexCount * sizeof *d->indices);
+    as_recorded(g, first, d->indexCount, d->indices);
+    d->heapIndices = 1;
 }
 
 /* RW lights a geometry with rpGEOMETRYLIGHT (0x20) and normals (rpGEOMETRYNORMALS 0x10 and the array), as p4gl_atomic.c geometry_lit. */
@@ -1242,6 +1357,7 @@ static Draw *extra_pass(const Draw *base)
     p->testMode = 0;
     p->onePass = 0;
     p->date = 0;
+    p->alphaMin = -1.0f; /* its texture is its own */
     return p;
 }
 
@@ -1469,6 +1585,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->heapIndices = sMeshIndices[slot] == NULL;
     d->indexCount = indexCount;
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
+    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, order_free(d));
 
     memcpy(d->u, clip, 16 * sizeof(float));
     const float ka = mat ? mat->surface[0] : 1.0f, kd = mat ? mat->surface[2] : 1.0f;
@@ -1512,6 +1629,9 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
      * again with no alpha test and no DATE. */
     const Draw base = *d;
     float untested; /* the extra passes draw with no alpha test */
+    /* Each pass draws right after the base, testing depth. When the base is order-free and discards nothing, every pixel holds the depth of
+     * the base's nearest triangle there, so only that triangle passes again: the pass's order cannot show either. */
+    const int passesOrderFree = order_free(&base) && base.testMode == ALPHA_TEST_OFF;
     if (sDualPass && (mat->effects == 4u || mat->effects == 6u) && asset_slot(mat->dualTexture) >= 0) {
         /* RwBlendFunction pairs: SRCALPHA (5) over INVSRCALPHA (6) or ONE (2); the game's walls use these two. */
         const int over = mat->dualSrcBlend == 5u && mat->dualDstBlend == 6u, add = mat->dualSrcBlend == 5u && mat->dualDstBlend == 2u;
@@ -1524,6 +1644,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         uv_transform(p, mat->dualUv);
         p->u[43] = prelitUnlit ? 1.0f : 0.0f;
         p->u[58] = 1.0f;
+        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
     }
     if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u) {
         Draw *p = extra_pass(&base);
@@ -1531,6 +1652,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->blend = 3;
         p->u[59] = 0.5f * mat->envCoefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
         p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
+        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
     }
     return 1;
 }
@@ -1970,6 +2092,7 @@ static void freed_add(FreedList *l, Freed f)
 /* Frees a slot's copies; its GPU-visible ones once no frame in flight can draw them. */
 static void asset_free(int slot)
 {
+    const uint32_t buckets = sMeshBuckets[slot] != NULL ? sGeometry[slot].head->materialCount + 1 : 0;
     pool_free(&sGeomPool, sAssetBody[slot]);
     sMemory.geometryCopies -= sAssetBodyBytes[slot];
     sAssetBodyBytes[slot] = 0;
@@ -1981,12 +2104,16 @@ static void asset_free(int slot)
         const unsigned lastUse = 0;
 #endif
         freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshIndices[slot], sAssetBody[slot] == NULL, lastUse});
+        for (uint32_t b = 0; b < buckets; b++)
+            if (sMeshBuckets[slot][b].asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, sMeshBuckets[slot][b].asRecorded, 0, lastUse});
     }
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
     free(sMeshBucketEnd[slot]);
+    free(sMeshBuckets[slot]);
     sMeshIndices[slot] = NULL;
     sMeshBucketEnd[slot] = NULL;
+    sMeshBuckets[slot] = NULL;
     free(sBoneBounds[slot].sphere);
     sBoneBounds[slot].sphere = NULL;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
@@ -2628,6 +2755,29 @@ static void say_mesh_programs(const char *who)
     say("%s: mesh draws per mesh program: %s\n", who, line);
 }
 
+/* The index pool's bytes in use (spans with their headers), and its buckets by the order bucket_indices keeps them in. */
+static void say_index_pool(const char *who)
+{
+    size_t used = 0, copies = 0;
+    for (int b = 0; b < sIndexPool.count; b++) {
+        used += sIndexPool.block[b].size;
+        for (const Span *s = sIndexPool.block[b].free; s != NULL; s = s->next) used -= s->size;
+    }
+    unsigned count[3] = {0}, copied = 0;
+    for (int slot = 0; slot < MAX_ASSETS; slot++) {
+        if (sMeshBuckets[slot] == NULL) continue;
+        for (uint32_t b = 0; b <= sGeometry[slot].head->materialCount; b++) {
+            const Bucket *k = &sMeshBuckets[slot][b];
+            count[k->order]++;
+            if (k->asRecorded == NULL) continue;
+            copied++;
+            copies += ((const Span *)((const uint8_t *)k->asRecorded - SPAN_HEADER))->size;
+        }
+    }
+    say("%s: index pool: %u bytes in use, %u of them in %u RW-order copies; buckets %u reordered, %u as recorded, %u not drawn\n", who,
+        (unsigned)used, (unsigned)copies, copied, count[BUCKET_REORDERED], count[BUCKET_AS_RECORDED], count[BUCKET_UNDRAWN]);
+}
+
 /* ---- The frame ---- */
 
 /* The frame's GPU-visible copies (Im arrays, palettes, quads), one ring per context: frame F fills its context's from the start while the
@@ -3107,6 +3257,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     assign_programs();
     say_programs("p3replay");
     say_mesh_programs("p3replay");
+    say_index_pool("p3replay");
 
     sNotify = sceGxmGetNotificationRegion();
     sNotify[0] = sNotify[1] = 0;
