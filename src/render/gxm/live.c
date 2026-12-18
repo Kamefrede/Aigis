@@ -1,6 +1,7 @@
-/* The render thread (design-ingame-driver.md section 3): the game thread copies each finished flip's packet stream into one of two
- * slots and goes on; the render thread walks it through gxm.c and presents it. Depth 1: the game thread waits only when the render
- * thread is still on the flip before. GXM is touched on the render thread only. */
+/* The render thread (design-ingame-driver.md section 3): the game thread records each flip's packet stream straight into one of two
+ * slots and hands it over at present; the render thread walks it through gxm.c and presents it. The game thread waits, at its flip's
+ * first record, only while the render thread is still on the flip two before (a third buffer, the recorder's own, let it wait only at
+ * present, at the cost of a multi-MB copy per flip). GXM is touched on the render thread only. */
 #include <psp2/kernel/threadmgr.h>
 
 #include <stdlib.h>
@@ -11,8 +12,8 @@
 #include "gxm.h"
 
 typedef struct {
-    uint8_t *data;
-    size_t size, cap;
+    P4PktBuffer stream;
+    size_t size;
     int picture;   /* the movie picture the flip draws (p3gxm_movie_latest at submit) */
     uint32_t flip; /* the game's flip number at submit */
 } Slot;
@@ -20,6 +21,7 @@ typedef struct {
 static Slot sSlot[2];
 extern uint32_t p4pc_flip_count(void);
 static unsigned sWrite;
+static int sHeld; /* the game thread records into slot sWrite */
 static SceUID sFree = -1, sFull = -1, sThread = -1;
 static volatile int sQuit;
 static char sShotPath[256];
@@ -41,7 +43,7 @@ static int render_thread(SceSize args, void *argp)
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
         p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
-        p3gxm_live_frame(sSlot[read].data, sSlot[read].size);
+        p3gxm_live_frame(sSlot[read].stream.data, sSlot[read].size);
         p3vita_pmu_mark_render();
         /* The render thread is still on an earlier flip when the game asks: shooting it showed a movie picture two flips early. */
         if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE) && (int32_t)(sSlot[read].flip - sShotFlip) >= 0) {
@@ -87,31 +89,31 @@ static void start(void)
     atexit(stop_at_exit);
 }
 
-void p3gxm_submit(const uint8_t *data, size_t size)
+/* A stream dropped for want of memory never reaches p3gxm_submit: its slot stays held for the next flip's stream. Without a render
+ * thread the slot is only recorded into. */
+P4PktBuffer *p3gxm_stream_slot(void)
 {
     static int started;
     if (!started) {
         started = 1;
         start();
     }
-    if (sFree < 0 || data == NULL) return;
-    sceKernelWaitSema(sFree, 1, NULL);
-    Slot *s = &sSlot[sWrite];
-    if (size > s->cap) {
-        uint8_t *grown = realloc(s->data, size);
-        if (grown == NULL) {
-            p3gxm_say("p3gxm: no memory for a %u-byte stream, flip dropped\n", (unsigned)size);
-            sceKernelSignalSema(sFree, 1);
-            return;
-        }
-        s->data = grown;
-        s->cap = size;
+    if (sFree >= 0 && !sHeld) {
+        sceKernelWaitSema(sFree, 1, NULL);
+        sHeld = 1;
     }
-    memcpy(s->data, data, size);
+    return &sSlot[sWrite].stream;
+}
+
+void p3gxm_submit(size_t size)
+{
+    if (!sHeld) return;
+    Slot *s = &sSlot[sWrite];
     s->size = size;
     s->picture = p3gxm_movie_latest();
     s->flip = p4pc_flip_count();
     sWrite ^= 1u;
+    sHeld = 0;
     sceKernelSignalSema(sFull, 1);
 }
 

@@ -1,6 +1,7 @@
 /* The packet build's consumer (P3_RENDER=packet): the front half (packet/p4pkt_front.c) records every flip from its first camera
  * update to its present; the sink walks the flip's packets by tag, which proves the stream is well-formed, counts them, prints one
- * line every 300 flips and lets p4pkt_begin reuse the buffer. The Vita driver's first consumer (design-ingame-driver.md section 2). */
+ * line every 300 flips and lets p4pkt_begin reuse the buffer. The Vita driver's first consumer (design-ingame-driver.md section 2). On the
+ * Vita the stream is recorded straight into a render slot (live.c), which p3gxm_submit hands to the render thread. */
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +68,12 @@ static int flip_traced(uint32_t flip)
 void p4pkt_rec_camera_begin(void)
 {
     if (p4pkt_active()) return;
-    p4pkt_begin(p4pc_flip_count(), 640u, 448u);
+#ifdef __vita__
+    p4pkt_begin(p3gxm_stream_slot(), p4pc_flip_count(), 640u, 448u);
+#else
+    static P4PktBuffer stream;
+    p4pkt_begin(&stream, p4pc_flip_count(), 640u, 448u);
+#endif
 }
 
 int p4pkt_rec_traced(void)
@@ -278,7 +284,7 @@ void p4pkt_rec_present(void)
     sink_frame(bytes, size, flip);
     if (flip_traced(flip)) dump_stream(bytes, size, flip);
 #ifdef __vita__
-    p3gxm_submit(bytes, size);
+    p3gxm_submit(size);
 #endif
     if (flip % SINK_PERIOD != 0) return;
     fprintf(stderr, "p4sink: flips %u-%u (%llu streams): %llu records, %llu bytes, %llu draws, %llu assets; targets %u, cameras %u, presents %u\n",

@@ -150,7 +150,10 @@ typedef struct {
 int p4pkt_active(void);
 /* The stream records the flip being captured (GL build: P4PC_FRAME_CAPTURE) or traced (packet build: P4PC_SINK_FLIP). */
 int p4pkt_rec_traced(void);
-void p4pkt_begin(uint32_t flip, uint32_t canvasWidth, uint32_t canvasHeight);
+/* The buffer a stream is written into, lent by the caller from p4pkt_begin to p4pkt_end. The recorder grows it with realloc, so the
+ * caller's struct always holds the live pointer, even after a stream dropped for want of memory. */
+typedef struct { uint8_t *data; size_t cap; } P4PktBuffer;
+void p4pkt_begin(P4PktBuffer *into, uint32_t flip, uint32_t canvasWidth, uint32_t canvasHeight);
 const uint8_t *p4pkt_end(size_t *size);
 void p4pkt_target_begin(uint32_t rasterGuest, uint32_t cameraGuest);
 void p4pkt_target_end(uint32_t rasterGuest, uint32_t cameraGuest);

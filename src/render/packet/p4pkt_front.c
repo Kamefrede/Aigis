@@ -36,8 +36,8 @@ typedef struct { uint64_t content; uint32_t flip; } RasterSent;
 static RasterSent sRasterSent[KEY_SLOTS];
 static uint32_t sFlip;
 
-static uint8_t *sBuf;
-static size_t sLen, sCap;
+static P4PktBuffer *sInto;
+static size_t sLen;
 static int sOn;
 static uint32_t sRecords, sDraws, sAssetCount, sNextAsset;
 #ifndef P4_RENDER_PACKET
@@ -117,18 +117,18 @@ static void perf_open(void) {}
 
 static void *reserve(size_t n)
 {
-    if (sLen + n > sCap) {
-        size_t cap = sCap ? sCap : (size_t)1 << 20;
+    if (sLen + n > sInto->cap) {
+        size_t cap = sInto->cap ? sInto->cap : (size_t)1 << 20;
         while (cap < sLen + n) cap *= 2;
-        uint8_t *grown = realloc(sBuf, cap);
+        uint8_t *grown = realloc(sInto->data, cap);
         if (grown == NULL) {
             sOn = 0; /* out of memory: drop the stream, never the frame */
             return NULL;
         }
-        sBuf = grown;
-        sCap = cap;
+        sInto->data = grown;
+        sInto->cap = cap;
     }
-    void *at = sBuf + sLen;
+    void *at = sInto->data + sLen;
     sLen += n;
     return at;
 }
@@ -614,9 +614,10 @@ int p4pkt_active(void)
     return sOn;
 }
 
-void p4pkt_begin(uint32_t flip, uint32_t canvasWidth, uint32_t canvasHeight)
+void p4pkt_begin(P4PktBuffer *into, uint32_t flip, uint32_t canvasWidth, uint32_t canvasHeight)
 {
     perf_open();
+    sInto = into;
     sFlip = flip;
     sLen = 0;
     sRecords = sDraws = sAssetCount = 0;
@@ -658,7 +659,7 @@ const uint8_t *p4pkt_end(size_t *size)
     if (e != NULL) *e = (P4PktFrameEnd){sRecords, sDraws, (uint32_t)sLen, sAssetCount, sNs, sInstructions, sAssetNs, sAssetInstructions};
     sOn = 0;
     *size = sLen;
-    return sBuf;
+    return sInto->data;
 }
 
 void p4pkt_target_begin(uint32_t rasterGuest, uint32_t cameraGuest)

@@ -11,6 +11,7 @@
 
 static int sParsed, sDone;
 static long sFlip = -1, sStep, sCaptured;
+static P4PktBuffer sStream;
 
 /* Called where a camera update begins: the first one of the armed flip starts the stream. */
 void p4pkt_rec_camera_begin(void)
@@ -28,7 +29,7 @@ void p4pkt_rec_camera_begin(void)
     int armed = sStep > 0 ? flip >= sFlip && (flip - sFlip) % sStep == 0 : flip == sFlip;
     if (sFlip < 0 || sDone || p4pkt_active() || !armed) return;
     sCaptured = flip;
-    p4pkt_begin((uint32_t)flip, 640u, 448u);
+    p4pkt_begin(&sStream, (uint32_t)flip, 640u, 448u);
 }
 
 int p4pkt_rec_traced(void)

@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../packet/p4pkt.h"
+
 /* One sceIoWrite per line to the kernel's stdout. */
 void p3gxm_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* Every later line also goes to the file at path (created or emptied). */
@@ -33,8 +35,10 @@ void p3gxm_live_close(void);
 /* The replay app's churn loop only: the next stream's assets take the numbers, and so the slots, of the last stream's. */
 void p3gxm_live_rewind_assets(void);
 
-/* The game's side (live.c): hand a finished flip's stream to the render thread; ask for and poll a shot of the next presented frame. */
-void p3gxm_submit(const uint8_t *data, size_t size);
+/* The game's side (live.c): the free render slot to record a flip's stream into (waiting for one, the first call of a flip); hand the
+ * recorded stream to the render thread; ask for and poll a shot of the next presented frame. */
+P4PktBuffer *p3gxm_stream_slot(void);
+void p3gxm_submit(size_t size);
 
 /* The movie picture (gxm.c). The game thread hands each drawn picture's planes for the movie raster at rasterGuest (0 on success), and
  * waits while every picture may still be drawn; p3gxm_submit binds the latest one to the flip (p3gxm_movie_latest counts the binding);
