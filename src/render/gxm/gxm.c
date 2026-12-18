@@ -437,8 +437,7 @@ static int sFuse = P3GXM_FUSE;
 #define P3GXM_HAZE_LOWRES 0
 #endif
 static const int sHazeLowres = P3GXM_HAZE_LOWRES;
-/* The target's width and height are a 1/P3GXM_HAZE_SCALE of the frame's: 2 or 4. At 4 a texel of the smoke still spans about 7 of its
- * pixels. */
+/* The target's width and height are a 1/P3GXM_HAZE_SCALE of the frame's: 2 or 4. */
 #ifndef P3GXM_HAZE_SCALE
 #define P3GXM_HAZE_SCALE 2
 #endif
@@ -450,6 +449,10 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
  * test, made per quarter-size pixel, then lights a fringe along the boss's spikes (-2837: 384 pixels over 16 levels, max 51) in frames
  * that fit the budget at full size, so the gate stays. */
 #define HAZE_MIN_PIXELS 6.0e6f
+/* Where a texel spans fewer than P3GXM_HAZE_SCALE pixels along some direction, the target samples the texture more coarsely than its
+ * texels and loses their detail, so find_haze takes a group only when that is at most this share of its triangles' area (haze_area). The
+ * guardian's haze, bossfine-2813 to -2829, keeps it at 0.5% or less at a quarter (its texels span 3.6 to 158 pixels). */
+#define HAZE_FINE_SHARE (1.0f / 64.0f)
 
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
 
@@ -3793,7 +3796,7 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
 }
 
 /* P3GXM_HAZE_LOWRES: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, its program the
- * texture alone, with one w at the three vertices of each triangle (kHazeVertexSource). A cut draw (cut_to_cells) has. */
+ * texture alone, with one w > 0 at the three vertices of each triangle (kHazeVertexSource). A cut draw (cut_to_cells) has. */
 static int haze_draw(const Draw *d)
 {
     if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || d->blend != 1 || !d->depthTest || d->depthWrite || d->date ||
@@ -3802,16 +3805,50 @@ static int haze_draw(const Draw *d)
     if (d->cellRuns != 0) return 1;
     const ImVertex *v = d->vertices;
     for (uint32_t i = 0; i + 2 < d->indexCount; i += 3)
-        if (v[d->indices[i + 1]].pos[3] != v[d->indices[i]].pos[3] || v[d->indices[i + 2]].pos[3] != v[d->indices[i]].pos[3]) return 0;
+        if (!(v[d->indices[i]].pos[3] > 0.0f) || v[d->indices[i + 1]].pos[3] != v[d->indices[i]].pos[3] ||
+            v[d->indices[i + 2]].pos[3] != v[d->indices[i]].pos[3])
+            return 0;
     return 1;
 }
 
-/* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws cover HAZE_MIN_PIXELS; draws of
- * other targets between them leave the run whole. 1 when there is one: [sHazeFirst, sHazeEnd). */
+/* P3GXM_HAZE_LOWRES: a haze_draw draw's triangles' area in pixels, and in *fine the area of those where a texel spans fewer than
+ * P3GXM_HAZE_SCALE pixels along some direction: the smaller singular value of the triangle's map from texels to pixels, which its one w
+ * makes affine. A triangle mapping no texel area has no texel detail to lose. */
+static float haze_area(const Draw *d, float *fine)
+{
+    const ImVertex *v = d->vertices;
+    const float texW = (float)sceGxmTextureGetWidth(&d->texture), texH = (float)sceGxmTextureGetHeight(&d->texture);
+    float all = 0.0f;
+    for (uint32_t i = 0; i + 2 < d->indexCount; i += 3) {
+        float x[3], y[3], u[3], t[3];
+        for (int k = 0; k < 3; k++) {
+            const ImVertex *p = &v[d->indices[i + (uint32_t)k]];
+            x[k] = (p->pos[0] / p->pos[3] + 1.0f) * 0.5f * (float)WIDTH;
+            y[k] = (1.0f - p->pos[1] / p->pos[3]) * 0.5f * (float)HEIGHT;
+            u[k] = p->uv[0] * texW;
+            t[k] = p->uv[1] * texH;
+        }
+        const float ex = x[1] - x[0], ey = y[1] - y[0], fx = x[2] - x[0], fy = y[2] - y[0];
+        const float su = u[1] - u[0], sv = t[1] - t[0], tu = u[2] - u[0], tv = t[2] - t[0];
+        const float area = fabsf(ex * fy - fx * ey) * 0.5f, texels = su * tv - sv * tu;
+        all += area;
+        if (texels == 0.0f) continue;
+        const float m00 = (ex * tv - fx * sv) / texels, m01 = (fx * su - ex * tu) / texels;
+        const float m10 = (ey * tv - fy * sv) / texels, m11 = (fy * su - ey * tu) / texels;
+        const float squares = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, scale = fabsf(m00 * m11 - m01 * m10);
+        const float largest = sqrtf((squares + sqrtf(fmaxf(0.0f, squares * squares - 4.0f * scale * scale))) * 0.5f);
+        if (largest == 0.0f || scale / largest < (float)P3GXM_HAZE_SCALE) *fine += area;
+    }
+    return all;
+}
+
+/* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws cover HAZE_MIN_PIXELS, with at
+ * most HAZE_FINE_SHARE of its area finer than the target; draws of other targets between them leave the run whole. 1 when there is one:
+ * [sHazeFirst, sHazeEnd). */
 static int find_haze(void)
 {
     unsigned first = 0, count = 0;
-    float pixels = 0.0f;
+    float pixels = 0.0f, area = 0.0f, fine = 0.0f;
     for (unsigned i = 0; i <= sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         if (i < sDrawCount && d->pass != 0) continue;
@@ -3819,14 +3856,15 @@ static int find_haze(void)
             if (count++ == 0) first = i;
             sHazeEnd = i + 1;
             pixels += d->cellRuns != 0 ? d->cutPixels : 0.0f;
+            area += haze_area(d, &fine);
             continue;
         }
-        if (count > 0 && pixels >= HAZE_MIN_PIXELS) {
+        if (count > 0 && pixels >= HAZE_MIN_PIXELS && fine <= area * HAZE_FINE_SHARE) {
             sHazeFirst = first;
             return 1;
         }
         count = 0;
-        pixels = 0.0f;
+        pixels = area = fine = 0.0f;
     }
     return 0;
 }

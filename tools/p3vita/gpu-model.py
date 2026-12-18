@@ -44,7 +44,8 @@ reach it, less each run inside the outline of a run drawn before it and farther 
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
 stencil cut when the pair is cut.
-`--haze-lowres` draws main as built with gxm.c P3GXM_HAZE_LOWRES=1 (off by default): the haze group (find_haze) on a half-size target, or a
+`--haze-lowres` draws main as built with gxm.c P3GXM_HAZE_LOWRES=1 (off by default): the haze group (find_haze: a run of haze draws over
+HAZE_MIN_PIXELS whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a half-size target, or a
 quarter-size one with `--haze-scale 4` (P3GXM_HAZE_SCALE=4) (its clear, each run inside its cells, every fragment shaded, as its program
 tests depth: one more texture read and HAZE_INSTRUCTIONS), one full-size composite, the group's alpha written again where read; the scene
 split costs the main scene's frame_ms again, its depth's store and load as frame_ms more and an empty vertex phase (UNVERIFIED), all
@@ -85,6 +86,8 @@ FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # GXP headers Vita3K compiled; UNVERIFIED split)
 HAZE = "haze"
 HAZE_MIN_PIXELS = 6.0e6
+# gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
+HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_INSTRUCTIONS = 1
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
@@ -323,6 +326,7 @@ class Draw:
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
+        self.texel_spans = None  # textured Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
 
 
 def gs_alpha(a):
@@ -587,6 +591,8 @@ class Capture:
             uv = [struct.unpack_from("<2f", data, verts + i * vsize + 32) for i in range(vc)]
             alpha = [f32(f32(struct.unpack_from("<f", data, verts + i * vsize + 28)[0]) * f32(mat[3])) for i in range(vc)]
             raster = r if d.textured and isinstance(r, Raster) else None
+            if raster is not None and prim == 4 and all(p[3] > 0.0 for p in pos):
+                d.texel_spans = texel_spans(triangle_corners(prim, idx), pos, uv, raster.width, raster.height, tsize)
             d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
             if d.cut_cells is not None:
                 # gxm.c alpha_reads cuts again at level 0 a cut draw that drop_unseen leaves triangles out of
@@ -1190,6 +1196,29 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     return runs
 
 
+def texel_spans(corners, pos, uv, w, h, size):
+    """gxm.c haze_area's measure of a triangle list: per triangle, the fewest target pixels a texel of its w x h texture spans along any
+    direction (the smaller singular value of its map from texels to pixels, which one w at its vertices makes affine; infinite when it maps
+    no texel area) and its area in pixels."""
+    W, H = size
+    spans = []
+    for a, b, c in corners:
+        (x0, y0), (x1, y1), (x2, y2) = (((pos[k][0] / pos[k][3] + 1.0) * 0.5 * W, (1.0 - pos[k][1] / pos[k][3]) * 0.5 * H) for k in (a, b, c))
+        su, sv = (uv[b][0] - uv[a][0]) * w, (uv[b][1] - uv[a][1]) * h
+        tu, tv = (uv[c][0] - uv[a][0]) * w, (uv[c][1] - uv[a][1]) * h
+        area = abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / 2.0
+        texels = su * tv - sv * tu
+        if texels == 0.0:
+            spans.append((math.inf, area))
+            continue
+        m00, m01 = ((x1 - x0) * tv - (x2 - x0) * sv) / texels, ((x2 - x0) * su - (x1 - x0) * tu) / texels
+        m10, m11 = ((y1 - y0) * tv - (y2 - y0) * sv) / texels, ((y2 - y0) * su - (y1 - y0) * tu) / texels
+        squares, scale = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, abs(m00 * m11 - m01 * m10)
+        largest = math.sqrt((squares + math.sqrt(max(0.0, squares * squares - 4.0 * scale * scale))) / 2.0)
+        spans.append((scale / largest if largest > 0.0 else 0.0, area))
+    return spans
+
+
 def run_cover(corners, size, depth_test, culled):
     """cover.h gxm_run_cover: a run of restore_alpha (1 or 2 triangles, their vertices' clip positions in order) as (outline, the outline
     cut to the target, z / w least, greatest, covers, depth test); None for a run of another shape or with a vertex at w 0 or behind."""
@@ -1552,7 +1581,7 @@ def walk_buckets(cap, as_of):
 
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
-    program the texture alone, with one w at the three vertices of each triangle (a cut draw has)."""
+    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has)."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
     if d.kind != IM3D or d.im_list is None or d.blend != 1 or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
@@ -1560,14 +1589,23 @@ def haze_draw(d):
     if d.cells is not None:
         return True
     idx, pos = d.im_list[0], d.im_list[1]
-    return all(pos[idx[i + 1]][3] == pos[idx[i]][3] == pos[idx[i + 2]][3] for i in range(0, len(idx) - 2, 3))
+    return all(pos[idx[i]][3] > 0.0 and pos[idx[i + 1]][3] == pos[idx[i]][3] == pos[idx[i + 2]][3] for i in range(0, len(idx) - 2, 3))
 
 
-def find_haze(cap):
-    """gxm.c find_haze: (first, end) in cap.draws of the first run of main-target haze_draw draws whose cut draws cover HAZE_MIN_PIXELS
-    inside their cells (cut_pixels); draws of other targets leave the run whole. None when there is none."""
+def haze_area(d, scale):
+    """gxm.c haze_area: (the draw's triangles' area, the area of those where a texel spans fewer than `scale` pixels); an untextured draw's
+    (no texel_spans) all fine."""
+    if d.texel_spans is None:
+        return 1.0, 1.0
+    return sum(a for _, a in d.texel_spans), sum(a for s, a in d.texel_spans if s < scale)
+
+
+def find_haze(cap, scale):
+    """gxm.c find_haze at a haze target 1/scale the frame's size: (first, end) in cap.draws of the first run of main-target haze_draw draws
+    whose cut draws cover HAZE_MIN_PIXELS inside their cells (cut_pixels), with at most HAZE_FINE_SHARE of its area finer than the target
+    (haze_area); draws of other targets leave the run whole. None when there is none."""
     first = end = count = 0
-    pixels = 0.0
+    pixels = area = fine = 0.0
     for n, d in enumerate(cap.draws + [None]):
         if d is not None and d.target != 0:
             continue
@@ -1577,10 +1615,12 @@ def find_haze(cap):
             count += 1
             end = n + 1
             pixels += d.cut_pixels if d.cells is not None else 0.0
+            a, f = haze_area(d, scale)
+            area, fine = area + a, fine + f
             continue
-        if count and pixels >= HAZE_MIN_PIXELS:
+        if count and pixels >= HAZE_MIN_PIXELS and fine <= area * HAZE_FINE_SHARE:
             return first, end
-        count, pixels = 0, 0.0
+        count, pixels, area, fine = 0, 0.0, 0.0, 0.0
     return None
 
 
@@ -1608,7 +1648,7 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
         fuse_pairs(cap)
     fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
-    group = find_haze(cap) if cutting and haze else None
+    group = find_haze(cap, haze) if cutting and haze else None
     if group is not None:
         cap.targets[HAZE] = (WIDTH // haze, HEIGHT // haze)
         passes[HAZE] = []
