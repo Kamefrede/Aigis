@@ -418,15 +418,17 @@ static const char *fragment_source(unsigned v)
  *   1 FUSE_RAW    the stamp's float alpha: exact when the blend reads the converted byte, which the stamp's output conversion also made;
  *   2 FUSE_ROUND  floor(a * 255 + 0.5) / 255: exact when the blend reads the float and the stamp's conversion rounds to nearest;
  *   3 FUSE_FLOOR  floor(a * 255) / 255: exact when the blend reads the float and the stamp's conversion truncates.
- * tools/p3vita/fusion-probe/ tells which holds on a Vita: p3gxm_fusion_probe draws captures each way and compares the surfaces. */
+ * tools/p3vita/fusion-probe/ tells which holds on a Vita: p3gxm_fusion_probe draws captures each way and compares the surfaces.
+ * FUSE_RAW is the default: it is exact under the first rule, and under the others it differs from two draws only by the stamp's alpha
+ * rounding to a byte, at most one level of alpha. That keeps date94's Morning Star frame (flip 1370) within 33.3 ms on the GPU. */
 #ifndef P3GXM_FUSE
-#define P3GXM_FUSE 0
+#define P3GXM_FUSE 1
 #endif
 enum { FUSE_OFF, FUSE_RAW, FUSE_ROUND, FUSE_FLOOR, FUSE_MODES };
 static int sFuse = P3GXM_FUSE;
 #define FUSED_VARIANTS ((FP_TEXTURE | FP_FOG | FP_FIX) + 1)
 
-/* A haze drawn at reduced resolution (P3GXM_HAZE_LOWRES=1, a prototype; off by default). The Thebel guardian's fight draws 62 PTank smoke
+/* A haze drawn at reduced resolution (P3GXM_HAZE_LOWRES=1, the default; 0 draws it at full size). The Thebel guardian's fight draws 62 PTank smoke
  * sprites of a 32 x 32 texture, each larger than the screen, one after another (Cs - Cd) * As + Cd: about ten screens of fragments for a
  * haze with nothing finer than a texel 30 pixels wide. Over-blending N layers onto Cd gives P + Cd * T, where T is the product of every
  * (1 - As) and P the layers blended the same way onto black, so the group (find_haze) is drawn on a smaller target cleared to black with
@@ -435,14 +437,16 @@ static int sFuse = P3GXM_FUSE;
  * composite stands only for the pixels behind every layer of the group, where each of them passes its depth test: it is drawn at the
  * farthest layer's depth (haze_depth), depth-tested, and marks the pixels it reaches in the stencil (HAZE_BEHIND). The group's draws then
  * follow at full size, as draw_pass draws them, outside that mark: there a layer may fail its test, and each pixel gets every layer's own.
- * No pixel takes a quarter-size pixel's depth test, so the boss's spikes in front of the haze keep their edge. */
+ * No pixel takes a quarter-size pixel's depth test, so the boss's spikes in front of the haze keep their edge.
+ * A Vita team would draw a haze this soft at a fraction of the screen's size: at a quarter it differs from full size by at most 11 levels
+ * and by no more than 16 anywhere (bossfine-2813 to -2837, evidence/haze-depthaware), and keeps the fight within 33.3 ms on the GPU. */
 #ifndef P3GXM_HAZE_LOWRES
-#define P3GXM_HAZE_LOWRES 0
+#define P3GXM_HAZE_LOWRES 1
 #endif
 static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 /* The target's width and height are a 1/P3GXM_HAZE_SCALE of the frame's: 2 or 4. */
 #ifndef P3GXM_HAZE_SCALE
-#define P3GXM_HAZE_SCALE 2
+#define P3GXM_HAZE_SCALE 4
 #endif
 #define HAZE_W (WIDTH / P3GXM_HAZE_SCALE)
 #define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)

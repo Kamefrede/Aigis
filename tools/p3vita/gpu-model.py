@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse raw|round|floor] [--haze-lowres [--haze-scale 2|4]]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse main|off|raw|round|floor] [--haze-scale 0|2|4]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
@@ -40,13 +40,13 @@ level 0, where no later draw reads its alpha; one that drop_unseen leaves
 triangles out of is cut at level 0 instead, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
 the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
 reach it, less each run inside the outline of a run drawn before it and farther (gxm.c restore_alpha, cover.h gxm_run_hides).
-`--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
+`--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (raw by default, as main builds; off: two draws): each stamp and layer pair that gxm.c fuse_pairs
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
 stencil cut when the pair is cut.
-`--haze-lowres` draws main as built with gxm.c P3GXM_HAZE_LOWRES=1 (off by default): the haze group (find_haze: a run of haze draws over
-HAZE_MIN_PIXELS whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a half-size target, or a
-quarter-size one with `--haze-scale 4` (P3GXM_HAZE_SCALE=4), untested, in its own scene (its clear, each run inside its cells, every
+`--haze-scale N` draws main as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE=N (4 by default, as main builds; 0: full size): the haze group (find_haze: a run of haze draws over
+HAZE_MIN_PIXELS whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a target 1/N the frame's
+width and height, untested, in its own scene (its clear, each run inside its cells, every
 fragment shaded); in the main scene the composite at the group's farthest depth, depth-tested, then the group's draws as main draws them
 where the composite was not drawn (Pass.under), and the group's alpha written again where read.
 
@@ -1634,12 +1634,21 @@ def shrunk(t, scale):
     return tuple(v / scale if k % 3 != 2 else v for k, v in enumerate(t))
 
 
-def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
+# What main builds by default: gxm.c P3GXM_FUSE 1 (raw) and P3GXM_HAZE_LOWRES 1 with P3GXM_HAZE_SCALE 4.
+MAIN_FUSE = "raw"
+MAIN_HAZE = 4
+
+
+def build_passes(cap, as_of, bench=None, fuse="main", haze="main"):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
-    P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off, as main builds. haze: as
-    built with gxm.c P3GXM_HAZE_LOWRES, the haze group (find_haze) on a target 1/haze the frame's width and height, passes[HAZE]
-    (draw_haze), haze 2 or 4 (P3GXM_HAZE_SCALE); 0: off, as main builds."""
+    P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off. haze: as built with gxm.c
+    P3GXM_HAZE_LOWRES, the haze group (find_haze) on a target 1/haze the frame's width and height, passes[HAZE] (draw_haze), haze 2 or 4
+    (P3GXM_HAZE_SCALE); 0: off. "main": as main builds by default (MAIN_FUSE, MAIN_HAZE; off at c0f545a)."""
+    if fuse == "main":
+        fuse = MAIN_FUSE if as_of == "main" else None
+    if haze == "main":
+        haze = MAIN_HAZE if as_of == "main" else 0
     bench = bench or {}
     features = None
     cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
@@ -2080,7 +2089,7 @@ def klass(p, d):
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale, fuse=None, haze=0):
+def predict(path, as_of, params, scale, fuse="main", haze="main"):
     cap = path if isinstance(path, Capture) else Capture(path)
     passes = build_passes(cap, as_of, fuse=fuse, haze=haze)
     for t, plist in passes.items():
@@ -2297,7 +2306,11 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, fuse=None, haze=0):
+def report(path, as_of, params, scale, top, fuse="main", haze="main"):
+    if fuse == "main":
+        fuse = MAIN_FUSE if as_of == "main" else None
+    if haze == "main":
+        haze = MAIN_HAZE if as_of == "main" else 0
     cap, passes, c = predict(path, as_of, params, scale, fuse, haze)
     v, f, targets = totals(c)
     tw, dc, cf, cm = apply_alpha_counts(cap)
@@ -2355,12 +2368,11 @@ def main():
     ap.add_argument("capture", nargs="?")
     ap.add_argument("--as-of", choices=("c0f545a", "main"), default="main")
     ap.add_argument("--top", type=int, default=10)
-    ap.add_argument("--fuse", choices=("raw", "round", "floor"), help="as main built with gxm.c P3GXM_FUSE: each fusable stamp and layer "
-                    "pair one draw, its alpha quantised so (default: off, as main builds)")
-    ap.add_argument("--haze-lowres", action="store_true", help="as main built with gxm.c P3GXM_HAZE_LOWRES=1: the haze group drawn on a "
-                    "half-size target and composited (default: off, as main builds)")
-    ap.add_argument("--haze-scale", type=int, choices=(2, 4), default=2, help="with --haze-lowres, as built with gxm.c P3GXM_HAZE_SCALE: "
-                    "the haze target's width and height a 1/N of the frame's (default 2)")
+    ap.add_argument("--fuse", choices=("main", "off", "raw", "round", "floor"), default="main", help="as built with gxm.c P3GXM_FUSE: "
+                    "each fusable stamp and layer pair one draw, its alpha quantised so, or off (default: as main builds, raw)")
+    ap.add_argument("--haze-scale", type=int, choices=(0, 2, 4), help="as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE: the "
+                    "haze group drawn on a target 1/N of the frame's width and height and composited, 0 at full size (default: as main "
+                    "builds, 4)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
@@ -2371,7 +2383,8 @@ def main():
     if a.table:
         table(params, a.scale)
     if a.capture:
-        report(a.capture, a.as_of, params, a.scale, a.top, a.fuse, a.haze_scale if a.haze_lowres else 0)
+        report(a.capture, a.as_of, params, a.scale, a.top, None if a.fuse == "off" else a.fuse,
+               "main" if a.haze_scale is None else a.haze_scale)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2
