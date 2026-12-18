@@ -221,6 +221,9 @@ static void *usse_alloc(SceSize size, int fragment, unsigned int *offset)
     return base;
 }
 
+#define PATCHER_BUFFER (64 * 1024)
+#define PATCHER_USSE (64 * 1024) /* each of vertex and fragment */
+
 static void *patcher_host_alloc(void *user, SceSize size) { (void)user; return malloc(size); }
 static void patcher_host_free(void *user, void *mem) { (void)user; free(mem); }
 
@@ -362,28 +365,41 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
     return compile(name, source, fragment, 0);
 }
 
-/* Every mesh and Im draw shares one fragment program: the texture (a 1x1 white one when the draw has none) times the vertex colour, the GS
- * alpha test as a discard, then fog, then the colour times `fix` (GS ALPHA C = FIX, see new_draw; 1 otherwise). Alpha everywhere is the
- * GS alpha doubled (0x80 is 1.0), as the GL back half keeps it: the blend factor is then the source alpha, and DATE's "bit 7 set" is a stored 255. The test is one compare, built by fragment_uniforms(): two discards joined by &&
- * compile to a CMPMSK/SHL/AND predicate chain that Vita3K runs as "always discard" (slice 8's probes); a single compare is a CMP and a KILL.
- * A draw with no alpha test uses kUntestedSource, the same program with no discard: a discard costs the GPU its early depth work. */
-static const char kFragmentSource[] =
-    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float fog : TEXCOORD1, uniform sampler2D tex, uniform float4 fogColour,\n"
-    "            uniform float2 test, uniform float fix) : COLOR\n"
-    "{\n"
-    "    float4 c = tex2D(tex, uv) * col;\n"
-    "    if (test.x * (c.a - test.y) < 0.0f) discard;\n"
-    "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
-    "    return c;\n"
-    "}\n";
-static const char kUntestedSource[] =
-    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float fog : TEXCOORD1, uniform sampler2D tex, uniform float4 fogColour,\n"
-    "            uniform float fix) : COLOR\n"
-    "{\n"
-    "    float4 c = tex2D(tex, uv) * col;\n"
-    "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
-    "    return c;\n"
-    "}\n";
+/* Every mesh and Im draw, and every colour clear, runs one of these fragment programs, holding only what the draw uses: the texture times
+ * the vertex colour (the colour alone for a draw with no texture, whose white texel is 1), the GS alpha test as a discard, then fog, then the
+ * colour times `fix` (GS ALPHA C = FIX, see new_draw). A draw with fog off has a fog factor of 1 at every vertex and fog colour 0, and FIX 1
+ * multiplies by 1: the variant without them gives the same colour. The one uber program ran all of it for every fragment: on the menu,
+ * its texture-only stand-in took 34.6 ms of the uber's 82.8 (hw-bench-20261217), and a discard costs the GPU its early depth work.
+ * Alpha everywhere is the GS alpha doubled (0x80 is 1.0), as the GL back half keeps it: the blend factor is then the source alpha, and DATE's
+ * "bit 7 set" is a stored 255. The test keeps alpha >= the draw's threshold, or, for the failing half of a two-pass test, alpha below it
+ * (fragment_uniforms). It is one compare, a CMP and a KILL: two discards joined by && compiled to a CMPMSK/SHL/AND predicate chain that
+ * Vita3K ran as "always discard" (slice 8's probes). Every variant is built at start (build_programs), so no draw waits for a compile. */
+enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_TEST_SHIFT = 3 };
+enum { TEST_NONE, TEST_KEEP_PASSING, TEST_KEEP_FAILING };
+#define FRAGMENT_VARIANTS (3 << FP_TEST_SHIFT)
+
+static char sFragmentText[FRAGMENT_VARIANTS][512];
+
+static const char *fragment_source(unsigned v)
+{
+    const unsigned test = v >> FP_TEST_SHIFT;
+    const char *shade = (v & FP_FOG) && (v & FP_FIX) ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
+                        : (v & FP_FOG)               ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n"
+                        : (v & FP_FIX)               ? "    c.rgb = c.rgb * fix;\n"
+                                                     : "";
+    snprintf(sFragmentText[v], sizeof sFragmentText[v],
+             "float4 main(float4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n"
+             "{\n"
+             "    float4 c = %s;\n"
+             "%s%s"
+             "    return c;\n"
+             "}\n",
+             v & FP_TEXTURE ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG ? ", float fog : TEXCOORD1" : "", v & FP_TEXTURE ? ", uniform sampler2D tex" : "",
+             v & FP_FOG ? ", uniform float4 fogColour" : "", test != TEST_NONE ? ", uniform float test" : "", v & FP_FIX ? ", uniform float fix" : "",
+             v & FP_TEXTURE ? "tex2D(tex, uv) * col" : "col",
+             test == TEST_KEEP_PASSING ? "    if (c.a < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (c.a > test) discard;\n" : "", shade);
+    return sFragmentText[v];
+}
 
 /* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
@@ -731,6 +747,8 @@ typedef struct {
     uint8_t feedback; /* an Im2D draw sampling the frame raster 1:1, drawn by the native colour read (kFeedbackSource) */
     float alphaThreshold; /* a fragment passes the alpha test when its alpha >= this */
     SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
+    uint8_t fog;         /* rwRENDERSTATEFOGENABLE: fog factors below 1, or a fog colour; off: factor 1, colour 0 */
+    uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
     void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
@@ -974,6 +992,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
         static uint8_t told[256];
         if (!told[s->alphaFix & 0xffu]++) say("p3replay: GS ALPHA 0x%x FIX 0x%x drawn with As\n", (unsigned)s->alpha1, (unsigned)s->alphaFix);
     }
+    d->fog = s->fog != 0;
     if (s->fog) {
         /* rwRENDERSTATEFOGCOLOR is a << 24 | r << 16 | g << 8 | b, as p4gl_atomic.c reads it. */
         d->fogColour[0] = (float)((s->fogColor >> 16) & 0xffu) / 255.0f;
@@ -984,7 +1003,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
     d->texture = sampled(s->texture, s->filter, s->addressU, s->addressV, &textureAlphaMin);
     /* GS TEST_1: ATE, ATST GEQUAL/GREATER with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
      * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. The fragment's alpha is the texel's times the
-     * vertex colour's (kFragmentSource; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
+     * vertex colour's (fragment_source; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
     if (!d->date) {
         const float alphaMin = textureAlphaMin < 0.0f || vertexAlphaMin < 0.0f ? -1.0f : textureAlphaMin * vertexAlphaMin;
         const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, alphaMin);
@@ -1916,15 +1935,14 @@ static void gxm_init(void)
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&sDepth, 0);
 
     SceGxmShaderPatcherParams pp = {0};
-    const SceSize patcherBuffer = 64 * 1024, patcherUsse = 64 * 1024;
     pp.hostAllocCallback = patcher_host_alloc;
     pp.hostFreeCallback = patcher_host_free;
-    pp.bufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, patcherBuffer, SCE_GXM_MEMORY_ATTRIB_READ);
-    pp.bufferMemSize = patcherBuffer;
-    pp.vertexUsseMem = usse_alloc(patcherUsse, 0, &pp.vertexUsseOffset);
-    pp.vertexUsseMemSize = patcherUsse;
-    pp.fragmentUsseMem = usse_alloc(patcherUsse, 1, &pp.fragmentUsseOffset);
-    pp.fragmentUsseMemSize = patcherUsse;
+    pp.bufferMem = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PATCHER_BUFFER, SCE_GXM_MEMORY_ATTRIB_READ);
+    pp.bufferMemSize = PATCHER_BUFFER;
+    pp.vertexUsseMem = usse_alloc(PATCHER_USSE, 0, &pp.vertexUsseOffset);
+    pp.vertexUsseMemSize = PATCHER_USSE;
+    pp.fragmentUsseMem = usse_alloc(PATCHER_USSE, 1, &pp.fragmentUsseOffset);
+    pp.fragmentUsseMemSize = PATCHER_USSE;
     err = sceGxmShaderPatcherCreate(&pp, &sPatcher);
     if (err < 0) fail("sceGxmShaderPatcherCreate", err);
 
@@ -1936,6 +1954,8 @@ typedef struct {
     SceGxmShaderPatcherId id;
 } Program;
 
+static unsigned sProgramsRegistered, sProgramBytes, sFragmentProgramsMade;
+
 static int program(const char *name, const char *source, int fragment, Program *out)
 {
     out->gxp = shader(name, source, fragment);
@@ -1945,6 +1965,8 @@ static int program(const char *name, const char *source, int fragment, Program *
         say("p3replay: register %s: 0x%08x\n", name, (unsigned)err);
         return 0;
     }
+    sProgramsRegistered++;
+    sProgramBytes += sceGxmProgramGetSize(out->gxp);
     return 1;
 }
 
@@ -1953,7 +1975,18 @@ static SceGxmFragmentProgram *fragment_program(const Program *fp, const Program 
     SceGxmFragmentProgram *out = NULL;
     const int err = sceGxmShaderPatcherCreateFragmentProgram(sPatcher, fp->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, blend, vp->gxp, &out);
     if (err < 0) fail("sceGxmShaderPatcherCreateFragmentProgram", err);
+    sFragmentProgramsMade++;
     return out;
+}
+
+/* The programs and what the shader patcher holds of them (the patcher's own counts; Vita3K does not implement them). */
+static void say_programs(const char *who)
+{
+    say("%s: programs: %u registered (%u bytes of GXP), %u fragment programs made; patcher memory used: buffer %u of %u, vertex USSE %u of %u,"
+        " fragment USSE %u of %u, host %u\n",
+        who, sProgramsRegistered, sProgramBytes, sFragmentProgramsMade, sceGxmShaderPatcherGetBufferMemAllocated(sPatcher), PATCHER_BUFFER,
+        sceGxmShaderPatcherGetVertexUsseMemAllocated(sPatcher), PATCHER_USSE, sceGxmShaderPatcherGetFragmentUsseMemAllocated(sPatcher), PATCHER_USSE,
+        sceGxmShaderPatcherGetHostMemAllocated(sPatcher));
 }
 
 static const SceGxmProgramParameter *param(const SceGxmProgram *p, const char *name)
@@ -2074,21 +2107,20 @@ static unsigned probe(const char *label)
 /* ---- Programs ---- */
 
 static SceGxmVertexProgram *sMeshVp, *sImVp;
-static Program sMeshProg, sImProg, sFragProg, sUntestedProg, sSeedProg, sDateProg, sFeedbackProg;
-static const SceGxmProgramParameter *sMeshU, *sFogColour, *sTest, *sFix, *sTex, *sUntestedFogColour, *sUntestedFix;
+static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
+static const SceGxmProgramParameter *sMeshU, *sTex;
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
+
+/* fragment_source's programs, and the uniforms each has (NULL: none). */
+typedef struct {
+    Program program;
+    const SceGxmProgramParameter *fogColour, *test, *fix;
+} FragmentVariant;
+static FragmentVariant sFragment[FRAGMENT_VARIANTS];
 
 #define BLENDS 10
 
-/* The vertex colour alone: the colour clears' program (a clear's texture is white, its fog factor 1 and fog colour 0, its FIX 1, so
- * kUntestedSource gave the same colour), and the bench's stand-in for kFragmentSource with no texture. The bench's other stand-in is the
- * texture times the vertex colour, with no discard and no uniforms. */
-static const char kColourSource[] = "float4 main(float4 col : TEXCOORD2) : COLOR\n{\n    return col;\n}\n";
-static const char kTexturedSource[] =
-    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, uniform sampler2D tex) : COLOR\n{\n    return tex2D(tex, uv) * col;\n}\n";
-static Program sColourProg, sTexturedProg;
-
-static SceGxmFragmentProgram *blended_with(const Program *fp, const Program *vp, uint8_t blend, uint8_t mask)
+static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, uint8_t blend, uint8_t mask)
 {
     /* The Draw.blend table; the subtractive ones as the GL back half draws GS SUB (p4gl_gsblend.h): REVERSE_SUBTRACT, Cd - src. */
     static const SceGxmBlendFactor src[BLENDS] = {SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
@@ -2102,10 +2134,9 @@ static SceGxmFragmentProgram *blended_with(const Program *fp, const Program *vp,
     /* The GS writes the source alpha whatever the blend: ONE, ZERO on alpha. */
     const SceGxmBlendInfo info = {mask, func, blend ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE,
                                   src[blend], dst[blend], SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
-    static SceGxmFragmentProgram *cache[4][2][BLENDS][16];
-    const unsigned which = fp == &sColourProg ? 1 : fp == &sTexturedProg ? 2 : fp == &sUntestedProg ? 3 : 0;
-    SceGxmFragmentProgram **at = &cache[which][vp == &sMeshProg][blend % BLENDS][mask & 15u];
-    if (*at == NULL) *at = fragment_program(fp, vp, &info);
+    static SceGxmFragmentProgram *cache[FRAGMENT_VARIANTS][2][BLENDS][16];
+    SceGxmFragmentProgram **at = &cache[variant][vp == &sMeshProg][blend % BLENDS][mask & 15u];
+    if (*at == NULL) *at = fragment_program(&sFragment[variant].program, vp, &info);
     return *at;
 }
 
@@ -2118,14 +2149,33 @@ static void attribute(SceGxmVertexAttribute *a, const Program *p, const char *na
     a->regIndex = (unsigned short)sceGxmProgramParameterGetResourceIndex(param(p->gxp, name));
 }
 
+static void build_fragment_variants(void)
+{
+    for (unsigned v = 0; v < FRAGMENT_VARIANTS; v++) {
+        const unsigned test = v >> FP_TEST_SHIFT;
+        char name[48];
+        snprintf(name, sizeof name, "fp%s%s%s%s", v & FP_TEXTURE ? "-tex" : "", v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "",
+                 test == TEST_KEEP_PASSING ? "-keep-passing" : test == TEST_KEEP_FAILING ? "-keep-failing" : "");
+        FragmentVariant *f = &sFragment[v];
+        if (!program(name, fragment_source(v), 1, &f->program)) fail("fragment variant", (int)v);
+        f->fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
+        f->test = test != TEST_NONE ? param(f->program.gxp, "test") : NULL;
+        f->fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
+        if (!(v & FP_TEXTURE)) continue;
+        /* draw_pass binds the texture before it picks the program: every textured variant must sample it from the same unit */
+        const SceGxmProgramParameter *tex = param(f->program.gxp, "tex");
+        if (sTex == NULL) sTex = tex;
+        if (tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) fail("fragment variant's texture unit", (int)v);
+    }
+}
+
 static void build_programs(void)
 {
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
-    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("frag", kFragmentSource, 1, &sFragProg) ||
-        !program("frag-untested", kUntestedSource, 1, &sUntestedProg) || !program("colour", kColourSource, 1, &sColourProg))
-        fail("shaders", 0);
+    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg)) fail("shaders", 0);
+    build_fragment_variants();
     SceGxmVertexAttribute mesh[7], im[4];
     attribute(&mesh[0], &sMeshProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
     attribute(&mesh[1], &sMeshProg, "normal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
@@ -2144,33 +2194,27 @@ static void build_programs(void)
     err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 4, &imStream, 1, &sImVp);
     if (err < 0) fail("im vertex program", err);
     sMeshU = param(sMeshProg.gxp, "u");
-    sFogColour = param(sFragProg.gxp, "fogColour");
-    sTest = param(sFragProg.gxp, "test");
-    sFix = param(sFragProg.gxp, "fix");
-    sTex = param(sFragProg.gxp, "tex");
-    sUntestedFogColour = param(sUntestedProg.gxp, "fogColour");
-    sUntestedFix = param(sUntestedProg.gxp, "fix");
-    /* draw_pass binds the texture before it picks the program: both must sample it from the same unit */
-    if (sceGxmProgramParameterGetResourceIndex(param(sUntestedProg.gxp, "tex")) != sceGxmProgramParameterGetResourceIndex(sTex)) fail("untested program's texture unit", 0);
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
     if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
     sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
 }
 
+/* Each draw's fragment programs: the variant with what it uses, blended and masked as it draws. A clear has the white texture, no fog, FIX 1
+ * and no test: the vertex colour alone. */
 static void assign_programs(void)
 {
+    const void *white = sceGxmTextureGetData(&sWhite);
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         const Program *vp = d->kind == MESH ? &sMeshProg : &sImProg;
         d->vp = d->kind == MESH ? sMeshVp : sImVp;
-        if (d->kind == CLEAR) {
-            d->fp[0] = blended_with(&sColourProg, vp, 0, d->mask);
-            continue;
-        }
-        d->fp[0] = blended_with(d->testMode == ALPHA_TEST_OFF ? &sUntestedProg : &sFragProg, vp, d->blend, d->mask);
+        const unsigned features = (sceGxmTextureGetData(&d->texture) != white ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
+        d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
+        d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
+        d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
-            d->fp[1] = blended_with(&sFragProg, vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
+            d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
     }
 }
 
@@ -2223,27 +2267,26 @@ static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
 
 
 
-/* The fragment program keeps a pixel when test.x * (a - test.y) >= 0: mode 1 keeps a >= the draw's threshold, mode -1 keeps a < it (the failing
- * half: test.y is the float just below the threshold, so every alpha lands in exactly one half). Mode 0 is kUntestedSource, with no test. */
-static void fragment_uniforms(const Draw *d, float mode)
+/* The uniforms of draw d's fragment program, of the draw (half 0) or of a two-pass test's failing half (1). The passing half keeps alpha >=
+ * the threshold; the failing half keeps alpha <= the float just below it, so every alpha lands in exactly one half. */
+static void fragment_uniforms(const Draw *d, int half)
 {
+    const FragmentVariant *v = &sFragment[d->variant[half]];
+    if (v->fogColour == NULL && v->test == NULL && v->fix == NULL) return;
     void *ub;
     sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
-    if (mode == 0.0f) {
-        sceGxmSetUniformDataF(ub, sUntestedFogColour, 0, 4, d->fogColour);
-        sceGxmSetUniformDataF(ub, sUntestedFix, 0, 1, &d->fix);
-        return;
+    if (v->fogColour != NULL) sceGxmSetUniformDataF(ub, v->fogColour, 0, 4, d->fogColour);
+    if (v->test != NULL) {
+        const float test = half == 0 ? d->alphaThreshold : nextafterf(d->alphaThreshold, -INFINITY);
+        sceGxmSetUniformDataF(ub, v->test, 0, 1, &test);
     }
-    const float test[2] = {mode, mode > 0.0f ? d->alphaThreshold : nextafterf(d->alphaThreshold, -INFINITY)};
-    sceGxmSetUniformDataF(ub, sFogColour, 0, 4, d->fogColour);
-    sceGxmSetUniformDataF(ub, sTest, 0, 2, test);
-    sceGxmSetUniformDataF(ub, sFix, 0, 1, &d->fix);
+    if (v->fix != NULL) sceGxmSetUniformDataF(ub, v->fix, 0, 1, &d->fix);
 }
 
 /* The GPU cost bench's switches (p3gxm_bench): each isolates one mechanism of the draw walk. All zero is the frame as recorded. */
 static struct {
     const SceGxmTexture *texture; /* per draw index, in place of Draw.texture; NULL: as recorded */
-    const Program *fp;            /* every draw's fragment program, with no uniforms; NULL: as recorded */
+    int fp;                       /* every draw's fragment program, a variant with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes;
     unsigned gxmDraws, scenes;    /* this frame's sceGxmDraw calls and scenes */
     double fragments, area;       /* this frame's covered pixels (sum of triangle areas, not clipped), and the current draw's */
@@ -2267,30 +2310,31 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
 }
 
-static int bench_draws_differ(void) { return sBench.fp != NULL || sBench.noBlend || sBench.oneTestPass || sBench.noDepth; }
+static int bench_draws_differ(void) { return sBench.fp != 0 || sBench.noBlend || sBench.oneTestPass || sBench.noDepth; }
 
 /* A draw under the bench's switches: its program (or the bench's), its blend (or none), the alpha test's failing half (or not). */
 static void bench_issue(const Draw *d, const Program *vp, const void *indices)
 {
-    const Program *fp = sBench.fp != NULL ? sBench.fp : d->testMode == ALPHA_TEST_OFF ? &sUntestedProg : &sFragProg;
     const int passes = d->testMode == ALPHA_TEST_TWO_PASS && !sBench.oneTestPass ? 2 : 1;
-    for (int pass = 0; pass < passes; pass++) {
-        const uint8_t mask = pass == 1 && d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask;
-        set_depth(d->depthTest && !sBench.noDepth, pass == 0 && d->depthWrite && !sBench.noDepth);
-        sceGxmSetFragmentProgram(sCtx, blended_with(fp, vp, sBench.noBlend ? 0 : d->blend, mask));
-        if (sBench.fp == NULL) fragment_uniforms(d, pass == 1 ? -1.0f : d->testMode == ALPHA_TEST_OFF ? 0.0f : 1.0f);
+    for (int half = 0; half < passes; half++) {
+        const uint8_t mask = half == 1 && d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask;
+        const unsigned variant = sBench.fp != 0 ? (unsigned)(sBench.fp - 1) : d->variant[half];
+        set_depth(d->depthTest && !sBench.noDepth, half == 0 && d->depthWrite && !sBench.noDepth);
+        sceGxmSetFragmentProgram(sCtx, blended_with(variant, vp, sBench.noBlend ? 0 : d->blend, mask));
+        if (sBench.fp == 0) fragment_uniforms(d, half);
         gxm_draw(d->primitive, indices, d->indexCount);
     }
 }
 
-static void issue(const Draw *d, SceGxmFragmentProgram *fp, float testMode, const void *indices)
+/* Draw d with its fragment program: the draw (half 0), or a two-pass test's failing half (1). */
+static void issue(const Draw *d, int half, const void *indices)
 {
-    sceGxmSetFragmentProgram(sCtx, fp);
-    if (fp != sDateFp) fragment_uniforms(d, testMode);
+    sceGxmSetFragmentProgram(sCtx, d->fp[half]);
+    fragment_uniforms(d, half);
     gxm_draw(d->primitive, indices, d->indexCount);
 }
 
-/* A clear writes colour with the colour program, or only depth with the fragment program disabled: the ISP writes the depth and no
+/* A clear writes colour with the vertex colour alone, or only depth with the fragment program disabled: the ISP writes the depth and no
  * fragment is shaded, as vitaGL's glClear clears depth. The bench's switches leave clears as they are. */
 static void draw_clear(const Draw *d, const void *indices)
 {
@@ -2474,8 +2518,12 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 seeded = 1;
             }
             set_depth(1, 0);
-            if (dateRoute == DATE_NATIVE) issue(d, sDateFp, 0.0f, idx);
-            else issue(d, d->fp[0], 0.0f, idx);
+            if (dateRoute == DATE_NATIVE) {
+                sceGxmSetFragmentProgram(sCtx, sDateFp);
+                gxm_draw(d->primitive, idx, d->indexCount);
+            } else {
+                issue(d, 0, idx);
+            }
             continue;
         }
         if (seeded == 0) sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
@@ -2500,10 +2548,10 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 bench_issue(d, &sImProg, idx);
                 continue;
             }
-            issue(d, d->fp[0], d->testMode == ALPHA_TEST_OFF ? 0.0f : 1.0f, idx);
+            issue(d, 0, idx);
             if (d->testMode == ALPHA_TEST_TWO_PASS) {
                 set_depth(d->depthTest, 0);
-                issue(d, d->fp[1], -1.0f, idx);
+                issue(d, 1, idx);
             }
             continue;
         }
@@ -2518,11 +2566,11 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             bench_issue(d, &sMeshProg, idx);
             continue;
         }
-        issue(d, d->fp[0], d->testMode == ALPHA_TEST_OFF ? 0.0f : 1.0f, idx);
+        issue(d, 0, idx);
         if (d->testMode == ALPHA_TEST_TWO_PASS) {
             /* The failing half: colour (RGB only for RGB_ONLY), never Z. */
             set_depth(d->depthTest, 0);
-            issue(d, d->fp[1], -1.0f, idx);
+            issue(d, 1, idx);
         }
     }
     *ringUsed = used;
@@ -2603,6 +2651,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
     build_programs();
     assign_programs();
+    say_programs("p3replay");
 
     sNotify = sceGxmGetNotificationRegion();
     sNotify[0] = sNotify[1] = 0;
@@ -3016,6 +3065,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     if (++sLiveFrames == 1 || sLiveFrames % 300 == 0) {
         say("p3gxm: frame %u presented, %u draws\n", sLiveFrames, sDrawCount);
         say_alpha_tests("p3gxm");
+        say_programs("p3gxm");
     }
     if (sLiveTiming) live_account(start, fenced, queued, sceKernelGetProcessTimeWide());
 }
@@ -3168,7 +3218,7 @@ typedef struct {
     const char *name;
     unsigned limit, skipKind;
     int texture; /* a TEX_ table plus 1; 0: as recorded */
-    const Program *fp;
+    int fp;      /* a fragment variant (fragment_source) with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes, present;
 } BenchVariant;
 
@@ -3237,10 +3287,6 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
 {
     const SceUID thread = replay_open(data, size, source);
     if (thread < 0) return 1;
-    if (!program("bench-textured", kTexturedSource, 1, &sTexturedProg)) fail("bench shaders", 0);
-    const SceGxmProgramParameter *texturedTex = param(sTexturedProg.gxp, "tex");
-    if (texturedTex == NULL || sceGxmProgramParameterGetResourceIndex(texturedTex) != sceGxmProgramParameterGetResourceIndex(sTex))
-        fail("bench-textured sampler unit", 0);
     live_surfaces();
     bench_textures();
     double total = 0;
@@ -3265,11 +3311,11 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
         {.name = "tex-point-filter", .limit = ~0u, .texture = TEX_POINT + 1},
         {.name = "tex-palettised-in-cdram", .limit = ~0u, .texture = TEX_CDRAM + 1},
         {.name = "tex-palette-decoded-rgba", .limit = ~0u, .texture = TEX_RGBA + 1},
-        {.name = "fp-textured-no-discard-no-uniforms", .limit = ~0u, .fp = &sTexturedProg},
-        {.name = "fp-colour-only", .limit = ~0u, .fp = &sColourProg},
+        {.name = "fp-textured-no-discard-no-uniforms", .limit = ~0u, .fp = FP_TEXTURE + 1},
+        {.name = "fp-colour-only", .limit = ~0u, .fp = 1},
         {.name = "one-scene-no-target-scenes", .limit = ~0u, .noTargetScenes = 1},
         {.name = "display-queue-double-buffer", .limit = ~0u, .present = 1},
-        {.name = "floor-colour-only-one-pass-no-blend", .limit = ~0u, .fp = &sColourProg, .oneTestPass = 1, .noBlend = 1},
+        {.name = "floor-colour-only-one-pass-no-blend", .limit = ~0u, .fp = 1, .oneTestPass = 1, .noBlend = 1},
     };
     const SceUInt64 start = sceKernelGetProcessTimeWide();
     for (unsigned v = 0; v < sizeof variants / sizeof *variants; v++) bench_variant(&variants[v]);

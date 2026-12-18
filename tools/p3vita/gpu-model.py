@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_vertex_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
-    gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes, the what-ifs
+    gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
 
 The calibration reads ~/.cache/p3vita/evidence: hw-bench-20261217/bench.log, hw-session-20261217/*/orpheus.log (perf windows),
 menu-capture/menu-520.p3f, gxm-dead-alpha-test/*.p3f and gpu-model/*.p3f (captured from the Linux base build of acd5d8b).
@@ -17,10 +17,11 @@ buffer, so a fragment is counted shaded only when the GPU would shade it:
   translucent or discard fragment over it makes it shade first.
 
 `--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
-FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter,
-and kUntestedSource (no discard) for a draw with no test; a clear joins the clear before it in its pass, and is drawn with the colour-only
-program, or, when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE
-run's stencil seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target.
+FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter;
+each draw runs gxm.c fragment_source's variant with only what it uses (texture, discard, fog, FIX; the cost of each from the bench's
+classes, the fog and FIX split UNVERIFIED); a clear joins the clear before it in its pass, and is drawn with the colour-only variant, or,
+when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE run's stencil
+seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target.
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -49,7 +50,7 @@ INSTRUCTION_NS = 0.56
 # a prediction needs no evidence files. Fragment ms = gpu - vertex of each bench variant, less the empty scene's.
 PARAMS = {
     "frame_ms": 1.286,         # fragment phase of a main scene with any draw, over an empty scene's (tile setup and store)
-    "uber_blend": 6.827,       # kFragmentSource with blending on
+    "uber_blend": 6.827,       # c0f545a's kFragmentSource (texture, discard, fog, FIX: fragment_source's every feature) with blending on
     "blend": 0.6457,           # blending's share (bench no-blend)
     "tex_blend": 2.934,        # tex2D * col, no discard, no uniforms, blending on (bench fp-textured-no-discard-no-uniforms)
     "col_blend": 2.323,        # the vertex colour alone, blending on (bench fp-colour-only)
@@ -58,7 +59,7 @@ PARAMS = {
     "draw_us": 2.009,          # vertex phase per sceGxmDraw
     "bin_ms": 0.07045,         # vertex phase per 960x544 of on-screen triangle area (tiling)
     "mesh_vertex_ns": 342.2,   # per mesh vertex a pass shades (skinning loop, lighting, fog), fitted on town's perf `vertex` field
-    # what dropping the discard (and its compare) saves a fragment, kUntestedSource against kFragmentSource; 0 models "saves nothing"
+    # what dropping the discard (and its compare) saves a fragment, a variant with no test against its tested one; 0 models "saves nothing"
     "discard_ns": DISCARD_NS_GUESS,
 }
 
@@ -718,11 +719,12 @@ def triangles_from(prim, idx, pos, size, cull):
 class Pass:
     """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
     the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
-    __slots__ = ("draw", "program", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded")
+    __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded")
 
-    def __init__(self, draw, program, blend, depth_test, depth_write, second=False):
+    def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
-        discards_or_reads = program in ("uber", "seed", "feedback")
+        self.features = features  # program "fp": gxm.c fragment_source's variant, (textured, discard, fog, fix)
+        discards_or_reads = program in ("uber", "seed", "feedback") or (features is not None and features[1])
         self.opaque = not discards_or_reads and blend == 0 and (draw.mask_all or draw.mask_none)
         self.rasterised = self.shaded = 0.0
 
@@ -738,10 +740,11 @@ def joined_clear(before, clear):
     return d
 
 
-def build_passes(cap, as_of, bench=None, what_if=()):
+def build_passes(cap, as_of, bench=None):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
-    what_if (main only): "specialise" gives each draw a fragment program with only the features it uses."""
+    At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features)."""
     bench = bench or {}
+    features = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
     for n, d in enumerate(cap.draws):
@@ -766,25 +769,26 @@ def build_passes(cap, as_of, bench=None, what_if=()):
         else:
             mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if not d.date and d.extra is None else (0, 0, 0)
             depth_write = 0 if nodw else d.depthWrite
-            program = "untested" if mode == 0 else "uber"
+            program, features = "fp", (d.textured, mode != 0, d.fog, d.fix != 1.0)
         if not d.date:
             seeded[d.target] = False
         if d.date:
             if not seeded[d.target]:
                 out.append(Pass(seed_draw(cap, d.target, n if as_of == "main" else None), "seed", 0, 0, 0))
                 seeded[d.target] = True
-            out.append(Pass(d, program if as_of == "main" else "uber", d.blend, 1, 0))
+            out.append(Pass(d, program, d.blend, 1, 0, features=features))
             continue
         if d.feedback:
             out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))
             continue
         if "fp" in bench:
-            program = bench["fp"]
+            program, features = bench["fp"], None
         blend = 0 if bench.get("no_blend") else d.blend
         depth_test, dw = (0, 0) if bench.get("no_depth") else (d.depthTest, depth_write)
-        out.append(Pass(d, program, blend, depth_test, dw))
+        out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
-            out.append(Pass(d, "uber" if "fp" not in bench else bench["fp"], blend, depth_test, 0, second=True))
+            fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
+            out.append(Pass(d, fail_program, blend, depth_test, 0, second=True, features=features if fail_program == "fp" else None))
     return passes
 
 
@@ -910,8 +914,8 @@ def fragment_ns(program, blend, params, features=None):
         return col + tex + blend_ns
     if program == "colour":
         return col + blend_ns
-    if program == "specialised":
-        # change 2: only what the draw uses. features: (textured, discard, fog, fix)
+    if program == "fp":
+        # gxm.c fragment_source: only what the draw uses. features: (textured, discard, fog, fix)
         textured, discard, fog, fix = features
         ns = col + blend_ns + (tex if textured else 0.0)
         if discard:
@@ -931,7 +935,7 @@ def fragment_ns(program, blend, params, features=None):
     raise ValueError(program)
 
 
-def cost(cap, passes, params, specialise=False):
+def cost(cap, passes, params):
     """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
     out = {}
     for t, plist in passes.items():
@@ -942,13 +946,7 @@ def cost(cap, passes, params, specialise=False):
         rows = []
         for p in plist:
             d = p.draw
-            program = p.program
-            feat = None
-            if specialise and program in ("uber", "untested"):
-                discard = program == "uber"
-                feat = (d.textured, discard, d.fog, d.fix != 1.0)
-                program = "specialised"
-            ns = fragment_ns(program, p.blend, params, feat)
+            ns = fragment_ns(p.program, p.blend, params, p.features)
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             v_ms = params["draw_us"] * 1e-3 + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
             if d.kind == MESH:
@@ -964,23 +962,22 @@ def klass(p, d):
     kind = (d.kind if d.kind != MESH else "skinned" if d.skinned else "rigid") + ("+" + d.extra if d.extra else "")
     if p.program in ("seed", "feedback"):
         return p.program
-    feats = [p.program, "blend" if p.blend else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
+    program = p.program
+    if p.features is not None:
+        textured, discard, fog, fix = p.features
+        program = "fp" + "-tex" * textured + "-fog" * fog + "-fix" * fix + "-test" * discard
+    feats = [program, "blend" if p.blend else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
     if p.second:
         feats.append("fail-half")
     return kind + " " + " ".join(feats)
 
 
-WHAT_IFS = {
-    "specialise": "per-feature fragment programs (design-fp-specialise change 2): texture, discard, fog, FIX only where the draw uses them",
-}
-
-
-def predict(path, as_of, params, scale, what_if=()):
+def predict(path, as_of, params, scale):
     cap = path if isinstance(path, Capture) else Capture(path)
-    passes = build_passes(cap, as_of, what_if=what_if)
+    passes = build_passes(cap, as_of)
     for t, plist in passes.items():
         rasterise(plist, cap.targets[t], scale)
-    return cap, passes, cost(cap, passes, params, "specialise" in what_if)
+    return cap, passes, cost(cap, passes, params)
 
 
 def totals(c):
@@ -1188,11 +1185,11 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, what_if=()):
-    cap, passes, c = predict(path, as_of, params, scale, what_if)
+def report(path, as_of, params, scale, top):
+    cap, passes, c = predict(path, as_of, params, scale)
     v, f, targets = totals(c)
     tw, dc, cf, cm = apply_alpha_counts(cap)
-    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}{' with ' + ', '.join(what_if) if what_if else ''}:")
+    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}:")
     print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
     print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
     print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
@@ -1211,13 +1208,12 @@ def report(path, as_of, params, scale, top, what_if=()):
     for total, f_ms, v_ms, p, k in sorted(rows, key=lambda r: -r[0])[:top]:
         t = "main" if p.draw.target == 0 else f"target {p.draw.target}"
         print(f"    {total:6.2f} ms  frag {f_ms:5.2f} vert {v_ms:5.2f}  shaded {p.shaded / 1e6:5.2f} M of {p.rasterised / 1e6:5.2f} M  "
-              f"{t}: {p.draw.label} [{p.program}{' blend' if p.blend else ''}{' 2nd' if p.second else ''}]")
+              f"{t}: {p.draw.label} [{k}]")
     return v, f, targets, by_class
 
 
 def table(params, scale):
-    """Deliverables 2 and 3: per capture, measured ms (c0f545a), the model at c0f545a and main, main's top three classes, and each
-    what-if's saving at main."""
+    """Per capture: measured ms (c0f545a), the model at c0f545a and main, and main's top three classes."""
     rows = [("menu-520", MENU, "bench full", bench_measured()["full"][0])]
     for name, run, frames, paths in SCENES:
         for path in paths:
@@ -1225,7 +1221,6 @@ def table(params, scale):
     print("model per capture (ms; main scene = vertex + fragment, the perf line's gpu; +targets = with the target scenes):")
     print(f"  {'capture':12} {'measured':>17} {'c0f545a':>8} {'main':>6} {'+targets':>8} {'no-discard-gain':>15}  top 3 classes at main (ms)")
     flat = dict(params, discard_ns=0.0)
-    what = {k: [] for k in WHAT_IFS}
     for name, path, where, got in rows:
         cap = Capture(path)
         old = totals(predict(cap, "c0f545a", params, scale)[2])
@@ -1239,15 +1234,6 @@ def table(params, scale):
         top3 = "; ".join(f"{k} {ms:.1f}" for k, ms in sorted(by.items(), key=lambda kv: -kv[1])[:3])
         meas = f"{got:5.1f} {where}" if got is not None else where
         print(f"  {name:12} {meas:>17} {old[0] + old[1]:8.1f} {new[0] + new[1]:6.1f} {sum(new):8.1f} {flat_main:15.1f}  {top3}")
-        for k in WHAT_IFS:
-            alt = totals(predict(cap, "main", params, scale, (k,))[2])
-            what[k].append((name, sum(new), sum(alt)))
-        both = totals(predict(cap, "main", params, scale, tuple(WHAT_IFS))[2])
-        what.setdefault("together", []).append((name, sum(new), sum(both)))
-    print("what-if at main (ms per frame with target scenes: main -> with the change):")
-    for k, got in what.items():
-        print(f"  {k}: {WHAT_IFS.get(k, 'every change above together')}")
-        print("    " + "; ".join(f"{n} {a:.1f}->{b:.1f}" for n, a, b in got))
 
 
 def main():
@@ -1256,19 +1242,16 @@ def main():
     ap.add_argument("--as-of", choices=("c0f545a", "main"), default="main")
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
-    ap.add_argument("--what-if", action="append", default=[], choices=sorted(WHAT_IFS), help="a change to model on top of main (repeatable)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
-    ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes, what-ifs")
+    ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
     a = ap.parse_args()
-    if a.what_if and a.as_of != "main":
-        ap.error("--what-if models changes on top of main")
     params = dict(PARAMS)
     if a.calibrate:
         params = calibrate_scenes(fit_bench(a.scale), a.scale)
     if a.table:
         table(params, a.scale)
     if a.capture:
-        report(a.capture, a.as_of, params, a.scale, a.top, tuple(a.what_if))
+        report(a.capture, a.as_of, params, a.scale, a.top)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2
