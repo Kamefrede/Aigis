@@ -3,7 +3,7 @@
 
 The library is the Persona 4 decomp's RenderWare units, read-only: where its C is wrong for the 64-bit host and right on i386 (a `void` function that retail returns a pointer
 from: on i386 `eax` is the result either way, on x86-64 the compiler's result of a void function is whatever the caller's adapter made of it), the mirrored copy is
-corrected here. One row per fix: `unit<TAB>old<TAB>new<TAB>reason[<TAB>count]` (`\n` in old/new is a newline); a row whose text is not found exactly `count` times
+corrected here, and so is C whose port is too slow for a frame (an indirect call the port routes through an adapter where retail's target is known). One row per fix: `unit<TAB>old<TAB>new<TAB>reason[<TAB>count]` (`\n` in old/new is a newline); a row whose text is not found exactly `count` times
 (default 1) fails the build: the pinned P4 decomp changed.
 
     p4rw_fixes.py --gen <build>/gen/p4rw --rows config/p4rw_fixes.txt
