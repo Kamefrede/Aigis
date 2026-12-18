@@ -1595,6 +1595,8 @@ typedef struct { void *address; } DisplayData;
 extern uint64_t p4_os_now_ns(void);
 #define CLOCK_LOG_FLIPS 9000
 static unsigned sFlips; /* the display queue thread's flips */
+static int sFlipVcount;
+static unsigned sLate; /* flips that came more than 2 vblanks after the flip before: a frame held past 30 fps; read and reset by the perf line */
 
 /* The display queue's thread: show the finished surface at the next vblank and wait for it. Holding no frame longer: the game paces 30 Hz
  * on its own host clock (kernel_thread.c), the one lock (design-pipeline addendum 1). A full queue (two swaps pending) blocks the render
@@ -1607,8 +1609,10 @@ static void display_callback(const void *data)
     SceDisplayFrameBuf fb = {sizeof fb, d->address, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
-    if (sFlips % CLOCK_LOG_FLIPS == 0)
-        say("p3gxm: clock flip=%u vcount=%d host_ns=%llu\n", sFlips, sceDisplayGetVcount(), (unsigned long long)p4_os_now_ns());
+    const int vcount = sceDisplayGetVcount();
+    if (sFlips > 0 && vcount - sFlipVcount > 2) __atomic_add_fetch(&sLate, 1u, __ATOMIC_RELAXED);
+    sFlipVcount = vcount;
+    if (sFlips % CLOCK_LOG_FLIPS == 0) say("p3gxm: clock flip=%u vcount=%d host_ns=%llu\n", sFlips, vcount, (unsigned long long)p4_os_now_ns());
     sFlips++;
 }
 
@@ -2326,9 +2330,13 @@ static int sLiveDate = DATE_STENCIL;
 
 /* Live timing (P3VITA_DIAG=gpu): the main scene also ends with a vertex notification on word 0. A watcher thread on another core polls the
  * vertex word and the fence words every 100 us and stamps a word whenever it changed, whatever value it reached: it never waits for one
- * value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread reads frame N's stamps two frames later,
- * after frame N - 1's fence. Stamps are late by up to one poll. GPU = main scene end to fragment done (the busy time of the lessons);
- * span = first scene end of the frame to fragment done. */
+ * value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread reads frame N's stamps three frames
+ * later, after frame N + 1's fence at the latest. Stamps are late by up to one poll. With frames in flight a frame's scenes queue behind the
+ * frame before on the GPU, so its GPU times start at the later of its own scene end and the frame before's fragment done:
+ * gpu = from the main scene's end (the busy time of the lessons), span = from the first scene's end, both to fragment done; gpuperiod =
+ * fragment done to fragment done, the GPU's throughput. The render thread's times: wait = blocked on the fence, render = fence to the
+ * display queue, queue = adding to it (blocked while two swaps are pending), period = start to start. late: flips that came more than two
+ * vblanks after the flip before. */
 #define LIVE_SLOTS 8
 #define LIVE_WINDOW 150
 #define LIVE_POLL_US 100
@@ -2339,7 +2347,8 @@ typedef struct {
 } LiveStamp;
 
 typedef struct {
-    double gpu[LIVE_WINDOW], span[LIVE_WINDOW], vertex[LIVE_WINDOW], render[LIVE_WINDOW], finish[LIVE_WINDOW], queue[LIVE_WINDOW], period[LIVE_WINDOW];
+    double gpu[LIVE_WINDOW], span[LIVE_WINDOW], gpuPeriod[LIVE_WINDOW], vertex[LIVE_WINDOW], render[LIVE_WINDOW], wait[LIVE_WINDOW], queue[LIVE_WINDOW],
+        period[LIVE_WINDOW];
     unsigned frames, stamped, first;
 } LiveWindow;
 
@@ -2425,34 +2434,45 @@ static void live_window_print(void)
                    sLiveDate == DATE_NATIVE ? "native" : "stencil");
     window_stat("gpu", w->gpu, w->stamped, &at, end);
     window_stat("span", w->span, w->stamped, &at, end);
+    window_stat("gpuperiod", w->gpuPeriod, w->stamped, &at, end);
     window_stat("vertex", w->vertex, w->stamped, &at, end);
     window_stat("render", w->render, w->frames, &at, end);
-    window_stat("finish", w->finish, w->frames, &at, end);
+    window_stat("wait", w->wait, w->frames, &at, end);
     window_stat("queue", w->queue, w->frames, &at, end);
     window_stat("period", w->period, w->frames, &at, end);
+    if (at < end) at += snprintf(at, (size_t)(end - at), " late=%u", __atomic_exchange_n(&sLate, 0u, __ATOMIC_RELAXED));
     say("%s\n", line);
     memset(w, 0, sizeof *w);
 }
 
-/* One presented frame's render-thread times, and the GPU stamps of the frame two serials back. */
-static void live_account(SceUInt64 start, SceUInt64 finished, SceUInt64 queued, SceUInt64 shown)
+static int fragment_stamped(const LiveStamp *s, unsigned serial)
+{
+    return __atomic_load_n(&s->serial, __ATOMIC_ACQUIRE) == serial && __atomic_load_n(&s->fragmentSerial, __ATOMIC_ACQUIRE) == serial;
+}
+
+static SceUInt64 later(SceUInt64 a, SceUInt64 b) { return a > b ? a : b; }
+
+/* One presented frame's render-thread times, and the GPU stamps of the frame three serials back and the frame before it. */
+static void live_account(SceUInt64 start, SceUInt64 fenced, SceUInt64 queued, SceUInt64 shown)
 {
     LiveWindow *w = &sLiveWindow;
     if (w->frames == 0) w->first = sLiveFrames;
     const unsigned i = w->frames++;
-    w->finish[i] = ms_between(start, finished);
-    w->render[i] = ms_between(finished, queued);
+    w->wait[i] = ms_between(start, fenced);
+    w->render[i] = ms_between(fenced, queued);
     w->queue[i] = ms_between(queued, shown);
     w->period[i] = sLivePrevStart != 0 ? ms_between(sLivePrevStart, start) : 0.0;
     sLivePrevStart = start;
-    if (sLiveSerial > 2) {
-        const unsigned serial = sLiveSerial - 2;
-        LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS];
-        if (__atomic_load_n(&s->serial, __ATOMIC_ACQUIRE) == serial && __atomic_load_n(&s->fragmentSerial, __ATOMIC_ACQUIRE) == serial) {
+    if (sLiveSerial > 4) {
+        const unsigned serial = sLiveSerial - 3;
+        LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS], *before = &sLiveStamp[(serial - 1) % LIVE_SLOTS];
+        if (fragment_stamped(s, serial) && fragment_stamped(before, serial - 1)) {
             const SceUInt64 fragmentDone = __atomic_load_n(&s->fragmentDone, __ATOMIC_RELAXED);
+            const SceUInt64 beforeDone = __atomic_load_n(&before->fragmentDone, __ATOMIC_RELAXED);
             const unsigned j = w->stamped++;
-            w->gpu[j] = ms_between(s->mainEnd, fragmentDone);
-            w->span[j] = ms_between(s->firstEnd, fragmentDone);
+            w->gpu[j] = ms_between(later(s->mainEnd, beforeDone), fragmentDone);
+            w->span[j] = ms_between(later(s->firstEnd, beforeDone), fragmentDone);
+            w->gpuPeriod[j] = ms_between(beforeDone, fragmentDone);
             w->vertex[j] = __atomic_load_n(&s->vertexSerial, __ATOMIC_ACQUIRE) == serial
                                ? ms_between(s->mainEnd, __atomic_load_n(&s->vertexDone, __ATOMIC_RELAXED)) : 0.0;
         }
@@ -2629,7 +2649,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
 #else
     fence_wait(serial - 1);
 #endif
-    const SceUInt64 finished = sceKernelGetProcessTimeWide();
+    const SceUInt64 fenced = sceKernelGetProcessTimeWide();
     if (sBuildSerial != serial) context_acquire(serial);
     frame_reset();
     sLiveFirstAsset = sNextAsset;
@@ -2648,7 +2668,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
         say("p3gxm: frame %u presented, %u draws\n", sLiveFrames, sDrawCount);
         say_alpha_tests("p3gxm");
     }
-    if (sLiveTiming) live_account(start, finished, queued, sceKernelGetProcessTimeWide());
+    if (sLiveTiming) live_account(start, fenced, queued, sceKernelGetProcessTimeWide());
 }
 
 void p3gxm_live_rewind_assets(void) { sNextAsset = sLiveFirstAsset; }

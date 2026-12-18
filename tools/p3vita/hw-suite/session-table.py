@@ -6,8 +6,9 @@
 
 frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when the worst
 window's p95 is at most 33.3 ms. game: the game thread's instructions and cycles per flip and their ratio (CPI), from its clean pmu spans
-(p3vita: pmu thread=game) over the flips of the same windows. render, gpu: the render thread's work per frame and the GPU time of the main
-scene (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst window's.
+(p3vita: pmu thread=game) over the flips of the same windows. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
+the main scene and the GPU's frame-to-frame period (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst
+window's. late: the flips that came more than two vblanks after the flip before, summed.
 """
 import re
 import sys
@@ -40,7 +41,8 @@ def row(run):
     flips = wall = 0
     p95 = worst = 0.0
     cycles = instructions = 0
-    render, gpu = [], []
+    render, gpu, gpu_period = [], [], []
+    late = 0
     for line in log[start:]:
         if m := PERF.search(line):
             n = int(m[1])
@@ -54,19 +56,21 @@ def row(run):
         elif m := GXM.search(line):
             render.append((150, stat(line, "render")))
             gpu.append((int(m[1]), stat(line, "gpu")))
+            gpu_period.append((int(m[1]), stat(line, "gpuperiod")))
+            late += int(n[1]) if (n := re.search(r' late=(\d+)', line)) else 0
     scene, _, route = run.name.partition("-")
     frame = f"{wall / flips:.1f}/{p95:.0f}/{worst:.0f}" if flips else "-"
     holds = ("yes" if p95 <= 33.3 else "no") if flips else "-"
     game = (f"{instructions / flips / 1e6:.1f}M {cycles / flips / 1e6:.1f}M {cycles / instructions:.2f}"
             if flips and instructions else "-")
-    return [scene, route, outcome, str(flips), frame, holds, game, merge(render), merge(gpu)]
+    return [scene, route, outcome, str(flips), frame, holds, game, merge(render), merge(gpu), merge(gpu_period), str(late)]
 
 
 def main():
     if len(sys.argv) < 2:
         print(__doc__, file=sys.stderr)
         return 2
-    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game instr cycles CPI /flip", "render ms", "gpu ms"]
+    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game instr cycles CPI /flip", "render ms", "gpu ms", "gpuperiod ms", "late"]
     rows = [head] + [row(Path(r)) for r in sys.argv[1:]]
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     for r in rows:
