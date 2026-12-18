@@ -24,9 +24,12 @@
 #define LIVE_FILE DATA_DIR "/live.txt"
 #define LIVE_FRAMES 300
 
-/* gxm.c stamps a movie picture with the game's flip count; the replay app has no game and no movie. */
+/* gxm.c stamps a movie picture with the game's flip count, and logs the display clock against the game's host clock (os_vita.c's); the
+ * replay app has no game and no movie. */
 uint32_t p4pc_flip_count(void);
 uint32_t p4pc_flip_count(void) { return 0; }
+uint64_t p4_os_now_ns(void);
+uint64_t p4_os_now_ns(void) { return (uint64_t)sceKernelGetProcessTimeWide() * 1000u; }
 
 /* The block counter's flip word (tools/p3vita/blockprof.py): the live loop's frames. */
 volatile uint32_t p3live_flips;

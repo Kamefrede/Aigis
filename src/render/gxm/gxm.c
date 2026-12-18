@@ -601,7 +601,10 @@ static int sFrameAsset[MAX_ASSETS];
 /* The replay's stand-in for a frame raster: a copy of the main surface (white until a variant fills it), and the first draw sampling it. */
 static uint32_t *sFrameCopy;
 static unsigned sFrameDraw = ~0u;
-static uint32_t *sLiveMem[2];
+/* The live path's display surfaces, used round robin; sLiveBuffer is the one submitted last. Three, with two swaps pending: the GPU draws
+ * frame F + 1 while F waits for its flip and F - 1 is on screen. */
+#define LIVE_SURFACES 3
+static uint32_t *sLiveMem[LIVE_SURFACES];
 static unsigned sLiveBuffer;
 
 /* A camera-texture raster (32-bit, with pixels: a shadow map and the like) is a GXM colour surface over the texture's own memory; a target
@@ -859,7 +862,7 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
     if (slot >= 0 && picture != NULL && sAssetGuest[slot] == picture->guest) {
         if (sceGxmTextureInitLinear(&t, picture->mem, SCE_GXM_TEXTURE_FORMAT_YUV420P3_CSC0, picture->width, picture->height, 0) < 0) return sWhite;
     } else if (slot >= 0 && sFrameAsset[slot] && sLive && sLiveMem[sLiveBuffer] != NULL) {
-        /* the display raster: the surface presented last (sLiveBuffer; the frame being built draws into the other one) */
+        /* the display raster: the surface submitted last (sLiveBuffer; the frame being built draws into the next one) */
         static uint8_t told[MAX_ASSETS];
         if (!told[asset % MAX_ASSETS]) {
             told[asset % MAX_ASSETS] = 1;
@@ -1582,14 +1585,21 @@ static int read_capture(const uint8_t *data, size_t size)
 static SceGxmContext *sContext;
 static SceGxmShaderPatcher *sPatcher;
 static SceGxmRenderTarget *sTarget;
-static SceGxmColorSurface sColour, sLiveColour[2];
+static SceGxmColorSurface sColour, sLiveColour[LIVE_SURFACES];
 static SceGxmDepthStencilSurface sDepth;
 static uint32_t *sColourMem;
-static SceGxmSyncObject *sLiveSync[2];
+static SceGxmSyncObject *sLiveSync[LIVE_SURFACES];
 
 typedef struct { void *address; } DisplayData;
 
-/* The display queue's thread: show the finished surface at the next vblank and wait for it, so present paces the render thread. */
+extern uint64_t p4_os_now_ns(void);
+#define CLOCK_LOG_FLIPS 9000
+static unsigned sFlips; /* the display queue thread's flips */
+
+/* The display queue's thread: show the finished surface at the next vblank and wait for it. Holding no frame longer: the game paces 30 Hz
+ * on its own host clock (kernel_thread.c), the one lock (design-pipeline addendum 1). A full queue (two swaps pending) blocks the render
+ * thread in sceGxmDisplayQueueAddEntry. The vblank count against the host clock at flip 0 and every CLOCK_LOG_FLIPS flips measures how
+ * the two clocks drift, for deciding whether the game's frame boundary should follow the vblank. */
 static void display_callback(const void *data)
 {
     const DisplayData *d = data;
@@ -1597,12 +1607,15 @@ static void display_callback(const void *data)
     SceDisplayFrameBuf fb = {sizeof fb, d->address, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
+    if (sFlips % CLOCK_LOG_FLIPS == 0)
+        say("p3gxm: clock flip=%u vcount=%d host_ns=%llu\n", sFlips, sceDisplayGetVcount(), (unsigned long long)p4_os_now_ns());
+    sFlips++;
 }
 
 static void gxm_init(void)
 {
     SceGxmInitializeParams init = {0};
-    init.displayQueueMaxPendingCount = 1;
+    init.displayQueueMaxPendingCount = LIVE_SURFACES - 1;
     init.displayQueueCallback = display_callback;
     init.displayQueueCallbackDataSize = sizeof(DisplayData);
     init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
@@ -2453,10 +2466,10 @@ static int env_on(const char *name)
     return v == NULL || strcmp(v, "0") != 0;
 }
 
-/* The two displayed surfaces and their sync objects, as the live path presents them. */
+/* The displayed surfaces and their sync objects, as the live path presents them. */
 static void live_surfaces(void)
 {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < LIVE_SURFACES; i++) {
         sLiveMem[i] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_RW);
         memset(sLiveMem[i], 0, WIDTH * HEIGHT * 4);
         int err = sceGxmColorSurfaceInit(&sLiveColour[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
@@ -2482,6 +2495,9 @@ int p3gxm_live_open(int gpuTiming)
     sNotify = sceGxmGetNotificationRegion();
     for (int i = 0; i < 2 + CONTEXTS; i++) sNotify[i] = 0;
     say("p3gxm: live back half open, %ux%u, shaders ready\n", WIDTH, HEIGHT);
+    float refresh = 0.0f;
+    const int refreshErr = sceDisplayGetRefreshRate(&refresh);
+    say("p3gxm: display refresh rate %.6f Hz (0x%08x), %d surfaces\n", (double)refresh, (unsigned)refreshErr, LIVE_SURFACES);
 #if P3GXM_AUDIT
     const char *skip = getenv("P3GXM_FENCE_TEST_SKIP");
     sFenceSkip = skip != NULL && strcmp(skip, "1") == 0;
@@ -2619,7 +2635,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     sLiveFirstAsset = sNextAsset;
     if (!read_capture(data, size)) return;
     assign_programs();
-    const unsigned back = sLiveBuffer ^ 1u;
+    const unsigned back = (sLiveBuffer + 1u) % LIVE_SURFACES;
     sSceneColour = &sLiveColour[back];
     sSceneSync = sLiveSync[back];
     replay_frame(0, sLiveDate, NULL);
