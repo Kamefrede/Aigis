@@ -65,31 +65,38 @@ static void fail(const char *what, int code)
 
 static P3GxmMemory sMemory;
 
-P3GxmMemory p3gxm_memory(void)
-{
-    return sMemory;
-}
-
 static void memory_add(size_t *now, size_t *peak, size_t bytes)
 {
     *now += bytes;
     if (*now > *peak) *peak = *now;
 }
 
-/* GPU-visible memory: one block per use, mapped for the GPU (or the USSE, for shader code). */
-static void *gpu_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAttribFlags attribs)
+/* GPU-visible memory: one block per use, mapped for the GPU (or the USSE, for shader code); NULL when the kernel has no block to give
+ * (its error in *err). */
+static void *gpu_try_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAttribFlags attribs, int *err)
 {
     const SceSize align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 256 * 1024 : 4 * 1024;
     const SceUID uid = sceKernelAllocMemBlock("p3replay", type, (size + align - 1) & ~(align - 1), NULL);
     void *base = NULL;
 
-    if (uid < 0) fail("sceKernelAllocMemBlock", uid);
+    if (uid < 0) {
+        *err = uid;
+        return NULL;
+    }
     sceKernelGetMemBlockBase(uid, &base);
     memory_add(&sMemory.gpuBlocks, &sMemory.gpuBlocksPeak, (size + align - 1) & ~(align - 1));
     if (attribs != 0) {
-        const int err = sceGxmMapMemory(base, (size + align - 1) & ~(align - 1), attribs);
-        if (err < 0) fail("sceGxmMapMemory", err);
+        const int mapErr = sceGxmMapMemory(base, (size + align - 1) & ~(align - 1), attribs);
+        if (mapErr < 0) fail("sceGxmMapMemory", mapErr);
     }
+    return base;
+}
+
+static void *gpu_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAttribFlags attribs)
+{
+    int err = 0;
+    void *base = gpu_try_alloc(type, size, attribs, &err);
+    if (base == NULL) fail("sceKernelAllocMemBlock", err);
     return base;
 }
 
@@ -101,61 +108,72 @@ static void gpu_free(void *base)
     sceKernelFreeMemBlock(sceKernelFindMemBlockByAddr(base, 0));
 }
 
-/* Geometry copies: first fit over mapped 4 MiB blocks, so they stay out of newlib's heap (os_vita.c) and cost no memblock each. Cached
- * memory: the CPU reads a copy every frame it is drawn (mesh_indices). A span's first 16 bytes hold its size; free spans are kept in
- * address order per block and merge with their free neighbours. */
-#define GEOM_BLOCK_SIZE (4 * 1024 * 1024)
-#define GEOM_BLOCKS 32
-#define GEOM_HEADER 16
+/* A pool: first fit over mapped blocks, so many small copies stay out of newlib's heap (os_vita.c) and cost no memblock each. A span's
+ * first 16 bytes hold its size; free spans are kept in address order per block and merge with their free neighbours. */
+#define POOL_BLOCKS 32
+#define SPAN_HEADER 16
 
-typedef struct GeomSpan { size_t size; struct GeomSpan *next; } GeomSpan;
-static struct { uint8_t *base; size_t size; GeomSpan *free; } sGeomBlock[GEOM_BLOCKS];
-static int sGeomBlockCount;
+typedef struct Span { size_t size; struct Span *next; } Span;
+typedef struct {
+    SceKernelMemBlockType type;
+    size_t blockSize, bytes;
+    struct { uint8_t *base; size_t size; Span *free; } block[POOL_BLOCKS];
+    int count;
+} Pool;
 
-static void geom_block_add(size_t need)
+/* Geometry copies: cached, as the CPU reads them. */
+static Pool sGeomPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, .blockSize = 4 * 1024 * 1024};
+/* Mesh index blocks (mesh_indices): uncached, as only the GPU reads them once they are written. */
+static Pool sIndexPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blockSize = 1024 * 1024};
+
+static int pool_grow(Pool *p, size_t need)
 {
-    if (sGeomBlockCount == GEOM_BLOCKS) fail("geometry block count", GEOM_BLOCKS);
-    const size_t size = need > GEOM_BLOCK_SIZE ? (need + 4095) & ~(size_t)4095 : GEOM_BLOCK_SIZE;
-    uint8_t *base = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, SCE_GXM_MEMORY_ATTRIB_READ);
-    GeomSpan *all = (GeomSpan *)base;
+    if (p->count == POOL_BLOCKS) return 0;
+    const size_t size = need > p->blockSize ? (need + 4095) & ~(size_t)4095 : p->blockSize;
+    int err = 0;
+    uint8_t *base = gpu_try_alloc(p->type, size, SCE_GXM_MEMORY_ATTRIB_READ, &err);
+    if (base == NULL) return 0;
+    Span *all = (Span *)base;
     all->size = size;
     all->next = NULL;
-    sGeomBlock[sGeomBlockCount].base = base;
-    sGeomBlock[sGeomBlockCount].size = size;
-    sGeomBlock[sGeomBlockCount].free = all;
-    sGeomBlockCount++;
-    sMemory.geometryBlocks += size;
+    p->block[p->count].base = base;
+    p->block[p->count].size = size;
+    p->block[p->count].free = all;
+    p->count++;
+    p->bytes += size;
+    return 1;
 }
 
-static void *geom_alloc(size_t bytes)
+/* NULL when the pool is out of blocks or the kernel out of memory. */
+static void *pool_alloc(Pool *p, size_t bytes)
 {
-    const size_t need = (bytes + GEOM_HEADER + 15) & ~(size_t)15;
+    const size_t need = (bytes + SPAN_HEADER + 15) & ~(size_t)15;
     for (int b = 0;; b++) {
-        if (b == sGeomBlockCount) geom_block_add(need);
-        for (GeomSpan **link = &sGeomBlock[b].free; *link != NULL; link = &(*link)->next) {
-            GeomSpan *span = *link;
+        if (b == p->count && !pool_grow(p, need)) return NULL;
+        for (Span **link = &p->block[b].free; *link != NULL; link = &(*link)->next) {
+            Span *span = *link;
             if (span->size < need) continue;
             if (span->size == need) {
                 *link = span->next;
             } else {
-                GeomSpan *rest = (GeomSpan *)((uint8_t *)span + need);
+                Span *rest = (Span *)((uint8_t *)span + need);
                 rest->size = span->size - need;
                 rest->next = span->next;
                 *link = rest;
             }
             span->size = need;
-            return (uint8_t *)span + GEOM_HEADER;
+            return (uint8_t *)span + SPAN_HEADER;
         }
     }
 }
 
-static void geom_free(void *payload)
+static void pool_free(Pool *p, void *payload)
 {
     if (payload == NULL) return;
-    GeomSpan *span = (GeomSpan *)((uint8_t *)payload - GEOM_HEADER);
+    Span *span = (Span *)((uint8_t *)payload - SPAN_HEADER);
     int b = 0;
-    while ((uint8_t *)span < sGeomBlock[b].base || (uint8_t *)span >= sGeomBlock[b].base + sGeomBlock[b].size) b++;
-    GeomSpan *before = NULL, *after = sGeomBlock[b].free;
+    while ((uint8_t *)span < p->block[b].base || (uint8_t *)span >= p->block[b].base + p->block[b].size) b++;
+    Span *before = NULL, *after = p->block[b].free;
     while (after != NULL && after < span) {
         before = after;
         after = after->next;
@@ -171,8 +189,28 @@ static void geom_free(void *payload)
     } else if (before != NULL) {
         before->next = span;
     } else {
-        sGeomBlock[b].free = span;
+        p->block[b].free = span;
     }
+}
+
+static int pool_holds(const Pool *p, const uint8_t *at, size_t bytes)
+{
+    for (int b = 0; b < p->count; b++)
+        if (at >= p->block[b].base && at + bytes <= p->block[b].base + p->block[b].size) return 1;
+    return 0;
+}
+
+P3GxmMemory p3gxm_memory(void)
+{
+    sMemory.geometryBlocks = sGeomPool.bytes;
+    return sMemory;
+}
+
+static void *geom_alloc(size_t bytes)
+{
+    void *copy = pool_alloc(&sGeomPool, bytes);
+    if (copy == NULL) fail("geometry block", sGeomPool.count);
+    return copy;
 }
 
 static void *usse_alloc(SceSize size, int fragment, unsigned int *offset)
@@ -690,6 +728,8 @@ typedef struct {
 } MeshVertex;
 
 static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
+static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
+static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
 /* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
  * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
@@ -901,22 +941,19 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
     return d;
 }
 
-/* The draw's indices: format 4 names the geometry's material bucket (materialIndex), and the triangles are bucketed by matIndex here as the
- * front half does (p4gl_atomic.c gather_triangles_geometry), so the GL cache's ranges never enter the stream. */
-static uint16_t *mesh_indices(const Geometry *g, const P4PktDrawMesh *d, uint32_t *count)
+/* Buckets the geometry's triangles by matIndex as the front half does (p4gl_atomic.c gather_triangles_geometry), in triangle order within a
+ * bucket: bucket b of all is [b == 0 ? 0 : end[b - 1], end[b]). end has materialCount + 1 entries, all zero on entry. */
+static void mesh_buckets(const Geometry *g, uint32_t *end, uint16_t *all)
 {
     const P4PktGeometry *h = g->head;
     const uint32_t buckets = h->materialCount + 1;
-    uint32_t *cursor = calloc(buckets, sizeof *cursor);
-    uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
-    uint32_t total = 0;
 
     for (uint32_t pass = 0; pass < 2; pass++) {
         uint32_t start = 0;
         if (pass == 1) {
             for (uint32_t b = 0; b < buckets; b++) {
-                const uint32_t n = cursor[b];
-                cursor[b] = start;
+                const uint32_t n = end[b];
+                end[b] = start;
                 start += n;
             }
         }
@@ -927,30 +964,60 @@ static uint16_t *mesh_indices(const Geometry *g, const P4PktDrawMesh *d, uint32_
             memcpy(&mat, g->triangles + t * 8 + 6, 2);
             if (v[0] >= h->vertexCount || v[1] >= h->vertexCount || v[2] >= h->vertexCount) continue;
             const uint32_t b = (mat >= 0 && (uint32_t)mat < h->materialCount) ? (uint32_t)mat : h->materialCount;
-            if (pass == 0) {
-                cursor[b] += 3;
-                total += 3;
-            } else {
-                memcpy(all + cursor[b], v, sizeof v);
-                cursor[b] += 3;
-            }
+            if (pass == 1) memcpy(all + end[b], v, sizeof v);
+            end[b] += 3;
         }
     }
+}
+
+/* A geometry's buckets, built at its first draw: its draws then hand GXM a range of its index block. With no room in the index pool, the
+ * geometry keeps only its bucket ends and its draws bucket again every frame into the arena. */
+static void mesh_index_block(int slot, const Geometry *g)
+{
+    const P4PktGeometry *h = g->head;
+    const uint32_t buckets = h->materialCount + 1;
+    uint32_t *end = calloc(buckets, sizeof *end);
+    uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
+    mesh_buckets(g, end, all);
+    const uint32_t total = end[buckets - 1];
+    uint16_t *block = pool_alloc(&sIndexPool, total * sizeof *block);
+    if (block != NULL) {
+        memcpy(block, all, total * sizeof *block);
+    } else {
+        static int told;
+        if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
+                         (unsigned)(sAssetKey[slot] - 1u), (unsigned)(total * sizeof *block));
+    }
+    free(all);
+    sMeshBucketEnd[slot] = end;
+    sMeshIndices[slot] = block;
+}
+
+/* The draw's indices: format 4 names the geometry's material bucket (materialIndex), so the GL cache's ranges never enter the stream. */
+static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *d, uint32_t *count)
+{
+    const P4PktGeometry *h = g->head;
+    const uint32_t buckets = h->materialCount + 1;
+    if (sMeshBucketEnd[slot] == NULL) mesh_index_block(slot, g);
+    const uint32_t *end = sMeshBucketEnd[slot];
     uint32_t first = 0;
     *count = 0;
     if (d->materialIndex < buckets) {
-        first = d->materialIndex == 0 ? 0 : cursor[d->materialIndex - 1];
-        *count = cursor[d->materialIndex] - first;
+        first = d->materialIndex == 0 ? 0 : end[d->materialIndex - 1];
+        *count = end[d->materialIndex] - first;
     }
     if (*count != d->indexCount)
         say("p3replay: geometry %u material %u: bucket %u+%u, the stream says %u indices\n", (unsigned)d->geometry, (unsigned)d->materialIndex,
             (unsigned)first, (unsigned)*count, (unsigned)d->indexCount);
-    free(cursor);
-    uint16_t *out = NULL;
-    if (*count > 0 && first + *count <= total) {
-        out = arena(*count * 2);
-        memcpy(out, all + first, *count * 2);
-    }
+    if (*count == 0) return NULL;
+    if (sMeshIndices[slot] != NULL) return sMeshIndices[slot] + first;
+
+    uint32_t *again = calloc(buckets, sizeof *again);
+    uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
+    mesh_buckets(g, again, all);
+    uint16_t *out = arena(*count * 2);
+    memcpy(out, all + first, *count * 2);
+    free(again);
     free(all);
     return out;
 }
@@ -1027,7 +1094,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         return 0;
     }
     uint32_t indexCount;
-    uint16_t *indices = mesh_indices(g, m, &indexCount);
+    uint16_t *indices = mesh_indices(slot, g, m, &indexCount);
     if (indices == NULL) return 0;
     if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
 
@@ -1235,12 +1302,16 @@ static void add_clear(const P4PktClear *c)
  * a stream, and the front half sends a release only in the stream after the last one that could draw the asset. */
 static void asset_free(int slot)
 {
-    geom_free(sAssetBody[slot]);
+    pool_free(&sGeomPool, sAssetBody[slot]);
     sMemory.geometryCopies -= sAssetBodyBytes[slot];
     sAssetBodyBytes[slot] = 0;
     if (sAssetGpu[slot] != NULL) gpu_free(sAssetGpu[slot]);
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
+    pool_free(&sIndexPool, sMeshIndices[slot]);
+    free(sMeshBucketEnd[slot]);
+    sMeshIndices[slot] = NULL;
+    sMeshBucketEnd[slot] = NULL;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
     sAlphaMin[slot] = -1;
     sAssetGuest[slot] = 0;
@@ -1820,13 +1891,14 @@ static struct {
 } sBench;
 static float sDrawArea[MAX_DRAWS];
 
-/* Indices live in the arena (mesh) or the frame ring (Im, quads). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
+/* Indices live in a mesh index block (sIndexPool holds nothing else), the arena (a mesh whose block found no room) or the frame ring (Im,
+ * quads). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
  * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Exiting with a line in the log is the better failure. */
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
     const uint8_t *at = indices;
     const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing && at + count * 2u <= sRing + RING_SIZE;
-    if (!inArena && !inRing) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
+    if (!inArena && !inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
     sBench.gxmDraws++;
     sBench.fragments += sBench.area;
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
