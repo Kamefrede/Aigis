@@ -17,6 +17,11 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source);
 /* The GPU cost bench: replays one flip's stream 30 times per variant (each switches one mechanism off or swaps it) and prints one
  * "bench NAME:" line per variant: GPU, CPU issue and wall times, draws, scenes and covered pixels. 1 when the stream held nothing. */
 int p3gxm_bench(const uint8_t *data, size_t size, const char *source);
+/* The fusion probe (tools/p3vita/fusion-probe/): draws one flip's stream with each stamp and layer pair as two draws and fused in each
+ * P3GXM_FUSE mode, and compares the surfaces word for word; one "fusion SOURCE:" line. Call once per stream, in one process. Returns the
+ * modes whose surface equals the unfused one (bit 1 << mode: 1 raw, 2 round, 3 floor), -1 when the stream held nothing or the unfused
+ * frame drawn twice differed. */
+int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source);
 
 /* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
  * surface as a PNG (0 on success); wait for the GPU and the display queue to go idle (before the process exits). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150

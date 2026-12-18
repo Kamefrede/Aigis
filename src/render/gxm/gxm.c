@@ -382,13 +382,18 @@ enum { TEST_NONE, TEST_KEEP_PASSING, TEST_KEEP_FAILING };
 
 static char sFragmentText[FRAGMENT_VARIANTS][512];
 
+static const char *shade_source(unsigned v)
+{
+    return (v & FP_FOG) && (v & FP_FIX) ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
+           : (v & FP_FOG)               ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n"
+           : (v & FP_FIX)               ? "    c.rgb = c.rgb * fix;\n"
+                                        : "";
+}
+
 static const char *fragment_source(unsigned v)
 {
     const unsigned test = v >> FP_TEST_SHIFT;
-    const char *shade = (v & FP_FOG) && (v & FP_FIX) ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog) * fix;\n"
-                        : (v & FP_FOG)               ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n"
-                        : (v & FP_FIX)               ? "    c.rgb = c.rgb * fix;\n"
-                                                     : "";
+    const char *shade = shade_source(v);
     snprintf(sFragmentText[v], sizeof sFragmentText[v],
              "float4 main(float4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n"
              "{\n"
@@ -401,6 +406,47 @@ static const char *fragment_source(unsigned v)
              v & FP_TEXTURE ? "tex2D(tex, uv) * col" : "col",
              test == TEST_KEEP_PASSING ? "    if (c.a < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (c.a > test) discard;\n" : "", shade);
     return sFragmentText[v];
+}
+
+/* Stamp and layer fusion (fuse_pairs): a stamp writes Ad = As alone and its layer blends by that Ad, so where the layer's own alpha write
+ * is dead the pair can be one draw: the layer's program also samples the stamp's texture with the stamp's coordinates and colour, and puts
+ * the stamp's alpha in its own, and the blend takes it as the source alpha (SRC_ALPHA where the layer had DST_ALPHA). Unfused, that alpha
+ * reaches the blend as the byte the stamp's colour output stored; whether a fused draw's source alpha reaches the blend as the byte its
+ * output conversion makes, or as the float before it, is the hardware's (Vita3K blends on the host GPU, in floats). P3GXM_FUSE picks:
+ *   0 FUSE_OFF    each pair drawn as two draws, as before;
+ *   1 FUSE_RAW    the stamp's float alpha: exact when the blend reads the converted byte, which the stamp's output conversion also made;
+ *   2 FUSE_ROUND  floor(a * 255 + 0.5) / 255: exact when the blend reads the float and the stamp's conversion rounds to nearest;
+ *   3 FUSE_FLOOR  floor(a * 255) / 255: exact when the blend reads the float and the stamp's conversion truncates.
+ * tools/p3vita/fusion-probe/ tells which holds on a Vita: p3gxm_fusion_probe draws captures each way and compares the surfaces. */
+#ifndef P3GXM_FUSE
+#define P3GXM_FUSE 0
+#endif
+enum { FUSE_OFF, FUSE_RAW, FUSE_ROUND, FUSE_FLOOR, FUSE_MODES };
+static int sFuse = P3GXM_FUSE;
+#define FUSED_VARIANTS ((FP_TEXTURE | FP_FOG | FP_FIX) + 1)
+
+static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
+
+/* A fused pair's program: fragment_source's variant v of the layer (no test: a layer has none), then the stamp's texel times its colour, as
+ * fragment_source computes it, whose alpha replaces the layer's. */
+static const char *fused_source(unsigned mode, unsigned v)
+{
+    const char *alpha = mode == FUSE_ROUND ? "    c.a = floor(s.a * 255.0f + 0.5f) / 255.0f;\n"
+                        : mode == FUSE_FLOOR ? "    c.a = floor(s.a * 255.0f) / 255.0f;\n"
+                                             : "    c.a = s.a;\n";
+    snprintf(sFusedText[mode][v], sizeof sFusedText[mode][v],
+             "float4 main(float4 col : TEXCOORD2, float4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3%s%s%s, uniform sampler2D stampTex%s%s) : COLOR\n"
+             "{\n"
+             "    float4 c = %s;\n"
+             "%s"
+             "    float4 s = tex2D(stampTex, stampUv) * stampCol;\n"
+             "%s"
+             "    return c;\n"
+             "}\n",
+             v & FP_TEXTURE ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG ? ", float fog : TEXCOORD1" : "", v & FP_TEXTURE ? ", uniform sampler2D tex" : "",
+             v & FP_FOG ? ", uniform float4 fogColour" : "", v & FP_FIX ? ", uniform float fix" : "", v & FP_TEXTURE ? "tex2D(tex, uv) * col" : "col",
+             shade_source(v), alpha);
+    return sFusedText[mode][v];
 }
 
 /* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
@@ -543,6 +589,21 @@ static const char kImSource[] =
     "    oCol = colour;\n"
     "    oUv = uv;\n"
     "    oFog = fog;\n"
+    "}\n";
+
+/* A fused pair: kImSource's outputs from the layer's vertices (stream 0), and the stamp's colour and texture coordinates from the stamp's
+ * vertices (stream 1), which the same indices select (fuse_pairs). */
+static const char kFusedVertexSource[] =
+    "void main(float4 position, float4 colour, float2 uv, float fog, float4 stampColour, float2 stampUv,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1,\n"
+    "          float4 out oStampCol : TEXCOORD4, float2 out oStampUv : TEXCOORD3)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = colour;\n"
+    "    oUv = uv;\n"
+    "    oFog = fog;\n"
+    "    oStampCol = stampColour;\n"
+    "    oStampUv = stampUv;\n"
     "}\n";
 
 /* The stencil seed: passes (writes the stencil reference) only where the live pixel's alpha has GS bit 7 (stored 255). */
@@ -808,6 +869,8 @@ enum Kind { MESH, IM2D, IM3D, CLEAR };
 enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
 /* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
 enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
+/* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
+enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER };
 
 typedef struct {
     float pos[4], col[4], uv[2], fog;
@@ -846,7 +909,8 @@ typedef struct {
     float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
     uint8_t clip;          /* enum Clip */
     uint8_t afterStamp;    /* Im2D blended by Ad over the pixels of a stamp drawn just before: reads only the alpha the stamp wrote */
-    uint8_t alphaRewritten; /* CLIP_LAYER: a later draw rewrites every pixel's alpha before any draw reads it (alpha_reads) */
+    uint8_t alphaRewritten; /* afterStamp: a later draw rewrites every pixel's alpha before any draw reads it (alpha_reads) */
+    uint8_t fused;          /* enum Fused */
     uint8_t alphaAlone;     /* writes alpha alone, and no stamp's layer reads it: drawn only over alphaRead (alpha_reads) */
     uint16_t alphaRead[4];  /* alphaAlone: x0, y0, x1, y1 (ends exclusive), the pixels whose alpha a later draw reads before a draw rewrites
                              * them all; empty (x1 <= x0) when none */
@@ -1995,7 +2059,8 @@ static void drop_unseen(Draw *d)
 
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
- * cut layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when its alpha redraw is left out; and an Im draw
+ * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
+ * the pair may be fused (fuse_pairs); and an Im draw
  * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen). */
 static void alpha_reads(void)
 {
@@ -2011,7 +2076,7 @@ static void alpha_reads(void)
         Draw *d = &sDraws[i];
         if (d->pass >= MAX_PASSES) continue;
         AlphaAhead *a = &ahead[d->pass];
-        if (d->clip == CLIP_LAYER) d->alphaRewritten = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
+        if (d->afterStamp) d->alphaRewritten = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         const int stamp = i + 1 < sDrawCount && sDraws[i + 1].afterStamp;
         if (writes_alpha_alone(d) && d->clip == CLIP_NONE && !stamp) {
             d->alphaAlone = 1;
@@ -2019,6 +2084,29 @@ static void alpha_reads(void)
         }
         if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
         alpha_ahead(a, d);
+    }
+}
+
+/* Marks the stamp and layer pairs that can be drawn as one draw (P3GXM_FUSE): the layer writes every channel and no later draw reads its
+ * alpha before a rewrite, so what the pair leaves in the alpha is never seen; the stamp's alpha is read by its layer alone; and both draws
+ * have the same primitive, the same indices and, at each index, the same position, so each fragment of the fused draw is a fragment of
+ * both, interpolated over the same triangle with its vertices in the same order. The stamp writes alpha alone, with no test and no depth
+ * write, and the layer has no test, no depth write and the stamp's depth test (clip_to_support), so the fused draw covers the same pixels,
+ * cut by the same stencil when the pair is cut. */
+static void fuse_pairs(void)
+{
+    for (unsigned i = 1; i < sDrawCount; i++) {
+        Draw *layer = &sDraws[i], *stamp = &sDraws[i - 1];
+        if (!layer->afterStamp || !layer->alphaRewritten || layer->mask != SCE_GXM_COLOR_MASK_ALL || stamp->primitive != layer->primitive ||
+            stamp->indexCount != layer->indexCount || memcmp(stamp->indices, layer->indices, layer->indexCount * sizeof *layer->indices) != 0)
+            continue;
+        const ImVertex *a = stamp->vertices, *b = layer->vertices;
+        int samePositions = 1;
+        for (uint32_t k = 0; k < layer->indexCount && samePositions; k++)
+            samePositions = memcmp(a[layer->indices[k]].pos, b[layer->indices[k]].pos, sizeof a->pos) == 0;
+        if (!samePositions) continue;
+        stamp->fused = FUSED_STAMP;
+        layer->fused = FUSED_LAYER;
     }
 }
 
@@ -2431,11 +2519,13 @@ static int read_capture(const uint8_t *data, size_t size)
         (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims, dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight, culled);
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
-    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0;
+    fuse_pairs();
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         pairs += d->clip == CLIP_STAMP;
-        rewritten += d->alphaRewritten;
+        rewritten += d->clip == CLIP_LAYER && d->alphaRewritten;
+        fusable += d->fused == FUSED_LAYER;
         alone += d->alphaAlone;
         unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
         thinned += d->seen != NULL;
@@ -2444,6 +2534,7 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
                     " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
                     rewritten, alone, unread, thinned, dropped);
+    if (!sLive) say("p3replay: %u stamp and layer pairs can be drawn as one draw; P3GXM_FUSE %d\n", fusable, sFuse);
     return sDrawCount > 0;
 }
 
@@ -2715,12 +2806,17 @@ static struct {
 typedef struct {
     Program program;
     const SceGxmProgramParameter *fogColour, *test, *fix;
+    const SceGxmProgramParameter *stampTex; /* fused_source's: the stamp's texture */
 } FragmentVariant;
 static FragmentVariant sFragment[FRAGMENT_VARIANTS];
+/* fused_source's programs by P3GXM_FUSE mode and layer variant, built for the mode in use (build_fused); and their vertex program. */
+static FragmentVariant sFused[FUSE_MODES][FUSED_VARIANTS];
+static Program sFusedVertexProg;
+static SceGxmVertexProgram *sFusedVp;
 
 #define BLENDS 10
 
-static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, uint8_t blend, uint8_t mask)
+static SceGxmBlendInfo blend_info(uint8_t blend, uint8_t mask)
 {
     /* The Draw.blend table; the subtractive ones as the GL back half draws GS SUB (p4gl_gsblend.h): REVERSE_SUBTRACT, Cd - src. */
     static const SceGxmBlendFactor src[BLENDS] = {SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
@@ -2734,9 +2830,27 @@ static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, 
     /* The GS writes the source alpha whatever the blend: ONE, ZERO on alpha. */
     const SceGxmBlendInfo info = {mask, func, blend ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE,
                                   src[blend], dst[blend], SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
+    return info;
+}
+
+static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, uint8_t blend, uint8_t mask)
+{
     static SceGxmFragmentProgram *cache[FRAGMENT_VARIANTS][2][BLENDS][16];
     SceGxmFragmentProgram **at = &cache[variant][vp == &sMeshProg][blend % BLENDS][mask & 15u];
+    const SceGxmBlendInfo info = blend_info(blend, mask);
     if (*at == NULL) *at = fragment_program(&sFragment[variant].program, vp, &info);
+    return *at;
+}
+
+/* A fused pair's program, blended as its layer is with the source alpha, which holds the stamp's, in place of the destination's:
+ * Cd - Cs * Ad, (Cs - Cd) * Ad + Cd and Cs * Ad + Cd (Draw.blend 5, 6, 7) become 4, 1 and 2. */
+static SceGxmFragmentProgram *fused_with(unsigned mode, unsigned variant, uint8_t blend, uint8_t mask)
+{
+    static SceGxmFragmentProgram *cache[FUSE_MODES][FUSED_VARIANTS][3];
+    const uint8_t bySource = blend == 5 ? 4 : blend == 6 ? 1 : 2;
+    SceGxmFragmentProgram **at = &cache[mode][variant][blend - 5];
+    const SceGxmBlendInfo info = blend_info(bySource, mask);
+    if (*at == NULL) *at = fragment_program(&sFused[mode][variant].program, &sFusedVertexProg, &info);
     return *at;
 }
 
@@ -2766,6 +2880,41 @@ static void build_fragment_variants(void)
         const SceGxmProgramParameter *tex = param(f->program.gxp, "tex");
         if (sTex == NULL) sTex = tex;
         if (tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) fail("fragment variant's texture unit", (int)v);
+    }
+}
+
+/* fused_source's programs for one P3GXM_FUSE mode, every layer variant (a layer has no test), and once their vertex program. The stamp's
+ * texture takes its own unit: draw_pass binds it after the layer's, which a variant with no texture of its own does not sample. */
+static void build_fused(unsigned mode)
+{
+    if (sFused[mode][0].program.gxp != NULL) return;
+    if (sFusedVp == NULL) {
+        if (!program("fused-vertex", kFusedVertexSource, 0, &sFusedVertexProg)) fail("fused vertex program", 0);
+        SceGxmVertexAttribute a[6];
+        attribute(&a[0], &sFusedVertexProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+        attribute(&a[1], &sFusedVertexProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+        attribute(&a[2], &sFusedVertexProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+        attribute(&a[3], &sFusedVertexProg, "fog", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 1);
+        attribute(&a[4], &sFusedVertexProg, "stampColour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+        attribute(&a[5], &sFusedVertexProg, "stampUv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+        a[4].streamIndex = a[5].streamIndex = 1;
+        const SceGxmVertexStream streams[2] = {{sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}};
+        const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sFusedVertexProg.id, a, 6, streams, 2, &sFusedVp);
+        if (err < 0) fail("fused vertex program", err);
+    }
+    static const char *modes[FUSE_MODES] = {"off", "raw", "round", "floor"};
+    for (unsigned v = 0; v < FUSED_VARIANTS; v++) {
+        char name[48];
+        snprintf(name, sizeof name, "fused-%s%s%s%s", modes[mode], v & FP_TEXTURE ? "-tex" : "", v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "");
+        FragmentVariant *f = &sFused[mode][v];
+        if (!program(name, fused_source(mode, v), 1, &f->program)) fail("fused variant", (int)v);
+        f->fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
+        f->fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
+        f->stampTex = param(f->program.gxp, "stampTex");
+        const SceGxmProgramParameter *tex = v & FP_TEXTURE ? param(f->program.gxp, "tex") : NULL;
+        if (f->stampTex == NULL || (tex != NULL && sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) ||
+            (tex != NULL && sceGxmProgramParameterGetResourceIndex(f->stampTex) == sceGxmProgramParameterGetResourceIndex(sTex)))
+            fail("fused variant's texture units", (int)v);
     }
 }
 
@@ -2833,6 +2982,7 @@ static void build_programs(void)
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
     if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
     sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
+    if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
 }
 
 /* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source). */
@@ -2868,6 +3018,7 @@ static void assign_programs(void)
             d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
         /* The layer's As: the texel's alpha times the vertex colour's (fog and FIX touch RGB alone), the vertex colour's when every texel's is 1. */
         if (d->clip == CLIP_LAYER) d->fill = blended_with(d->textureOpaque ? 0u : FP_TEXTURE, vp, 0, SCE_GXM_COLOR_MASK_A);
+        if (d->fused == FUSED_LAYER && sFuse != FUSE_OFF) fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask);
     }
 }
 
@@ -2962,9 +3113,8 @@ static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
 
 /* The uniforms of draw d's fragment program, of the draw (half 0) or of a two-pass test's failing half (1). The passing half keeps alpha >=
  * the threshold; the failing half keeps alpha <= the float just below it, so every alpha lands in exactly one half. */
-static void fragment_uniforms(const Draw *d, int half)
+static void variant_uniforms(const FragmentVariant *v, const Draw *d, int half)
 {
-    const FragmentVariant *v = &sFragment[d->variant[half]];
     if (v->fogColour == NULL && v->test == NULL && v->fix == NULL) return;
     void *ub;
     sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
@@ -2975,6 +3125,8 @@ static void fragment_uniforms(const Draw *d, int half)
     }
     if (v->fix != NULL) sceGxmSetUniformDataF(ub, v->fix, 0, 1, &d->fix);
 }
+
+static void fragment_uniforms(const Draw *d, int half) { variant_uniforms(&sFragment[d->variant[half]], d, half); }
 
 /* The GPU cost bench's switches (p3gxm_bench): each isolates one mechanism of the draw walk. All zero is the frame as recorded. */
 static struct {
@@ -3025,6 +3177,19 @@ static void issue(const Draw *d, int half, const void *indices)
     sceGxmSetFragmentProgram(sCtx, d->fp[half]);
     fragment_uniforms(d, half);
     gxm_draw(d->primitive, indices, d->indexCount);
+}
+
+/* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1) through the same indices, the
+ * layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
+static void issue_fused(const Draw *layer, const Draw *stamp, const SceGxmTexture *stampTexture, const void *indices, SceSize *used)
+{
+    const FragmentVariant *v = &sFused[sFuse][layer->variant[0]];
+    sceGxmSetVertexProgram(sCtx, sFusedVp);
+    sceGxmSetVertexStream(sCtx, 1, ring(used, stamp->vertices, stamp->vertexBytes));
+    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(v->stampTex), stampTexture);
+    sceGxmSetFragmentProgram(sCtx, fused_with((unsigned)sFuse, layer->variant[0], layer->blend, layer->mask));
+    variant_uniforms(v, layer, 0);
+    gxm_draw(layer->primitive, indices, layer->indexCount);
 }
 
 /* A clear writes colour with the vertex colour alone, or only depth with the fragment program disabled: the ISP writes the depth and no
@@ -3170,7 +3335,8 @@ static unsigned next_stencil_ref(unsigned pass, unsigned *ref, SceSize *used)
     return ++*ref;
 }
 
-/* A stamp's support polygon into the stencil as ref, the ISP alone (clip_to_support), whatever the depth. */
+/* A stamp's support polygon into the stencil as ref, the ISP alone (clip_to_support), whatever the depth. The draw still pairs the vertex
+ * program with the bound fragment program: the stamp's own, made for it, as a fused draw's before it is not (Vita3K drops the draw). */
 static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
 {
     uint16_t fan[GXM_SUPPORT_MAX];
@@ -3180,6 +3346,7 @@ static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
     sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
     sceGxmSetVertexProgram(sCtx, sImVp);
     sceGxmSetVertexStream(sCtx, 0, ring(used, d->supportPolygon, d->supportCount * sizeof *d->supportPolygon));
+    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
     sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_FAN, ring(used, fan, d->supportCount * sizeof *fan), d->supportCount);
     sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
@@ -3193,6 +3360,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
     /* alpha_reads holds when every draw is drawn: a variant that leaves one out may leave out a draw that rewrites or reads alpha */
     const int everyDraw = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u;
+    const int fusing = sFuse != FUSE_OFF && everyDraw && !bench_draws_differ();
     const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
     const void *palette = NULL;
     for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
@@ -3300,9 +3468,16 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
                 clippedLayer = i + 1;
             }
+            /* A fused pair's stamp is drawn by its layer (issue_fused), within the stencil its cut set above. */
+            if (fusing && d->fused == FUSED_STAMP) continue;
             const int cut = d->clip == CLIP_LAYER && clippedLayer == i;
             if (cut)
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
+            if (fusing && d->fused == FUSED_LAYER) {
+                issue_fused(d, &sDraws[i - 1], sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, &used);
+                continue;
+            }
             issue(d, 0, idx);
             if (cut && !(everyDraw && d->alphaRewritten)) {
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
@@ -3462,6 +3637,83 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
     sceKernelWaitThreadEnd(thread, NULL, NULL);
     say("p3replay: done\n");
     return 0;
+}
+
+/* The fusion probe (tools/p3vita/fusion-probe/): the frame drawn FRAMES times with each pair as two draws, then with each fused mode
+ * (P3GXM_FUSE), every surface word compared with the unfused frame's; a second unfused frame is the control, and its GPU time the
+ * unfused one (the first run pays the programs' first use). Captures after the first replace the one before, as the live path's frames
+ * do. Returns the modes whose frame equals the unfused one (bit 1 << mode), -1 when the stream holds nothing or the control differs. */
+static void frame_reset(void);
+
+static unsigned surface_diff(const uint32_t *a, const uint32_t *b, const char *what)
+{
+    unsigned count = 0, most = 0, shown = 0;
+    char first[4][64];
+    for (unsigned i = 0; i < WIDTH * HEIGHT; i++) {
+        if (a[i] == b[i]) continue;
+        for (int k = 0; k < 32; k += 8) {
+            const unsigned x = (a[i] >> k) & 0xffu, y = (b[i] >> k) & 0xffu, diff = x > y ? x - y : y - x;
+            if (diff > most) most = diff;
+        }
+        if (shown < 4) snprintf(first[shown++], sizeof first[0], " (%u,%u) %08x %08x", i % WIDTH, i / WIDTH, (unsigned)a[i], (unsigned)b[i]);
+        count++;
+    }
+    say("p3replay: fusion %s: %u pixels differ (largest channel difference %u)%s%s%s%s%s\n", what, count, most, shown ? "; first (x,y) unfused fused:" : "",
+        shown > 0 ? first[0] : "", shown > 1 ? first[1] : "", shown > 2 ? first[2] : "", shown > 3 ? first[3] : "");
+    return count;
+}
+
+static double fusion_frames(int mode, const char *what)
+{
+    static Times times;
+    sFuse = mode;
+    memset(&times, 0, sizeof times);
+    for (int f = 0; f < FRAMES; f++) replay_frame(0, DATE_STENCIL, &times);
+    sceGxmFinish(sCtx);
+    return report(what, &times);
+}
+
+int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source)
+{
+    static SceUID thread = -1;
+    static uint32_t *unfused;
+    static const char *modes[FUSE_MODES] = {"unfused", "raw", "round", "floor"};
+    if (thread < 0) {
+        thread = replay_open(data, size, source);
+        if (thread < 0) return -1;
+        unfused = malloc(WIDTH * HEIGHT * 4);
+    } else {
+        sceGxmFinish(sCtx);
+        frame_reset();
+        sNextAsset = 0;
+        if (!read_capture(data, size)) {
+            say("p3replay: nothing to replay in %s (%u bytes)\n", source, (unsigned)size);
+            return -1;
+        }
+        assign_programs();
+    }
+    unsigned fused = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) fused += sDraws[i].fused == FUSED_LAYER;
+    double ms[FUSE_MODES];
+    fusion_frames(FUSE_OFF, "fusion unfused");
+    memcpy(unfused, sColourMem, WIDTH * HEIGHT * 4);
+    ms[FUSE_OFF] = fusion_frames(FUSE_OFF, "fusion unfused again (control)");
+    const unsigned control = surface_diff(unfused, sColourMem, "control, unfused twice");
+    int exact = 0;
+    char line[400];
+    int at = snprintf(line, sizeof line, "fusion %s: %u pairs fused;", source, fused);
+    for (int mode = FUSE_RAW; mode < FUSE_MODES; mode++) {
+        build_fused((unsigned)mode);
+        char what[48];
+        snprintf(what, sizeof what, "fusion %s", modes[mode]);
+        ms[mode] = fusion_frames(mode, what);
+        const unsigned differ = surface_diff(unfused, sColourMem, modes[mode]);
+        if (differ == 0) exact |= 1 << mode;
+        at += snprintf(line + at, sizeof line - (size_t)at, " %s %s (%u pixels differ, GPU %.3f ms);", modes[mode], differ ? "FAIL" : "PASS", differ, ms[mode]);
+    }
+    sFuse = P3GXM_FUSE;
+    say("%s unfused GPU %.3f ms; control %u pixels differ\n", line, ms[FUSE_OFF], control);
+    return control != 0 ? -1 : exact;
 }
 
 /* ---- Live: the game's packet streams, one per flip, from the render thread (live.c) ---- */

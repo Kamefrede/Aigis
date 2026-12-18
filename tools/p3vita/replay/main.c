@@ -4,7 +4,8 @@
  * as live.png): its first word "live" sends the capture's assets once and then only its draws, as a live flip does once its assets are
  * resident; "churn" sends the whole capture every frame and rewinds the asset numbers first, so every frame replaces, and frees, the
  * assets of the frame before while that frame may still be on the GPU (design-pipeline test 2). Later words NAME=VALUE are set in the
- * environment first (the Vita has none), for the back half's switches. */
+ * environment first (the Vita has none), for the back half's switches. fusion.txt names captures in that folder (words) and runs the fusion
+ * probe on each (p3gxm_fusion_probe), logging to fusion.log, whose last line starts "fusion probe:" (tools/p3vita/fusion-probe/). */
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 
@@ -22,6 +23,8 @@
 #define BENCH_FILE DATA_DIR "/bench.txt"
 #define BENCH_LOG DATA_DIR "/bench.log"
 #define LIVE_FILE DATA_DIR "/live.txt"
+#define FUSION_FILE DATA_DIR "/fusion.txt"
+#define FUSION_LOG DATA_DIR "/fusion.log"
 #define LIVE_FRAMES 300
 
 /* gxm.c stamps a movie picture with the game's flip count, and logs the display clock against the game's host clock (os_vita.c's); the
@@ -79,6 +82,29 @@ static size_t strip_assets(const uint8_t *data, size_t size, uint8_t *out)
     return n;
 }
 
+/* The fusion probe over every capture fusion.txt names. The last line gives each P3GXM_FUSE mode's verdict over all of them, and the mode
+ * to build with: the first that passed everywhere (bit 1 << mode of p3gxm_fusion_probe). */
+static void fusion_probe(char *names)
+{
+    p3gxm_log_to(FUSION_LOG);
+    int exact = 2 | 4 | 8, probed = 0;
+    for (const char *name = strtok(names, " \t\r\n"); name != NULL; name = strtok(NULL, " \t\r\n")) {
+        char path[128];
+        size_t size = 0;
+        snprintf(path, sizeof path, DATA_DIR "/%s", name);
+        uint8_t *data = read_file(path, &size);
+        const int got = data != NULL ? p3gxm_fusion_probe(data, size, name) : -1;
+        if (got < 0) p3gxm_say("fusion %s: no verdict (%s)\n", name, data == NULL ? "no such file" : "nothing drawn, or the control differed");
+        exact &= got < 0 ? 0 : got;
+        probed++;
+    }
+    const int mode = exact & 2 ? 1 : exact & 4 ? 2 : exact & 8 ? 3 : 0;
+    char build[40] = "";
+    if (mode != 0) snprintf(build, sizeof build, "; build with -DP3GXM_FUSE=%d", mode);
+    p3gxm_say("fusion probe: %s over %d captures: raw %s, round %s, floor %s%s\n", mode != 0 ? "PASS" : "FAIL", probed, exact & 2 ? "PASS" : "FAIL",
+              exact & 4 ? "PASS" : "FAIL", exact & 8 ? "PASS" : "FAIL", build);
+}
+
 static void live_loop(const char *mode, const uint8_t *data, size_t size)
 {
     const int churn = strcmp(mode, "churn") == 0;
@@ -107,6 +133,15 @@ int main(void)
     if (first_word(VARIANT_FILE, name, sizeof name)) {
         p3gxm_compile_variant(name);
         sceKernelExitProcess(0);
+    }
+    size_t fusionBytes = 0;
+    char *fusion = (char *)read_file(FUSION_FILE, &fusionBytes);
+    if (fusion != NULL) {
+        fusion = realloc(fusion, fusionBytes + 1);
+        fusion[fusionBytes] = '\0';
+        fusion_probe(fusion);
+        sceKernelExitProcess(0);
+        return 0;
     }
     char capture[128];
     if (first_word(BENCH_FILE, name, sizeof name)) {

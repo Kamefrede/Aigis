@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse raw|round|floor]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
@@ -32,6 +32,10 @@ when none does (gxm.c alpha_reads; two corner triangles of separate draws that s
 unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside);
 an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
 vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen).
+`--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
+fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
+the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
+stencil cut when the pair is cut.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -60,6 +64,8 @@ MAX_ASSETS = 4096
 DISCARD_NS_GUESS = 0.92
 COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
+# The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
+FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -283,7 +289,9 @@ class Draw:
         self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
         self.cut_polygon = None  # the stamp's support polygon on its target
         self.after_stamp = False  # gxm.c Draw.afterStamp: blended by Ad over the pixels of the stamp drawn just before
-        self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a cut layer whose alpha redraw is left out
+        self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a stamp's layer whose alpha no later draw reads before a rewrite
+        self.im_order = None  # Im2D: (primitive, indices, clip-space positions), as gxm.c fuse_pairs compares a stamp and its layer
+        self.fused = False    # gxm.c Draw.fused: a stamp, or its layer, of a pair drawn as one draw (fuse_pairs)
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh: an unskinned bucket wholly beyond one side of the view, left out at main
@@ -500,6 +508,7 @@ class Capture:
             idx = list(range(vc))
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
+        d.im_order = (prim, tuple(idx), tuple(tuple(p) for p in pos))
         if prim == 4:
             cols = []
             for i in range(vc):
@@ -1010,6 +1019,17 @@ def cut_pairs(cap):
     alpha_reads(cap)
 
 
+def fuse_pairs(cap):
+    """gxm.c fuse_pairs: a stamp and its layer drawn as one draw, the layer's program reading the stamp's alpha, when the layer writes every
+    channel, no later draw reads its alpha before a rewrite, and both draws have the same primitive, indices and vertex positions."""
+    for a, b in zip(cap.draws, cap.draws[1:]):
+        a.fused = b.fused = False
+    for a, b in zip(cap.draws, cap.draws[1:]):
+        if b.after_stamp and b.alpha_rewritten and b.mask_all and a.im_order is not None and a.im_order[0] == b.im_order[0] \
+                and a.im_order[1] == b.im_order[1] and all(a.im_order[2][k] == b.im_order[2][k] for k in a.im_order[1]):
+            a.fused = b.fused = True
+
+
 def corner_triangles(d, size):
     """gxm.c corner_triangles (cover.h gxm_corner_triangle): for an untested Im2D draw of one or two triangles with no depth test and no
     stencil cut, each triangle's (missing corner, its diagonal's ends) when every one has its vertices at or beyond three target corners;
@@ -1069,14 +1089,15 @@ def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, or two corner triangles missing opposite corners on one diagonal,
     rewrite it all; a DATE draw reads its box, a feedback draw or one blended by Ad (other than a stamp's layer) the whole target. A draw
-    writing alpha alone that no stamp's layer reads gets that box (alpha_read); a cut layer leaves out its alpha redraw when it is empty."""
+    writing alpha alone that no stamp's layer reads gets that box (alpha_read); a stamp's layer learns whether it is empty (alpha_rewritten):
+    a cut layer then leaves out its alpha redraw."""
     ahead = {t: [(0, 0) + size, {}] for t, size in cap.targets.items()}
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
         a = ahead[d.target]
         w, h = cap.targets[d.target]
         empty = a[0][2] <= a[0][0] or a[0][3] <= a[0][1]
-        if d.cut == "layer":
+        if d.after_stamp:
             d.alpha_rewritten = empty
         stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
         d.seen = None
@@ -1248,9 +1269,10 @@ def walk_buckets(cap, as_of):
             d.walk = reordered[id(d.tris)]
 
 
-def build_passes(cap, as_of, bench=None):
+def build_passes(cap, as_of, bench=None, fuse=None):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
-    At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features)."""
+    At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
+    P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off, as main builds."""
     bench = bench or {}
     features = None
     cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
@@ -1262,6 +1284,8 @@ def build_passes(cap, as_of, bench=None):
     cutting = as_of == "main" and not bench
     if cutting:
         cut_pairs(cap)
+        fuse_pairs(cap)
+    fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
@@ -1309,6 +1333,20 @@ def build_passes(cap, as_of, bench=None):
             w, h = cap.targets[d.target]
             x0, y0, x1, y1 = x0 // 32 * 32, y0 // 32 * 32, min(w, -(-x1 // 32) * 32), min(h, -(-y1 // 32) * 32)
             d = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
+        elif fusing and d.fused and d.mask_alpha:
+            # gxm.c draw_pass: a fused pair's stamp draws nothing of its own; a cut one marks its support polygon in the stencil first
+            if d.cut == "stamp":
+                poly = [(x, y, 0.5) for x, y in d.cut_polygon]
+                stencil = with_triangles(d, [poly[0] + poly[k] + poly[k + 1] for k in range(1, len(poly) - 1)], "support stencil")
+                stencil.indices = stencil.vertices = len(poly)
+                out.append(Pass(stencil, "none", 0, 0, 0))
+            continue
+        elif fusing and d.fused:
+            # the layer's program with the stamp's texture read and alpha (FUSE_INSTRUCTIONS), blended by that alpha as the source's
+            if d.cut == "layer":
+                d = with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 1].cut_polygon)[0])
+            out.append(Pass(d, "fused-" + fuse, blend, depth_test, dw, features=features))
+            continue
         elif cutting and d.cut == "stamp":
             # gxm.c stencil_support: the polygon into the stencil, the ISP alone; then the stamp and its layer inside it
             poly = [(x, y, 0.5) for x, y in d.cut_polygon]
@@ -1488,6 +1526,9 @@ def fragment_ns(program, blend, params, features=None):
         if fix:
             ns += fogfix * 0.25
         return ns
+    if program.startswith("fused-"):
+        # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
+        return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
@@ -1552,16 +1593,16 @@ def klass(p, d):
     program = p.program
     if p.features is not None:
         textured, discard, fog, fix = p.features
-        program = "fp" + "-tex" * textured + "-fog" * fog + "-fix" * fix + "-test" * discard
+        program = ("fp" if program == "fp" else program) + "-tex" * textured + "-fog" * fog + "-fix" * fix + "-test" * discard
     feats = [program, "blend" if p.blend else "alpha-alone" if d.mask_alpha else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
     if p.second:
         feats.append("fail-half")
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale):
+def predict(path, as_of, params, scale, fuse=None):
     cap = path if isinstance(path, Capture) else Capture(path)
-    passes = build_passes(cap, as_of)
+    passes = build_passes(cap, as_of, fuse=fuse)
     for t, plist in passes.items():
         rasterise(plist, cap.targets[t], scale)
     return cap, passes, cost(cap, passes, params)
@@ -1776,11 +1817,12 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top):
-    cap, passes, c = predict(path, as_of, params, scale)
+def report(path, as_of, params, scale, top, fuse=None):
+    cap, passes, c = predict(path, as_of, params, scale, fuse)
     v, f, targets = totals(c)
     tw, dc, cf, cm = apply_alpha_counts(cap)
-    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}:")
+    fused = sum(d.fused for d in cap.draws) // 2
+    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}" + (f", {fused} stamp and layer pairs fused ({fuse})" if fuse else "") + ":")
     print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
     print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
     print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
@@ -1832,6 +1874,8 @@ def main():
     ap.add_argument("capture", nargs="?")
     ap.add_argument("--as-of", choices=("c0f545a", "main"), default="main")
     ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--fuse", choices=("raw", "round", "floor"), help="as main built with gxm.c P3GXM_FUSE: each fusable stamp and layer "
+                    "pair one draw, its alpha quantised so (default: off, as main builds)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
@@ -1842,7 +1886,7 @@ def main():
     if a.table:
         table(params, a.scale)
     if a.capture:
-        report(a.capture, a.as_of, params, a.scale, a.top)
+        report(a.capture, a.as_of, params, a.scale, a.top, a.fuse)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2
