@@ -21,7 +21,9 @@ FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.
 each draw runs gxm.c fragment_source's variant with only what it uses (texture, discard, fog, FIX; the cost of each from the bench's
 classes, the fog and FIX split UNVERIFIED); a clear joins the clear before it in its pass, and is drawn with the colour-only variant, or,
 when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE run's stencil
-seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target.
+seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whole target; a stamp writing alpha alone and the layer blended
+by that alpha after it (gxm.c clip_to_support) shade only inside the stamp's alpha-support polygon, which a stencil draw with the fragment
+program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write.
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -229,6 +231,10 @@ class Draw:
         self.skinned = False
         self.label = ""
         self.box = None       # DATE: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment it can draw
+        self.texture_opaque = False
+        self.screen_uv = self.corners = self.support = None  # Im2D: gxm.c clip_to_support's inputs
+        self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
+        self.cut_polygon = None  # the stamp's support polygon on its target
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -379,6 +385,7 @@ class Capture:
             d.fix = (s.alphaFix & 0xFF) / 128.0
         d.fog = bool(s.fog)
         tex_min, d.textured, d.texture = self._sampled(s.texture, slot_of, assets)
+        d.texture_opaque = tex_min == 1.0
         d.test1 = s.test1
         d.alpha_min = -1.0 if tex_min < 0.0 or vertex_alpha_min < 0.0 else f32(tex_min * vertex_alpha_min)
         d.cull = s.cull if s.cull in (2, 3) else 0
@@ -434,6 +441,35 @@ class Capture:
             idx = list(range(vc))
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
+        if tag == 9 and prim != 1:
+            # gxm.c clip_to_support's inputs: each vertex's target pixel and texture coordinates as the GPU gets them (keep_attribute_field:
+            # a vertex cell_edge moved takes the coordinates of its first triangle with an area where it now lies), the triangles' corners,
+            # the raster's alpha support
+            fs = [struct.unpack_from("<6f", data, verts + i * vsize) for i in range(vc)]
+            centre = [(math.floor(f[0] * 16.0) / 16.0 + 0.5, math.floor(f[1] * 16.0) / 16.0 + 0.5) for f in fs]
+            screen = [((p[0] + 1.0) * 0.5 * tsize[0], (1.0 - p[1]) * 0.5 * tsize[1]) for p in pos]
+            uv = [(f[4], f[5]) for f in fs]
+            d.corners = triangle_corners(prim, idx)
+            if canvas != tsize:
+                kept, done = list(uv), set()
+                for t in d.corners:
+                    (ax, ay), (bx, by), (cx, cy) = (centre[k] for k in t)
+                    det = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                    if all(k in done for k in t) or abs(det) < 1.0 / 256.0:
+                        continue
+                    for k in t:
+                        if k in done:
+                            continue
+                        x, y = screen[k][0] * canvas[0] / tsize[0], screen[k][1] * canvas[1] / tsize[1]
+                        s_ = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / det
+                        t_ = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / det
+                        kept[k] = tuple(uv[t[0]][a] + s_ * (uv[t[1]][a] - uv[t[0]][a]) + t_ * (uv[t[2]][a] - uv[t[0]][a]) for a in (0, 1))
+                        done.add(k)
+                uv = kept
+            d.screen_uv = [screen[k] + uv[k] for k in range(vc)]
+            sl = slot_of(s.texture) if s.texture != NONE else -1
+            r = assets.get(sl) if sl >= 0 else None
+            d.support = alpha_support(data, r) if d.textured and isinstance(r, Raster) else None
         if d.date:
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -719,6 +755,206 @@ def triangles_from(prim, idx, pos, size, cull):
     return out
 
 
+# ---- Alpha-support clipping (gxm.c clip_to_support, support.h) -----------------------------------------------------------------------------
+
+SUPPORT_MAX = 64
+SUPPORT_MAX_AREA = 0.9
+CLIP_TRIANGLES = 16
+CLIP_MIN_PIXELS = 1024.0
+
+
+def triangle_corners(prim, idx):
+    if prim == 4:
+        return [tuple(idx[k:k + 3]) for k in range(0, len(idx) - 2, 3)]
+    if prim in (5, 6):
+        return [(idx[0] if prim == 6 else idx[k], idx[k + 1], idx[k + 2]) for k in range(len(idx) - 2)]
+    return []
+
+
+def convex_hull(points):
+    """Andrew's monotone chain, counter-clockwise, collinear points dropped."""
+    pts = sorted(set(points))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def alpha_support(data, r):
+    """support.h gxm_alpha_support: (w, h, outline, hull area) of every sample a texel with alpha can reach, or None (as gxm.c: P8 and P4
+    rasters of a width that is a multiple of 16, an outline of at most SUPPORT_MAX vertices, a hull of at most SUPPORT_MAX_AREA of the unit
+    square). An outline vertex is (u, v, su, sv): a hull vertex and the rectangle corner a draw moves it by."""
+    if hasattr(r, "support"):
+        return r.support
+    r.support = None
+    depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+    if not r.has_texture or r.target or r.frame or depth not in (4, 8) or r.width % 16:
+        return None
+    w, h = r.width, r.height
+    alpha = []
+    for i in range(256 if depth == 8 else 16):
+        src = ((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i
+        alpha.append(data[r.palette + src * 4 + 3])
+    first, last = [w] * h, [-1] * h
+    for y in range(h):
+        row = data[r.pixels + y * r.stride:r.pixels + y * r.stride + (w if depth == 8 else w // 2)]
+        xs = [x for x in range(w) if alpha[row[x] if depth == 8 else (row[x // 2] >> (4 * (x % 2))) & 15]]
+        if xs:
+            first[y], last[y] = xs[0], xs[-1]
+    points = []
+    for cy in range(-1, h):
+        rows = (h - 1 if cy < 0 else cy, 0 if cy < 0 else cy, cy + 1 if cy + 1 < h else 0, cy + 1 if cy + 1 < h else h - 1)
+        lo, hi = min(first[k] for k in rows), max(last[k] for k in rows)
+        if hi < 0:
+            continue
+        left, right = -1 if hi == w - 1 else lo - 1, w - 1 if lo == 0 else hi
+        u0, u1, v0, v1 = (left + 0.5) / w, (right + 1.5) / w, (cy + 0.5) / h, (cy + 1.5) / h
+        points += [(u0, v0), (u1, v0), (u0, v1), (u1, v1)]
+    hull = convex_hull(points)
+    n = len(hull)
+    area = sum((hull[k][0] - hull[0][0]) * (hull[k + 1][1] - hull[0][1]) - (hull[k][1] - hull[0][1]) * (hull[k + 1][0] - hull[0][0])
+               for k in range(1, n - 1)) / 2 if n >= 3 else 0.0
+    if n < 3 or area > SUPPORT_MAX_AREA:
+        return None
+    corners = ((1, -1), (1, 1), (-1, 1), (-1, -1))   # in the order a counter-clockwise turning normal meets them
+
+    def corner(su, sv):
+        return corners.index((su, sv))
+    outline, previous = [], None
+    for k in range(n + 1):
+        (pu, pv), (qu, qv) = hull[k % n], hull[(k + 1) % n]
+        du, dv = qu - pu, qv - pv
+        nu, nv = (dv > 0) - (dv < 0), (du < 0) - (du > 0)
+        start = corner(nu or (-1 if du > 0 else 1), nv or (-1 if dv > 0 else 1))
+        end = corner(nu or (1 if du > 0 else -1), nv or (1 if dv > 0 else -1))
+        c = previous
+        while previous is not None and c != start:
+            c = (c + 1) % 4
+            outline.append((pu, pv) + corners[c])
+        if k == n:
+            break
+        if previous is None:
+            outline.append((pu, pv) + corners[start])
+        outline.append((qu, qv) + corners[end])
+        previous = end
+    outline.pop()
+    if len(outline) <= SUPPORT_MAX:
+        r.support = (w, h, outline, area)
+    return r.support
+
+
+def support_polygon(support, screen_uv, corners, margin=0.5):
+    """support.h gxm_support_polygon: the outline grown by a rectangle holding every UV within margin pixels (plus the field's stray from
+    affine) of the hull, on the target; None when not clippable."""
+    w, h, outline, _ = support
+    best, best_area = None, 0.0
+    for t in corners:
+        (ax, ay, au, av), (bx, by, bu, bv), (cx, cy, cu, cv) = (screen_uv[k] for k in t)
+        area = abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay))
+        if area > best_area and abs((bu - au) * (cv - av) - (cu - au) * (bv - av)) > 1e-9:
+            best, best_area = t, area
+    if best is None:
+        return None
+    (x0, y0, u0, v0), (x1, y1, u1, v1), (x2, y2, u2, v2) = (screen_uv[k] for k in best)
+    du1, dv1, du2, dv2 = u1 - u0, v1 - v0, u2 - u0, v2 - v0
+    det = du1 * dv2 - du2 * dv1
+    xu, xv = ((x1 - x0) * dv2 - (x2 - x0) * dv1) / det, ((x2 - x0) * du1 - (x1 - x0) * du2) / det
+    yu, yv = ((y1 - y0) * dv2 - (y2 - y0) * dv1) / det, ((y2 - y0) * du1 - (y1 - y0) * du2) / det
+    ox, oy = x0 - xu * u0 - xv * v0, y0 - yu * u0 - yv * v0
+    stray = 0.0
+    for t in corners:
+        for k in t:
+            x, y, u, v = screen_uv[k]
+            if not (-0.5 / w <= u <= 1 + 0.5 / w and -0.5 / h <= v <= 1 + 0.5 / h):
+                return None
+            stray = max(stray, abs(ox + xu * u + xv * v - x) + abs(oy + yu * u + yv * v - y))
+    if stray > 1.0:
+        return None
+    grow, jacobian = margin + stray, abs(xu * yv - xv * yu)
+    a, b = grow * (abs(yv) + abs(xv)) / jacobian, grow * (abs(yu) + abs(xu)) / jacobian
+    return [(ox + xu * (u + su * a) + xv * (v + sv * b), oy + yu * (u + su * a) + yv * (v + sv * b)) for u, v, su, sv in outline]
+
+
+def triangle_area(t):
+    return abs((t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1])) / 2
+
+
+def cut_pairs(cap):
+    """gxm.c clip_to_support: marks each stamp (alpha written alone, no test, no depth write, an estimated CLIP_MIN_PIXELS spared) and the
+    layer after it (GS ALPHA 0x52, 0x54 or 0x58, the same triangles and depth test)."""
+    def plain(d):
+        if d.kind != IM2D or d.date or d.feedback or d.screen_uv is None or not 0 < len(d.corners) <= CLIP_TRIANGLES:
+            return False
+        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+        return mode == 0 and (no_depth_write or not d.depthWrite)
+    for a, b in zip(cap.draws, cap.draws[1:]):
+        if not (plain(a) and not a.mask_all and a.support and a.cut is None and plain(b) and b.blend in (5, 6, 7) and a.target == b.target
+                and a.depthTest == b.depthTest and sorted(sorted(t[i:i + 3] for i in (0, 3, 6)) for t in a.triangles)
+                == sorted(sorted(t[i:i + 3] for i in (0, 3, 6)) for t in b.triangles)):
+            continue
+        if sum(triangle_area(t) for t in a.triangles) * (1.0 - a.support[3]) < CLIP_MIN_PIXELS:
+            continue
+        poly = support_polygon(a.support, a.screen_uv, a.corners)
+        if poly is None:
+            continue
+        a.cut, b.cut, a.cut_polygon = "stamp", "layer", poly
+
+
+def split_by_polygon(triangles, poly):
+    """The parts of screen triangles inside and outside a convex polygon (either winding), as triangle lists."""
+    side = 1.0 if sum(poly[k][0] * poly[(k + 1) % len(poly)][1] - poly[(k + 1) % len(poly)][0] * poly[k][1] for k in range(len(poly))) > 0 else -1.0
+
+    def clip(points, a, b, keep):
+        out = []
+        for k in range(len(points)):
+            p, q = points[k], points[(k + 1) % len(points)]
+            sp = side * ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) * keep
+            sq = side * ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) * keep
+            if sp >= 0:
+                out.append(p)
+            if (sp >= 0) != (sq >= 0):
+                t = sp / (sp - sq)
+                out.append(tuple(p[i] + t * (q[i] - p[i]) for i in range(3)))
+        return out
+
+    def fan(points):
+        return [points[0] + points[k] + points[k + 1] for k in range(1, len(points) - 1)]
+    inside, outside = [], []
+    for t in triangles:
+        rest = [t[0:3], t[3:6], t[6:9]]
+        for k in range(len(poly)):
+            a, b = poly[k], poly[(k + 1) % len(poly)]
+            piece = clip(rest, a, b, -1.0)
+            if len(piece) >= 3:
+                outside += fan(piece)
+            rest = clip(rest, a, b, 1.0)
+            if len(rest) < 3:
+                break
+        if len(rest) >= 3:
+            inside += fan(rest)
+    return inside, outside
+
+
+def with_triangles(d, triangles, label=None):
+    c = Draw(d.kind, d.target)
+    c.__dict__.update(vars(d))
+    c.triangles = triangles
+    if label:
+        c.label = label
+    return c
+
+
 # ---- How a build draws the capture -------------------------------------------------------------------------------------------------------
 
 class Pass:
@@ -752,6 +988,10 @@ def build_passes(cap, as_of, bench=None):
     features = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
+    cutting = as_of == "main" and not bench
+    if cutting:
+        cut_pairs(cap)
+    outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
             break
@@ -790,6 +1030,22 @@ def build_passes(cap, as_of, bench=None):
             program, features = bench["fp"], None
         blend = 0 if bench.get("no_blend") else d.blend
         depth_test, dw = (0, 0) if bench.get("no_depth") else (d.depthTest, depth_write)
+        if cutting and d.cut == "stamp":
+            # gxm.c stencil_support: the polygon into the stencil, the ISP alone; then the stamp and its layer inside it
+            poly = [(x, y, 0.5) for x, y in d.cut_polygon]
+            stencil = with_triangles(d, [poly[0] + poly[k] + poly[k + 1] for k in range(1, len(poly) - 1)], "support stencil")
+            stencil.indices = stencil.vertices = len(poly)
+            out.append(Pass(stencil, "none", 0, 0, 0))
+            inside, outside = split_by_polygon(d.triangles, d.cut_polygon)
+            d = with_triangles(d, inside)
+        elif cutting and d.cut == "layer":
+            out.append(Pass(with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 1].cut_polygon)[0]), program, blend, depth_test, dw,
+                            features=features))
+            # its alpha write alone outside the polygon, blending off: the vertex colour, or the texture too when its alpha is not 1
+            fill = with_triangles(d, outside, d.label + " alpha outside the support")
+            fill.mask_all = fill.mask_none = False
+            out.append(Pass(fill, "fp", 0, depth_test, 0, features=(not d.texture_opaque, False, False, False)))
+            continue
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")

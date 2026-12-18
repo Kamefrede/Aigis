@@ -23,6 +23,7 @@
 #include "gxm.h"
 
 #include "png.h"
+#include "support.h"
 #define WIDTH 960
 #define HEIGHT 544
 #define DATA_DIR "ux0:data/p3replay"
@@ -588,6 +589,11 @@ static uint32_t sAssetGuest[MAX_ASSETS]; /* a raster's guest address: the movie 
 /* A raster's smallest texel alpha as the sampler reads it (doubled, 0..255), from every texel of its one level, for the alpha test (alphatest.h);
  * -1 unknown: a target the GPU renders into, a raster not scanned. */
 static int16_t sAlphaMin[MAX_ASSETS];
+/* A raster's alpha support (support.h): its outline, the outline's vertex count (0: none to clip to, unknown or not worth a stencil draw),
+ * and the hull's share of the unit square. */
+static GxmSupportVertex *sSupport[MAX_ASSETS];
+static uint8_t sSupportCount[MAX_ASSETS];
+static float sSupportArea[MAX_ASSETS];
 
 /* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
@@ -725,15 +731,28 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     }
     sceGxmTextureSetPalette(&sTexture[asset], gxmPalette);
     sHasTexture[asset] = 1;
-    /* The palette entries the texels use. At a width that is not a multiple of 16, GXM's row stride may differ from the copy's rowBytes, and
-     * the sampler read bytes the scan did not: unknown. */
-    if (r->width % 16 == 0) sAlphaMin[asset] = gxm_palette_alpha_min(gxmPalette, texels, rowBytes * (uint32_t)r->height, depth);
+    /* The palette entries the texels use, and where their alpha lies. At a width that is not a multiple of 16, GXM's row stride may differ
+     * from the copy's rowBytes, and the sampler read bytes the scan did not: unknown. */
+    if (r->width % 16 != 0) return;
+    sAlphaMin[asset] = gxm_palette_alpha_min(gxmPalette, texels, rowBytes * (uint32_t)r->height, depth);
+    GxmSupportVertex outline[GXM_SUPPORT_MAX];
+    const int count = gxm_alpha_support(gxmPalette, texels, depth, r->width, r->height, outline, &sSupportArea[asset]);
+    if (count == 0) return;
+    sSupport[asset] = malloc((size_t)count * sizeof *outline);
+    memcpy(sSupport[asset], outline, (size_t)count * sizeof *outline);
+    sSupportCount[asset] = (uint8_t)count;
 }
 
 /* ---- Draws, resolved once at load; the frame loop only issues them. ---- */
 
 enum Kind { MESH, IM2D, IM3D, CLEAR };
 enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
+/* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
+enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
+
+typedef struct {
+    float pos[4], col[4], uv[2], fog;
+} ImVertex;
 
 typedef struct {
     SceGxmPrimitiveType primitive;
@@ -762,6 +781,11 @@ typedef struct {
     float fogColour[4];
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
     uint16_t box[4];     /* DATE: x0, y0, x1, y1 (ends exclusive), pixels of its target holding every fragment it can draw */
+    uint8_t textureOpaque; /* every texel alpha the texture can give is 1 (or no texture) */
+    uint8_t clip;          /* enum Clip */
+    uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
+    ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
+    SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support */
 } Draw;
 
 typedef struct {
@@ -777,10 +801,6 @@ static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block 
 /* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
  * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
-
-typedef struct {
-    float pos[4], col[4], uv[2], fog;
-} ImVertex;
 
 static Draw sDraws[MAX_DRAWS];
 static unsigned sDrawCount;
@@ -1001,6 +1021,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
     }
     float textureAlphaMin;
     d->texture = sampled(s->texture, s->filter, s->addressU, s->addressV, &textureAlphaMin);
+    d->textureOpaque = textureAlphaMin == 1.0f;
     /* GS TEST_1: ATE, ATST GEQUAL/GREATER with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
      * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. The fragment's alpha is the texel's times the
      * vertex colour's (fragment_source; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
@@ -1534,6 +1555,119 @@ static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2],
     free(before);
 }
 
+/* Alpha-support clipping. date94's DistortParticle effect (mdlEffect.c) draws each particle as a pair of Im2D quads over the same pixels:
+ * a stamp that writes destination alpha alone (FBMSK 0x00FFFFFF), Ad = As, from a soft blob whose texels are zero over a third of the quad,
+ * then a layer blended by that alpha: GS ALPHA 0x54 (Cs - Cd) * Ad + Cd, 0x58 Cs * Ad + Cd or 0x52 Cd - Cs * Ad. Where all four bilinear
+ * taps of the stamp's texture have alpha 0, the stamp writes Ad = 0 and the layer then leaves RGB at Cd exactly (a factor of 0 on Cs, of 1
+ * on Cd) and writes its own As. So outside the stamp's support (support.h) the pair's only effect is the layer's alpha write.
+ * The pair is drawn as recorded, same vertices and so the same interpolation, with coverage cut by the stencil: the support polygon on the
+ * target, grown by half a pixel, takes the scene's next stencil value (fragment program disabled: the ISP alone), the stamp and the layer
+ * pass only where the stencil holds it, and the layer is drawn again where it does not with its alpha write alone, blending off (Draw.fill:
+ * the vertex colour, or the texture too when the texture's alpha is not 1 everywhere: the As it wrote). A pixel's stencil holds the value
+ * when its centre is in the polygon, and every fragment whose texture position can read alpha has its centre there; the rest are the
+ * fragments drawn again for alpha. Both draws keep their depth test and write no depth, so they cover the same pixels.
+ * A stamp is a candidate when it writes alpha alone, with no alpha test and no depth write, on a texture with a support, and the polygon
+ * spares about CLIP_MIN_PIXELS or more: the stencil draw and the alpha draw cost two draws' vertex work (about 4 us, gpu-model.py
+ * draw_us), and each pixel spared saves its two textured blended fragments less the alpha draw's colour-only one (about 4.2 ns). The
+ * polygon's vertices are the support outline's, moved and mapped (support.h): a multiply-add or two each, no square root or division. */
+#define CLIP_TRIANGLES 16
+#define CLIP_MIN_PIXELS 1024.0f
+
+static uint32_t triangle_count(SceGxmPrimitiveType primitive, uint32_t count)
+{
+    return primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? count / 3 : primitive == SCE_GXM_PRIMITIVE_LINES || count < 3 ? 0 : count - 2;
+}
+
+/* A triangle list, strip or fan's triangles as vertex index triples; returns how many. */
+static uint32_t triangle_corners(SceGxmPrimitiveType primitive, const uint16_t *order, uint32_t count, uint16_t (*corner)[3])
+{
+    const uint32_t triangles = triangle_count(primitive, count);
+    for (uint32_t t = 0; t < triangles; t++) {
+        corner[t][0] = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[t];
+        corner[t][1] = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 1] : order[t + 1];
+        corner[t][2] = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 2] : order[t + 2];
+    }
+    return triangles;
+}
+
+/* 1 when two Im draws cover the same triangles: the same three positions (depth included) for each, in any order. */
+static int same_triangles(const Draw *a, const Draw *b)
+{
+    uint16_t ca[CLIP_TRIANGLES][3], cb[CLIP_TRIANGLES][3];
+    if (triangle_count(a->primitive, a->indexCount) > CLIP_TRIANGLES || triangle_count(b->primitive, b->indexCount) > CLIP_TRIANGLES) return 0;
+    const uint32_t na = triangle_corners(a->primitive, a->indices, a->indexCount, ca), nb = triangle_corners(b->primitive, b->indices, b->indexCount, cb);
+    if (na != nb) return 0;
+    const ImVertex *va = a->vertices, *vb = b->vertices;
+    uint8_t used[CLIP_TRIANGLES] = {0};
+    for (uint32_t t = 0; t < nb; t++) {
+        uint32_t match = 0;
+        for (; match < na; match++) {
+            if (used[match]) continue;
+            int all = 1;
+            for (int k = 0; k < 3 && all; k++) {
+                int any = 0;
+                for (int j = 0; j < 3; j++) any |= memcmp(vb[cb[t][k]].pos, va[ca[match][j]].pos, sizeof va->pos) == 0;
+                all = any;
+            }
+            if (all) break;
+        }
+        if (match == na) return 0;
+        used[match] = 1;
+    }
+    return 1;
+}
+
+/* The pair's layer when d follows a stamp with a support polygon; then d's own polygon when d is a stamp candidate. */
+static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
+{
+    Draw *stamp = sDrawCount >= 2 ? &sDraws[sDrawCount - 2] : NULL;
+    if (stamp != NULL && stamp->supportPolygon != NULL && stamp->clip == CLIP_NONE && stamp->pass == d->pass && (d->blend == 5 || d->blend == 6 || d->blend == 7) &&
+        d->kind == IM2D && d->testMode == ALPHA_TEST_OFF && !d->depthWrite && !d->date && !d->feedback && d->depthTest == stamp->depthTest &&
+        same_triangles(stamp, d)) {
+        stamp->clip = CLIP_STAMP;
+        d->clip = CLIP_LAYER;
+    }
+    const int slot = asset_slot(texture);
+    if (d->mask != SCE_GXM_COLOR_MASK_A || d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->feedback || slot < 0 ||
+        sSupportCount[slot] == 0 || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
+        return;
+    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
+    if (triangles == 0 || triangles > CLIP_TRIANGLES) return;
+    uint16_t corner[CLIP_TRIANGLES][3], local[CLIP_TRIANGLES][3];
+    triangle_corners(d->primitive, d->indices, d->indexCount, corner);
+    const ImVertex *v = d->vertices;
+    float screen[CLIP_TRIANGLES * 3][2], uv[CLIP_TRIANGLES * 3][2];
+    float covered = 0.0f;
+    for (uint32_t t = 0; t < triangles; t++) {
+        for (int k = 0; k < 3; k++) {
+            const ImVertex *p = &v[corner[t][k]];
+            const uint32_t at = t * 3 + (uint32_t)k;
+            screen[at][0] = (p->pos[0] + 1.0f) * 0.5f * (float)pixelsW;
+            screen[at][1] = (1.0f - p->pos[1]) * 0.5f * (float)pixelsH;
+            uv[at][0] = p->uv[0];
+            uv[at][1] = p->uv[1];
+            local[t][k] = (uint16_t)at;
+        }
+        covered += fabsf(gxm_support_cross(screen[t * 3], screen[t * 3 + 1], screen[t * 3 + 2])) * 0.5f;
+    }
+    /* The pixels it spares, for the cost check alone: its share of a draw that maps the whole texture once, as a particle quad does. */
+    if (covered * (1.0f - sSupportArea[slot]) < CLIP_MIN_PIXELS) return;
+    float polygon[GXM_SUPPORT_MAX][2];
+    const int count = gxm_support_polygon(sSupport[slot], sSupportCount[slot], (int)sceGxmTextureGetWidth(&d->texture),
+                                          (int)sceGxmTextureGetHeight(&d->texture), (const float (*)[2])screen, (const float (*)[2])uv,
+                                          (const uint16_t (*)[3])local, (int)triangles, 0.5f, polygon);
+    if (count == 0) return;
+    ImVertex *fan = calloc((size_t)count, sizeof *fan);
+    for (int k = 0; k < count; k++) {
+        fan[k].pos[0] = polygon[k][0] / (float)pixelsW * 2.0f - 1.0f;
+        fan[k].pos[1] = 1.0f - polygon[k][1] / (float)pixelsH * 2.0f;
+        fan[k].pos[3] = 1.0f;
+        fan[k].fog = 1.0f;
+    }
+    d->supportPolygon = fan;
+    d->supportCount = (uint8_t)count;
+}
+
 static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, float canvasW, float canvasH, int pixelsW, int pixelsH)
 {
     const uint8_t *vertices = (const uint8_t *)(im + 1);
@@ -1626,6 +1760,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->indexCount = count;
     d->primitive = primitive;
     if (d->date) im_box(d);
+    if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
     return 1;
 }
 
@@ -1741,6 +1876,9 @@ static void asset_free(int slot)
     sBoneBounds[slot].sphere = NULL;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
     sAlphaMin[slot] = -1;
+    free(sSupport[slot]);
+    sSupport[slot] = NULL;
+    sSupportCount[slot] = 0;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
@@ -1924,6 +2062,9 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u\n", (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims,
         dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight);
     if (!sLive) say_alpha_tests("p3replay");
+    unsigned pairs = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) pairs += sDraws[i].clip == CLIP_STAMP;
+    if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support\n", pairs);
     return sDrawCount > 0;
 }
 
@@ -2289,6 +2430,8 @@ static void assign_programs(void)
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
             d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
+        /* The layer's As: the texel's alpha times the vertex colour's (fog and FIX touch RGB alone), the vertex colour's when every texel's is 1. */
+        if (d->clip == CLIP_LAYER) d->fill = blended_with(d->textureOpaque ? 0u : FP_TEXTURE, vp, 0, SCE_GXM_COLOR_MASK_A);
     }
 }
 
@@ -2537,11 +2680,41 @@ static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, Sce
     if (ref == 0) sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
 
+/* A stencil value no earlier DATE run or clipped pair of the scene used, from *ref, the last one taken. Past 255 the whole target goes
+ * back to the background value, 0, and the values start again. */
+static unsigned next_stencil_ref(unsigned pass, unsigned *ref, SceSize *used)
+{
+    if (*ref == 255) {
+        unsigned width, height;
+        target_size(pass, &width, &height);
+        const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
+        stencil_quad(whole, pass, 0, used);
+        *ref = 0;
+    }
+    return ++*ref;
+}
+
+/* A stamp's support polygon into the stencil as ref, the ISP alone (clip_to_support), whatever the depth. */
+static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
+{
+    uint16_t fan[GXM_SUPPORT_MAX];
+    for (uint16_t k = 0; k < d->supportCount; k++) fan[k] = k;
+    set_depth(0, 0);
+    sceGxmSetFrontStencilRef(sCtx, ref);
+    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, d->supportPolygon, d->supportCount * sizeof *d->supportPolygon));
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_FAN, ring(used, fan, d->supportCount * sizeof *fan), d->supportCount);
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+}
+
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
 {
     SceSize used = *ringUsed;
     int seeded = 0;
-    unsigned dateRef = 0; /* the stencil value of the scene's last DATE run */
+    unsigned stencilRef = 0; /* the stencil value the scene took last (next_stencil_ref) */
+    unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
     const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
     const void *palette = NULL;
     for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
@@ -2574,18 +2747,12 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             if (dateRoute == DATE_STENCIL && !seeded) {
                 /* The run's own stencil value where the live alpha has GS bit 7, over the pixels its draws can reach; the DATE meshes then
                  * pass EQUAL and ZERO it, so a later fragment fails, as on the GS, where the shadow's own alpha write (below 0x80) makes it
-                 * fail. A value no earlier run of the scene used: a pixel the seed leaves alone (alpha below 255, or outside the box) holds
-                 * no earlier seed's value, so it fails as on the GS. The scene starts at the background stencil, 0. */
-                if (dateRef == 255) {
-                    unsigned width, height;
-                    target_size(pass, &width, &height);
-                    const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
-                    stencil_quad(whole, pass, 0, &used);
-                    dateRef = 0;
-                }
+                 * fail. A value no earlier run or clipped pair of the scene used: a pixel the seed leaves alone (alpha below 255, or outside
+                 * the box) holds no earlier value equal to it, so it fails as on the GS. The scene starts at the background stencil, 0. */
                 uint16_t box[4];
                 run_box(i, pass, skip, box);
-                stencil_quad(box, pass, ++dateRef, &used);
+                const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
+                stencil_quad(box, pass, ref, &used);
                 sceGxmSetVertexProgram(sCtx, d->vp);
                 sceGxmSetVertexStream(sCtx, 0, stream);
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
@@ -2622,7 +2789,25 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 bench_issue(d, &sImProg, idx);
                 continue;
             }
+            /* A pair is cut only when both its draws are drawn: a stamp alone writes Ad = 0 where its support is not, and a layer alone
+             * blends by whatever alpha was there. */
+            if (d->clip == CLIP_STAMP && i + 1 < sLimit && !left_out(i + 1, pass, skip)) {
+                stencil_support(d, next_stencil_ref(pass, &stencilRef, &used), &used);
+                set_depth(d->depthTest, d->depthWrite);
+                sceGxmSetVertexProgram(sCtx, d->vp);
+                sceGxmSetVertexStream(sCtx, 0, stream);
+                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                clippedLayer = i + 1;
+            }
+            const int cut = d->clip == CLIP_LAYER && clippedLayer == i;
+            if (cut)
+                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             issue(d, 0, idx);
+            if (cut) {
+                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                sceGxmSetFragmentProgram(sCtx, d->fill);
+                gxm_draw(d->primitive, idx, d->indexCount);
+            }
             if (d->testMode == ALPHA_TEST_TWO_PASS) {
                 set_depth(d->depthTest, 0);
                 issue(d, 1, idx);
@@ -3013,6 +3198,7 @@ static void frame_reset(void)
         if (d->kind != MESH) {
             free(d->vertices);
             free(d->indices);
+            free(d->supportPolygon);
             continue;
         }
         if (d->bones != freedBones) {
