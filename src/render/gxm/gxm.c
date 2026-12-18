@@ -12,6 +12,7 @@
 #include <psp2/shacccg.h>
 #include <shacccg_ext.h>
 
+#include <arm_neon.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -766,14 +767,17 @@ static float sSupportArea[MAX_ASSETS];
 static GxmSupportBand *sBands[MAX_ASSETS];
 static uint16_t sBandCount[MAX_ASSETS];
 static float sBandArea[MAX_ASSETS];
-/* The bands of the texels with alpha above sDeadLevel (gxm_dead_alpha), the last level an Im3D draw of the raster asked for (0: none yet),
- * their count and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), copied from its uncached GPU memory
- * when a draw first asks for a level: the boss's haze asks for a new one at nearly every draw. */
-static GxmSupportBand *sDeadBands[MAX_ASSETS];
+/* The bands of the texels with alpha above each level (gxm_dead_alpha) an Im3D draw of the raster asked for (band NULL: not asked yet), their
+ * count and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), copied from its uncached GPU memory when a
+ * draw first asks for a level. The boss's haze asks for a new level at nearly every draw, and a frame asks for dozens: keeping only the
+ * last level rebuilt the bands at 53 of its 65 draws (Vita3K block counts, bossfine-2819: 0.46 M instructions a flip). */
+typedef struct {
+    GxmSupportBand *band[256];
+    uint16_t count[256];
+    float area[256];
+} DeadBands;
+static DeadBands *sDeadBands[MAX_ASSETS];
 static uint8_t *sAlphaPlane[MAX_ASSETS];
-static uint16_t sDeadBandCount[MAX_ASSETS];
-static float sDeadBandArea[MAX_ASSETS];
-static uint8_t sDeadLevel[MAX_ASSETS];
 
 /* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
@@ -1322,7 +1326,7 @@ static void mesh_index_block(int slot, const Geometry *g)
         for (int c = 0; c < 3; c++) box[b][c] = INFINITY, box[b][3 + c] = -INFINITY;
         for (; i < end[b]; i++) {
             const float *p = g->positions + all[i] * 3u;
-            for (int c = 0; c < 3; c++) box[b][c] = fminf(box[b][c], p[c]), box[b][3 + c] = fmaxf(box[b][3 + c], p[c]);
+            for (int c = 0; c < 3; c++) box[b][c] = gxm_minf(box[b][c], p[c]), box[b][3 + c] = gxm_maxf(box[b][3 + c], p[c]);
         }
     }
     if (h->boneCount > 0) {
@@ -1538,12 +1542,14 @@ static float *sPalette;
 static int sPaletteSpare;
 
 /* n words, a multiple of 4. Not memcmp: comparing the nodes with newlib's memcmp cost more render-thread instructions than the bone_rows
- * calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). */
+ * calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). NEON, with no early exit: a mismatch rebuilds the palette, which
+ * costs far more than the words left; the word loop was 0.57 M of bossfine-2819's 7.2 M a flip. */
 static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
 {
-    for (size_t i = 0; i < n; i += 4)
-        if ((a[i] ^ b[i]) | (a[i + 1] ^ b[i + 1]) | (a[i + 2] ^ b[i + 2]) | (a[i + 3] ^ b[i + 3])) return 0;
-    return 1;
+    uint32x4_t differ = vdupq_n_u32(0);
+    for (size_t i = 0; i < n; i += 4) differ = vorrq_u32(differ, veorq_u32(vld1q_u32(a + i), vld1q_u32(b + i)));
+    const uint32x2_t half = vorr_u32(vget_low_u32(differ), vget_high_u32(differ));
+    return (vget_lane_u32(half, 0) | vget_lane_u32(half, 1)) == 0;
 }
 
 static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1595,12 +1601,12 @@ static BoneBounds bone_bounds(const MeshVertex *v, uint32_t count, uint32_t bone
             if (w < 0.0f) b.weightMin = -1.0f;
             if (w == 0.0f) continue;
             for (int c = 0; c < 3; c++) {
-                lo[bone][c] = fminf(lo[bone][c], v[i].pos[c]);
-                hi[bone][c] = fmaxf(hi[bone][c], v[i].pos[c]);
+                lo[bone][c] = gxm_minf(lo[bone][c], v[i].pos[c]);
+                hi[bone][c] = gxm_maxf(hi[bone][c], v[i].pos[c]);
             }
         }
-        if (b.weightMin >= 0.0f) b.weightMin = fminf(b.weightMin, sum);
-        b.weightMax = fmaxf(b.weightMax, sum);
+        if (b.weightMin >= 0.0f) b.weightMin = gxm_minf(b.weightMin, sum);
+        b.weightMax = gxm_maxf(b.weightMax, sum);
     }
     for (uint32_t i = 0; i < bones; i++) {
         b.sphere[i][3] = -1.0f;
@@ -1641,9 +1647,9 @@ static void full_box(Draw *d)
 /* A pixel edge from a normalised device coordinate, rounded outward by `out` (-1 or 1) with a pixel to spare, within the target. */
 static uint16_t box_edge(float ndc, float size, float out)
 {
-    const float pixel = size * 0.5f * (1.0f + fminf(fmaxf(ndc, -2.0f), 2.0f));
+    const float pixel = size * 0.5f * (1.0f + gxm_minf(gxm_maxf(ndc, -2.0f), 2.0f));
     const float edge = out < 0.0f ? floorf(pixel) - 1.0f : ceilf(pixel) + 1.0f;
-    return (uint16_t)fminf(fmaxf(edge, 0.0f), size);
+    return (uint16_t)gxm_minf(gxm_maxf(edge, 0.0f), size);
 }
 
 static void clip_box(Draw *d, const float x[2], const float y[2], const float w[2])
@@ -1654,8 +1660,8 @@ static void clip_box(Draw *d, const float x[2], const float y[2], const float w[
     }
     unsigned width, height;
     target_size(d->pass, &width, &height);
-    const float nx0 = fminf(x[0] / w[0], x[0] / w[1]), nx1 = fmaxf(x[1] / w[0], x[1] / w[1]);
-    const float ny0 = fminf(y[0] / w[0], y[0] / w[1]), ny1 = fmaxf(y[1] / w[0], y[1] / w[1]);
+    const float nx0 = gxm_minf(x[0] / w[0], x[0] / w[1]), nx1 = gxm_maxf(x[1] / w[0], x[1] / w[1]);
+    const float ny0 = gxm_minf(y[0] / w[0], y[0] / w[1]), ny1 = gxm_maxf(y[1] / w[0], y[1] / w[1]);
     d->box[0] = box_edge(nx0, (float)width, -1.0f);
     d->box[2] = box_edge(nx1, (float)width, 1.0f);
     d->box[1] = box_edge(-ny1, (float)height, -1.0f); /* the viewport flips y */
@@ -1685,8 +1691,8 @@ static void mesh_box(Draw *d, const BoneBounds *b)
                 length2 += g * g;
             }
             const float extent = s[3] * sqrtf(length2);
-            lo[a] = fminf(lo[a], centre - extent);
-            hi[a] = fmaxf(hi[a], centre + extent);
+            lo[a] = gxm_minf(lo[a], centre - extent);
+            hi[a] = gxm_maxf(hi[a], centre + extent);
         }
     }
     if (b->weightMin < 0.0f) {
@@ -1705,8 +1711,8 @@ static void mesh_box(Draw *d, const BoneBounds *b)
         for (int i = 0; i < 2; i++)
             for (int j = 0; j < 2; j++) {
                 const float v = sums[i] * ends[j] + (1.0f - sums[i]) * t;
-                x[a][0] = fminf(x[a][0], v);
-                x[a][1] = fmaxf(x[a][1], v);
+                x[a][0] = gxm_minf(x[a][0], v);
+                x[a][1] = gxm_maxf(x[a][1], v);
             }
         const float slack = 1e-5f * (fabsf(x[a][0]) + fabsf(x[a][1])); /* this arithmetic's rounding against the vertex program's */
         x[a][0] -= slack;
@@ -1727,9 +1733,9 @@ static void im_box(Draw *d)
     const ImVertex *v = d->vertices;
     float x[2] = {INFINITY, -INFINITY}, y[2] = {INFINITY, -INFINITY}, w[2] = {INFINITY, -INFINITY};
     for (uint32_t i = 0; i < d->vertexBytes / sizeof *v; i++) {
-        x[0] = fminf(x[0], v[i].pos[0]), x[1] = fmaxf(x[1], v[i].pos[0]);
-        y[0] = fminf(y[0], v[i].pos[1]), y[1] = fmaxf(y[1], v[i].pos[1]);
-        w[0] = fminf(w[0], v[i].pos[3]), w[1] = fmaxf(w[1], v[i].pos[3]);
+        x[0] = gxm_minf(x[0], v[i].pos[0]), x[1] = gxm_maxf(x[1], v[i].pos[0]);
+        y[0] = gxm_minf(y[0], v[i].pos[1]), y[1] = gxm_maxf(y[1], v[i].pos[1]);
+        w[0] = gxm_minf(w[0], v[i].pos[3]), w[1] = gxm_maxf(w[1], v[i].pos[3]);
     }
     clip_box(d, x, y, w);
 }
@@ -1893,9 +1899,10 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
  * pixels wide; an edge on the target's border moves one pixel out (P4_X_OVER). Every edge sits between pixels, never on a centre. */
 static float cell_edge(float x, int cells, int pixels)
 {
-    const int64_t cell = (int64_t)ceilf(fminf(fmaxf(x, -4096.0f), 4096.0f));
-    const int64_t numerator = 2 * cell * pixels - cells, denominator = 2 * (int64_t)cells;
-    int64_t edge = numerator >= 0 ? (numerator + denominator - 1) / denominator : -(-numerator / denominator);
+    /* 32 bits hold 2 * 4096 * pixels for any target under 262,144 pixels: a 64-bit division was a library call. */
+    const int32_t cell = (int32_t)ceilf(gxm_minf(gxm_maxf(x, -4096.0f), 4096.0f));
+    const int32_t numerator = 2 * cell * pixels - cells, denominator = 2 * cells;
+    int32_t edge = numerator >= 0 ? (numerator + denominator - 1) / denominator : -(-numerator / denominator);
     if (edge <= 0) edge -= 1;
     else if (edge >= pixels) edge += 1;
     return (float)edge;
@@ -2084,10 +2091,12 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
     const ImVertex *v = d->vertices;
     float vertexAlpha = 0.0f;
-    for (uint32_t i = 0; i < triangles * 3u; i++) vertexAlpha = fmaxf(vertexAlpha, v[d->indices[i]].col[3]);
+    for (uint32_t i = 0; i < triangles * 3u; i++) vertexAlpha = gxm_maxf(vertexAlpha, v[d->indices[i]].col[3]);
     const int dead = gxm_dead_alpha(vertexAlpha);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
-    if (dead > 0 && dead < 255 && dead != sDeadLevel[slot]) {
+    if (dead > 0 && dead < 255 && sDeadBands[slot] == NULL) sDeadBands[slot] = calloc(1, sizeof *sDeadBands[slot]);
+    DeadBands *levels = sDeadBands[slot];
+    if (dead > 0 && dead < 255 && levels->band[dead] == NULL) {
         /* The plane is a P8 texture whose palette entry i has alpha i. */
         static uint8_t identity[256 * 4];
         for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
@@ -2101,13 +2110,12 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
             }
             sAlphaPlane[slot] = plane;
         }
-        sDeadBands[slot] = realloc(sDeadBands[slot], (size_t)(texH + 1) * sizeof *sDeadBands[slot]);
-        sDeadBandCount[slot] = (uint16_t)gxm_alpha_bands(identity, sAlphaPlane[slot], 8, texW, texH, dead, sDeadBands[slot], &sDeadBandArea[slot]);
-        sDeadLevel[slot] = (uint8_t)dead;
+        levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
+        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, sAlphaPlane[slot], 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
     }
-    const GxmSupportBand *band = dead == 0 ? sBands[slot] : sDeadBands[slot];
-    const uint32_t bands = dead == 0 ? sBandCount[slot] : dead == 255 ? 0u : sDeadBandCount[slot];
-    const float area = dead == 0 ? sBandArea[slot] : dead == 255 ? 0.0f : sDeadBandArea[slot];
+    const GxmSupportBand *band = dead == 0 ? sBands[slot] : dead == 255 ? NULL : levels->band[dead];
+    const uint32_t bands = dead == 0 ? sBandCount[slot] : dead == 255 ? 0u : levels->count[dead];
+    const float area = dead == 0 ? sBandArea[slot] : dead == 255 ? 0.0f : levels->area[dead];
     if (bands * 4u > 0xffffu) return;
     float screen[CUT_TRIANGLES * 3][2], uv[CUT_TRIANGLES * 3][2];
     uint16_t local[CUT_TRIANGLES][3];
@@ -2421,7 +2429,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
              * pixels). A line stays on its GS pixels' centres. */
             const float gx = floorf(f[0] * 16.0f) / 16.0f, gy = floorf(f[1] * 16.0f) / 16.0f;
             const float x = gx + 0.5f, y = gy + 0.5f;
-            const float depth = (1.0f - fminf(fmaxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
+            const float depth = (1.0f - gxm_minf(gxm_maxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
             float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
             if (cellEdges) {
                 const float ex = cell_edge(gx, (int)canvasW, pixelsW), ey = cell_edge(gy, (int)canvasH, pixelsH);
@@ -2446,7 +2454,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
             memcpy(out[i].uv, f + 8, 8);
             /* While FOGENABLE is on, p4gl_im3d.c fogs Im3D and PTank draws as the meshes are fogged (u[10]): linear in the camera depth w,
              * from the fog plane to the far plane. */
-            out[i].fog = im->state.fog ? fminf(fmaxf((cam->farPlane - f[3]) / fmaxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
+            out[i].fog = im->state.fog ? gxm_minf(gxm_maxf((cam->farPlane - f[3]) / gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
         }
     }
     if (cellEdges) {
@@ -2454,10 +2462,15 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         free(at);
         free(shift);
     }
+    float material[4];
+    for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
     float alphaMin = 1.0f;
     for (uint32_t i = 0; i < im->vertexCount; i++) {
-        for (int k = 0; k < 4; k++) out[i].col[k] *= (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
-        if (alphaMin >= 0.0f) alphaMin = out[i].col[3] >= 0.0f ? fminf(alphaMin, out[i].col[3]) : -1.0f;
+        out[i].col[0] *= material[0];
+        out[i].col[1] *= material[1];
+        out[i].col[2] *= material[2];
+        out[i].col[3] *= material[3];
+        if (alphaMin >= 0.0f) alphaMin = out[i].col[3] >= 0.0f ? gxm_minf(alphaMin, out[i].col[3]) : -1.0f;
     }
     Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
@@ -2605,12 +2618,12 @@ static void asset_free(int slot)
     free(sBands[slot]);
     sBands[slot] = NULL;
     sBandCount[slot] = 0;
+    if (sDeadBands[slot] != NULL)
+        for (int level = 0; level < 256; level++) free(sDeadBands[slot]->band[level]);
     free(sDeadBands[slot]);
     sDeadBands[slot] = NULL;
     free(sAlphaPlane[slot]);
     sAlphaPlane[slot] = NULL;
-    sDeadBandCount[slot] = 0;
-    sDeadLevel[slot] = 0;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
@@ -4659,8 +4672,8 @@ static float draw_area(const Draw *d)
         float x[3], y[3];
         for (int c = 0; c < 3; c++) {
             const ImVertex *p = &v[d->indices[k[c]]];
-            x[c] = fminf(fmaxf(p->pos[0], -1.0f), 1.0f) * (WIDTH / 2.0f);
-            y[c] = fminf(fmaxf(p->pos[1], -1.0f), 1.0f) * (HEIGHT / 2.0f);
+            x[c] = gxm_minf(gxm_maxf(p->pos[0], -1.0f), 1.0f) * (WIDTH / 2.0f);
+            y[c] = gxm_minf(gxm_maxf(p->pos[1], -1.0f), 1.0f) * (HEIGHT / 2.0f);
         }
         sum += fabs((double)((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]))) / 2.0;
     }

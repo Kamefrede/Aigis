@@ -8,6 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* newlib's fminf and fmaxf, NaN rules included, inline: newlib's are calls that classify both operands (two more calls), and they were a
+ * sixth of the boss's render-thread instructions (Vita3K block counts, bossfine-2819: 1.13 of 7.22 M a flip). */
+static inline float gxm_minf(float x, float y) { return x != x ? y : y != y ? x : x < y ? x : y; }
+static inline float gxm_maxf(float x, float y) { return x != x ? y : y != y ? x : x > y ? x : y; }
+
 /* A triangle whose three vertices lie at or beyond three corners of the target (clip x and y each -1 or below, or 1 or above, w 1). Its
  * vertex beyond the corner opposite the one it misses keeps both its other edges outside the target, so it covers every pixel of the
  * target on its side of its third edge, the diagonal joining the two corners next to the one it misses. */
@@ -115,12 +120,12 @@ static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint
             if (w < 0.0f) b.weightMin = -1.0f;
             if (w == 0.0f) continue;
             for (int c = 0; c < 3; c++) {
-                lo[bone][c] = fminf(lo[bone][c], positions[v * 3 + c]);
-                hi[bone][c] = fmaxf(hi[bone][c], positions[v * 3 + c]);
+                lo[bone][c] = gxm_minf(lo[bone][c], positions[v * 3 + c]);
+                hi[bone][c] = gxm_maxf(hi[bone][c], positions[v * 3 + c]);
             }
         }
-        if (b.weightMin >= 0.0f) b.weightMin = fminf(b.weightMin, sum);
-        b.weightMax = fmaxf(b.weightMax, sum);
+        if (b.weightMin >= 0.0f) b.weightMin = gxm_minf(b.weightMin, sum);
+        b.weightMax = gxm_maxf(b.weightMax, sum);
     }
     b.sphere = malloc(bones * sizeof *b.sphere);
     for (uint32_t i = 0; i < bones; i++) {
@@ -175,9 +180,9 @@ static inline int gxm_spheres_outside(const GxmBucketBones *b, const float *pale
                 const float through = row[p][0] * m[k] + row[p][1] * m[4 + k] + row[p][2] * m[8 + k];
                 length2 += through * through;
             }
-            least[p] = fminf(least[p], at - s->radius * sqrtf(length2));
-            magnitude[p] = fmaxf(magnitude[p], terms);
-            const float reach = fminf(b->weightMin * least[p], b->weightMax * least[p]) + row[p][3];
+            least[p] = gxm_minf(least[p], at - s->radius * sqrtf(length2));
+            magnitude[p] = gxm_maxf(magnitude[p], terms);
+            const float reach = gxm_minf(b->weightMin * least[p], b->weightMax * least[p]) + row[p][3];
             if (!(reach > 1e-5f * (b->weightMax * magnitude[p] + fabsf(row[p][3])))) outside &= ~(1u << p);
         }
     }
