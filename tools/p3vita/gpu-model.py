@@ -46,10 +46,9 @@ the layer's program plus the stamp's texture read and the quantisation's instruc
 stencil cut when the pair is cut.
 `--haze-lowres` draws main as built with gxm.c P3GXM_HAZE_LOWRES=1 (off by default): the haze group (find_haze: a run of haze draws over
 HAZE_MIN_PIXELS whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a half-size target, or a
-quarter-size one with `--haze-scale 4` (P3GXM_HAZE_SCALE=4) (its clear, each run inside its cells, every fragment shaded, as its program
-tests depth: one more texture read and HAZE_INSTRUCTIONS), one full-size composite, the group's alpha written again where read; the scene
-split costs the main scene's frame_ms again, its depth's store and load as frame_ms more and an empty vertex phase (UNVERIFIED), all
-counted in the main scene.
+quarter-size one with `--haze-scale 4` (P3GXM_HAZE_SCALE=4), untested, in its own scene (its clear, each run inside its cells, every
+fragment shaded); in the main scene the composite at the group's farthest depth, depth-tested, then the group's draws as main draws them
+where the composite was not drawn (Pass.under), and the group's alpha written again where read.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -81,14 +80,12 @@ INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; the pixels a group's cut draws must cover inside their cells for
-# gxm.c find_haze to take it (HAZE_MIN_PIXELS, the half-size break-even of this model on the bossfine sweep, kept at a quarter); the haze
-# program's instructions beyond fp-tex's other than the depth read, costed as one more texture read (7 primary instructions against 5, the
-# GXP headers Vita3K compiled; UNVERIFIED split)
+# gxm.c find_haze to take it (HAZE_MIN_PIXELS); the stencil bit the composite marks, which a group's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
 HAZE_MIN_PIXELS = 6.0e6
+HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
-HAZE_INSTRUCTIONS = 1
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -327,6 +324,7 @@ class Draw:
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
         self.texel_spans = None  # textured Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
+        self.haze_under = None  # gxm.c draw_haze: a haze group's draw, the composite's depth (Pass.under)
 
 
 def gs_alpha(a):
@@ -1483,7 +1481,7 @@ class Pass:
     """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
     the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
     __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded", "instructions",
-                 "once")
+                 "once", "under")
 
     def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None, once=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
@@ -1493,6 +1491,7 @@ class Pass:
         self.rasterised = self.shaded = 0.0
         self.instructions = 0  # mesh: the primary instructions of its vertex program
         self.once = once  # gxm.c restore_alpha: a dict the passes of one restore share; a sample is shaded by the first of them to reach it
+        self.under = None  # gxm.c draw_haze: the haze composite's depth; a sample whose depth is at or past it is left out (the stencil)
 
 
 def joined_clear(before, clear):
@@ -1603,8 +1602,8 @@ def haze_area(d, scale):
 def find_haze(cap, scale):
     """gxm.c find_haze at a haze target 1/scale the frame's size: (first, end) in cap.draws of the first run of main-target haze_draw draws
     whose cut draws cover HAZE_MIN_PIXELS inside their cells (cut_pixels), with at most HAZE_FINE_SHARE of its area finer than the target
-    (haze_area); draws of other targets leave the run whole. None when there is none."""
-    first = end = count = 0
+    (haze_area) and fewer runs of cells than HAZE_BEHIND; draws of other targets leave the run whole. None when there is none."""
+    first = end = count = runs = 0
     pixels = area = fine = 0.0
     for n, d in enumerate(cap.draws + [None]):
         if d is not None and d.target != 0:
@@ -1615,13 +1614,20 @@ def find_haze(cap, scale):
             count += 1
             end = n + 1
             pixels += d.cut_pixels if d.cells is not None else 0.0
+            runs += len(d.cells) if d.cells is not None and d.cells[0][1] else 0
             a, f = haze_area(d, scale)
             area, fine = area + a, fine + f
             continue
-        if count and pixels >= HAZE_MIN_PIXELS and fine <= area * HAZE_FINE_SHARE:
+        if count and pixels >= HAZE_MIN_PIXELS and fine <= area * HAZE_FINE_SHARE and runs < HAZE_BEHIND:
             return first, end
-        count, pixels, area, fine = 0, 0.0, 0.0, 0.0
+        count, runs, pixels, area, fine = 0, 0, 0.0, 0.0, 0.0
     return None
+
+
+def haze_depth(group):
+    """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of the group's haze draws, which no fragment of theirs passes."""
+    return max(p[2] / p[3] * 0.5 + 0.5 for d in group if d.target == 0 and haze_draw(d) for p in (d.im_list[1][k] for k in d.im_list[0])
+               if p[3] > 0.0)
 
 
 def shrunk(t, scale):
@@ -1668,6 +1674,7 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
                 if cover is not None and cover[4]:
                     shown.append(cover)
                 run = with_triangles(c, triangles, c.label + " alpha written again")
+                run.haze_under = None
                 run.mask_all = run.mask_none = False
                 run.mask_alpha = True
                 run.indices = run.vertices = 0
@@ -1675,26 +1682,25 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
         restoring[t] = []
 
     def haze_passes(group):
-        """gxm.c draw_haze: on the half-size target, a clear, then each run inside its cells (the stencil marks first), every fragment
-        shaded (the program tests depth); on the main target, the composite over the whole frame, then the group's alpha written again
-        (restore_alpha) when a later draw reads it. The scene split's own cost is cost()'s."""
-        if restoring[0]:
-            restore_alpha(0)
+        """gxm.c draw_haze: on the haze target, a clear, then each run inside its cells (the stencil marks first), untested; on the main
+        target, the composite at the group's farthest depth (haze_depth), depth-tested; the group's draws then follow as main draws them,
+        left out where the composite was drawn (Pass.under)."""
         hz = passes[HAZE]
         clear = Draw(CLEAR, HAZE)
         clear.triangles = quad_triangles(cap.targets[HAZE], 1.0)
         clear.indices = clear.vertices = 4
         clear.label = "haze target clear"
         hz.append(Pass(clear, "colour", 0, 0, 0))
+        tex = (True, False, False, False)
+        under = haze_depth(cap.draws[group[0]:group[1]])
         for c in cap.draws[group[0]:group[1]]:
             if c.target != 0:
                 continue
-            if c.restore:
-                restoring[0].append(c)
+            c.haze_under = under
             if c.cells is None:
                 # uncut: whole, or only the triangles drop_unseen keeps (the rest have alpha 0)
                 run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (haze)")
-                hz.append(Pass(run, "haze", 1, 0, 0))
+                hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
                 continue
             if not c.cells[0][1]:
                 continue
@@ -1705,17 +1711,22 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
                 hz.append(Pass(stencil, "none", 0, 0, 0))
                 run = with_triangles(c, [shrunk(t, haze) for q in disjoint for t in split_by_polygon(triangles, q)[0]], c.label + " (haze)")
                 run.indices = run.vertices = 0
-                hz.append(Pass(run, "haze", 1, 0, 0))
+                hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
             hz[-1].draw.indices, hz[-1].draw.vertices = c.indices, c.vertices
         composite = Draw(IM2D, 0)
-        composite.triangles = quad_triangles((WIDTH, HEIGHT), 0.5)
+        composite.triangles = quad_triangles((WIDTH, HEIGHT), under)
         composite.indices = composite.vertices = 4
         composite.textured = True
         composite.mask_all = False
         composite.label = "haze composite"
-        passes[0].append(Pass(composite, "fp", 1, 0, 0, features=(True, False, False, False)))
-        if restoring[0]:
-            restore_alpha(0)
+        # the stencil to 0 before the composite and again after the group (gxm.c stencil_quad), the ISP alone
+        for label in ("haze stencil reset", "haze stencil reset after the group"):
+            reset = Draw(SEED, 0)
+            reset.triangles = quad_triangles((WIDTH, HEIGHT), 0.5)
+            reset.indices = reset.vertices = 4
+            reset.label = label
+            passes[0].append(Pass(reset, "none", 0, 0, 0))
+        passes[0].insert(-1, Pass(composite, "fp", 1, 1, 0, features=tex))
 
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
@@ -1723,10 +1734,8 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
-        if group is not None and d.target == 0 and group[0] <= n < group[1]:
-            if n == group[0]:
-                haze_passes(group)
-            continue
+        if group is not None and n == group[0]:
+            haze_passes(group)
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
         if d.kind == CLEAR and as_of == "main":
@@ -1832,6 +1841,7 @@ def build_passes(cap, as_of, bench=None, fuse=None, haze=0):
             restore_alpha(t)
     for plist in passes.values():
         for p in plist:
+            p.under = p.draw.haze_under
             if p.draw.kind == MESH:
                 p.instructions = program_instructions(p.draw, as_of)
     return passes
@@ -1884,7 +1894,7 @@ def rasterise(passes, size, scale):
     pending = [[None] * gw for _ in range(gh)]   # the opaque pass whose fragment is deferred at the sample
     weight = scale * scale
     for p in passes:
-        dt, dw, opaque = p.depthTest, p.depthWrite, p.opaque
+        dt, dw, opaque, under = p.depthTest, p.depthWrite, p.opaque, p.under
         shaded = 0
         raster = 0
         once = None
@@ -1928,7 +1938,7 @@ def rasterise(passes, size, scale):
                             if not dt or z <= drow[i]:
                                 drow[i] = z
                     continue
-                if not dt and not dw and not opaque and once is None:
+                if not dt and not dw and not opaque and once is None and under is None:
                     # every fragment shades; the deferred opaque fragments under it shade first, so none stays deferred
                     pending[j][i0:i1] = [None] * (i1 - i0)
                     shaded += i1 - i0
@@ -1938,6 +1948,8 @@ def rasterise(passes, size, scale):
                 for i in range(i0, i1):
                     z = A * ((i + 0.5) * scale) + zr
                     if dt and z > drow[i]:
+                        continue
+                    if under is not None and drow[i] >= under:
                         continue
                     if once is not None:
                         if once[j * gw + i]:
@@ -1992,9 +2004,6 @@ def fragment_ns(program, blend, params, features=None):
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
         return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
-    if program == "haze":
-        # gxm.c kHazeFragmentSource: fp-tex, the frame's depth read and its compare (HAZE_INSTRUCTIONS; UNVERIFIED)
-        return fragment_ns("fp", blend, params, (True, False, False, False)) + tex + HAZE_INSTRUCTIONS * INSTRUCTION_NS
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
@@ -2050,19 +2059,10 @@ def cost(cap, passes, params):
             rows.append((f_ms + v_ms, f_ms, v_ms, p, klass(p, d)))
         out[t] = (vert, frag, rows)
     if HAZE in out:
-        # gxm.c draw_haze: the haze target's scene (its tile setup and store by its area) and the split, both in the main scene's GPU time:
-        # the main scene again (frame_ms), its depth stored and loaded back (costed as frame_ms again, as many bytes as the colour's load and
-        # store: UNVERIFIED), and each extra scene's empty vertex phase (vertex0_ms; UNVERIFIED that it does not overlap)
-        vert, frag, rows = out.pop(HAZE)
+        # gxm.c draw_haze: the haze target's scene, its tile setup and store by its area
+        vert, frag, rows = out[HAZE]
         w, h = cap.targets[HAZE]
-        frag += params["frame_ms"] * (w * h / (WIDTH * HEIGHT) - 1.0)
-        split = Draw(SEED, 0)
-        split.label = "haze scene split (main scene again, depth stored and loaded)"
-        split_pass = Pass(split, "none", 0, 0, 0)
-        split_f, split_v = 2 * params["frame_ms"], params["vertex0_ms"]
-        main_v, main_f, main_rows = out[0]
-        out[0] = (main_v + vert + split_v, main_f + frag + split_f,
-                  main_rows + rows + [(split_f + split_v, split_f, split_v, split_pass, "haze split")])
+        out[HAZE] = (vert, frag + params["frame_ms"] * (w * h / (WIDTH * HEIGHT) - 1.0), rows)
     return out
 
 
