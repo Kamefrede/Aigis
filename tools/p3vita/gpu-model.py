@@ -2,7 +2,6 @@
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
     gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse raw|round|floor] [--haze-lowres [--haze-scale 2|4]]
-                 [--cut-unseen]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
@@ -36,7 +35,8 @@ an Im triangle list whose alpha nothing reads, writing no depth, leaves out each
 vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
 triangle list blended by As, with no test and no depth write, is drawn run by run (a particle's quad), each run inside its texture's cells
 above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under its largest vertex alpha), which a stencil draw with the
-fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells); where a later draw reads its alpha,
+fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells); one that drop_unseen leaves
+triangles out of is cut at level 0 instead, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
 the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
 reach it (gxm.c restore_alpha).
 `--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
@@ -48,8 +48,6 @@ quarter-size one with `--haze-scale 4` (P3GXM_HAZE_SCALE=4) (its clear, each run
 tests depth: one more texture read and HAZE_INSTRUCTIONS), one full-size composite, the group's alpha written again where read; the scene
 split costs the main scene's frame_ms again, its depth's store and load as frame_ms more and an empty vertex phase (UNVERIFIED), all
 counted in the main scene.
-`--cut-unseen` draws main as built with gxm.c P3GXM_CUT_UNSEEN=1 (off by default): a cut draw that drop_unseen leaves triangles out of stays
-cut, less its runs left out whole (gxm.c keep_seen_runs), where main draws it uncut.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -87,8 +85,6 @@ FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 HAZE = "haze"
 HAZE_MIN_PIXELS = 6.0e6
 HAZE_INSTRUCTIONS = 1
-# gxm.c P3GXM_CUT_UNSEEN (--cut-unseen; off by default, as main builds)
-CUT_UNSEEN = False
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -584,7 +580,13 @@ class Capture:
             r = assets.get(sl) if sl >= 0 else None
             uv = [struct.unpack_from("<2f", data, verts + i * vsize + 32) for i in range(vc)]
             alpha = [f32(f32(struct.unpack_from("<f", data, verts + i * vsize + 28)[0]) * f32(mat[3])) for i in range(vc)]
-            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, r if d.textured and isinstance(r, Raster) else None, data, tsize)
+            raster = r if d.textured and isinstance(r, Raster) else None
+            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
+            if d.cut_cells is not None:
+                # gxm.c alpha_reads cuts again at level 0 a cut draw that drop_unseen leaves triangles out of
+                at_dead = d.cut_runs, d.cut_pixels
+                d.any_cut = (cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize, any_alpha=True), d.cut_runs, d.cut_pixels)
+                d.cut_runs, d.cut_pixels = at_dead
         if d.date:
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -1125,13 +1127,13 @@ def alpha_bands(data, r, dead=0):
     return r.bands[dead]
 
 
-def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size):
+def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     """gxm.c cut_to_cells: an Im3D triangle list blended by As with no test and no depth write, colour written, drawn run by run, each only
     over its texture's alpha cells (alpha_bands) grown and mapped through the run's own map from UV; a run is the triangles each sharing a
     vertex with the one before, with one w > 0 at every vertex. Per run: its screen triangles, its bands as quads (four (x, y) corners, as
     the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None. The cells
     are those above the draw's dead level (dead_alpha of its largest vertex alpha, `alpha` per vertex), none when every texel is at or under
-    it."""
+    it; with any_alpha, those above 0."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
     if prim != 4 or main_blend(d) not in (1, 2, 4) or mode != 0 or (d.depthWrite and not no_depth_write) or d.date or not d.mask_all \
             or r is None:
@@ -1139,7 +1141,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size):
     corners = triangle_corners(prim, idx)
     if alpha_bands(data, r) is None or not 0 < len(corners) <= CUT_TRIANGLES:
         return None
-    cells = alpha_bands(data, r, dead_alpha(max(alpha[k] for t in corners for k in t)))
+    cells = alpha_bands(data, r, 0 if any_alpha else dead_alpha(max(alpha[k] for t in corners for k in t)))
     if len(cells[2]) * 4 > 0xFFFF:
         return None
     w, h, bands, area = cells
@@ -1294,10 +1296,13 @@ def alpha_reads(cap):
         if empty:
             drop_unseen(d)
         d.cells = d.cut_cells if d.seen is None or d.seen_indices == 0 else None
-        if CUT_UNSEEN and d.cut_cells is not None and d.seen is not None and d.seen_indices:
-            # gxm.c keep_seen_runs: the cut kept, less the runs drop_unseen left out whole
-            d.cells = [run for run, (a, b) in zip(d.cut_cells, d.cut_runs) if any(t in d.seen_kept for t in range(a, b))]
-            d.seen = None
+        if d.cut_cells is not None and d.seen is not None and d.seen_indices:
+            # gxm.c alpha_reads: cut again at level 0, then keep_seen_runs, less the runs drop_unseen left out whole
+            cells, runs, pixels = d.any_cut
+            if cells is not None:
+                d.cells = [run for run, (a, b) in zip(cells, runs) if any(t in d.seen_kept for t in range(a, b))]
+                d.cut_pixels = pixels
+                d.seen = None
         d.restore = d.cells is not None and not empty
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
@@ -2173,8 +2178,7 @@ def report(path, as_of, params, scale, top, fuse=None, haze=0):
     tw, dc, cf, cm = apply_alpha_counts(cap)
     fused = sum(d.fused for d in cap.draws) // 2
     print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}" + (f", {fused} stamp and layer pairs fused ({fuse})" if fuse else "") +
-          (f" with the haze at 1/{haze} size" if haze else "") +
-          (" with cut-unseen" if CUT_UNSEEN else "") + ":")
+          (f" with the haze at 1/{haze} size" if haze else "") + ":")
     print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
     print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
     print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
@@ -2232,14 +2236,10 @@ def main():
                     "half-size target and composited (default: off, as main builds)")
     ap.add_argument("--haze-scale", type=int, choices=(2, 4), default=2, help="with --haze-lowres, as built with gxm.c P3GXM_HAZE_SCALE: "
                     "the haze target's width and height a 1/N of the frame's (default 2)")
-    ap.add_argument("--cut-unseen", action="store_true", help="as main built with gxm.c P3GXM_CUT_UNSEEN=1: a cut draw drop_unseen leaves "
-                    "triangles out of stays cut, less its runs left out whole (default: off, as main builds)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
     a = ap.parse_args()
-    global CUT_UNSEEN
-    CUT_UNSEEN = a.cut_unseen
     params = dict(PARAMS)
     if a.calibrate:
         params = calibrate_scenes(fit_bench(a.scale), a.scale)

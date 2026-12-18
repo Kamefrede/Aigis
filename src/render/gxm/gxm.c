@@ -1000,6 +1000,7 @@ typedef struct {
                              * (restore_alpha), through `fill` */
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
+    uint32_t cutTexture;    /* cut: the texture's asset index, to cut it again at another level (alpha_reads) */
 } Draw;
 
 typedef struct {
@@ -2079,7 +2080,7 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * in the draw's order, inside its own cells: a pixel of one particle inside another's cells would be shaded for nothing. The Thebel
  * guardian's fight draws its haze as dozens of PTank sprites larger than the screen, each a smoke texture at a vertex alpha of 1 to 64 of
  * 255 under a material alpha of 0x27: at 2 of 255 a texel needs alpha 221 of 255 for a step. */
-static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
+static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, int anyAlpha)
 {
     const int slot = asset_slot(texture);
     if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
@@ -2092,7 +2093,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     const ImVertex *v = d->vertices;
     float vertexAlpha = 0.0f;
     for (uint32_t i = 0; i < triangles * 3u; i++) vertexAlpha = gxm_maxf(vertexAlpha, v[d->indices[i]].col[3]);
-    const int dead = gxm_dead_alpha(vertexAlpha);
+    const int dead = anyAlpha ? 0 : gxm_dead_alpha(vertexAlpha);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
     if (dead > 0 && dead < 255 && sDeadBands[slot] == NULL) sDeadBands[slot] = calloc(1, sizeof *sDeadBands[slot]);
     DeadBands *levels = sDeadBands[slot];
@@ -2176,6 +2177,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     d->cellBands = (uint16_t)bands;
     d->cellRuns = (uint8_t)runs;
     d->cellRunEnd = runEnd;
+    d->cutTexture = texture;
 }
 
 static void uncut(Draw *d)
@@ -2189,13 +2191,12 @@ static void uncut(Draw *d)
     d->cellRuns = 0;
 }
 
-/* P3GXM_CUT_UNSEEN=1 (a prototype; off by default): a cut draw that drop_unseen left triangles out of stays cut. Its triangles left out
- * have alpha 0 at every fragment, so inside its cells they change nothing either: a run left out whole goes, its cells with it, and a run
- * left out in part is drawn whole. bossfine-2819's haze has a draw of 25 sprites, one of them at alpha 0, which uncut shaded 3.8 M
- * fragments for 0.7 M inside its cells. */
-#ifndef P3GXM_CUT_UNSEEN
-#define P3GXM_CUT_UNSEEN 0
-#endif
+/* A cut draw that drop_unseen leaves triangles out of stays cut. Its triangles left out have alpha 0 at every fragment, so inside its cells
+ * they change nothing either: a run left out whole goes, its cells with it, and a run left out in part is drawn whole. bossfine-2819's haze
+ * has a draw of 25 sprites, one of them at alpha 0, which uncut shaded 3.8 M fragments for 0.7 M inside its cells.
+ * Drawn uncut, the kept triangles blended their float alpha wherever a texel above 0 reaches, also under the GS's first step (cut_to_cells):
+ * bossfine-2813 had 95 pixels 1 level off when the cut kept its dead level. So alpha_reads cuts it again at level 0 (anyAlpha), where every
+ * fragment left out has alpha 0 exactly. */
 
 /* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their cells moved
  * down to match; seen goes. */
@@ -2353,11 +2354,14 @@ static void alpha_reads(void)
             memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
         }
         if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
-        /* The runs are the draw's whole triangles; one left out of a run (drop_unseen) would leave its cells to the rest. */
-        if (d->seen != NULL && d->seenCount != 0) {
-            if (P3GXM_CUT_UNSEEN && d->cellRuns != 0) keep_seen_runs(d);
-            else uncut(d);
+        /* A cut draw drop_unseen leaves triangles out of is cut again at level 0, then keeps its runs that keep a triangle (keep_seen_runs). */
+        if (d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0) {
+            unsigned width, height;
+            target_size(d->pass, &width, &height);
+            uncut(d);
+            cut_to_cells(d, d->cutTexture, (int)width, (int)height, 1);
         }
+        if (d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0) keep_seen_runs(d);
         d->restoreAlpha = d->cellRuns != 0 && !(a->read[2] <= a->read[0] || a->read[3] <= a->read[1]);
         alpha_ahead(a, d);
     }
@@ -2484,7 +2488,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->primitive = primitive;
     if (d->date) im_box(d);
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
-    else cut_to_cells(d, im->state.texture, pixelsW, pixelsH);
+    else cut_to_cells(d, im->state.texture, pixelsW, pixelsH, 0);
     return 1;
 }
 
