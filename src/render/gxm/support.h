@@ -10,7 +10,10 @@
  * A draw grows the hull by a few pixels on its target. Grown by an axis-aligned rectangle in UV (half-sizes a and b, from the draw's
  * texture-coordinate gradients), the hull becomes its outline: each hull edge moved out to the rectangle corner its outward normal points
  * to, with the rectangle's own corners where the normal turns past an axis. The corners each outline vertex takes are fixed by the hull
- * alone, so gxm_alpha_support works them out once per texture and a draw only adds a and b and maps the points. */
+ * alone, so gxm_alpha_support works them out once per texture and a draw only adds a and b and maps the points.
+ *
+ * gxm_alpha_bands keeps the same samples as rectangles of UV, one per run of sample-cell rows: a union, not a hull, so a texture's
+ * concave edges stay out. Each band grows by the same a and b. */
 #ifndef P3_GXM_SUPPORT_H
 #define P3_GXM_SUPPORT_H
 
@@ -36,17 +39,15 @@ static inline float gxm_support_cross(const float *o, const float *a, const floa
 /* The rectangle corners in the order an outward normal meets them turning counter-clockwise: (+, -), (+, +), (-, +), (-, -). */
 static inline int gxm_support_corner(int su, int sv) { return su > 0 ? (sv < 0 ? 0 : 1) : (sv > 0 ? 2 : 3); }
 
-/* The support's outline of a P8 or P4 texture (palette entries RGBA, as GXM reads them; texels rows of w or w / 2 bytes, a P4 byte's low
- * nibble first) into outline, counter-clockwise (in u right, v up), and the hull's area in the unit square into *area. Returns the outline's
- * vertex count, or 0 when no hull is worth clipping to: every texel's alpha 0 (left to the draw as it is), more than GXM_SUPPORT_MAX
- * outline vertices, or more than GXM_SUPPORT_MAX_AREA of the unit square. */
-static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, GxmSupportVertex *outline, float *area)
+/* The sample cells of a P8 or P4 texture (palette entries RGBA, as GXM reads them; texels rows of w or w / 2 bytes, a P4 byte's low nibble
+ * first) where some texel with alpha can reach a sample. Sample cell (cx, cy): the samples with floor(s) = cx and floor(t) = cy, at u * w in
+ * [cx + 0.5, cx + 1.5]. A cell's rows are cy and cy + 1, and past an edge both the wrapped row and the clamped one; its columns any of the
+ * rows' span with one more on the left, and across the edge when the span touches it. Cell row cy (-1 to h - 1) spans columns lo[cy + 1]
+ * to hi[cy + 1]; hi[cy + 1] is -2 when it holds none. lo and hi hold h + 1 entries. */
+static inline void gxm_alpha_cells(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, int *lo, int *hi)
 {
     const int rowBytes = depth == 8 ? w : w / 2;
-    int *first = malloc((size_t)(h + h + 2 * (h + 1)) * sizeof *first), *last = first + h, *lo = last + h, *hi = lo + h + 1;
-    float (*point)[2] = malloc((size_t)(h + 2) * 2 * sizeof *point);
-    float (*chain)[2] = malloc((size_t)(h + 2) * 4 * sizeof *chain);
-    int count = 0, points = 0;
+    int *first = malloc((size_t)(h + h) * sizeof *first), *last = first + h;
     for (int y = 0; y < h; y++) {
         const uint8_t *row = texels + y * rowBytes;
 #define GXM_SUPPORT_ALPHA(x) palette[(depth == 8 ? row[x] : (x) % 2 == 0 ? row[(x) / 2] & 15u : row[(x) / 2] >> 4) * 4 + 3]
@@ -58,9 +59,6 @@ static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texel
         last[y] = first[y] == w ? -1 : x;
 #undef GXM_SUPPORT_ALPHA
     }
-    /* Sample cell (cx, cy): the samples with floor(s) = cx and floor(t) = cy, at u * w in [cx + 0.5, cx + 1.5]. A cell's rows are cy and
-     * cy + 1, and past an edge both the wrapped row and the clamped one; its columns any of the rows' span with one more on the left, and
-     * across the edge when the span touches it. Cell row cy spans columns lo[cy + 1] to hi[cy + 1] (hi -2: none). */
     for (int cy = -1; cy < h; cy++) {
         const int rows[4] = {cy < 0 ? h - 1 : cy, cy < 0 ? 0 : cy, cy + 1 < h ? cy + 1 : 0, cy + 1 < h ? cy + 1 : h - 1};
         int l = w, r = -1;
@@ -71,6 +69,19 @@ static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texel
         lo[cy + 1] = r < 0 ? 0 : r == w - 1 ? -1 : l - 1;
         hi[cy + 1] = r < 0 ? -2 : l == 0 ? w - 1 : r;
     }
+    free(first);
+}
+
+/* The support's outline of a P8 or P4 texture (as gxm_alpha_cells reads it) into outline, counter-clockwise (in u right, v up), and the
+ * hull's area in the unit square into *area. Returns the outline's vertex count, or 0 when no hull is worth clipping to: every texel's
+ * alpha 0 (left to the draw as it is), more than GXM_SUPPORT_MAX outline vertices, or more than GXM_SUPPORT_MAX_AREA of the unit square. */
+static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, GxmSupportVertex *outline, float *area)
+{
+    int *lo = malloc((size_t)(2 * (h + 1)) * sizeof *lo), *hi = lo + h + 1;
+    float (*point)[2] = malloc((size_t)(h + 2) * 2 * sizeof *point);
+    float (*chain)[2] = malloc((size_t)(h + 2) * 4 * sizeof *chain);
+    int count = 0, points = 0;
+    gxm_alpha_cells(palette, texels, depth, w, h, lo, hi);
     /* The hull of the cells' rectangles is that of their corners: at each row boundary v = (b - 0.5) / h, the leftmost and rightmost corner
      * of the cell rows above and below it. In order of v, then u: the order the monotone chain needs, with u and v swapped. */
     for (int b = 0; b <= h + 1; b++) {
@@ -148,17 +159,17 @@ static inline int gxm_alpha_support(const uint8_t *palette, const uint8_t *texel
     }
     free(chain);
     free(point);
-    free(first);
+    free(lo);
     return count;
 }
 
-/* The pixels of a draw's target where its texture can give a fragment alpha: the support outline with its rectangle grown so that it holds
- * every UV within `margin` pixels of the hull, plus how far the draw's attribute field strays from one affine map, mapped from UV to the
- * target, into out (count vertices, a convex polygon). screen and uv are the vertices' target pixels and texture coordinates as the GPU
- * interpolates them; corner holds each triangle's three vertex indices. Returns 0 when the draw cannot be clipped: a UV past the
+/* A draw's map from UV to its target's pixels, p = (x0 + xu u + xv v, y0 + yu u + yv v) in map[0..5] as {x0, xu, xv, y0, yu, yv}, fitted
+ * through its largest triangle, and the half-sizes a and b of the UV rectangle that holds every UV within `margin` pixels, plus how far
+ * the draw's attribute field strays from the map, of the hull. screen and uv are the vertices' target pixels and texture coordinates as
+ * the GPU interpolates them; corner holds each triangle's three vertex indices. Returns 0 when the draw cannot be clipped: a UV past the
  * support's range, a field with no inverse or straying more than a pixel from affine. */
-static inline int gxm_support_polygon(const GxmSupportVertex *outline, int count, int texW, int texH, const float (*screen)[2], const float (*uv)[2],
-                                      const uint16_t (*corner)[3], int triangles, float margin, float (*out)[2])
+static inline int gxm_support_map(int texW, int texH, const float (*screen)[2], const float (*uv)[2], const uint16_t (*corner)[3], int triangles,
+                                  float margin, float map[6], float *a, float *b)
 {
     int best = -1;
     float bestArea = 0.0f;
@@ -193,13 +204,66 @@ static inline int gxm_support_polygon(const GxmSupportVertex *outline, int count
     /* A disc of radius `grow` pixels spans m * |grad u| <= m * (|du/dx| + |du/dy|) in u, likewise in v; the UV gradients are the map's
      * inverse: du/dx = yv / J, du/dy = -xv / J, dv/dx = -yu / J, dv/dy = xu / J. */
     const float grow = margin + stray, jacobian = fabsf(xu * yv - xv * yu);
-    const float a = grow * (fabsf(yv) + fabsf(xv)) / jacobian, b = grow * (fabsf(yu) + fabsf(xu)) / jacobian;
+    *a = grow * (fabsf(yv) + fabsf(xv)) / jacobian;
+    *b = grow * (fabsf(yu) + fabsf(xu)) / jacobian;
+    const float m[6] = {x0, xu, xv, y0, yu, yv};
+    for (int k = 0; k < 6; k++) map[k] = m[k];
+    return 1;
+}
+
+/* The pixels of a draw's target where its texture can give a fragment any alpha: the support outline grown as gxm_support_map says, mapped
+ * from UV to the target, into out (count vertices, a convex polygon). Returns 0 when the draw cannot be clipped (gxm_support_map). */
+static inline int gxm_support_polygon(const GxmSupportVertex *outline, int count, int texW, int texH, const float (*screen)[2], const float (*uv)[2],
+                                      const uint16_t (*corner)[3], int triangles, float margin, float (*out)[2])
+{
+    float map[6], a, b;
+    if (!gxm_support_map(texW, texH, screen, uv, corner, triangles, margin, map, &a, &b)) return 0;
     for (int k = 0; k < count; k++) {
         const float u = outline[k].u + (float)outline[k].su * a, v = outline[k].v + (float)outline[k].sv * b;
-        out[k][0] = x0 + xu * u + xv * v;
-        out[k][1] = y0 + yu * u + yv * v;
+        out[k][0] = map[0] + map[1] * u + map[2] * v;
+        out[k][1] = map[3] + map[4] * u + map[5] * v;
     }
     return count;
+}
+
+/* A rectangle of UV, u0 to u1 by v0 to v1. */
+typedef struct {
+    float u0, v0, u1, v1;
+} GxmSupportBand;
+
+/* The sample cells where a texel with alpha can reach a sample (gxm_alpha_cells), as rectangles of UV: each run of cell rows that span the
+ * same columns, top to bottom, into band (h + 1 at most), and their area in the unit square into *area. Unlike the hull, the bands keep
+ * the texture's concave edges out. Returns how many; 0 when every texel's alpha is 0. */
+static inline int gxm_alpha_bands(const uint8_t *palette, const uint8_t *texels, int depth, int w, int h, GxmSupportBand *band, float *area)
+{
+    int *lo = malloc((size_t)(2 * (h + 1)) * sizeof *lo), *hi = lo + h + 1;
+    gxm_alpha_cells(palette, texels, depth, w, h, lo, hi);
+    int count = 0;
+    *area = 0.0f;
+    for (int k = 0; k <= h; k++) {
+        if (hi[k] < -1) continue;
+        const float u0 = ((float)lo[k] + 0.5f) / (float)w, u1 = ((float)hi[k] + 1.5f) / (float)w;
+        const float v0 = ((float)k - 0.5f) / (float)h, v1 = ((float)k + 0.5f) / (float)h;
+        if (count > 0 && band[count - 1].v1 == v0 && band[count - 1].u0 == u0 && band[count - 1].u1 == u1) band[count - 1].v1 = v1;
+        else band[count++] = (GxmSupportBand){u0, v0, u1, v1};
+        *area += (u1 - u0) * (v1 - v0);
+    }
+    free(lo);
+    return count;
+}
+
+/* Band k grown by a in u and b in v (gxm_support_map), its four corners mapped to the target into out[k * 4 .. k * 4 + 3], in order around
+ * it. */
+static inline void gxm_band_corners(const GxmSupportBand *band, int count, const float map[6], float a, float b, float (*out)[2])
+{
+    for (int k = 0; k < count; k++) {
+        const float u[4] = {band[k].u0 - a, band[k].u1 + a, band[k].u1 + a, band[k].u0 - a};
+        const float v[4] = {band[k].v0 - b, band[k].v0 - b, band[k].v1 + b, band[k].v1 + b};
+        for (int c = 0; c < 4; c++) {
+            out[k * 4 + c][0] = map[0] + map[1] * u[c] + map[2] * v[c];
+            out[k * 4 + c][1] = map[3] + map[4] * u[c] + map[5] * v[c];
+        }
+    }
 }
 
 #endif

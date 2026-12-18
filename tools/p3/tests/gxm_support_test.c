@@ -127,6 +127,62 @@ static int misses(const GxmSupportVertex *outline, int count, float margin, int 
     return missed;
 }
 
+/* (u, v) in band k grown by a and b. */
+static int in_band(const GxmSupportBand *band, int count, float a, float b, float u, float v)
+{
+    for (int k = 0; k < count; k++)
+        if (u >= band[k].u0 - a && u <= band[k].u1 + a && v >= band[k].v0 - b && v <= band[k].v1 + b) return 1;
+    return 0;
+}
+
+/* Misses of the bands: UVs with alpha outside every band, then pixel centres of random quads (as misses draws them, and with a w per quad,
+ * as a PTank sprite's clip-space corners) with alpha outside every band's corners at `margin`, as gxm.c cut_to_cells maps them. */
+static int band_misses(const GxmSupportBand *band, int count, float margin, int quads)
+{
+    int missed = 0;
+    for (int k = 0; k < 20000; k++) {
+        const float u = uniform(-0.5f / W, 1.0f + 0.5f / W), v = uniform(-0.5f / H, 1.0f + 0.5f / H);
+        if (taps_alpha(u, v) && !in_band(band, count, 0.0f, 0.0f, u, v)) missed++;
+    }
+    float (*corners)[2] = malloc((size_t)count * 4 * sizeof *corners);
+    for (int q = 0; q < quads; q++) {
+        const float cx = uniform(-400.0f, 1400.0f), cy = uniform(-300.0f, 800.0f), size = uniform(8.0f, 4000.0f), angle = uniform(0.0f, 6.2832f);
+        const float w = uniform(1.0f, 400.0f);
+        float screen[4][2], uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        for (int i = 0; i < 4; i++) {
+            const float a = (uv[i][0] - 0.5f) * size, b = (uv[i][1] - 0.5f) * size;
+            /* clip space and back, as the GPU and cut_to_cells see the corner */
+            const float clipX = ((cx + a * cosf(angle) - b * sinf(angle)) / 480.0f - 1.0f) * w, clipY = (1.0f - (cy + a * sinf(angle) + b * cosf(angle)) / 272.0f) * w;
+            screen[i][0] = (clipX / w + 1.0f) * 0.5f * 960.0f;
+            screen[i][1] = (1.0f - clipY / w) * 0.5f * 544.0f;
+        }
+        const uint16_t corner[2][3] = {{0, 2, 1}, {0, 3, 2}};
+        float map[6], ga, gb;
+        assert(gxm_support_map(W, H, (const float (*)[2])screen, (const float (*)[2])uv, corner, 2, margin, map, &ga, &gb));
+        gxm_band_corners(band, count, map, ga, gb, corners);
+        for (int t = 0; t < 2; t++) {
+            const float *p0 = screen[corner[t][0]], *p1 = screen[corner[t][1]], *p2 = screen[corner[t][2]];
+            const float det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+            const float x0 = fmaxf(0.0f, fminf(p0[0], fminf(p1[0], p2[0]))), x1 = fminf(960.0f, fmaxf(p0[0], fmaxf(p1[0], p2[0])));
+            const float y0 = fmaxf(0.0f, fminf(p0[1], fminf(p1[1], p2[1]))), y1 = fminf(544.0f, fmaxf(p0[1], fmaxf(p1[1], p2[1])));
+            for (float y = floorf(y0) + 0.5f; y < y1; y += 3.0f)
+                for (float x = floorf(x0) + 0.5f; x < x1; x += 3.0f) {
+                    const float b1 = ((x - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (y - p0[1])) / det;
+                    const float b2 = ((p1[0] - p0[0]) * (y - p0[1]) - (x - p0[0]) * (p1[1] - p0[1])) / det;
+                    if (b1 < 0.0f || b2 < 0.0f || b1 + b2 > 1.0f) continue;
+                    const float *q0 = uv[corner[t][0]], *q1 = uv[corner[t][1]], *q2 = uv[corner[t][2]];
+                    const float u = q0[0] + b1 * (q1[0] - q0[0]) + b2 * (q2[0] - q0[0]), v = q0[1] + b1 * (q1[1] - q0[1]) + b2 * (q2[1] - q0[1]);
+                    if (!taps_alpha(u, v)) continue;
+                    int in = 0;
+                    for (int k = 0; k < count && !in; k++) in = inside((const float (*)[2])&corners[k * 4], 4, x, y);
+                    missed += !in;
+                }
+        }
+    }
+    free(corners);
+    return missed;
+}
+
 static void blob(void)
 {
     memset(sAlpha, 0, sizeof sAlpha);
@@ -180,6 +236,53 @@ int main(void)
         outline[k].v -= dv / length / H;
     }
     assert(misses(outline, count, 0.5f, 0) > 0);
-    printf("gxm_support_test: ok (%d supports)\n", shapes);
+
+    /* The bands hold every sample with alpha, on every shape, as the hull does; and keep out what the hull cannot: two blobs one above the
+     * other leave the rows between them out, and the bands' area is below the hull's. */
+    for (int shape = 0; shape < 3; shape++) {
+        memset(sAlpha, 0, sizeof sAlpha);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                const float dx = (float)x - 31.5f, dy = (float)y - 34.5f;
+                if (shape == 0) sAlpha[y][x] = dx * dx + dy * dy < 26.0f * 26.0f;
+                if (shape == 1) sAlpha[y][x] = (x == 0 && y > 20 && y < 30) || (y == H - 1 && x > 10 && x < 13); /* both edges: wraps */
+                if (shape == 2) sAlpha[y][x] = (dx * dx + (y - 12.0f) * (y - 12.0f) < 64.0f) || ((x - 10.0f) * (x - 10.0f) + (y - 50.0f) * (y - 50.0f) < 64.0f);
+            }
+        for (int depth = 4; depth <= 8; depth += 4) {
+            texture(depth);
+            GxmSupportBand band[H + 1];
+            float bandArea;
+            const int bands = gxm_alpha_bands(sPalette, sTexels, depth, W, H, band, &bandArea);
+            assert(bands > 0 && bands <= H + 1 && bandArea > 0.0f);
+            const int missed = band_misses(band, bands, 0.5f, 40);
+            if (missed) printf("bands shape %d depth %d: %d samples with alpha outside the bands\n", shape, depth, missed);
+            assert(missed == 0);
+            if (shape == 2) {
+                assert(!in_band(band, bands, 0.0f, 0.0f, 0.5f, 31.0f / H));
+                GxmSupportVertex hull[GXM_SUPPORT_MAX];
+                float hullArea;
+                gxm_alpha_support(sPalette, sTexels, depth, W, H, hull, &hullArea);
+                assert(bandArea < hullArea);
+            }
+        }
+    }
+    memset(sAlpha, 0, sizeof sAlpha);
+    texture(8);
+    GxmSupportBand none[H + 1];
+    float noneArea;
+    assert(gxm_alpha_bands(sPalette, sTexels, 8, W, H, none, &noneArea) == 0);
+    /* The check sees bands shrunk by a texel, and corners shrunk by half a pixel instead of grown. */
+    blob();
+    texture(8);
+    GxmSupportBand band[H + 1];
+    float bandArea;
+    const int bands = gxm_alpha_bands(sPalette, sTexels, 8, W, H, band, &bandArea);
+    assert(band_misses(band, bands, -0.5f, 40) > 0);
+    for (int k = 0; k < bands; k++) {
+        band[k].u0 += 1.0f / W;
+        band[k].u1 -= 1.0f / W;
+    }
+    assert(band_misses(band, bands, 0.5f, 0) > 0);
+    printf("gxm_support_test: ok (%d supports, bands)\n", shapes);
     return 0;
 }

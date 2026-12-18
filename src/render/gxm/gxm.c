@@ -714,6 +714,11 @@ static int16_t sAlphaMin[MAX_ASSETS];
 static GxmSupportVertex *sSupport[MAX_ASSETS];
 static uint8_t sSupportCount[MAX_ASSETS];
 static float sSupportArea[MAX_ASSETS];
+/* The same support as rectangles of UV (support.h gxm_alpha_bands), concave edges kept out; their count (0: none) and their share of the
+ * unit square. */
+static GxmSupportBand *sBands[MAX_ASSETS];
+static uint16_t sBandCount[MAX_ASSETS];
+static float sBandArea[MAX_ASSETS];
 
 /* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
@@ -856,6 +861,14 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     if (r->width % 16 != 0) return;
     sAlphaMin[asset] = gxm_palette_alpha_min(gxmPalette, texels, rowBytes * (uint32_t)r->height, depth);
     GxmSupportVertex outline[GXM_SUPPORT_MAX];
+    GxmSupportBand *bands = malloc((size_t)(r->height + 1) * sizeof *bands);
+    const int bandCount = gxm_alpha_bands(gxmPalette, texels, depth, r->width, r->height, bands, &sBandArea[asset]);
+    if (bandCount > 0) {
+        sBands[asset] = realloc(bands, (size_t)bandCount * sizeof *bands);
+        sBandCount[asset] = (uint16_t)bandCount;
+    } else {
+        free(bands);
+    }
     const int count = gxm_alpha_support(gxmPalette, texels, depth, r->width, r->height, outline, &sSupportArea[asset]);
     if (count == 0) return;
     sSupport[asset] = malloc((size_t)count * sizeof *outline);
@@ -919,6 +932,12 @@ typedef struct {
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support */
+    ImVertex *cells;        /* Im3D blended by As: its texture's alpha cells on its target (cut_to_cells), four corners a band, cellBands
+                             * bands a run of triangles; NULL for none */
+    uint16_t *cellOrder;    /* the triangles of one run's bands, two a band */
+    uint16_t cellBands;
+    uint8_t cellRuns;
+    uint8_t *cellRunEnd;    /* the triangle each run ends before */
 } Draw;
 
 typedef struct {
@@ -1958,6 +1977,98 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     d->supportCount = (uint8_t)count;
 }
 
+#define CUT_TRIANGLES 64
+
+/* An Im3D draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
+ * texture gives the sample alpha 0, whatever the vertex colour and fog: it needs only the pixels of its texture's alpha cells (support.h
+ * gxm_alpha_bands), which draw_pass marks in the stencil first. It still writes As = 0 outside them, so alpha_reads keeps the cut only
+ * where no later draw reads that alpha. A run of triangles that each share a vertex with the one before (a particle's quad) has one map
+ * from UV to the target, affine when all its vertices have one w (a sprite facing the camera, as the PTank's are), and is drawn on its own,
+ * in the draw's order, inside its own cells: a pixel of one particle inside another's cells would be shaded for nothing. The Thebel
+ * guardian's fight draws its haze as dozens of PTank sprites larger than the screen, a third of whose pixels sample the texture's empty
+ * corners and edges. */
+static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
+{
+    const int slot = asset_slot(texture);
+    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
+        d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 || sBandCount[slot] == 0 ||
+        sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
+        return;
+    const uint32_t triangles = d->indexCount / 3u, bands = sBandCount[slot];
+    if (triangles == 0 || triangles > CUT_TRIANGLES || bands * 4u > 0xffffu) return;
+    const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
+    const ImVertex *v = d->vertices;
+    float screen[CUT_TRIANGLES * 3][2], uv[CUT_TRIANGLES * 3][2];
+    uint16_t local[CUT_TRIANGLES][3];
+    float covered = 0.0f;
+    for (uint32_t t = 0; t < triangles; t++) {
+        for (int k = 0; k < 3; k++) {
+            const ImVertex *p = &v[corner[t][k]];
+            const uint32_t at = t * 3 + (uint32_t)k;
+            if (!(p->pos[3] > 0.0f) || p->pos[3] != v[corner[t][0]].pos[3]) return;
+            screen[at][0] = (p->pos[0] / p->pos[3] + 1.0f) * 0.5f * (float)pixelsW;
+            screen[at][1] = (1.0f - p->pos[1] / p->pos[3]) * 0.5f * (float)pixelsH;
+            uv[at][0] = p->uv[0];
+            uv[at][1] = p->uv[1];
+            local[t][k] = (uint16_t)at;
+        }
+        covered += fabsf(gxm_support_cross(screen[t * 3], screen[t * 3 + 1], screen[t * 3 + 2])) * 0.5f;
+    }
+    if (covered * (1.0f - sBandArea[slot]) < CLIP_MIN_PIXELS) return;
+    ImVertex *cells = calloc((size_t)triangles * bands * 4u, sizeof *cells);
+    uint8_t *runEnd = malloc(triangles);
+    float (*at)[2] = malloc((size_t)bands * 4u * sizeof *at);
+    uint32_t runs = 0;
+    for (uint32_t first = 0, end; first < triangles; first = end) {
+        for (end = first + 1; end < triangles; end++) {
+            const uint16_t *a = corner[end - 1], *b = corner[end];
+            int shared = 0;
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) shared |= a[i] == b[j];
+            if (!shared || v[b[0]].pos[3] != v[a[0]].pos[3]) break;
+        }
+        float map[6], ga, gb;
+        if (!gxm_support_map((int)sceGxmTextureGetWidth(&d->texture), (int)sceGxmTextureGetHeight(&d->texture), (const float (*)[2])screen,
+                             (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first), 0.5f, map, &ga, &gb)) {
+            free(at);
+            free(runEnd);
+            free(cells);
+            return;
+        }
+        gxm_band_corners(sBands[slot], (int)bands, map, ga, gb, at);
+        ImVertex *run = cells + runs * bands * 4u;
+        for (uint32_t k = 0; k < bands * 4u; k++) {
+            run[k].pos[0] = at[k][0] / (float)pixelsW * 2.0f - 1.0f;
+            run[k].pos[1] = 1.0f - at[k][1] / (float)pixelsH * 2.0f;
+            run[k].pos[3] = 1.0f;
+            run[k].fog = 1.0f;
+        }
+        runEnd[runs++] = (uint8_t)end;
+    }
+    free(at);
+    uint16_t *order = malloc(bands * 6u * sizeof *order);
+    for (uint32_t q = 0; q < bands; q++) {
+        const uint16_t c = (uint16_t)(q * 4u), quad[6] = {c, (uint16_t)(c + 1u), (uint16_t)(c + 2u), c, (uint16_t)(c + 2u), (uint16_t)(c + 3u)};
+        memcpy(order + q * 6u, quad, sizeof quad);
+    }
+    d->cells = cells;
+    d->cellOrder = order;
+    d->cellBands = (uint16_t)bands;
+    d->cellRuns = (uint8_t)runs;
+    d->cellRunEnd = runEnd;
+}
+
+static void uncut(Draw *d)
+{
+    free(d->cells);
+    free(d->cellOrder);
+    free(d->cellRunEnd);
+    d->cells = NULL;
+    d->cellOrder = NULL;
+    d->cellRunEnd = NULL;
+    d->cellRuns = 0;
+}
+
 /* Draw d's corner triangles (cover.h) into out, when it writes alpha at every pixel they cover, whatever was there: an Im2D draw of one or
  * two triangles with no depth test, no alpha test and no stencil cut. Returns how many; 0 for any other draw. */
 static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
@@ -2060,8 +2171,9 @@ static void drop_unseen(Draw *d)
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
- * the pair may be fused (fuse_pairs); and an Im draw
- * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen). */
+ * the pair may be fused (fuse_pairs); an Im draw
+ * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); and an Im3D draw whose alpha a later draw reads
+ * is drawn whole, not cut to its texture's alpha cells (cut_to_cells). */
 static void alpha_reads(void)
 {
     static AlphaAhead ahead[MAX_PASSES];
@@ -2083,6 +2195,8 @@ static void alpha_reads(void)
             memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
         }
         if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
+        /* The runs are the draw's whole triangles; one left out of a run (drop_unseen) would leave its cells to the rest. */
+        if (!(a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) || (d->seen != NULL && d->seenCount != 0)) uncut(d);
         alpha_ahead(a, d);
     }
 }
@@ -2203,6 +2317,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->primitive = primitive;
     if (d->date) im_box(d);
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
+    else cut_to_cells(d, im->state.texture, pixelsW, pixelsH);
     return 1;
 }
 
@@ -2328,6 +2443,9 @@ static void asset_free(int slot)
     free(sSupport[slot]);
     sSupport[slot] = NULL;
     sSupportCount[slot] = 0;
+    free(sBands[slot]);
+    sBands[slot] = NULL;
+    sBandCount[slot] = 0;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
@@ -2520,7 +2638,7 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
     fuse_pairs();
-    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0;
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         pairs += d->clip == CLIP_STAMP;
@@ -2530,11 +2648,13 @@ static int read_capture(const uint8_t *data, size_t size)
         unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
         thinned += d->seen != NULL;
         if (d->seen != NULL) dropped += (d->indexCount - d->seenCount) / 3u;
+        cut += d->cells != NULL;
     }
     if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
                     " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
                     rewritten, alone, unread, thinned, dropped);
     if (!sLive) say("p3replay: %u stamp and layer pairs can be drawn as one draw; P3GXM_FUSE %d\n", fusable, sFuse);
+    if (!sLive) say("p3replay: %u Im3D draws cut to their texture's alpha cells\n", cut);
     return sDrawCount > 0;
 }
 
@@ -3172,12 +3292,14 @@ static void bench_issue(const Draw *d, const Program *vp, const void *indices)
 }
 
 /* Draw d with its fragment program: the draw (half 0), or a two-pass test's failing half (1). */
-static void issue(const Draw *d, int half, const void *indices)
+static void issue_part(const Draw *d, int half, const void *indices, unsigned count)
 {
     sceGxmSetFragmentProgram(sCtx, d->fp[half]);
     fragment_uniforms(d, half);
-    gxm_draw(d->primitive, indices, d->indexCount);
+    gxm_draw(d->primitive, indices, count);
 }
+
+static void issue(const Draw *d, int half, const void *indices) { issue_part(d, half, indices, d->indexCount); }
 
 /* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1) through the same indices, the
  * layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
@@ -3335,21 +3457,30 @@ static unsigned next_stencil_ref(unsigned pass, unsigned *ref, SceSize *used)
     return ++*ref;
 }
 
-/* A stamp's support polygon into the stencil as ref, the ISP alone (clip_to_support), whatever the depth. The draw still pairs the vertex
- * program with the bound fragment program: the stamp's own, made for it, as a fused draw's before it is not (Vita3K drops the draw). */
+/* Triangles of draw d's target into the stencil as ref, the ISP alone, whatever the depth and the draw's culling. The draw still pairs the
+ * vertex program with the bound fragment program: d's own, made for it, as a fused draw's before it is not (Vita3K drops the draw). */
+static void stencil_mark(const Draw *d, unsigned ref, SceGxmPrimitiveType primitive, const ImVertex *vertices, uint32_t vertexCount,
+                         const uint16_t *order, uint32_t count, SceSize *used)
+{
+    set_depth(0, 0);
+    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontStencilRef(sCtx, ref);
+    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, vertices, vertexCount * sizeof *vertices));
+    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    gxm_draw(primitive, ring(used, order, count * sizeof *order), count);
+    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+}
+
+/* A stamp's support polygon (clip_to_support) into the stencil as ref. */
 static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
 {
     uint16_t fan[GXM_SUPPORT_MAX];
     for (uint16_t k = 0; k < d->supportCount; k++) fan[k] = k;
-    set_depth(0, 0);
-    sceGxmSetFrontStencilRef(sCtx, ref);
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, d->supportPolygon, d->supportCount * sizeof *d->supportPolygon));
-    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
-    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_FAN, ring(used, fan, d->supportCount * sizeof *fan), d->supportCount);
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    stencil_mark(d, ref, SCE_GXM_PRIMITIVE_TRIANGLE_FAN, d->supportPolygon, d->supportCount, fan, d->supportCount, used);
 }
 
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
@@ -3467,6 +3598,20 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sceGxmSetVertexStream(sCtx, 0, stream);
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
                 clippedLayer = i + 1;
+            }
+            /* Each run only over its texture's alpha cells, when no later draw reads the alpha it writes elsewhere (cut_to_cells, alpha_reads). */
+            if (d->cells != NULL && everyDraw) {
+                const uint32_t corners = d->cellBands * 4u;
+                for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
+                    stencil_mark(d, next_stencil_ref(pass, &stencilRef, &used), SCE_GXM_PRIMITIVE_TRIANGLES, d->cells + g * corners, corners,
+                                 d->cellOrder, d->cellBands * 6u, &used);
+                    set_depth(d->depthTest, d->depthWrite);
+                    sceGxmSetVertexProgram(sCtx, d->vp);
+                    sceGxmSetVertexStream(sCtx, 0, stream);
+                    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                    issue_part(d, 0, (const uint16_t *)idx + first * 3u, (d->cellRunEnd[g] - first) * 3u);
+                }
+                continue;
             }
             /* A fused pair's stamp is drawn by its layer (issue_fused), within the stencil its cut set above. */
             if (fusing && d->fused == FUSED_STAMP) continue;
@@ -3955,6 +4100,7 @@ static void frame_reset(void)
             free(d->indices);
             free(d->seen);
             free(d->supportPolygon);
+            uncut(d);
             continue;
         }
         if (d->bones != freedBones) {

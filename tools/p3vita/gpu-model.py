@@ -31,7 +31,9 @@ drawn only over the box where a later draw reads that alpha before a rewrite, th
 when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw); an
 unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside);
 an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
-vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen).
+vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
+triangle list blended by As, with no test and no depth write, whose alpha nothing reads, is drawn run by run (a particle's quad), each run
+inside its texture's alpha cells, which a stencil draw with the fragment program disabled marks first (gxm.c cut_to_cells).
 `--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (off by default, as main builds): each stamp and layer pair that gxm.c fuse_pairs
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
@@ -297,6 +299,8 @@ class Draw:
         self.culled = False   # gxm.c add_mesh: an unskinned bucket wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
+        self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
+        self.cells = None     # gxm.c Draw.cells: cut_cells when no later draw reads its alpha and no triangle is left out (alpha_reads)
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -545,6 +549,11 @@ class Capture:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
             d.support = alpha_support(data, r) if d.textured and isinstance(r, Raster) else None
+        if tag == 10:
+            sl = slot_of(s.texture) if s.texture != NONE else -1
+            r = assets.get(sl) if sl >= 0 else None
+            uv = [struct.unpack_from("<2f", data, verts + i * vsize + 32) for i in range(vc)]
+            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, r if d.textured and isinstance(r, Raster) else None, data, tsize)
         if d.date:
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -865,6 +874,7 @@ SUPPORT_MAX = 64
 SUPPORT_MAX_AREA = 0.9
 CLIP_TRIANGLES = 16
 CLIP_MIN_PIXELS = 1024.0
+CUT_TRIANGLES = 64
 
 
 def triangle_corners(prim, idx):
@@ -958,10 +968,9 @@ def alpha_support(data, r):
     return r.support
 
 
-def support_polygon(support, screen_uv, corners, margin=0.5):
-    """support.h gxm_support_polygon: the outline grown by a rectangle holding every UV within margin pixels (plus the field's stray from
-    affine) of the hull, on the target; None when not clippable."""
-    w, h, outline, _ = support
+def support_map(w, h, screen_uv, corners, margin=0.5):
+    """support.h gxm_support_map: the UV-to-target map through the largest triangle (x0, xu, xv, y0, yu, yv) and the half-sizes (a, b) of
+    the UV rectangle holding every UV within margin pixels (plus the field's stray from affine); None when not clippable."""
     best, best_area = None, 0.0
     for t in corners:
         (ax, ay, au, av), (bx, by, bu, bv), (cx, cy, cu, cv) = (screen_uv[k] for k in t)
@@ -986,8 +995,103 @@ def support_polygon(support, screen_uv, corners, margin=0.5):
     if stray > 1.0:
         return None
     grow, jacobian = margin + stray, abs(xu * yv - xv * yu)
-    a, b = grow * (abs(yv) + abs(xv)) / jacobian, grow * (abs(yu) + abs(xu)) / jacobian
+    return (ox, xu, xv, oy, yu, yv), grow * (abs(yv) + abs(xv)) / jacobian, grow * (abs(yu) + abs(xu)) / jacobian
+
+
+def support_polygon(support, screen_uv, corners, margin=0.5):
+    """support.h gxm_support_polygon: the outline grown by a rectangle holding every UV within margin pixels (plus the field's stray from
+    affine) of the hull, on the target; None when not clippable."""
+    w, h, outline, _ = support
+    fit = support_map(w, h, screen_uv, corners, margin)
+    if fit is None:
+        return None
+    (ox, xu, xv, oy, yu, yv), a, b = fit
     return [(ox + xu * (u + su * a) + xv * (v + sv * b), oy + yu * (u + su * a) + yv * (v + sv * b)) for u, v, su, sv in outline]
+
+
+def alpha_bands(data, r):
+    """support.h gxm_alpha_bands: (w, h, bands, area), the sample cells some texel with alpha reaches as UV rectangles (u0, v0, u1, v1), each
+    a run of cell rows spanning the same columns, and their share of the unit square; None for a raster gxm.c scans no support of or one
+    whose every texel has alpha 0."""
+    if hasattr(r, "bands"):
+        return r.bands
+    r.bands = None
+    depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+    if not r.has_texture or r.target or r.frame or depth not in (4, 8) or r.width % 16:
+        return None
+    w, h = r.width, r.height
+    alpha = []
+    for i in range(256 if depth == 8 else 16):
+        src = ((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i
+        alpha.append(data[r.palette + src * 4 + 3])
+    first, last = [w] * h, [-1] * h
+    for y in range(h):
+        row = data[r.pixels + y * r.stride:r.pixels + y * r.stride + (w if depth == 8 else w // 2)]
+        xs = [x for x in range(w) if alpha[row[x] if depth == 8 else (row[x // 2] >> (4 * (x % 2))) & 15]]
+        if xs:
+            first[y], last[y] = xs[0], xs[-1]
+    bands, area = [], 0.0
+    for cy in range(-1, h):
+        rows = (h - 1 if cy < 0 else cy, 0 if cy < 0 else cy, cy + 1 if cy + 1 < h else 0, cy + 1 if cy + 1 < h else h - 1)
+        lo, hi = min(first[k] for k in rows), max(last[k] for k in rows)
+        if hi < 0:
+            continue
+        left, right = -1 if hi == w - 1 else lo - 1, w - 1 if lo == 0 else hi
+        u0, u1, v0, v1 = (left + 0.5) / w, (right + 1.5) / w, (cy + 0.5) / h, (cy + 1.5) / h
+        if bands and bands[-1][3] == v0 and bands[-1][0] == u0 and bands[-1][2] == u1:
+            bands[-1] = bands[-1][:3] + (v1,)
+        else:
+            bands.append((u0, v0, u1, v1))
+        area += (u1 - u0) * (v1 - v0)
+    if bands:
+        r.bands = (w, h, bands, area)
+    return r.bands
+
+
+def cut_to_cells(d, prim, idx, pos, uv, r, data, size):
+    """gxm.c cut_to_cells: an Im3D triangle list blended by As with no test and no depth write, colour written, drawn run by run, each only
+    over its texture's alpha cells (alpha_bands) grown and mapped through the run's own map from UV; a run is the triangles each sharing a
+    vertex with the one before, with one w > 0 at every vertex. Per run: its screen triangles, its bands as quads (four (x, y) corners, as
+    the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None."""
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+    if prim != 4 or main_blend(d) not in (1, 2, 4) or mode != 0 or (d.depthWrite and not no_depth_write) or d.date or not d.mask_all \
+            or r is None:
+        return None
+    cells = alpha_bands(data, r)
+    corners = triangle_corners(prim, idx)
+    if cells is None or not 0 < len(corners) <= CUT_TRIANGLES or len(cells[2]) * 4 > 0xFFFF:
+        return None
+    w, h, bands, area = cells
+    W, H = size
+    screen_uv = {}
+    for t in corners:
+        if any(not pos[k][3] > 0.0 or pos[k][3] != pos[t[0]][3] for k in t):
+            return None
+        for k in t:
+            x, y, _, cw = pos[k]
+            screen_uv[k] = ((f32(x / cw) + 1.0) * 0.5 * W, (1.0 - f32(y / cw)) * 0.5 * H) + tuple(uv[k])
+    covered = sum(abs((screen_uv[b][0] - screen_uv[a][0]) * (screen_uv[c][1] - screen_uv[a][1]) -
+                      (screen_uv[c][0] - screen_uv[a][0]) * (screen_uv[b][1] - screen_uv[a][1])) / 2 for a, b, c in corners)
+    if covered * (1.0 - area) < CLIP_MIN_PIXELS:
+        return None
+    runs, first = [], 0
+    while first < len(corners):
+        end = first + 1
+        while end < len(corners) and set(corners[end]) & set(corners[end - 1]) and pos[corners[end][0]][3] == pos[corners[end - 1][0]][3]:
+            end += 1
+        fit = support_map(w, h, screen_uv, corners[first:end])
+        if fit is None:
+            return None
+        (ox, xu, xv, oy, yu, yv), a, b = fit
+
+        def quad(u0, v0, u1, v1):
+            return [(ox + xu * u + xv * v, oy + yu * u + yv * v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+        drawn = [quad(u0 - a, v0 - b, u1 + a, v1 + b) for u0, v0, u1, v1 in bands]
+        disjoint = [quad(u0 - a, v0 - (0 if k and bands[k - 1][3] == v0 else b), u1 + a, v1 + (0 if k + 1 < len(bands) and bands[k + 1][1] == v1 else b))
+                    for k, (u0, v0, u1, v1) in enumerate(bands)]
+        runs.append((triangles_from(4, idx[first * 3:end * 3], pos, size, d.cull), drawn, disjoint))
+        first = end
+    return runs
 
 
 def triangle_area(t):
@@ -1103,6 +1207,7 @@ def alpha_reads(cap):
         d.seen = None
         if empty:
             drop_unseen(d)
+        d.cells = d.cut_cells if empty and (d.seen is None or d.seen_indices == 0) else None
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
@@ -1370,6 +1475,18 @@ def build_passes(cap, as_of, bench=None, fuse=None):
             if d.seen_indices == 0:
                 continue
             d = with_triangles(d, d.seen)
+        if cutting and d.cells is not None:
+            # gxm.c draw_pass: per run, its cells into the stencil, the ISP alone; then the run's triangles inside them
+            for triangles, drawn, disjoint in d.cells:
+                stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],
+                                         "alpha cells stencil")
+                stencil.indices, stencil.vertices = 6 * len(drawn), 4 * len(drawn)
+                out.append(Pass(stencil, "none", 0, 0, 0))
+                run = with_triangles(d, [t for q in disjoint for t in split_by_polygon(triangles, q)[0]])
+                run.indices = run.vertices = 0
+                out.append(Pass(run, program, blend, depth_test, dw, features=features))
+            out[-1].draw.indices, out[-1].draw.vertices = d.indices, d.vertices
+            continue
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
