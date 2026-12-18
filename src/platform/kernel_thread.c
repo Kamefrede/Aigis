@@ -139,6 +139,9 @@ typedef struct kt_alarm {
 } kt_alarm;
 
 static kt_thread kt_threads[KT_MAX_THREADS + 1];
+/* The highest thread ID ever used: IDs are handed out lowest first and the slots above it were never used, so the scans of the
+ * scheduler (each kernel call runs one or two) stop there. On battle flip 3060 a loading thread makes 1,000 kernel calls. */
+static int32_t kt_thread_top;
 static kt_sema kt_semas[KT_MAX_SEMAS + 1];
 static kt_alarm kt_alarms[KT_MAX_ALARMS + 1];
 static int32_t kt_cur;
@@ -340,6 +343,7 @@ static void kt_init(void) {
         return;
     kt_inited = 1;
     kt_threads[KT_MAIN_ID].used = 1;
+    kt_thread_top = KT_MAIN_ID;
     kt_threads[KT_MAIN_ID].co = p4_coro_adopt();
     if (kt_threads[KT_MAIN_ID].co == NULL)
         kt_fatal("cannot adopt the boot thread as a coroutine");
@@ -367,7 +371,7 @@ static kt_sema *kt_sema_get(int32_t id) {
 static int32_t kt_pick(void) {
     int32_t best = 0;
     int32_t id;
-    for (id = 1; id <= KT_MAX_THREADS; id++) {
+    for (id = 1; id <= kt_thread_top; id++) {
         kt_thread *t = &kt_threads[id];
         if (!t->used || t->state != KT_READY || t->suspended)
             continue;
@@ -382,7 +386,7 @@ static int32_t kt_pick(void) {
 static int32_t kt_sema_waiter(int32_t sema) {
     int32_t best = 0;
     int32_t id;
-    for (id = 1; id <= KT_MAX_THREADS; id++) {
+    for (id = 1; id <= kt_thread_top; id++) {
         kt_thread *t = &kt_threads[id];
         if (!t->used || t->state != KT_WAIT || t->sleeping || t->wait_sema != sema)
             continue;
@@ -397,7 +401,7 @@ static int32_t kt_sema_waiter(int32_t sema) {
 static int32_t kt_head_ready(int32_t prio) {
     int32_t best = 0;
     int32_t id;
-    for (id = 1; id <= KT_MAX_THREADS; id++) {
+    for (id = 1; id <= kt_thread_top; id++) {
         kt_thread *t = &kt_threads[id];
         if (!t->used || t->state != KT_READY || t->suspended || t->priority != prio)
             continue;
@@ -431,7 +435,7 @@ static int kt_next_due(uint64_t *due) {
             have = 1;
         }
     }
-    for (i = 1; i <= KT_MAX_THREADS; i++) {
+    for (i = 1; i <= kt_thread_top; i++) {
         if (kt_threads[i].used && kt_threads[i].state == KT_WAIT && kt_threads[i].wake_ns != 0 &&
             (!have || kt_threads[i].wake_ns < best)) {
             best = kt_threads[i].wake_ns;
@@ -629,7 +633,7 @@ static void kt_service_timers(void) {
         if (kt_pace_pending)
             kt_pace_apply();
     }
-    for (i = 1; i <= KT_MAX_THREADS; i++) {
+    for (i = 1; i <= kt_thread_top; i++) {
         kt_thread *t = &kt_threads[i];
         if (t->used && t->state == KT_WAIT && t->wake_ns != 0 && now >= t->wake_ns)
             kt_make_ready(t, 0);
@@ -836,6 +840,8 @@ int32_t func_00502f60(void *param) {
         p4_guest_stack_free(owned);
         return -1;
     }
+    if (id > kt_thread_top)
+        kt_thread_top = id;
     t = &kt_threads[id];
     p4_guest_stack_free(t->owned_stack);
     p4_coro_destroy(t->co);
