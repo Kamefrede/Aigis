@@ -224,10 +224,10 @@ static void *usse_alloc(SceSize size, int fragment, unsigned int *offset)
 static void *patcher_host_alloc(void *user, SceSize size) { (void)user; return malloc(size); }
 static void patcher_host_free(void *user, void *mem) { (void)user; free(mem); }
 
-/* A bump allocator over one mapped block for vertices and indices, which live for the whole run. */
+/* A bump allocator over one mapped block for start-up data that lives for the whole run (the white texture). */
 static uint8_t *sArena;
 static SceSize sArenaUsed;
-#define ARENA_SIZE (16 * 1024 * 1024)
+#define ARENA_SIZE (4 * 1024)
 
 static void *arena(SceSize size)
 {
@@ -730,7 +730,8 @@ typedef struct {
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
     void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
-    uint16_t *indices;   /* MESH: GPU-visible; IM: CPU, copied into the ring */
+    uint16_t *indices;   /* MESH: GPU-visible unless heapIndices; IM: CPU, copied into the ring */
+    uint8_t heapIndices; /* MESH: a CPU copy (its geometry has no index block), copied into the ring as an Im draw's */
     uint32_t vertexBytes, indexCount;
     float u[60];         /* MESH vertex uniforms */
     float *bones;        /* MESH: boneCount * 12 floats */
@@ -992,7 +993,8 @@ static void mesh_buckets(const Geometry *g, uint32_t *end, uint16_t *all)
 }
 
 /* A geometry's buckets, built at its first draw: its draws then hand GXM a range of its index block. With no room in the index pool, the
- * geometry keeps only its bucket ends and its draws bucket again every frame into the arena. */
+ * geometry keeps only its bucket ends and its draws bucket again every frame into a heap copy, which the frame ring takes. Audit builds
+ * force that with P3GXM_INDEX_FALLBACK=1. */
 static void mesh_index_block(int slot, const Geometry *g)
 {
     const P4PktGeometry *h = g->head;
@@ -1001,7 +1003,13 @@ static void mesh_index_block(int slot, const Geometry *g)
     uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
     mesh_buckets(g, end, all);
     const uint32_t total = end[buckets - 1];
+#if P3GXM_AUDIT
+    static int forced = -1;
+    if (forced < 0) forced = getenv("P3GXM_INDEX_FALLBACK") != NULL && strcmp(getenv("P3GXM_INDEX_FALLBACK"), "1") == 0;
+    uint16_t *block = forced ? NULL : pool_alloc(&sIndexPool, total * sizeof *block);
+#else
     uint16_t *block = pool_alloc(&sIndexPool, total * sizeof *block);
+#endif
     if (block != NULL) {
         memcpy(block, all, total * sizeof *block);
     } else {
@@ -1036,7 +1044,7 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
     uint32_t *again = calloc(buckets, sizeof *again);
     uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
     mesh_buckets(g, again, all);
-    uint16_t *out = arena(*count * 2);
+    uint16_t *out = malloc(*count * 2);
     memcpy(out, all + first, *count * 2);
     free(again);
     free(all);
@@ -1134,6 +1142,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     d->vertices = v;
     d->indices = indices;
+    d->heapIndices = sMeshIndices[slot] == NULL;
     d->indexCount = indexCount;
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
 
@@ -1964,14 +1973,14 @@ static struct {
 } sBench;
 static float sDrawArea[MAX_DRAWS];
 
-/* Indices live in a mesh index block (sIndexPool holds nothing else), the arena (a mesh whose block found no room) or the frame ring (Im,
- * quads). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
+/* Indices live in a mesh index block (sIndexPool holds nothing else) or the frame ring (Im, quads, a mesh whose geometry has no index
+ * block). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
  * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Exiting with a line in the log is the better failure. */
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
     const uint8_t *at = indices;
-    const int inArena = at >= sArena && at + count * 2u <= sArena + ARENA_SIZE, inRing = at >= sRing[sFrameContext] && at + count * 2u <= sRing[sFrameContext] + RING_SIZE;
-    if (!inArena && !inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
+    const int inRing = at >= sRing[sFrameContext] && at + count * 2u <= sRing[sFrameContext] + RING_SIZE;
+    if (!inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
 #if P3GXM_AUDIT
     if ((freed_span(&sFreed[0], at) || freed_span(&sFreed[1], at) || freed_span(&sQuarantine, at)) && sAuditTrips++ < 20)
         say("p3gxm: audit: frame %u draws from a freed index span\n", sBuildSerial);
@@ -2083,7 +2092,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
         /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
         const void *stream = d->kind == MESH ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
-        const void *idx = d->kind == MESH ? d->indices : ring(&used, d->indices, d->indexCount * 2);
+        const void *idx = d->kind == MESH && !d->heapIndices ? d->indices : ring(&used, d->indices, d->indexCount * 2);
         sceGxmSetVertexProgram(sCtx, d->vp);
         sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
         sceGxmSetVertexStream(sCtx, 0, stream);
@@ -2292,7 +2301,6 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
 
 /* ---- Live: the game's packet streams, one per flip, from the render thread (live.c) ---- */
 
-static SceSize sArenaMark;
 static unsigned sLiveFrames;
 static uint32_t sLiveFirstAsset; /* the asset number the last live stream started at */
 static int sLiveDate = DATE_STENCIL;
@@ -2471,7 +2479,6 @@ int p3gxm_live_open(int gpuTiming)
     for (int c = 0; c < CONTEXTS; c++) sRing[c] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
     live_surfaces();
     build_programs();
-    sArenaMark = sArenaUsed;
     sNotify = sceGxmGetNotificationRegion();
     for (int i = 0; i < 2 + CONTEXTS; i++) sNotify[i] = 0;
     say("p3gxm: live back half open, %ux%u, shaders ready\n", WIDTH, HEIGHT);
@@ -2496,7 +2503,8 @@ int p3gxm_live_open(int gpuTiming)
     return 0;
 }
 
-/* The draws of the frame before: Im vertices and indices, and bones, are the frame's own (an extra pass shares its base's bones). */
+/* The draws of the frame before: Im vertices and indices, mesh bones and heap indices, are the frame's own (an extra pass shares its
+ * base's bones and indices). */
 static void frame_reset(void)
 {
     for (unsigned i = 0; i < sDrawCount; i++) {
@@ -2504,12 +2512,13 @@ static void frame_reset(void)
         if (d->kind != MESH) {
             free(d->vertices);
             free(d->indices);
-        } else if (i == 0 || d->bones != sDraws[i - 1].bones) {
-            free(d->bones);
+            continue;
         }
+        const Draw *before = i > 0 ? &sDraws[i - 1] : NULL;
+        if (before == NULL || d->bones != before->bones) free(d->bones);
+        if (d->heapIndices && (before == NULL || d->indices != before->indices)) free(d->indices);
     }
     sDrawCount = 0;
-    sArenaUsed = sArenaMark;
 }
 
 /* Waits until the frame with this serial has retired: its main scene's fragment work is done. */
