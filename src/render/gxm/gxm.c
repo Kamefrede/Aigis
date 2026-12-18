@@ -474,6 +474,64 @@ static const char *mesh_source(unsigned v)
     return sMeshText[v];
 }
 
+/* Each mesh draw runs the mesh program with its uniform switches decided at compile time, as each draw's fragment program holds only what
+ * it uses (fragment_source): the generic program ran its every feature for every vertex, 111 instructions where a rigid unlit draw needs
+ * 11. Each program is the generic program's arithmetic in its order for the switches' values, so its outputs are the generic program's
+ * for the draws it serves. A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
+ * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
+ * through each vertex's index. Lighting replaces the colour the prelit scale makes, so no program has both. The environment pass
+ * (u[14].w) stays on the generic program: its own program moved one date94-1583 pixel by 1 (vertex-cost research, 04e3942). Every
+ * program writes the generic program's outputs, so the fragment programs, patched against the generic program, serve them all. */
+enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MESH_PROGRAMS = 32 };
+
+static char sMeshProgramText[2048];
+
+static const char *mesh_program_source(unsigned s)
+{
+    const char *normal = s & MV_LIT ? ", float3 normal" : "";
+    char skin[768];
+    if (s & MV_SKINNED)
+        snprintf(skin, sizeof skin,
+                 "    float3 sp = float3(0.0f, 0.0f, 0.0f), sn = float3(0.0f, 0.0f, 0.0f);\n"
+                 "    for (int k = 0; k < 4; k++) {\n"
+                 "        int b = (int)boneIndex[k] * 3;\n"
+                 "        float w = boneWeight[k];\n"
+                 "        sp += w * float3(dot(palette.m[b], g), dot(palette.m[b + 1], g), dot(palette.m[b + 2], g));\n"
+                 "%s"
+                 "    }\n",
+                 s & MV_LIT ? "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n" : "");
+    else
+        snprintf(skin, sizeof skin,
+                 "    float3 sp = float3(dot(palette.m[0], g), dot(palette.m[1], g), dot(palette.m[2], g));\n"
+                 "%s",
+                 s & MV_LIT ? "    float3 sn = float3(dot(palette.m[0].xyz, normal), dot(palette.m[1].xyz, normal), dot(palette.m[2].xyz, normal));\n" : "");
+    snprintf(sMeshProgramText, sizeof sMeshProgramText,
+             "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
+             "void main(float3 position%s, float2 %s, float4 prelit%s, uniform float4 u[15],\n"
+             "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
+             "{\n"
+             "    float4 g = float4(position, 1.0f);\n"
+             "%s"
+             "    float4 p = float4(sp, 1.0f);\n"
+             "    oPos = float4(dot(u[0], p), dot(u[1], p), dot(u[2], p), dot(u[3], p));\n"
+             "%s"
+             "    float4 c = prelit;\n"
+             "%s%s"
+             "    oCol = c * u[9];\n"
+             "    float2 t = %s;\n"
+             "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n"
+             "    oFog = %s;\n"
+             "}\n",
+             s & MV_SKINNED ? 3 * MAX_BONES : 3, normal, s & MV_UV2 ? "uv2" : "uv", s & MV_SKINNED ? ", float4 boneIndex, float4 boneWeight" : "", skin,
+             s & MV_LIT ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
+                          "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
+                        : "",
+             s & MV_PRELIT_SCALE ? "    c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n" : "",
+             s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv",
+             s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f");
+    return sMeshProgramText;
+}
+
 /* Im2D (converted to clip space on the CPU) and Im3D (clip space as recorded), streamed through the per-frame ring, with each vertex's fog
  * factor (1: none), computed on the CPU (add_im). */
 static const char kImSource[] =
@@ -770,6 +828,8 @@ typedef struct {
     uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
+    const SceGxmProgramParameter *uniforms; /* MESH: vp's u */
+    uint8_t rigid;       /* MESH: an unskinned geometry, every vertex bone 0 with weight 1 (mesh_vertices) */
     void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
     uint16_t *indices;   /* MESH: GPU-visible unless heapIndices; IM: CPU, copied into the ring */
     uint8_t heapIndices; /* MESH: a CPU copy (its geometry has no index block), copied into the ring as an Im draw's */
@@ -1390,6 +1450,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
      * and a skinned one drawn without bones, is placed by the world matrix. */
     static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     d->boneCount = h->boneCount > 0 ? h->boneCount : 1;
+    d->rigid = h->boneCount == 0;
     const P4PktDrawMesh *last = sPaletteMesh;
     if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
         words_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, (size_t)m->boneCount * 16)) {
@@ -2383,6 +2444,12 @@ static SceGxmVertexProgram *sMeshVp, *sImVp;
 static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sMeshU, *sTex;
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
+/* mesh_program_source's programs by switches; vp NULL for a set no draw takes (lit and prelit-scaled) */
+static struct {
+    Program program;
+    SceGxmVertexProgram *vp;
+    const SceGxmProgramParameter *u;
+} sMeshPrograms[MESH_PROGRAMS];
 
 /* fragment_source's programs, and the uniforms each has (NULL: none). */
 typedef struct {
@@ -2442,29 +2509,64 @@ static void build_fragment_variants(void)
     }
 }
 
+/* The MeshVertex attributes p reads: a mesh program that does not light, skin or read one of the UV sets has no parameter for them. */
+static SceGxmVertexProgram *mesh_vertex_program(const Program *p)
+{
+    static const struct {
+        const char *name;
+        unsigned short offset;
+        SceGxmAttributeFormat format;
+        unsigned char count;
+    } kLayout[] = {
+        {"position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3},  {"normal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3},
+        {"uv", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},       {"prelit", 32, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+        {"boneIndex", 36, SCE_GXM_ATTRIBUTE_FORMAT_U8, 4}, {"boneWeight", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4},
+        {"uv2", 56, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
+    };
+    SceGxmVertexAttribute attributes[7];
+    unsigned count = 0;
+    for (unsigned a = 0; a < 7; a++) {
+        const SceGxmProgramParameter *found = sceGxmProgramFindParameterByName(p->gxp, kLayout[a].name);
+        if (found == NULL) continue;
+        attributes[count++] = (SceGxmVertexAttribute){0, kLayout[a].offset, kLayout[a].format, kLayout[a].count,
+                                                      (unsigned short)sceGxmProgramParameterGetResourceIndex(found)};
+    }
+    const SceGxmVertexStream stream = {sizeof(MeshVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+    SceGxmVertexProgram *vp = NULL;
+    const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, p->id, attributes, count, &stream, 1, &vp);
+    if (err < 0) fail("mesh vertex program", err);
+    return vp;
+}
+
+static void build_mesh_programs(void)
+{
+    for (unsigned s = 0; s < MESH_PROGRAMS; s++) {
+        if ((s & MV_LIT) && (s & MV_PRELIT_SCALE)) continue;
+        char name[48];
+        snprintf(name, sizeof name, "mesh-%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
+                 s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "");
+        if (!program(name, mesh_program_source(s), 0, &sMeshPrograms[s].program)) fail("mesh program", (int)s);
+        sMeshPrograms[s].vp = mesh_vertex_program(&sMeshPrograms[s].program);
+        sMeshPrograms[s].u = param(sMeshPrograms[s].program.gxp, "u");
+    }
+}
+
 static void build_programs(void)
 {
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg)) fail("shaders", 0);
+    build_mesh_programs();
     build_fragment_variants();
-    SceGxmVertexAttribute mesh[7], im[4];
-    attribute(&mesh[0], &sMeshProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
-    attribute(&mesh[1], &sMeshProg, "normal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
-    attribute(&mesh[2], &sMeshProg, "uv", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
-    attribute(&mesh[3], &sMeshProg, "prelit", 32, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4);
-    attribute(&mesh[4], &sMeshProg, "boneIndex", 36, SCE_GXM_ATTRIBUTE_FORMAT_U8, 4);
-    attribute(&mesh[5], &sMeshProg, "boneWeight", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
-    attribute(&mesh[6], &sMeshProg, "uv2", 56, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    SceGxmVertexAttribute im[4];
     attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[2], &sImProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
     attribute(&im[3], &sImProg, "fog", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 1);
-    const SceGxmVertexStream meshStream = {sizeof(MeshVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
-    int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sMeshProg.id, mesh, 7, &meshStream, 1, &sMeshVp);
-    if (err < 0) fail("mesh vertex program", err);
-    err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 4, &imStream, 1, &sImVp);
+    const SceGxmVertexStream imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+    sMeshVp = mesh_vertex_program(&sMeshProg);
+    const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 4, &imStream, 1, &sImVp);
     if (err < 0) fail("im vertex program", err);
     sMeshU = param(sMeshProg.gxp, "u");
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
@@ -2473,15 +2575,31 @@ static void build_programs(void)
     sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
 }
 
-/* Each draw's fragment programs: the variant with what it uses, blended and masked as it draws. A clear has the white texture, no fog, FIX 1
- * and no test: the vertex colour alone. */
+/* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source). */
+static void assign_mesh_program(Draw *d)
+{
+    if (d->u[59] > 0.0f) {
+        d->vp = sMeshVp;
+        d->uniforms = sMeshU;
+        return;
+    }
+    const unsigned lit = d->u[19] > 0.5f ? MV_LIT : 0u;
+    const unsigned s = (d->rigid ? 0u : MV_SKINNED) | lit | (!lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (d->u[42] > 0.5f ? MV_FOG : 0u) |
+                       (d->u[58] > 0.5f ? MV_UV2 : 0u);
+    d->vp = sMeshPrograms[s].vp;
+    d->uniforms = sMeshPrograms[s].u;
+}
+
+/* Each draw's programs: its mesh program (assign_mesh_program), and its fragment programs: the variant with what it uses, blended and
+ * masked as it draws. A clear has the white texture, no fog, FIX 1 and no test: the vertex colour alone. */
 static void assign_programs(void)
 {
     const void *white = sceGxmTextureGetData(&sWhite);
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         const Program *vp = d->kind == MESH ? &sMeshProg : &sImProg;
-        d->vp = d->kind == MESH ? sMeshVp : sImVp;
+        if (d->kind == MESH) assign_mesh_program(d);
+        else d->vp = sImVp;
         const unsigned features = (sceGxmTextureGetData(&d->texture) != white ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
@@ -2491,6 +2609,23 @@ static void assign_programs(void)
         /* The layer's As: the texel's alpha times the vertex colour's (fog and FIX touch RGB alone), the vertex colour's when every texel's is 1. */
         if (d->clip == CLIP_LAYER) d->fill = blended_with(d->textureOpaque ? 0u : FP_TEXTURE, vp, 0, SCE_GXM_COLOR_MASK_A);
     }
+}
+
+/* The mesh draws per mesh program, by switches (MV_*; "generic": the generic program), as gpu-model.py's MESH_INSTRUCTIONS keys them. */
+static void say_mesh_programs(const char *who)
+{
+    unsigned draws[MESH_PROGRAMS + 1] = {0};
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        if (sDraws[i].kind != MESH) continue;
+        unsigned s = 0;
+        while (s < MESH_PROGRAMS && sMeshPrograms[s].vp != sDraws[i].vp) s++;
+        draws[s]++;
+    }
+    char line[512];
+    int used = snprintf(line, sizeof line, "generic %u", draws[MESH_PROGRAMS]);
+    for (unsigned s = 0; s < MESH_PROGRAMS; s++)
+        if (draws[s] != 0 && used < (int)sizeof line) used += snprintf(line + used, sizeof line - (size_t)used, ", %02x %u", s, draws[s]);
+    say("%s: mesh draws per mesh program: %s\n", who, line);
 }
 
 /* ---- The frame ---- */
@@ -2792,7 +2927,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         if (d->kind == MESH) {
             void *ub;
             sceGxmReserveVertexDefaultUniformBuffer(sCtx, &ub);
-            sceGxmSetUniformDataF(ub, sMeshU, 0, 60, d->u);
+            sceGxmSetUniformDataF(ub, d->uniforms, 0, 60, d->u);
             if (d->bones != paletteBones) {
                 palette = ring(&used, d->bones, d->boneCount * 12 * sizeof(float));
                 paletteBones = d->bones;
@@ -2971,6 +3106,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     build_programs();
     assign_programs();
     say_programs("p3replay");
+    say_mesh_programs("p3replay");
 
     sNotify = sceGxmGetNotificationRegion();
     sNotify[0] = sNotify[1] = 0;

@@ -76,9 +76,20 @@ PARAMS = {
 # The SGX's post-transform vertex cache, modelled as a FIFO of this many vertices per sceGxmDraw (UNVERIFIED: the vertex-cost research,
 # claude/vertex-cost-research 04e3942, fitted 16 on the hardware windows better than 8; the size is not documented).
 VERTEX_CACHE = 16
-# Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a and at main,
-# whose every draw ran it.
+# Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a, whose
+# every mesh pass ran it, and at main, where the environment pass runs it; every other pass runs gxm.c mesh_program_source's program for
+# its switches (the second UV set costs nothing).
 GENERIC_INSTRUCTIONS = {"c0f545a": 94, "main": 111}
+MV_SKINNED, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_UV2 = 1, 2, 4, 8, 16
+MESH_INSTRUCTIONS = {0: 11, MV_LIT: 25, MV_PRELIT_SCALE: 20, MV_FOG: 16, MV_LIT | MV_FOG: 30, MV_PRELIT_SCALE | MV_FOG: 25,
+                     MV_SKINNED: 41, MV_SKINNED | MV_LIT: 68, MV_SKINNED | MV_PRELIT_SCALE: 52, MV_SKINNED | MV_FOG: 46,
+                     MV_SKINNED | MV_LIT | MV_FOG: 71, MV_SKINNED | MV_PRELIT_SCALE | MV_FOG: 57}
+
+
+def program_instructions(d, as_of):
+    if as_of == "c0f545a" or d.mesh_switches is None:
+        return GENERIC_INSTRUCTIONS[as_of]
+    return MESH_INSTRUCTIONS[d.mesh_switches & ~MV_UV2]
 
 
 # ---- The capture -------------------------------------------------------------------------------------------------------------------------
@@ -179,6 +190,7 @@ class Geometry:
         a += boneIndexBytes
         self.boneWeights = a
         self.data = data
+        self.lit = (self.flags & 0x30) == 0x30 and normalBytes != 0  # gxm.c geometry_lit
         self.prelit_alpha_min = 1.0 if self.prelitBytes == 0 else -1.0
         if self.prelitBytes != 0 and self.prelitBytes >= self.vertexCount * 4:
             self.prelit_alpha_min = f32(min(data[self.prelit + i * 4 + 3] for i in range(self.vertexCount)) / 255.0)
@@ -243,6 +255,7 @@ class Draw:
         self.indices = 0      # indices the GPU walks per pass
         self.vertices = 0     # distinct vertices the GPU shades per pass (mesh: the bucket's; Im: the vertex count)
         self.tris = None      # mesh: the bucket's triangles (vertex index triples) in the order the GPU walks them
+        self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
@@ -309,6 +322,7 @@ class Capture:
             raise SystemExit(f"{path}: not a version 5 capture (tag {tag}, magic {magic:#x}, version {version})")
         self.draws = []
         self.targets = {0: (WIDTH, HEIGHT)}   # pass -> surface size
+        self.lights = False                   # a lights record came: gxm.c add_mesh lights a lit geometry from then on
         self._read()
 
     def _read(self):
@@ -368,6 +382,8 @@ class Capture:
                 cur = 0
             elif tag == 16:
                 material = body
+            elif tag == 7:
+                self.lights = True
             elif tag == 2:
                 self.draws.append(self._clear(cur, 3))
             elif tag == 5:
@@ -527,7 +543,10 @@ class Capture:
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
         d.skinned = g.boneCount > 0 and bone_count > 0
-        key = (geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
+        prelit_unlit = g.prelitBytes != 0 and not g.lit
+        d.mesh_switches = ((0 if g.boneCount == 0 else MV_SKINNED) | (MV_LIT if g.lit and self.lights else 0) | (MV_FOG if s.fog else 0) |
+                           (MV_PRELIT_SCALE if prelit_unlit and s.texture != NONE else 0))
+        key =(geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
         cached = palette_cache.get(key)
         if cached is None:
             bones = palette(g, world, data, nodes_at, bone_count)
@@ -554,10 +573,12 @@ class Capture:
             p.blend = 1 if (dsrc, ddst) == (5, 6) else 2
             p.depthWrite = 0
             _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
+            p.mesh_switches = base.mesh_switches & ~MV_PRELIT_SCALE | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
             self.draws.append(p)
         if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and (env_alpha & 0xFF) == 0x68 and env_fix == 0x80:
             p = extra_pass(base, "env")
             p.blend = 3
+            p.mesh_switches = None
             _, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
             self.draws.append(p)
 
@@ -1113,7 +1134,7 @@ def build_passes(cap, as_of, bench=None):
     for plist in passes.values():
         for p in plist:
             if p.draw.kind == MESH:
-                p.instructions = GENERIC_INSTRUCTIONS[as_of]
+                p.instructions = program_instructions(p.draw, as_of)
     return passes
 
 
