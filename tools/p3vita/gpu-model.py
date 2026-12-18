@@ -2,7 +2,7 @@
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
     gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S]
-    gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_vertex_ns on one scene window; prints both fits and the
+    gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
 
@@ -25,6 +25,9 @@ seed covers the union of its draws' boxes (gxm.c mesh_box, im_box), not the whol
 by that alpha after it (gxm.c clip_to_support) shade only inside the stamp's alpha-support polygon, which a stencil draw with the fragment
 program disabled marks first, and the layer is drawn again outside it, blending off, for its alpha write, unless a later draw rewrites
 every alpha before any draw reads it (gxm.c alpha_rewritten).
+
+A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
+costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns).
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -49,7 +52,7 @@ COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
-# here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_vertex_ns from town 1351-1500's vertex time), so
+# here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
 # a prediction needs no evidence files. Fragment ms = gpu - vertex of each bench variant, less the empty scene's.
 PARAMS = {
     "frame_ms": 1.286,         # fragment phase of a main scene with any draw, over an empty scene's (tile setup and store)
@@ -61,10 +64,21 @@ PARAMS = {
     "vertex0_ms": 0.6214,      # vertex phase of an empty scene
     "draw_us": 2.009,          # vertex phase per sceGxmDraw
     "bin_ms": 0.07045,         # vertex phase per 960x544 of on-screen triangle area (tiling)
-    "mesh_vertex_ns": 342.2,   # per mesh vertex a pass shades (skinning loop, lighting, fog), fitted on town's perf `vertex` field
+    # per vertex a mesh pass shades (a miss of the post-transform cache, VERTEX_CACHE): mesh_shade_ns + mesh_instruction_ns per primary
+    # instruction of its program. The intercept is the lessons' simple program (48 ns a vertex, research/vita-port-lessons.md "GPU cost") less
+    # its instructions; the slope is fitted on town 1351-1500's vertex time at c0f545a's 94-instruction program (203 ns a miss)
+    "mesh_shade_ns": 34.0,
+    "mesh_instruction_ns": 1.80,
     # what dropping the discard (and its compare) saves a fragment, a variant with no test against its tested one; 0 models "saves nothing"
     "discard_ns": DISCARD_NS_GUESS,
 }
+
+# The SGX's post-transform vertex cache, modelled as a FIFO of this many vertices per sceGxmDraw (UNVERIFIED: the vertex-cost research,
+# claude/vertex-cost-research 04e3942, fitted 16 on the hardware windows better than 8; the size is not documented).
+VERTEX_CACHE = 16
+# Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a and at main,
+# whose every draw ran it.
+GENERIC_INSTRUCTIONS = {"c0f545a": 94, "main": 111}
 
 
 # ---- The capture -------------------------------------------------------------------------------------------------------------------------
@@ -228,6 +242,7 @@ class Draw:
         self.triangles = []   # screen triangles: (x0, y0, z0, x1, y1, z1, x2, y2, z2), GL winding sign kept by vertex order
         self.indices = 0      # indices the GPU walks per pass
         self.vertices = 0     # distinct vertices the GPU shades per pass (mesh: the bucket's; Im: the vertex count)
+        self.tris = None      # mesh: the bucket's triangles (vertex index triples) in the order the GPU walks them
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
@@ -523,6 +538,7 @@ class Capture:
         idx = [i for t in tris for i in t]
         d.indices = len(idx)
         d.vertices = len(set(idx))
+        d.tris = tris
         d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
         d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         self.draws.append(d)
@@ -1000,7 +1016,7 @@ def with_triangles(d, triangles, label=None):
 class Pass:
     """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
     the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
-    __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded")
+    __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded", "instructions")
 
     def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
@@ -1008,6 +1024,7 @@ class Pass:
         discards_or_reads = program in ("uber", "seed", "feedback") or (features is not None and features[1])
         self.opaque = not discards_or_reads and blend == 0 and (draw.mask_all or draw.mask_none)
         self.rasterised = self.shaded = 0.0
+        self.instructions = 0  # mesh: the primary instructions of its vertex program
 
 
 def joined_clear(before, clear):
@@ -1093,6 +1110,10 @@ def build_passes(cap, as_of, bench=None):
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
             out.append(Pass(d, fail_program, blend, depth_test, 0, second=True, features=features if fail_program == "fp" else None))
+    for plist in passes.values():
+        for p in plist:
+            if p.draw.kind == MESH:
+                p.instructions = GENERIC_INSTRUCTIONS[as_of]
     return passes
 
 
@@ -1239,6 +1260,31 @@ def fragment_ns(program, blend, params, features=None):
     raise ValueError(program)
 
 
+def cache_misses(indices, size):
+    """Vertices a FIFO post-transform cache of `size` entries shades for an index stream."""
+    fifo, held, misses = [], set(), 0
+    for i in indices:
+        if i in held:
+            continue
+        misses += 1
+        fifo.append(i)
+        held.add(i)
+        if len(fifo) > size:
+            held.discard(fifo.pop(0))
+    return misses
+
+
+_shades = {}
+
+
+def shades(tris):
+    """Vertices a mesh pass over these triangles shades (VERTEX_CACHE)."""
+    key = id(tris)
+    if key not in _shades:
+        _shades[key] = (tris, cache_misses([i for t in tris for i in t], VERTEX_CACHE))
+    return _shades[key][1]
+
+
 def cost(cap, passes, params):
     """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
     out = {}
@@ -1254,7 +1300,7 @@ def cost(cap, passes, params):
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             v_ms = params["draw_us"] * 1e-3 + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
             if d.kind == MESH:
-                v_ms += params["mesh_vertex_ns"] * d.vertices * 1e-6
+                v_ms += (params["mesh_shade_ns"] + params["mesh_instruction_ns"] * p.instructions) * shades(d.tris) * 1e-6
             frag += f_ms
             vert += v_ms
             rows.append((f_ms + v_ms, f_ms, v_ms, p, klass(p, d)))
@@ -1384,7 +1430,8 @@ def fit_bench(scale, verbose=True):
     vx = solve(vert_rows, vert_y)
     empty_f = measured["limit-0-empty-scene"][0] - measured["limit-0-empty-scene"][1]
     params = {"frame_ms": fx[0] + empty_f, "uber_blend": fx[1], "blend": fx[2], "tex_blend": fx[3], "col_blend": fx[4], "isp": 0.0,
-              "vertex0_ms": vx[0], "draw_us": vx[1], "bin_ms": vx[2], "mesh_vertex_ns": 0.0, "discard_ns": DISCARD_NS_GUESS}
+              "vertex0_ms": vx[0], "draw_us": vx[1], "bin_ms": vx[2], "mesh_shade_ns": 0.0, "mesh_instruction_ns": 0.0,
+              "discard_ns": DISCARD_NS_GUESS}
     if verbose:
         print("menu bench fit (menu-520 as f960ea2/c0f545a drew it; fragment = gpu - vertex):")
         print(f"  {'variant':38} {'passes':>6} {'shaded M':>9} {'gpu ms':>7} {'model':>7} {'err':>6}   {'vertex':>6} {'model':>6}")
@@ -1425,8 +1472,9 @@ def window(run, frames):
     raise SystemExit(f"no perf window {frames} in {run}")
 
 
-def mesh_vertices(passes):
-    return sum(p.draw.vertices for p in passes[0] if p.draw.kind == MESH)
+def mesh_shades(passes):
+    """Vertices the main scene's mesh passes shade."""
+    return sum(shades(p.draw.tris) for p in passes[0] if p.draw.kind == MESH)
 
 
 def scene_runs(scale, as_of="c0f545a"):
@@ -1444,17 +1492,19 @@ def scene_runs(scale, as_of="c0f545a"):
 
 
 def calibrate_scenes(params, scale):
-    """Fits mesh_vertex_ns on VERTEX_FIT_SCENE's vertex time; every fragment number is a held-out prediction from the bench fit. A window
-    with several captures is compared with the mean of their predictions."""
+    """Fits mesh_instruction_ns on VERTEX_FIT_SCENE's vertex time, mesh_shade_ns held at PARAMS'; every fragment number is a held-out
+    prediction from the bench fit. A window with several captures is compared with the mean of their predictions."""
     runs = scene_runs(scale)
-    zero = dict(params, mesh_vertex_ns=0.0)
+    params["mesh_shade_ns"] = PARAMS["mesh_shade_ns"]
+    zero = dict(params, mesh_shade_ns=0.0, mesh_instruction_ns=0.0)
     for name, run, frames, caps in runs:
         if name == VERTEX_FIT_SCENE:
             got = window(run, frames)
             v0 = sum(totals(cost(c, p, zero))[0] for c, p in caps) / len(caps)
-            verts = sum(mesh_vertices(p) for _, p in caps) / len(caps)
-            params["mesh_vertex_ns"] = (got[2] - v0) / verts * 1e6
-    print(f"scenes at c0f545a (mesh_vertex_ns {params['mesh_vertex_ns']:.0f} fitted on {VERTEX_FIT_SCENE}'s vertex time; "
+            shaded = sum(mesh_shades(p) for _, p in caps) / len(caps)
+            per_shade = (got[2] - v0) / shaded * 1e6
+            params["mesh_instruction_ns"] = (per_shade - params["mesh_shade_ns"]) / GENERIC_INSTRUCTIONS["c0f545a"]
+    print(f"scenes at c0f545a (mesh_instruction_ns {params['mesh_instruction_ns']:.2f} fitted on {VERTEX_FIT_SCENE}'s vertex time; "
           "every fragment ms held out):")
     print(f"  {'hardware window':18} {'captures':15} {'gpu':>6} {'p95':>6} {'vertex':>6} | {'model':>6} {'err':>5} {'vertex':>6} {'err':>5} "
           f"{'frag':>6} {'meas':>6} {'err':>5}")
