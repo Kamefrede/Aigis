@@ -269,10 +269,6 @@ def alpha_test_c0f(test1, date):
 BLEND = {0x00: 0, 0x44: 1, 0x48: 2, 0x68: 3, 0x42: 4, 0x62: 9, 0x52: 5, 0x54: 6, 0x58: 7, 0x6A: 8}
 
 
-def gs_alpha(a):
-    return 1.0 if a >= 128.0 else f32(a * 2.0 / 255.0)
-
-
 class Capture:
     def __init__(self, path):
         self.path = Path(path)
@@ -409,7 +405,7 @@ class Capture:
                 y = math.floor(f[1] * 16.0) / 16.0 + 0.5
                 depth = (1.0 - min(max(f[2], 0.0), 65535.0) / 65535.0) * 0.999
                 pos.append((x / canvas[0] * 2.0 - 1.0, 1.0 - y / canvas[1] * 2.0, depth * 2.0 - 1.0, 1.0))
-                va = gs_alpha(f[11])
+                va = f32(f[11] / 255.0)
             else:
                 pos.append(f[0:4])
                 va = f[7]

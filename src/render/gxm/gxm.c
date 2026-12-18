@@ -1463,8 +1463,6 @@ static int gxm_primitive(uint32_t gl, SceGxmPrimitiveType *out)
     }
 }
 
-static float gs_alpha(float a) { return a >= 128.0f ? 1.0f : a * 2.0f / 255.0f; }
-
 /* 1 when an Im2D draw samples a frame raster at the pixel each fragment covers: every vertex's UV is its canvas position over the canvas, to a
  * GS subpixel (1/16). Only GS ALPHA 0x58 with every fragment and channel written is drawn this way; another frame-raster draw is reported
  * and still samples the frame presented last on the live path. */
@@ -1501,12 +1499,16 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     ImVertex *out = malloc(im->vertexCount * sizeof *out);
     for (uint32_t i = 0; i < im->vertexCount; i++) {
         const float *f = (const float *)(vertices + i * im->vertexSize);
-        if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 with GS alpha */
-            /* As p4gl_im2d.c: the GS's 12.4 position, a vertex on a pixel centre, and the GS Z kept off the far plane. */
+        if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 */
+            /* As p4gl_im2d.c: the GS's 12.4 position, a vertex on a pixel centre, and the GS Z kept off the far plane. The colour is
+             * RenderWare's byte, alpha too: 255 is the GS's 0x80 (1.0), as p4gl_im2d.c and Im3D below read it, and as RenderWare scales
+             * its own alpha reference (rwcore.c FUN_004d6b90, rwRENDERSTATEALPHATESTFUNCTIONREF: AREF = ref * 128 / 255). Read as a GS
+             * byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %)
+             * hid the battle it fades in over. */
             const float x = floorf(f[0] * 16.0f) / 16.0f + 0.5f, y = floorf(f[1] * 16.0f) / 16.0f + 0.5f;
             const float depth = (1.0f - fminf(fmaxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
             const float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
-            const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, gs_alpha(f[11])};
+            const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, f[11] / 255.0f};
             memcpy(out[i].pos, p, sizeof p);
             memcpy(out[i].col, c, sizeof c);
             out[i].uv[0] = f[4];
