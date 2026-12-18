@@ -419,15 +419,16 @@ static const char *mesh_source(unsigned v)
     return sMeshText[v];
 }
 
-/* Im2D (converted to clip space on the CPU) and Im3D (clip space as recorded), streamed through the per-frame ring. */
+/* Im2D (converted to clip space on the CPU) and Im3D (clip space as recorded), streamed through the per-frame ring, with each vertex's fog
+ * factor (1: none), computed on the CPU (add_im). */
 static const char kImSource[] =
-    "void main(float4 position, float4 colour, float2 uv,\n"
+    "void main(float4 position, float4 colour, float2 uv, float fog,\n"
     "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
     "{\n"
     "    oPos = position;\n"
     "    oCol = colour;\n"
     "    oUv = uv;\n"
-    "    oFog = 1.0f;\n"
+    "    oFog = fog;\n"
     "}\n";
 
 /* The stencil seed: passes (writes the stencil reference) only where the live pixel's alpha has GS bit 7 (stored 255). */
@@ -694,7 +695,7 @@ static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its firs
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
 
 typedef struct {
-    float pos[4], col[4], uv[2];
+    float pos[4], col[4], uv[2], fog;
 } ImVertex;
 
 static Draw sDraws[MAX_DRAWS];
@@ -1138,7 +1139,7 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
     return drawable;
 }
 
-static int add_im(uint32_t tag, const P4PktDrawIm *im, float canvasW, float canvasH)
+static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, float canvasW, float canvasH)
 {
     const uint8_t *vertices = (const uint8_t *)(im + 1);
     const uint8_t *indices = vertices + im->vertexCount * im->vertexSize;
@@ -1161,12 +1162,16 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, float canvasW, float canv
             memcpy(out[i].col, c, sizeof c);
             out[i].uv[0] = f[4];
             out[i].uv[1] = f[5];
+            out[i].fog = 1.0f;
         } else { /* P4ClipVertex: clip space, colour 0..1 */
             /* The RenderWare vertex byte over 255, alpha too: RW's 255 is the GS's 0x80 (1.0), as p4gl_im3d.c blends and tests it. Read
              * as a GS byte (doubled), the additive layers of a summon's flash blended at twice their weight and saturated to white. */
             memcpy(out[i].pos, f, 16);
             memcpy(out[i].col, f + 4, 16);
             memcpy(out[i].uv, f + 8, 8);
+            /* While FOGENABLE is on, p4gl_im3d.c fogs Im3D and PTank draws as the meshes are fogged (u[10]): linear in the camera depth w,
+             * from the fog plane to the far plane. */
+            out[i].fog = im->state.fog ? fminf(fmaxf((cam->farPlane - f[3]) / fmaxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
         }
     }
     float alphaMin = 1.0f;
@@ -1211,6 +1216,7 @@ static void add_clear(const P4PktClear *c)
         memcpy(q[i].pos, p, sizeof p);
         for (int k = 0; k < 4; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
         q[i].uv[0] = q[i].uv[1] = 0.0f;
+        q[i].fog = 1.0f;
     }
     d->vertices = q;
     d->vertexBytes = sizeof(ImVertex) * 4;
@@ -1388,7 +1394,7 @@ static int read_capture(const uint8_t *data, size_t size)
             const int onTarget = sPass > 0 && sPass < MAX_PASSES;
             const float canvasW = onTarget ? (float)sTargetW[sPassSlot[sPass]] : (float)file->canvasWidth;
             const float canvasH = onTarget ? (float)sTargetH[sPassSlot[sPass]] : (float)file->canvasHeight;
-            if (!add_im(chunk->tag, im, canvasW, canvasH)) break;
+            if (!add_im(chunk->tag, im, &camera, canvasW, canvasH)) break;
             ims++;
             afterAlphaWrite = im->state.frameMask == 0x00ffffffu;
             if (afterAlphaWrite) sDraws[sDrawCount - 1].group = G_DATE;
@@ -1696,7 +1702,7 @@ static void build_programs(void)
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("frag", kFragmentSource, 1, &sFragProg) ||
         !program("frag-untested", kUntestedSource, 1, &sUntestedProg))
         fail("shaders", 0);
-    SceGxmVertexAttribute mesh[7], im[3];
+    SceGxmVertexAttribute mesh[7], im[4];
     attribute(&mesh[0], &sMeshProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
     attribute(&mesh[1], &sMeshProg, "normal", 12, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3);
     attribute(&mesh[2], &sMeshProg, "uv", 24, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
@@ -1707,10 +1713,11 @@ static void build_programs(void)
     attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[2], &sImProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    attribute(&im[3], &sImProg, "fog", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 1);
     const SceGxmVertexStream meshStream = {sizeof(MeshVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
     int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sMeshProg.id, mesh, 7, &meshStream, 1, &sMeshVp);
     if (err < 0) fail("mesh vertex program", err);
-    err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 3, &imStream, 1, &sImVp);
+    err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 4, &imStream, 1, &sImVp);
     if (err < 0) fail("im vertex program", err);
     sMeshU = param(sMeshProg.gxp, "u");
     sFogColour = param(sFragProg.gxp, "fogColour");
@@ -1945,7 +1952,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             if (dateRoute == DATE_STENCIL && !seeded) {
                 /* Stencil 1 where the live alpha has GS bit 7; the DATE meshes then pass EQUAL 1 and ZERO it, so a later fragment fails, as
                  * on the GS, where the shadow's own alpha write (below 0x80) makes it fail. */
-                static const ImVertex quad[4] = {{{-1, -1, 0, 1}, {0}, {0}}, {{1, -1, 0, 1}, {0}, {0}}, {{-1, 1, 0, 1}, {0}, {0}}, {{1, 1, 0, 1}, {0}, {0}}};
+                static const ImVertex quad[4] = {{{-1, -1, 0, 1}, {0}, {0}, 1}, {{1, -1, 0, 1}, {0}, {0}, 1}, {{-1, 1, 0, 1}, {0}, {0}, 1}, {{1, 1, 0, 1}, {0}, {0}, 1}};
                 static uint16_t quadIdx[4] = {0, 1, 2, 3};
                 sceGxmSetVertexProgram(sCtx, sImVp);
                 sceGxmSetVertexStream(sCtx, 0, ring(&used, quad, sizeof quad));
