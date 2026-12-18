@@ -1,4 +1,4 @@
-/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_cover_test.c -o gxm_cover_test && ./gxm_cover_test */
+/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_cover_test.c -lm -o gxm_cover_test && ./gxm_cover_test */
 #include <assert.h>
 #include <stdio.h>
 #include "../../../src/render/gxm/cover.h"
@@ -38,6 +38,21 @@ int main(void)
     const float w2[4] = {-2, 2, 0, 2}, b2[4] = {1, 1, 0, 1}, c2[4] = {1, -1, 0, 1};
     const float *const q[3] = {w2, b2, c2};
     assert(!gxm_corner_triangle(q, &other));
+
+    /* A box placed by a world translation, seen through a plain clip matrix (x, y, z, w = z): beyond +x, beyond -y, and straddling. */
+    const float clip[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float lo[3] = {-1, -1, -1}, hi[3] = {1, 1, 1};
+    const float right[12] = {1, 0, 0, 30, 0, 1, 0, 0, 0, 0, 1, 10};  /* x 29..31 at z 9..11: past w everywhere */
+    const float below[12] = {1, 0, 0, 0, 0, 1, 0, -30, 0, 0, 1, 10};
+    const float ahead[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10};
+    const float edge[12] = {1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 10};   /* x 9..11 at z 9..11: a corner at x = w */
+    assert(gxm_box_outside(lo, hi, right, clip));
+    assert(gxm_box_outside(lo, hi, below, clip));
+    assert(!gxm_box_outside(lo, hi, ahead, clip));
+    assert(!gxm_box_outside(lo, hi, edge, clip));
+    /* Behind the camera (w < 0) with x > w at every corner: still beyond the x = w plane, as homogeneous clipping sees it. */
+    const float behind[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -10};
+    assert(gxm_box_outside(lo, hi, behind, clip));
 
     puts("gxm_cover_test: ok");
     return 0;

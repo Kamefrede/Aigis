@@ -28,7 +28,8 @@ every alpha before any draw reads it (gxm.c alpha_reads); blending is off where 
 draw writing alpha alone (costed as the bench's no-blend saving, measured with every channel written: UNVERIFIED for an alpha-only write)
 and on an over-blend whose every fragment has alpha 1, which is then opaque; a draw writing alpha alone that no stamp's layer reads is
 drawn only over the box where a later draw reads that alpha before a rewrite, through a region clip of whole 32 x 32 tiles, and not at all
-when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw).
+when none does (gxm.c alpha_reads; two corner triangles of separate draws that share a diagonal rewrite it all, as two in one draw); an
+unskinned mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh, cover.h gxm_box_outside).
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -218,6 +219,12 @@ class Geometry:
                 self.buckets[b].append((v0, v1, v2))
         return self.buckets[material] if material < len(self.buckets) else []
 
+    def bucket_box(self, material):
+        """gxm.c mesh_index_block: the geometry-space box (lo, hi) of the bucket's vertices."""
+        pos = struct.unpack_from("<%df" % (self.vertexCount * 3), self.data, self.positions)
+        used = {v for t in self.bucket(material) for v in t}
+        return ([min(pos[v * 3 + c] for v in used) for c in range(3)], [max(pos[v * 3 + c] for v in used) for c in range(3)])
+
 
 def camera_matrix(cam):
     """gxm.c camera_matrix: world to clip rows."""
@@ -277,6 +284,7 @@ class Draw:
         self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a cut layer whose alpha redraw is left out
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
+        self.culled = False   # gxm.c add_mesh: an unskinned bucket wholly beyond one side of the view, left out at main
 
 
 def alpha_test_main(test1, depth_write, alpha_min):
@@ -404,7 +412,7 @@ class Capture:
             elif tag == 8:
                 self._add_mesh(body, cam, clip, cur, slot_of, assets, material, palette_cache)
                 material = None
-        self.draws = [d for d in self.draws if d.target >= 0]
+        self.draws = self.recorded = [d for d in self.draws if d.target >= 0]
 
     # -- draws, as gxm.c new_draw / add_im / add_mesh / add_clear build them
 
@@ -565,6 +573,7 @@ class Capture:
             bones = palette(g, world, data, nodes_at, bone_count)
             cached = palette_cache[key] = (project_mesh(g, bones, data, clip), bones)
         projected, bones = cached
+        d.culled = g.boneCount == 0 and box_outside(g.bucket_box(material_index), bones[0], clip)
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
         idx = [i for t in tris for i in t]
@@ -711,6 +720,25 @@ def mesh_box(g, bones, clip, size):
         slack = 1e-5 * (abs(min(v)) + abs(max(v)))
         x.append((min(v) - slack, max(v) + slack))
     return clip_box(x[0], x[1], x[2], size)
+
+
+def box_outside(box, rows, clip):
+    """cover.h gxm_box_outside: every corner of the geometry-space box, placed by rows and seen through clip, beyond one side plane of the
+    view (clip x or y past w or -w) by more than 1e-5 of the magnitudes of the transforms' terms."""
+    lo, hi = box
+    outside = {(0, 1), (0, -1), (1, 1), (1, -1)}
+    for c in range(8):
+        g = [hi[k] if c >> k & 1 else lo[k] for k in range(3)]
+        world = [rows[r][3] + sum(rows[r][k] * g[k] for k in range(3)) for r in range(3)]
+        size = [abs(rows[r][3]) + sum(abs(rows[r][k] * g[k]) for k in range(3)) for r in range(3)]
+        at = [clip[a][3] + sum(clip[a][k] * world[k] for k in range(3)) for a in (0, 1, 3)]
+        magnitude = [abs(clip[a][3]) + sum(abs(clip[a][k]) * size[k] for k in range(3)) for a in (0, 1, 3)]
+        for a in (0, 1):
+            slack = 1e-5 * (magnitude[a] + magnitude[2])
+            for side in (1, -1):
+                if not side * at[a] - at[2] > slack:
+                    outside.discard((a, side))
+    return bool(outside)
 
 
 def project_mesh(g, bones, data, clip):
@@ -1187,6 +1215,7 @@ def build_passes(cap, as_of, bench=None):
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features)."""
     bench = bench or {}
     features = None
+    cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
     for d in cap.draws:
         d.blend = main_blend(d) if as_of == "main" else d.recorded_blend
     passes = {t: [] for t in cap.targets}

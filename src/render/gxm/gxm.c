@@ -865,6 +865,7 @@ typedef struct {
 static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
 static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
 static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
+static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
 /* Per bucket of a geometry with an index block: the order the block keeps its triangles in (bucket_indices), and, for a bucket kept
  * reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first later draw whose order shows. */
 enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
@@ -1172,8 +1173,17 @@ static void mesh_index_block(int slot, const Geometry *g)
         if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
                          (unsigned)(sAssetKey[slot] - 1u), (unsigned)(total * sizeof *block));
     }
+    float (*box)[6] = malloc(buckets * sizeof *box);
+    for (uint32_t b = 0, i = 0; b < buckets; b++) {
+        for (int c = 0; c < 3; c++) box[b][c] = INFINITY, box[b][3 + c] = -INFINITY;
+        for (; i < end[b]; i++) {
+            const float *p = g->positions + all[i] * 3u;
+            for (int c = 0; c < 3; c++) box[b][c] = fminf(box[b][c], p[c]), box[b][3 + c] = fmaxf(box[b][3 + c], p[c]);
+        }
+    }
     free(all);
     sMeshBucketEnd[slot] = end;
+    sMeshBucketBox[slot] = box;
     sMeshIndices[slot] = block;
 }
 
@@ -1549,6 +1559,7 @@ static void im_box(Draw *d)
     clip_box(d, x, y, w);
 }
 
+/* 1 when the draw (and its RpMatFX passes) is added, -1 when it has no pixel to draw, 0 when it cannot be drawn. */
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
     const int slot = asset_slot(m->geometry);
@@ -1565,6 +1576,17 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     uint32_t indexCount;
     uint16_t *indices = mesh_indices(slot, g, m, &indexCount);
     if (indices == NULL) return 0;
+    static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    if (h->boneCount == 0) {
+        /* An unskinned bucket wholly beyond one side of the view has no pixel to draw, nor have its RpMatFX passes: left out. */
+        float world[12];
+        bone_rows(identity, m->world, world);
+        const float *box = sMeshBucketBox[slot][m->materialIndex];
+        if (gxm_box_outside(box, box + 3, world, clip)) {
+            if (sMeshIndices[slot] == NULL) free(indices);
+            return -1;
+        }
+    }
     if (sMeshVertices[slot] == NULL) sAssetGpu[slot] = sMeshVertices[slot] = mesh_vertices(g);
     asset_used(slot);
 
@@ -1573,7 +1595,6 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     MeshVertex *v = sMeshVertices[slot];
     /* The palette: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An unskinned geometry,
      * and a skinned one drawn without bones, is placed by the world matrix. */
-    static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     d->boneCount = h->boneCount > 0 ? h->boneCount : 1;
     d->rigid = h->boneCount == 0;
     const P4PktDrawMesh *last = sPaletteMesh;
@@ -2169,6 +2190,8 @@ static void asset_free(int slot)
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
     free(sMeshBucketEnd[slot]);
+    free(sMeshBucketBox[slot]);
+    sMeshBucketBox[slot] = NULL;
     free(sMeshBuckets[slot]);
     sMeshIndices[slot] = NULL;
     sMeshBucketEnd[slot] = NULL;
@@ -2218,7 +2241,7 @@ static int read_capture(const uint8_t *data, size_t size)
     P4PktCamera camera = {0};
     float clip[16] = {0};
     const uint32_t firstAsset = sNextAsset;
-    unsigned dateDraws = 0, meshes = 0, ims = 0;
+    unsigned dateDraws = 0, meshes = 0, ims = 0, culled = 0;
     int afterAlphaWrite = 0, clearColoured = 0;
     unsigned frameClear = ~0u;
 
@@ -2342,7 +2365,14 @@ static int read_capture(const uint8_t *data, size_t size)
         }
         case P4PKT_DRAW_MESH: {
             const P4PktDrawMesh *m = (const P4PktDrawMesh *)body;
-            if (!add_mesh(m, lights, clip, &camera, material)) {
+            const int added = add_mesh(m, lights, clip, &camera, material);
+            if (added < 0) {
+                material = NULL;
+                culled++;
+                if (!(m->state.date || m->state.test1 == 0x37fbu)) afterAlphaWrite = 0;
+                break;
+            }
+            if (added == 0) {
                 const int slot = asset_slot(m->geometry);
                 const P4PktGeometry *h = slot >= 0 ? sGeometry[slot].head : NULL;
                 say("p3replay: mesh draw %u on geometry %u skipped (sector %u, %u triangle bytes)\n", sDrawCount, (unsigned)m->geometry,
@@ -2360,8 +2390,8 @@ static int read_capture(const uint8_t *data, size_t size)
         default: break;
         }
     }
-    if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u\n", (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims,
-        dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight);
+    if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u; %u mesh draws outside the view left out\n",
+        (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims, dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight, culled);
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
     unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0;
