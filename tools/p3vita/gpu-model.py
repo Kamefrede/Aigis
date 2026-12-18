@@ -1,0 +1,1156 @@
+#!/usr/bin/env python3
+"""Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
+
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--what-if specialise|clears|seed-bbox ...]
+    gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_vertex_ns on one scene window; prints both fits and the
+                                held-out check of every other scene window (SCENES)
+    gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes, the what-ifs
+
+The calibration reads ~/.cache/p3vita/evidence: hw-bench-20261217/bench.log, hw-session-20261217/*/orpheus.log (perf windows),
+menu-capture/menu-520.p3f, gxm-dead-alpha-test/*.p3f and gpu-model/*.p3f (captured from the Linux base build of acd5d8b).
+
+The draws are built as src/render/gxm/gxm.c read_capture builds them (asset slots, targets, clears, RpMatFX passes, the DATE stencil route,
+feedback draws), and each pass's triangles are clipped and rasterised on a grid of one sample per S x S pixels (default 2) with a depth
+buffer, so a fragment is counted shaded only when the GPU would shade it:
+- a draw whose program can discard, or that blends or masks colour, shades every fragment that passes the depth (and stencil) test;
+- an opaque draw with no discard is deferred, as the SGX's hidden-surface removal does: a later opaque fragment in front removes it, a
+  translucent or discard fragment over it makes it shade first.
+
+`--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
+FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter,
+and kUntestedSource (no discard) for a draw with no test.
+
+GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
+of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
+measured `gpu` leaves them out; at main, with frames in flight, they count. Both are printed.
+"""
+import argparse
+import math
+import struct
+import sys
+from pathlib import Path
+
+WIDTH, HEIGHT = 960, 544
+NONE = 0xFFFFFFFF
+MAX_BONES = 256
+MAX_ASSETS = 4096
+
+# Program features with no bench variant of their own. Split of the measured uber-minus-textured cost (4.1 ns): the discard's share is the
+# vitaGL discard-over-blend figure (research/vita-port-lessons.md "GPU cost": 2.33 vs 1.85 ms a 960x544 layer, 0.92 ns), the alpha compare
+# is one instruction (0.56 ns, same section); fog lerp, FIX and their uniforms take the rest. UNVERIFIED split: only the sum is measured.
+DISCARD_NS_GUESS = 0.92
+COMPARE_NS = 0.56
+INSTRUCTION_NS = 0.56
+
+# ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
+# here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_vertex_ns from town 1351-1500's vertex time), so
+# a prediction needs no evidence files. Fragment ms = gpu - vertex of each bench variant, less the empty scene's.
+PARAMS = {
+    "frame_ms": 1.286,         # fragment phase of a main scene with any draw, over an empty scene's (tile setup and store)
+    "uber_blend": 6.827,       # kFragmentSource with blending on
+    "blend": 0.6457,           # blending's share (bench no-blend)
+    "tex_blend": 2.934,        # tex2D * col, no discard, no uniforms, blending on (bench fp-textured-no-discard-no-uniforms)
+    "col_blend": 2.323,        # the vertex colour alone, blending on (bench fp-colour-only)
+    "isp": 0.0,                # per rasterised fragment (depth test, hidden-surface removal): fitted -0.13 ns, unphysical, so held at 0
+    "vertex0_ms": 0.6214,      # vertex phase of an empty scene
+    "draw_us": 2.009,          # vertex phase per sceGxmDraw
+    "bin_ms": 0.07045,         # vertex phase per 960x544 of on-screen triangle area (tiling)
+    "mesh_vertex_ns": 342.2,   # per mesh vertex a pass shades (skinning loop, lighting, fog), fitted on town's perf `vertex` field
+    # what dropping the discard (and its compare) saves a fragment, kUntestedSource against kFragmentSource; 0 models "saves nothing"
+    "discard_ns": DISCARD_NS_GUESS,
+}
+
+
+# ---- The capture -------------------------------------------------------------------------------------------------------------------------
+
+STATE = struct.Struct("<8B10I5I")  # P4PktState, 68 bytes
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+class State:
+    __slots__ = ("zTest", "zWrite", "cull", "vertexAlpha", "srcBlend", "dstBlend", "fog", "date", "alpha1", "test1", "frameMask", "texture",
+                 "filter", "addressU", "addressV", "fogColor", "materialColour", "alphaFix")
+
+    def __init__(self, data, at):
+        v = STATE.unpack_from(data, at)
+        (self.zTest, self.zWrite, self.cull, self.vertexAlpha, self.srcBlend, self.dstBlend, self.fog, self.date, self.alpha1, self.test1,
+         self.frameMask, self.texture, self.filter, self.addressU, self.addressV, self.fogColor, self.materialColour, self.alphaFix) = v[:18]
+
+
+class Raster:
+    def __init__(self, data, at):
+        (self.guest, self.width, self.height, self.depth, self.stride, self.type, self.format, self.flags, self.pixelBytes,
+         self.paletteBytes) = struct.unpack_from("<I4i5I", data, at)
+        self.pixels = at + 72
+        self.palette = self.pixels + self.pixelBytes
+        self.target = False   # a colour surface a target pass renders into (gxm.c upload_target)
+        self.frame = False    # a frame raster (no pixels, 32-bit): sampled as the frame presented last
+        self.has_texture = False
+        self.alpha_min = -1   # gxm.c sAlphaMin: 0..255, -1 unknown
+
+
+def palette_alpha_min(data, r, depth, row_bytes):
+    """gxm.c upload_raster + alphatest.h gxm_palette_alpha_min: the GXM palette (csm1-reordered for P8, alpha doubled) over the texels."""
+    entries = 256 if depth == 8 else 16
+    pal = []
+    for i in range(entries):
+        src = ((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i
+        a = data[r.palette + src * 4 + 3]
+        pal.append(255 if a >= 128 else a * 2)
+    used = set()
+    for y in range(r.height):
+        row = r.pixels + y * r.stride
+        used.update(data[row:row + row_bytes])
+    least = 255
+    for b in used:
+        lo, hi = (b, b) if depth == 8 else (b & 15, b >> 4)
+        least = min(least, pal[lo], pal[hi])
+    return least
+
+
+def upload_raster(data, r):
+    if (r.type & 7) == 5 and r.pixelBytes == 0 and r.depth == 32 and 0 < r.width <= WIDTH and 0 < r.height <= HEIGHT:
+        r.target = r.has_texture = True
+        return
+    if r.pixelBytes == 0 and r.depth == 32:
+        r.frame = True
+        return
+    if r.depth == 32 and 0 < r.width <= WIDTH and 0 < r.height <= HEIGHT and r.stride >= r.width * 4 and r.pixelBytes >= r.stride * r.height:
+        r.target = r.has_texture = True
+        return
+    if r.depth == 16 and r.pixelBytes >= r.stride * r.height and r.stride >= r.width * 2:
+        r.has_texture = True
+        r.alpha_min = 255
+        for y in range(r.height):
+            row = r.pixels + y * r.stride
+            for x in range(r.width):
+                if data[row + x * 2 + 1] & 0x80 == 0:
+                    r.alpha_min = 0
+                    return
+        return
+    depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+    entries = 256 if depth == 8 else 16
+    row_bytes = r.width if depth == 8 else r.width // 2
+    if depth not in (8, 4) or r.paletteBytes < entries * 4 or r.stride < row_bytes or r.pixelBytes < r.stride * r.height:
+        return
+    r.has_texture = True
+    if r.width % 16 == 0:
+        r.alpha_min = palette_alpha_min(data, r, depth, row_bytes)
+
+
+class Geometry:
+    def __init__(self, data, at):
+        h = struct.unpack_from("<15I", data, at)
+        (self.vertexCount, self.triangleCount, self.materialCount, self.flags, self.sector, positionBytes, normalBytes, uvBytes, uv2Bytes,
+         self.prelitBytes, self.triangleBytes, self.boneCount, skinToBoneBytes, boneIndexBytes, boneWeightBytes) = h
+        a = at + 92
+        self.positions = a
+        a += positionBytes + normalBytes + uvBytes + uv2Bytes
+        self.prelit = a
+        a += self.prelitBytes
+        self.triangles = a
+        a += self.triangleBytes
+        self.skinToBone = a
+        a += skinToBoneBytes
+        self.boneIndices = a
+        a += boneIndexBytes
+        self.boneWeights = a
+        self.data = data
+        self.prelit_alpha_min = 1.0 if self.prelitBytes == 0 else -1.0
+        if self.prelitBytes != 0 and self.prelitBytes >= self.vertexCount * 4:
+            self.prelit_alpha_min = f32(min(data[self.prelit + i * 4 + 3] for i in range(self.vertexCount)) / 255.0)
+        self.buckets = None
+
+    def bucket(self, material):
+        """gxm.c mesh_buckets: the triangles with matIndex == material in triangle order (out-of-range matIndex in the last bucket)."""
+        if self.buckets is None:
+            n = self.materialCount + 1
+            self.buckets = [[] for _ in range(n)]
+            d, vc = self.data, self.vertexCount
+            for t in range(self.triangleCount):
+                v0, v1, v2, mat = struct.unpack_from("<3Hh", d, self.triangles + t * 8)
+                if v0 >= vc or v1 >= vc or v2 >= vc:
+                    continue
+                b = mat if 0 <= mat < self.materialCount else self.materialCount
+                self.buckets[b].append((v0, v1, v2))
+        return self.buckets[material] if material < len(self.buckets) else []
+
+
+def camera_matrix(cam):
+    """gxm.c camera_matrix: world to clip rows."""
+    l, (vw0, vw1), n, f = cam["ltm"], cam["viewWindow"], cam["near"], cam["far"]
+    a, b = -1.0 / vw0, 1.0 / vw1
+    big_a, big_b = (f + n) / (f - n), -2.0 * f * n / (f - n)
+    view = [[l[j * 4 + i] for i in range(3)] + [-(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2])] for j in range(3)]
+    rows = [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
+            [big_a * view[2][c] + (big_b if c == 3 else 0.0) for c in range(4)], [view[2][c] for c in range(4)]]
+    return rows
+
+
+def bone_rows(a, b):
+    """gxm.c bone_rows: v * a * b as three rows of a column-vector matrix."""
+    return [[(b[12 + r] if i == 3 else 0.0) + sum(a[i * 4 + k] * b[k * 4 + r] for k in range(3)) for i in range(4)] for r in range(3)]
+
+
+IDENTITY = (1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0)
+
+# Draw kinds and program classes
+MESH, IM2D, IM3D, CLEAR, SEED = "mesh", "im2d", "im3d", "clear", "seed"
+
+
+class Draw:
+    """One gxm.c Draw (a record's draw or an RpMatFX pass), with what the cost model needs."""
+
+    def __init__(self, kind, target):
+        self.kind, self.target = kind, target
+        self.blend = 0
+        self.depthTest = self.depthWrite = 0
+        self.mask_all = True
+        self.mask_none = False
+        self.date = False
+        self.feedback = False
+        self.textured = False
+        self.fog = False
+        self.fix = 1.0
+        self.test1 = 0
+        self.alpha_min = -1.0
+        self.cull = 0         # 0 none, 2 cull GL back faces, 3 cull GL front faces
+        self.triangles = []   # screen triangles: (x0, y0, z0, x1, y1, z1, x2, y2, z2), GL winding sign kept by vertex order
+        self.indices = 0      # indices the GPU walks per pass
+        self.vertices = 0     # distinct vertices the GPU shades per pass (mesh: the bucket's; Im: the vertex count)
+        self.extra = None     # "dual" or "env" for an RpMatFX pass
+        self.skinned = False
+        self.label = ""
+
+
+def alpha_test_main(test1, depth_write, alpha_min):
+    """alphatest.h gxm_alpha_test, in float32: (mode, onePass, noDepthWrite). mode 0 off, 1 two-pass, 2 discard."""
+    margin = f32(2.0 / 255.0 / 16.0)
+    if test1 & 1 == 0:
+        return 0, 0, 0
+    atst, afail, ref = (test1 >> 1) & 7, (test1 >> 12) & 3, (test1 >> 4) & 0xFF
+    if atst == 0 and afail == 1:
+        return 0, 0, 1
+    if atst not in (5, 6) or afail not in (0, 1, 3):
+        return 0, 0, 0
+    least = ref + 1 if atst == 6 else ref
+    level = 1.0 if least >= 128 else f32((least * 2) / 255.0)
+    mode = 2 if afail == 0 else 1
+    one = 0
+    if alpha_min >= 0.0 and least <= 128 and alpha_min >= f32(level - f32(margin / 2.0)):
+        one = 1
+    elif mode == 1 and not depth_write and afail == 1:
+        one = 2
+    return (0 if one else mode), one, 0
+
+
+def alpha_test_c0f(test1, date):
+    """c0f545a new_draw: (mode, noDepthWrite). mode 1 two-pass for GEQUAL/GREATER with FB_ONLY or RGB_ONLY, 2 discard for KEEP."""
+    if test1 & 1 == 0 or date:
+        return 0, 0
+    atst, afail = (test1 >> 1) & 7, (test1 >> 12) & 3
+    if atst == 0 and afail == 1:
+        return 0, 1
+    if atst in (5, 6) and afail in (1, 3):
+        return 1, 0
+    if atst in (5, 6) and afail == 0:
+        return 2, 0
+    return 0, 0
+
+
+BLEND = {0x00: 0, 0x44: 1, 0x48: 2, 0x68: 3, 0x42: 4, 0x62: 9, 0x52: 5, 0x54: 6, 0x58: 7, 0x6A: 8}
+
+
+def gs_alpha(a):
+    return 1.0 if a >= 128.0 else f32(a * 2.0 / 255.0)
+
+
+class Capture:
+    def __init__(self, path):
+        self.path = Path(path)
+        data = self.data = self.path.read_bytes()
+        tag, size = struct.unpack_from("<II", data, 0)
+        magic, version, self.flip, self.canvasW, self.canvasH = struct.unpack_from("<5I", data, 8)
+        if tag != 1 or magic != 0x50334650 or version != 5:
+            raise SystemExit(f"{path}: not a version 5 capture (tag {tag}, magic {magic:#x}, version {version})")
+        self.draws = []
+        self.targets = {0: (WIDTH, HEIGHT)}   # pass -> surface size
+        self._read()
+
+    def _read(self):
+        data = self.data
+        slots = {}       # slot -> asset index
+        assets = {}      # slot -> Raster | Geometry
+        next_asset = 0
+        cam = None
+        clip = None
+        material = None
+        npass = 1
+        cur = 0
+        palette_cache = {}
+
+        def slot_of(index):
+            s = index % MAX_ASSETS
+            return s if slots.get(s) == index else -1
+
+        at = 0
+        while at + 8 <= len(data):
+            tag, size = struct.unpack_from("<II", data, at)
+            body = at + 8
+            at = body + size
+            if tag == 13:
+                s = next_asset % MAX_ASSETS
+                slots[s], next_asset = next_asset, next_asset + 1
+                r = Raster(data, body)
+                upload_raster(data, r)
+                assets[s] = r
+            elif tag == 14:
+                s = next_asset % MAX_ASSETS
+                slots[s], next_asset = next_asset, next_asset + 1
+                assets[s] = Geometry(data, body)
+            elif tag == 17:
+                s = slot_of(struct.unpack_from("<I", data, body)[0])
+                if s >= 0:
+                    slots.pop(s, None)
+                    assets.pop(s, None)
+            elif tag == 6:
+                v = struct.unpack_from("<2I16f2f2f3f", data, body)
+                cam = {"ltm": v[2:18], "viewWindow": v[18:20], "near": v[22], "far": v[23], "fogPlane": v[24]}
+                clip = camera_matrix(cam)
+            elif tag == 3:
+                raster = struct.unpack_from("<I", data, body)[0]
+                if raster == NONE:
+                    cur = 0
+                    continue
+                s = slot_of(raster)
+                r = assets.get(s) if s >= 0 else None
+                if r is None or not isinstance(r, Raster) or not r.target or npass == 64:
+                    cur = -1  # no surface: gxm.c drops the target's draws
+                    continue
+                cur = npass
+                npass += 1
+                self.targets[cur] = (r.width, r.height)
+            elif tag == 4:
+                cur = 0
+            elif tag == 16:
+                material = body
+            elif tag == 2:
+                self.draws.append(self._clear(cur, 3))
+            elif tag == 5:
+                self.draws.append(self._clear(cur, struct.unpack_from("<I", data, body)[0]))
+            elif tag in (9, 10):
+                self._add_im(tag, body, cam, cur, slot_of, assets)
+            elif tag == 8:
+                self._add_mesh(body, cam, clip, cur, slot_of, assets, material, palette_cache)
+                material = None
+        self.draws = [d for d in self.draws if d.target >= 0]
+
+    # -- draws, as gxm.c new_draw / add_im / add_mesh / add_clear build them
+
+    def _clear(self, target, flags):
+        d = Draw(CLEAR, target)
+        d.depthWrite = 1 if flags & 2 else 0
+        d.mask_all = bool(flags & 1)
+        d.mask_none = not flags & 1
+        d.triangles = quad_triangles(self.targets.get(target, (WIDTH, HEIGHT)), 1.0)
+        d.indices, d.vertices = 4, 4
+        d.label = "clear"
+        return d
+
+    def _state(self, d, s, slot_of, assets, vertex_alpha_min):
+        d.depthTest, d.depthWrite, d.date = s.zTest, s.zWrite, s.date != 0
+        d.mask_all = s.frameMask == 0
+        a = s.alpha1 & 0xFF
+        if a == 0x64:
+            d.blend = 8 if s.alphaFix == 0 else 0 if s.alphaFix == 0x80 else 1
+        else:
+            d.blend = BLEND.get(a, 1)
+        if a in (0x68, 0x62):
+            d.fix = (s.alphaFix & 0xFF) / 128.0
+        d.fog = bool(s.fog)
+        tex_min, d.textured, d.texture = self._sampled(s.texture, slot_of, assets)
+        d.test1 = s.test1
+        d.alpha_min = -1.0 if tex_min < 0.0 or vertex_alpha_min < 0.0 else f32(tex_min * vertex_alpha_min)
+        d.cull = s.cull if s.cull in (2, 3) else 0
+
+    def _sampled(self, texture, slot_of, assets):
+        """gxm.c sampled: (alphaMin, a real texture is bound, raster index)."""
+        s = slot_of(texture) if texture != NONE else -1
+        r = assets.get(s) if s >= 0 else None
+        if isinstance(r, Raster) and r.frame:
+            return -1.0, True, texture
+        if r is None or not isinstance(r, Raster) or not r.has_texture:
+            return 1.0, False, NONE
+        return (r.alpha_min / 255.0 if r.alpha_min >= 0 else -1.0), True, texture
+
+    def _add_im(self, tag, at, cam, target, slot_of, assets):
+        data = self.data
+        s = State(data, at)
+        prim, vc, vsize, ic, isize = struct.unpack_from("<5I", data, at + 68)
+        if prim not in (1, 4, 5, 6) or vc == 0 or vc > 65536 or (ic > 0 and isize not in (2, 4)):
+            return
+        verts = at + 88
+        tsize = self.targets.get(target, (WIDTH, HEIGHT))
+        canvas = (self.canvasW, self.canvasH) if target == 0 else tsize
+        mat = [((s.materialColour >> (8 * k)) & 0xFF) / 255.0 for k in range(4)]
+        pos, alpha_min = [], 1.0
+        for i in range(vc):
+            f = struct.unpack_from("<12f", data, verts + i * vsize)
+            if tag == 9:
+                x = math.floor(f[0] * 16.0) / 16.0 + 0.5
+                y = math.floor(f[1] * 16.0) / 16.0 + 0.5
+                depth = (1.0 - min(max(f[2], 0.0), 65535.0) / 65535.0) * 0.999
+                pos.append((x / canvas[0] * 2.0 - 1.0, 1.0 - y / canvas[1] * 2.0, depth * 2.0 - 1.0, 1.0))
+                va = gs_alpha(f[11])
+            else:
+                pos.append(f[0:4])
+                va = f[7]
+            va = f32(va * mat[3])
+            if alpha_min >= 0.0:
+                alpha_min = min(alpha_min, va) if va >= 0.0 else -1.0
+        d = Draw(IM2D if tag == 9 else IM3D, target)
+        self._state(d, s, slot_of, assets, alpha_min)
+        if tag == 9:
+            d.cull = 0
+            d.feedback = self._feedback(s, data, verts, vc, vsize, canvas, slot_of, assets)
+        idx_at = verts + vc * vsize
+        if ic > 0:
+            fmt = "<%dH" % ic if isize == 2 else "<%dI" % ic
+            idx = [i if i < vc else 0 for i in struct.unpack_from(fmt, data, idx_at)]
+        else:
+            idx = list(range(vc))
+        d.indices, d.vertices = len(idx), vc
+        d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
+        d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
+        self.draws.append(d)
+
+    def _feedback(self, s, data, verts, vc, vsize, canvas, slot_of, assets):
+        """gxm.c samples_frame_1to1."""
+        sl = slot_of(s.texture) if s.texture != NONE else -1
+        r = assets.get(sl) if sl >= 0 else None
+        if not isinstance(r, Raster) or not r.frame:
+            return False
+        for i in range(vc):
+            x, y, _, _, u, v = struct.unpack_from("<6f", data, verts + i * vsize)
+            if abs(u * canvas[0] - x) > 1 / 16 or abs(v * canvas[1] - y) > 1 / 16:
+                return False
+        t = s.test1
+        every = (t & 1) == 0 or (((t >> 1) & 7) == 0 and ((t >> 12) & 3) == 1)
+        return (s.alpha1 & 0xFF) == 0x58 and every and s.frameMask == 0
+
+    def _add_mesh(self, at, cam, clip, target, slot_of, assets, material, palette_cache):
+        data = self.data
+        s = State(data, at)
+        geometry, _, material_index, index_count, _, bone_count = struct.unpack_from("<6I", data, at + 68)
+        world = struct.unpack_from("<16f", data, at + 92)
+        nodes_at = at + 156
+        sl = slot_of(geometry)
+        g = assets.get(sl) if sl >= 0 else None
+        if not isinstance(g, Geometry) or g.triangleBytes == 0 or g.boneCount > MAX_BONES:
+            return
+        tris = g.bucket(material_index)
+        if not tris:
+            return
+        if clip is None:
+            return
+        material_alpha = (s.materialColour >> 24) / 255.0
+        vmin = -1.0 if g.prelit_alpha_min < 0.0 else f32(g.prelit_alpha_min * f32(material_alpha))
+        d = Draw(MESH, target)
+        self._state(d, s, slot_of, assets, vmin)
+        d.skinned = g.boneCount > 0 and bone_count > 0
+        key = (geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
+        projected = palette_cache.get(key)
+        if projected is None:
+            projected = project_mesh(g, world, data, nodes_at, bone_count, clip)
+            palette_cache[key] = projected
+        idx = [i for t in tris for i in t]
+        d.indices = len(idx)
+        d.vertices = len(set(idx))
+        d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
+        d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
+        self.draws.append(d)
+        if material is None:
+            return
+        effects = struct.unpack_from("<I", data, material + 20)[0]
+        dual_tex, dsrc, ddst = struct.unpack_from("<3I", data, material + 48)
+        env_tex = struct.unpack_from("<I", data, material + 88)[0]
+        env_alpha, env_fix = struct.unpack_from("<2I", data, material + 96)
+        base = d
+        if effects in (4, 6) and dual_tex != NONE and slot_of(dual_tex) >= 0:
+            p = extra_pass(base, "dual")
+            p.blend = 1 if (dsrc, ddst) == (5, 6) else 2
+            p.depthWrite = 0
+            _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
+            self.draws.append(p)
+        if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and (env_alpha & 0xFF) == 0x68 and env_fix == 0x80:
+            p = extra_pass(base, "env")
+            p.blend = 3
+            _, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
+            self.draws.append(p)
+
+
+def extra_pass(base, what):
+    """gxm.c extra_pass: the same triangles in their own state, no alpha test, no DATE."""
+    p = Draw(MESH, base.target)
+    for k, v in vars(base).items():
+        setattr(p, k, v)
+    p.fix, p.test1, p.date, p.extra = 1.0, 0, False, what
+    p.alpha_min = 1.0
+    p.label = base.label + " +" + what
+    return p
+
+
+def project_mesh(g, world, data, nodes_at, bone_count, clip):
+    """Clip-space positions of every vertex: gxm.c mesh program's skinning (palette from add_mesh) times the camera's clip rows."""
+    nb = g.boneCount if g.boneCount > 0 else 1
+    bones = []
+    for i in range(nb):
+        if g.boneCount == 0 or bone_count == 0:
+            bones.append(bone_rows(IDENTITY, world))
+        elif i < bone_count:
+            a = struct.unpack_from("<16f", data, g.skinToBone + i * 64)
+            b = struct.unpack_from("<16f", data, nodes_at + i * 64)
+            bones.append(bone_rows(a, b))
+        else:
+            bones.append(None)
+    c0, c1, c2, c3 = clip
+    out = []
+    pos = struct.unpack_from("<%df" % (g.vertexCount * 3), data, g.positions)
+    if g.boneCount > 0:
+        bidx = data[g.boneIndices:g.boneIndices + 4 * g.vertexCount]
+        bw = struct.unpack_from("<%df" % (4 * g.vertexCount), data, g.boneWeights)
+    for v in range(g.vertexCount):
+        x, y, z = pos[v * 3:v * 3 + 3]
+        if g.boneCount > 0:
+            sx = sy = sz = 0.0
+            for k in range(4):
+                b = bidx[v * 4 + k]
+                if b >= g.boneCount:
+                    continue
+                w = bw[v * 4 + k]
+                m = bones[b]
+                if w == 0.0 or m is None:
+                    continue
+                sx += w * (m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3])
+                sy += w * (m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3])
+                sz += w * (m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3])
+        else:
+            m = bones[0]
+            sx = m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3]
+            sy = m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3]
+            sz = m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3]
+        out.append((c0[0] * sx + c0[1] * sy + c0[2] * sz + c0[3], c1[0] * sx + c1[1] * sy + c1[2] * sz + c1[3],
+                    c2[0] * sx + c2[1] * sy + c2[2] * sz + c2[3], c3[0] * sx + c3[1] * sy + c3[2] * sz + c3[3]))
+    return out
+
+
+def quad_triangles(size, depth):
+    w, h = size
+    return [(0.0, 0.0, depth, w, 0.0, depth, 0.0, h, depth), (w, 0.0, depth, 0.0, h, depth, w, h, depth)]
+
+
+def clip_near(poly):
+    """Sutherland-Hodgman against GL's near plane (z >= -w), which also keeps w > 0 for a perspective camera."""
+    out = []
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        da, db = a[2] + a[3], b[2] + b[3]
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            t = da / (da - db)
+            out.append(tuple(a[k] + t * (b[k] - a[k]) for k in range(4)))
+    return out
+
+
+def triangles_from(prim, idx, pos, size, cull):
+    """Screen triangles of a primitive (TRIANGLES 4, STRIP 5, FAN 6; LINES 1 rasterise nothing here), clipped at the near plane and the
+    frustum, culled as GL culls (rwCULLMODE 2 drops GL back faces: clockwise in GL's y-up NDC), in pixels of a size[0] x size[1] surface."""
+    W, H = size
+    if prim == 4:
+        corners = [(idx[k], idx[k + 1], idx[k + 2]) for k in range(0, len(idx) - 2, 3)]
+    elif prim == 5:
+        corners = [(idx[k], idx[k + 1], idx[k + 2]) if k % 2 == 0 else (idx[k + 1], idx[k], idx[k + 2]) for k in range(len(idx) - 2)]
+    elif prim == 6:
+        corners = [(idx[0], idx[k + 1], idx[k + 2]) for k in range(len(idx) - 2)]
+    else:
+        return []
+    out = []
+    for i0, i1, i2 in corners:
+        a, b, c = pos[i0], pos[i1], pos[i2]
+        # trivially outside one frustum plane
+        if (a[0] > a[3] and b[0] > b[3] and c[0] > c[3]) or (a[0] < -a[3] and b[0] < -b[3] and c[0] < -c[3]) or \
+           (a[1] > a[3] and b[1] > b[3] and c[1] > c[3]) or (a[1] < -a[3] and b[1] < -b[3] and c[1] < -c[3]) or \
+           (a[2] > a[3] and b[2] > b[3] and c[2] > c[3]) or (a[2] < -a[3] and b[2] < -b[3] and c[2] < -c[3]):
+            continue
+        poly = [a, b, c]
+        if a[2] < -a[3] or b[2] < -b[3] or c[2] < -c[3]:
+            poly = clip_near(poly)
+            if len(poly) < 3:
+                continue
+        scr = []
+        for x, y, z, w in poly:
+            if w <= 1e-9:
+                break
+            iw = 1.0 / w
+            scr.append(((x * iw * 0.5 + 0.5) * W, (0.5 - y * iw * 0.5) * H, z * iw * 0.5 + 0.5))
+        if len(scr) < 3:
+            continue
+        for k in range(1, len(scr) - 1):
+            p, q, r = scr[0], scr[k], scr[k + 1]
+            # signed area in screen (y down); GL counter-clockwise (front) in y-up NDC is negative here
+            area2 = (q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])
+            if area2 == 0.0:
+                continue
+            if cull == 2 and area2 > 0.0 or cull == 3 and area2 < 0.0:
+                continue
+            out.append((p[0], p[1], p[2], q[0], q[1], q[2], r[0], r[1], r[2]))
+    return out
+
+
+# ---- How a build draws the capture -------------------------------------------------------------------------------------------------------
+
+class Pass:
+    """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed."""
+    __slots__ = ("draw", "program", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded")
+
+    def __init__(self, draw, program, blend, depth_test, depth_write, second=False):
+        self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
+        discards_or_reads = program in ("uber", "seed", "feedback")
+        self.opaque = not discards_or_reads and blend == 0 and (draw.mask_all or draw.mask_none)
+        self.rasterised = self.shaded = 0.0
+
+
+def build_passes(cap, as_of, bench=None, what_if=()):
+    """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
+    what_if (main only): "clears" draws a depth-only clear with the fragment program disabled and a colour clear with a colour-only
+    program; "seed-bbox" clips each stencil seed to its DATE run's bounding box (32-pixel tiles)."""
+    bench = bench or {}
+    passes = {t: [] for t in cap.targets}
+    seeded = {t: False for t in cap.targets}
+    for n, d in enumerate(cap.draws):
+        if n >= bench.get("limit", 1 << 30):
+            break
+        if bench.get("no_clears") and d.kind == CLEAR:
+            continue
+        out = passes[d.target]
+        if d.kind == CLEAR:
+            mode, depth_write = 0, d.depthWrite
+            program = "uber" if as_of == "c0f545a" else "untested"
+            if "clears" in what_if:
+                program = "none" if d.mask_none else "colour"
+        elif as_of == "c0f545a":
+            mode, nodw = alpha_test_c0f(d.test1, d.date) if d.extra is None else (0, 0)
+            depth_write = 0 if nodw else d.depthWrite
+            program = "uber"
+        else:
+            mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if not d.date and d.extra is None else (0, 0, 0)
+            depth_write = 0 if nodw else d.depthWrite
+            program = "untested" if mode == 0 else "uber"
+        if not d.date:
+            seeded[d.target] = False
+        if d.date:
+            if not seeded[d.target]:
+                out.append(Pass(seed_draw(cap, d.target, n if "seed-bbox" in what_if else None), "seed", 0, 0, 0))
+                seeded[d.target] = True
+            out.append(Pass(d, program if as_of == "main" else "uber", d.blend, 1, 0))
+            continue
+        if d.feedback:
+            out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))
+            continue
+        if "fp" in bench:
+            program = bench["fp"]
+        blend = 0 if bench.get("no_blend") else d.blend
+        depth_test, dw = (0, 0) if bench.get("no_depth") else (d.depthTest, depth_write)
+        out.append(Pass(d, program, blend, depth_test, dw))
+        if mode == 1 and not bench.get("one_pass"):
+            out.append(Pass(d, "uber" if "fp" not in bench else bench["fp"], blend, depth_test, 0, second=True))
+    return passes
+
+
+def seed_draw(cap, target, first=None):
+    """gxm.c draw_pass's stencil seed: a full-target quad; from draw `first`, the bounding box of the DATE run it starts."""
+    d = Draw(SEED, target)
+    d.triangles = quad_triangles(cap.targets[target], 0.5)
+    if first is not None:
+        xs, ys = [], []
+        for e in cap.draws[first:]:
+            if e.target != target:
+                continue
+            if not e.date:
+                break
+            for t in e.triangles:
+                xs += [t[0], t[3], t[6]]
+                ys += [t[1], t[4], t[7]]
+        W, H = cap.targets[target]
+        if not xs:
+            d.triangles = []
+            return d
+        x0, y0 = max(0, math.floor(min(xs) / 32) * 32), max(0, math.floor(min(ys) / 32) * 32)
+        x1, y1 = min(W, math.ceil(max(xs) / 32) * 32), min(H, math.ceil(max(ys) / 32) * 32)
+        d.triangles = [(x0, y0, 0.5, x1, y0, 0.5, x0, y1, 0.5), (x1, y0, 0.5, x0, y1, 0.5, x1, y1, 0.5)]
+    d.indices = d.vertices = 4
+    d.label = "DATE stencil seed"
+    return d
+
+
+# ---- Rasterisation with a depth buffer and hidden-surface removal ------------------------------------------------------------------------
+
+def rasterise(passes, size, scale):
+    """Counts each pass's rasterised and shaded fragments on a grid of one sample per scale x scale pixels (pixel centres)."""
+    W, H = size
+    gw, gh = max(1, W // scale), max(1, H // scale)
+    depth = [[1.0] * gw for _ in range(gh)]
+    pending = [[None] * gw for _ in range(gh)]   # the opaque pass whose fragment is deferred at the sample
+    weight = scale * scale
+    for p in passes:
+        dt, dw, opaque = p.depthTest, p.depthWrite, p.opaque
+        shaded = 0
+        raster = 0
+        for tri in p.draw.triangles:
+            x0, y0, z0, x1, y1, z1, x2, y2, z2 = tri
+            ymin, ymax = min(y0, y1, y2), max(y0, y1, y2)
+            j0 = max(0, math.ceil(ymin / scale - 0.5))
+            j1 = min(gh - 1, math.ceil(ymax / scale - 0.5) - 1)
+            if j1 < j0:
+                continue
+            det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+            if det == 0.0:
+                continue
+            # depth plane z = A x + B y + C
+            A = ((z1 - z0) * (y2 - y0) - (z2 - z0) * (y1 - y0)) / det
+            B = ((x1 - x0) * (z2 - z0) - (x2 - x0) * (z1 - z0)) / det
+            C = z0 - A * x0 - B * y0
+            edges = ((x0, y0, x1, y1), (x1, y1, x2, y2), (x2, y2, x0, y0))
+            for j in range(j0, j1 + 1):
+                y = (j + 0.5) * scale
+                xs = []
+                for ax, ay, bx, by in edges:
+                    if (ay <= y < by) or (by <= y < ay):
+                        xs.append(ax + (y - ay) * (bx - ax) / (by - ay))
+                if len(xs) < 2:
+                    continue
+                xl, xr = min(xs), max(xs)
+                i0 = max(0, math.ceil(xl / scale - 0.5))
+                i1 = min(gw, math.ceil(xr / scale - 0.5))
+                if i1 <= i0:
+                    continue
+                raster += i1 - i0
+                if not dt and not dw and not opaque:
+                    # every fragment shades; the deferred opaque fragments under it shade first, so none stays deferred
+                    pending[j][i0:i1] = [None] * (i1 - i0)
+                    shaded += i1 - i0
+                    continue
+                drow, prow = depth[j], pending[j]
+                zr = B * y + C
+                for i in range(i0, i1):
+                    z = A * ((i + 0.5) * scale) + zr
+                    if dt and z > drow[i]:
+                        continue
+                    q = prow[i]
+                    if opaque:
+                        if q is not None:
+                            q.shaded -= weight
+                        prow[i] = p
+                        p.shaded += weight
+                    else:
+                        if q is not None:
+                            prow[i] = None
+                        shaded += 1
+                    if dw:
+                        drow[i] = z
+        p.shaded += shaded * weight
+        p.rasterised = raster * weight
+
+
+# ---- Cost --------------------------------------------------------------------------------------------------------------------------------
+
+def fragment_ns(program, blend, params, features=None):
+    """ns per shaded fragment of a program class."""
+    blend_ns = params["blend"] if blend else 0.0
+    uber_noblend = params["uber_blend"] - params["blend"]
+    tex = params["tex_blend"] - params["col_blend"]
+    col = params["col_blend"] - params["blend"]
+    drop = params["discard_ns"] + COMPARE_NS if params["discard_ns"] else 0.0
+    fogfix = uber_noblend - col - tex - drop  # fog lerp, FIX and the uniform loads (UNVERIFIED split)
+    if program == "uber":
+        return uber_noblend + blend_ns
+    if program == "untested":
+        return uber_noblend - drop + blend_ns
+    if program == "textured":
+        return col + tex + blend_ns
+    if program == "colour":
+        return col + blend_ns
+    if program == "specialised":
+        # change 2: only what the draw uses. features: (textured, discard, fog, fix)
+        textured, discard, fog, fix = features
+        ns = col + blend_ns + (tex if textured else 0.0)
+        if discard:
+            ns += drop
+        # fog lerp and FIX multiply split as their instruction counts, 3 and 1 vec3 ops (UNVERIFIED)
+        if fog:
+            ns += fogfix * 0.75
+        if fix:
+            ns += fogfix * 0.25
+        return ns
+    if program == "none":
+        # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
+        return 0.0
+    if program in ("seed", "feedback"):
+        # native colour read, a compare or a few ops and a discard: costed as the colour-only program plus a discard (UNVERIFIED)
+        return col + DISCARD_NS_GUESS + 2 * INSTRUCTION_NS
+    raise ValueError(program)
+
+
+def cost(cap, passes, params, specialise=False):
+    """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
+    out = {}
+    for t, plist in passes.items():
+        if not plist:
+            continue
+        frag = params["frame_ms"]
+        vert = params["vertex0_ms"]
+        rows = []
+        for p in plist:
+            d = p.draw
+            program = p.program
+            feat = None
+            if specialise and program in ("uber", "untested"):
+                discard = program == "uber"
+                feat = (d.textured, discard, d.fog, d.fix != 1.0)
+                program = "specialised"
+            ns = fragment_ns(program, p.blend, params, feat)
+            f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
+            v_ms = params["draw_us"] * 1e-3 + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
+            if d.kind == MESH:
+                v_ms += params["mesh_vertex_ns"] * d.vertices * 1e-6
+            frag += f_ms
+            vert += v_ms
+            rows.append((f_ms + v_ms, f_ms, v_ms, p, klass(p, d)))
+        out[t] = (vert, frag, rows)
+    return out
+
+
+def klass(p, d):
+    kind = (d.kind if d.kind != MESH else "skinned" if d.skinned else "rigid") + ("+" + d.extra if d.extra else "")
+    if p.program in ("seed", "feedback"):
+        return p.program
+    feats = [p.program, "blend" if p.blend else "opaque", "zwrite" if p.depthWrite else "no-zwrite"]
+    if p.second:
+        feats.append("fail-half")
+    return kind + " " + " ".join(feats)
+
+
+WHAT_IFS = {
+    "specialise": "per-feature fragment programs (design-fp-specialise change 2): texture, discard, fog, FIX only where the draw uses them",
+    "clears": "depth-only clears with the fragment program disabled, the colour clear with a colour-only program",
+    "seed-bbox": "each DATE stencil seed clipped to its DATE run's bounding box instead of the whole target",
+}
+
+
+def predict(path, as_of, params, scale, what_if=()):
+    cap = path if isinstance(path, Capture) else Capture(path)
+    passes = build_passes(cap, as_of, what_if=what_if)
+    for t, plist in passes.items():
+        rasterise(plist, cap.targets[t], scale)
+    return cap, passes, cost(cap, passes, params, "specialise" in what_if)
+
+
+def totals(c):
+    main_v, main_f, _ = c[0]
+    targets = sum(v + f for t, (v, f, _) in c.items() if t != 0)
+    return main_v, main_f, targets
+
+
+# ---- Calibration ---------------------------------------------------------------------------------------------------------------------------
+
+EVIDENCE = Path.home() / ".cache/p3vita/evidence"
+BENCH_LOG = EVIDENCE / "hw-bench-20261217/bench.log"
+MENU = EVIDENCE / "menu-capture/menu-520.p3f"
+# name: bench switches, as gxm.c p3gxm_bench's variants (the texture variants change nothing measurable and are left out)
+BENCH = {
+    "full": {},
+    "limit-0-empty-scene": {"limit": 0},
+    "limit-1": {"limit": 1},
+    "limit-10": {"limit": 10},
+    "limit-40": {"limit": 40},
+    "no-clears": {"no_clears": True},
+    "no-blend": {"no_blend": True},
+    "no-depth": {"no_depth": True},
+    "no-alpha-fail-pass": {"one_pass": True},
+    "fp-textured-no-discard-no-uniforms": {"fp": "textured"},
+    "fp-colour-only": {"fp": "colour"},
+    "floor-colour-only-one-pass-no-blend": {"fp": "colour", "one_pass": True, "no_blend": True},
+}
+
+
+def bench_measured():
+    got = {}
+    for line in BENCH_LOG.read_text().splitlines():
+        if line.startswith("bench "):
+            w = line.split()
+            gpu = float(line.split(" gpu ")[1].split("/")[0])
+            vertex = float(line.split(" vertex ")[1].split()[0])
+            got[w[1].rstrip(":")] = (gpu, vertex)
+    return got
+
+
+def solve(rows, ys):
+    """Least squares by the normal equations (few unknowns, no numpy here)."""
+    n = len(rows[0])
+    a = [[sum(r[i] * r[j] for r in rows) for j in range(n)] for i in range(n)]
+    b = [sum(r[i] * y for r, y in zip(rows, ys)) for i in range(n)]
+    for c in range(n):
+        piv = max(range(c, n), key=lambda r: abs(a[r][c]))
+        a[c], a[piv], b[c], b[piv] = a[piv], a[c], b[piv], b[c]
+        for r in range(n):
+            if r != c and a[c][c] != 0:
+                f = a[r][c] / a[c][c]
+                a[r] = [x - f * y for x, y in zip(a[r], a[c])]
+                b[r] -= f * b[c]
+    return [b[i] / a[i][i] if a[i][i] else 0.0 for i in range(n)]
+
+
+def bench_counts(scale):
+    """Per bench variant: the menu capture's passes under its switches, rasterised (as c0f545a / f960ea2 drew it)."""
+    cap = Capture(MENU)
+    counts = {}
+    for name, sw in BENCH.items():
+        passes = build_passes(cap, "c0f545a", sw)
+        rasterise(passes[0], cap.targets[0], scale)
+        counts[name] = passes[0]
+    return cap, counts
+
+
+def fit_bench(scale, verbose=True):
+    """Fits the fragment and vertex parameters on the menu bench: F = gpu - vertex, V = vertex."""
+    measured = bench_measured()
+    cap, counts = bench_counts(scale)
+    frag_rows, frag_y, vert_rows, vert_y, names = [], [], [], [], []
+    for name, plist in counts.items():
+        gpu, vertex = measured[name]
+        # unknowns: frame_ms, uber_blend, blend, tex_blend, col_blend; blend's coefficient counts the passes with blending off
+        r = [0.0] * 5
+        if plist:
+            r[0] = 1.0
+        for p in plist:
+            s = p.shaded * 1e-6
+            if p.program == "uber":
+                r[1] += s
+                if not p.blend:
+                    r[2] -= s
+            elif p.program == "textured":
+                r[3] += s
+                if not p.blend:
+                    r[2] -= s
+            elif p.program == "colour":
+                r[4] += s
+                if not p.blend:
+                    r[2] -= s
+        frag_rows.append(r)
+        frag_y.append(gpu - vertex - (measured["limit-0-empty-scene"][0] - measured["limit-0-empty-scene"][1]))
+        vert_rows.append([1.0, len(plist) * 1e-3, sum(p.rasterised for p in plist) / (WIDTH * HEIGHT)])
+        vert_y.append(vertex)
+        names.append(name)
+    fx = solve(frag_rows, frag_y)
+    vx = solve(vert_rows, vert_y)
+    empty_f = measured["limit-0-empty-scene"][0] - measured["limit-0-empty-scene"][1]
+    params = {"frame_ms": fx[0] + empty_f, "uber_blend": fx[1], "blend": fx[2], "tex_blend": fx[3], "col_blend": fx[4], "isp": 0.0,
+              "vertex0_ms": vx[0], "draw_us": vx[1], "bin_ms": vx[2], "mesh_vertex_ns": 0.0, "discard_ns": DISCARD_NS_GUESS}
+    if verbose:
+        print("menu bench fit (menu-520 as f960ea2/c0f545a drew it; fragment = gpu - vertex):")
+        print(f"  {'variant':38} {'passes':>6} {'shaded M':>9} {'gpu ms':>7} {'model':>7} {'err':>6}   {'vertex':>6} {'model':>6}")
+        for name, r, y, vr, vy in zip(names, frag_rows, frag_y, vert_rows, vert_y):
+            plist = counts[name]
+            f_model = sum(a * b for a, b in zip(r, fx)) + empty_f
+            v_model = sum(a * b for a, b in zip(vr, vx))
+            gpu = measured[name][0]
+            model = f_model + v_model
+            shaded = sum(p.shaded for p in plist) / 1e6
+            print(f"  {name:38} {len(plist):6d} {shaded:9.2f} {gpu:7.2f} {model:7.2f} {100 * (model - gpu) / gpu:5.1f}%   {vy:6.2f} {v_model:6.2f}")
+    return params
+
+
+SESSION = EVIDENCE / "hw-session-20261217"
+CAPTURES = EVIDENCE / "gpu-model"
+# The captures and the hardware window each is compared with (c0f545a, P4PC_GXM_DATE=stencil; flips match between the Linux build and the
+# Vita: town's `measure` is flip 1240 on both). None: no window holds the captured flip.
+SCENES = [
+    ("town 1201-1350", "town-stencil", "1201-1350", [CAPTURES / "town-1300.p3f"]),
+    ("town 1351-1500", "town-stencil", "1351-1500", [CAPTURES / "town-1420.p3f"]),
+    ("battle 2551-2700", "battle-stencil", "2551-2700", [CAPTURES / "battle-2700.p3f"]),
+    ("battle 2701-2850", "battle-stencil", "2701-2850", [CAPTURES / "battle-2780.p3f"]),
+    ("date94 1351-1500", "date94-stencil", "1351-1500", [CAPTURES / ("date94-%d.p3f" % f) for f in (1370, 1425, 1470)]),
+    ("(no window)", "battle-stencil", None, [EVIDENCE / "gxm-dead-alpha-test/battle-3453.p3f"]),
+    ("(no window)", "date94-stencil", None, [EVIDENCE / "gxm-dead-alpha-test/date94-1583.p3f"]),
+]
+VERTEX_FIT_SCENE = "town 1351-1500"
+
+
+def window(run, frames):
+    """(gpu mean, gpu p95, vertex mean) of a p3gxm perf window in a hardware run's orpheus.log."""
+    for line in (SESSION / run / "orpheus.log").read_text(errors="replace").splitlines():
+        if line.startswith(f"p3gxm: perf frames={frames} "):
+            gpu = line.split(" gpu=")[1].split("ms")[0].split("/")
+            vertex = line.split(" vertex=")[1].split("ms")[0].split("/")
+            return float(gpu[0]), float(gpu[1]), float(vertex[0])
+    raise SystemExit(f"no perf window {frames} in {run}")
+
+
+def mesh_vertices(passes):
+    return sum(p.draw.vertices for p in passes[0] if p.draw.kind == MESH)
+
+
+def scene_runs(scale, as_of="c0f545a"):
+    runs = []
+    for name, run, frames, paths in SCENES:
+        caps = []
+        for path in paths:
+            cap = Capture(path)
+            passes = build_passes(cap, as_of)
+            for t, plist in passes.items():
+                rasterise(plist, cap.targets[t], scale)
+            caps.append((cap, passes))
+        runs.append((name, run, frames, caps))
+    return runs
+
+
+def calibrate_scenes(params, scale):
+    """Fits mesh_vertex_ns on VERTEX_FIT_SCENE's vertex time; every fragment number is a held-out prediction from the bench fit. A window
+    with several captures is compared with the mean of their predictions."""
+    runs = scene_runs(scale)
+    zero = dict(params, mesh_vertex_ns=0.0)
+    for name, run, frames, caps in runs:
+        if name == VERTEX_FIT_SCENE:
+            got = window(run, frames)
+            v0 = sum(totals(cost(c, p, zero))[0] for c, p in caps) / len(caps)
+            verts = sum(mesh_vertices(p) for _, p in caps) / len(caps)
+            params["mesh_vertex_ns"] = (got[2] - v0) / verts * 1e6
+    print(f"scenes at c0f545a (mesh_vertex_ns {params['mesh_vertex_ns']:.0f} fitted on {VERTEX_FIT_SCENE}'s vertex time; "
+          "every fragment ms held out):")
+    print(f"  {'hardware window':18} {'captures':15} {'gpu':>6} {'p95':>6} {'vertex':>6} | {'model':>6} {'err':>5} {'vertex':>6} {'err':>5} "
+          f"{'frag':>6} {'meas':>6} {'err':>5}")
+    for name, run, frames, caps in runs:
+        per = [totals(cost(c, p, params)) for c, p in caps]
+        v = sum(x[0] for x in per) / len(per)
+        f = sum(x[1] for x in per) / len(per)
+        flips = ",".join(str(c.flip) for c, _ in caps)
+        if frames is None:
+            print(f"  {name:18} {flips:15} {'-':>6} {'-':>6} {'-':>6} | {v + f:6.1f} {'':>5} {v:6.1f} {'':>5} {f:6.1f}")
+            continue
+        gpu, p95, vertex = window(run, frames)
+        spread = "" if len(per) == 1 else "  (each: " + ", ".join(f"{a + b:.1f}" for a, b, _ in per) + ")"
+        print(f"  {name:18} {flips:15} {gpu:6.1f} {p95:6.1f} {vertex:6.1f} | {v + f:6.1f} {100 * (v + f - gpu) / gpu:4.0f}% {v:6.1f} "
+              f"{100 * (v - vertex) / vertex:4.0f}% {f:6.1f} {gpu - vertex:6.1f} {100 * (f - gpu + vertex) / (gpu - vertex):4.0f}%{spread}")
+    return params
+
+
+def apply_alpha_counts(cap):
+    """Single-pass counts at main, as gxm.c say_alpha_tests prints them (for checking against a replay log)."""
+    twice = discard = cannot_fail = cannot_matter = 0
+    for d in cap.draws:
+        if d.kind == CLEAR or d.date or d.extra:
+            continue
+        mode, one, _ = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+        twice += mode == 1
+        discard += mode == 2
+        cannot_fail += one == 1
+        cannot_matter += one == 2
+    return twice, discard, cannot_fail, cannot_matter
+
+
+# ---- Report ------------------------------------------------------------------------------------------------------------------------------
+
+def report(path, as_of, params, scale, top, what_if=()):
+    cap, passes, c = predict(path, as_of, params, scale, what_if)
+    v, f, targets = totals(c)
+    tw, dc, cf, cm = apply_alpha_counts(cap)
+    print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}{' with ' + ', '.join(what_if) if what_if else ''}:")
+    print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
+    print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
+    print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
+    rows = [r for t in c for r in c[t][2]]
+    by_class = {}
+    for total, f_ms, v_ms, p, k in rows:
+        e = by_class.setdefault(k, [0.0, 0.0, 0, 0.0])
+        e[0] += f_ms
+        e[1] += v_ms
+        e[2] += 1
+        e[3] += p.shaded
+    print("  per class (fragment ms, vertex ms, passes, shaded M fragments):")
+    for k, (f_ms, v_ms, n, sh) in sorted(by_class.items(), key=lambda kv: -(kv[1][0] + kv[1][1])):
+        print(f"    {f_ms + v_ms:6.2f} ms  frag {f_ms:6.2f} vert {v_ms:5.2f}  {n:4d} passes {sh / 1e6:6.2f} M  {k}")
+    print(f"  top {top} passes:")
+    for total, f_ms, v_ms, p, k in sorted(rows, key=lambda r: -r[0])[:top]:
+        t = "main" if p.draw.target == 0 else f"target {p.draw.target}"
+        print(f"    {total:6.2f} ms  frag {f_ms:5.2f} vert {v_ms:5.2f}  shaded {p.shaded / 1e6:5.2f} M of {p.rasterised / 1e6:5.2f} M  "
+              f"{t}: {p.draw.label} [{p.program}{' blend' if p.blend else ''}{' 2nd' if p.second else ''}]")
+    return v, f, targets, by_class
+
+
+def table(params, scale):
+    """Deliverables 2 and 3: per capture, measured ms (c0f545a), the model at c0f545a and main, main's top three classes, and each
+    what-if's saving at main."""
+    rows = [("menu-520", MENU, "bench full", bench_measured()["full"][0])]
+    for name, run, frames, paths in SCENES:
+        for path in paths:
+            rows.append((path.stem, path, f"{run.split('-')[0]} {frames}" if frames else "no window", window(run, frames)[0] if frames else None))
+    print("model per capture (ms; main scene = vertex + fragment, the perf line's gpu; +targets = with the target scenes):")
+    print(f"  {'capture':12} {'measured':>17} {'c0f545a':>8} {'main':>6} {'+targets':>8} {'no-discard-gain':>15}  top 3 classes at main (ms)")
+    flat = dict(params, discard_ns=0.0)
+    what = {k: [] for k in WHAT_IFS}
+    for name, path, where, got in rows:
+        cap = Capture(path)
+        old = totals(predict(cap, "c0f545a", params, scale)[2])
+        _, _, c = predict(cap, "main", params, scale)
+        new = totals(c)
+        flat_main = sum(totals(predict(cap, "main", flat, scale)[2]))
+        by = {}
+        for t in c:
+            for total, _, _, _, k in c[t][2]:
+                by[k] = by.get(k, 0.0) + total
+        top3 = "; ".join(f"{k} {ms:.1f}" for k, ms in sorted(by.items(), key=lambda kv: -kv[1])[:3])
+        meas = f"{got:5.1f} {where}" if got is not None else where
+        print(f"  {name:12} {meas:>17} {old[0] + old[1]:8.1f} {new[0] + new[1]:6.1f} {sum(new):8.1f} {flat_main:15.1f}  {top3}")
+        for k in WHAT_IFS:
+            alt = totals(predict(cap, "main", params, scale, (k,))[2])
+            what[k].append((name, sum(new), sum(alt)))
+        both = totals(predict(cap, "main", params, scale, tuple(WHAT_IFS))[2])
+        what.setdefault("all three", []).append((name, sum(new), sum(both)))
+    print("what-if at main (ms per frame with target scenes: main -> with the change):")
+    for k, got in what.items():
+        print(f"  {k}: {WHAT_IFS.get(k, 'every change above together')}")
+        print("    " + "; ".join(f"{n} {a:.1f}->{b:.1f}" for n, a, b in got))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("capture", nargs="?")
+    ap.add_argument("--as-of", choices=("c0f545a", "main"), default="main")
+    ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
+    ap.add_argument("--what-if", action="append", default=[], choices=sorted(WHAT_IFS), help="a change to model on top of main (repeatable)")
+    ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
+    ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes, what-ifs")
+    a = ap.parse_args()
+    if a.what_if and a.as_of != "main":
+        ap.error("--what-if models changes on top of main")
+    params = dict(PARAMS)
+    if a.calibrate:
+        params = calibrate_scenes(fit_bench(a.scale), a.scale)
+    if a.table:
+        table(params, a.scale)
+    if a.capture:
+        report(a.capture, a.as_of, params, a.scale, a.top, tuple(a.what_if))
+    elif not a.calibrate and not a.table:
+        ap.print_usage()
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
