@@ -95,11 +95,6 @@ func 004af340
 func 004af760
 func 004af940
 func 004affe0
-func 004b0360
-func 004b0430
-func 004b08c0
-func 004b0b10
-func 004b0df0
 func 004b0fa0
 func 004b1290
 func 004b1ba0

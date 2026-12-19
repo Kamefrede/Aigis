@@ -6,29 +6,29 @@
  * 8 when p is on the positive side of all three edges, else 4 when it is on an edge, else 16.
  *
  * Written from the literal translation tools/p3/mips2c_ee.py made of it (the retail order of every float operation, in host floats as the
- * translation does them), without the translation's register file and stack frame: the town's and the dorm's world loads call it 23,137 times
- * each, about 780 guest instructions a call. */
+ * translation does them), without the translation's register file and stack frame, and with the vertex array read through one host pointer:
+ * the town's and the dorm's world loads call it 23,137 times each. */
 
 #include "p4pc/ee_game.h"
 
-extern float p3c_004c6b20(void *, int32_t, void *, void *, int32_t) __asm__("func_004c6b20");
+extern float rwV2dNormalize(float *, float *) __asm__("func_004c6b20");
 
-static uint32_t vertexIndexOffset(uint32_t node)
+static const float *earVertex(const uint8_t *vertices, int32_t index)
 {
-    return (uint32_t)EE_S32((uint32_t)EE_LW(EE_ADDR(node, 4)) << 3);
+    return (const float *)(vertices + ((uint32_t)index << 3));
 }
 
-/* The side of p against the edge from vertex 0 to vertex 1 (byte offsets into the vertex array). */
-static int32_t edgeSide(uint32_t vertices, uint32_t p, uint32_t from, uint32_t to)
+/* The side of p against the edge from vertex 0 to vertex 1. */
+static int32_t edgeSide(const float *p, const float *from, const float *to)
 {
     float normal[2];
     float side;
 
-    normal[0] = EE_LF(vertices + 4u + to) - EE_LF(vertices + 4u + from);
-    normal[1] = EE_LF(vertices + from) - EE_LF(vertices + to);
-    p3c_004c6b20(normal, (int32_t)P4_H2G(normal), NULL, NULL, 0);
-    side = (EE_LF(vertices + 4u + from) - EE_LF(vertices + 4u + p)) * normal[1];
-    side = side + (EE_LF(vertices + from) - EE_LF(vertices + p)) * normal[0];
+    normal[0] = to[1] - from[1];
+    normal[1] = from[0] - to[0];
+    rwV2dNormalize(normal, normal);
+    side = (from[1] - p[1]) * normal[1];
+    side = side + (from[0] - p[0]) * normal[0];
     if (!(side <= 0.0f)) {
         return 1;
     }
@@ -38,14 +38,14 @@ static int32_t edgeSide(uint32_t vertices, uint32_t p, uint32_t from, uint32_t t
 /* retail 0x004b0560 (864 bytes) */
 int32_t func_004b0560(void * arg0, int32_t arg1, void * arg2, void * arg3, int32_t arg4)
 {
-    uint32_t vertices = (uint32_t)EE_LW(EE_ADDR((uint32_t)P4_H2G(arg0), 16));
-    uint32_t p = vertexIndexOffset((uint32_t)arg1);
-    uint32_t a = vertexIndexOffset((uint32_t)P4_H2G(arg2));
-    uint32_t b = vertexIndexOffset((uint32_t)P4_H2G(arg3));
-    uint32_t c = vertexIndexOffset((uint32_t)arg4);
-    int32_t sideAB = edgeSide(vertices, p, a, b);
-    int32_t sideBC = edgeSide(vertices, p, b, c);
-    int32_t sideCA = edgeSide(vertices, p, c, a);
+    const uint8_t *vertices = P4_G2H(((const uint32_t *)arg0)[4]);
+    const float *p = earVertex(vertices, (int32_t)EE_LW(EE_ADDR((uint32_t)arg1, 4)));
+    const float *a = earVertex(vertices, ((const int32_t *)arg2)[1]);
+    const float *b = earVertex(vertices, ((const int32_t *)arg3)[1]);
+    const float *c = earVertex(vertices, (int32_t)EE_LW(EE_ADDR((uint32_t)arg4, 4)));
+    int32_t sideAB = edgeSide(p, a, b);
+    int32_t sideBC = edgeSide(p, b, c);
+    int32_t sideCA = edgeSide(p, c, a);
 
     if ((sideAB & sideBC & sideCA) == 1) {
         return 8;
