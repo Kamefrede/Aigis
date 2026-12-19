@@ -113,13 +113,16 @@ static int store_locked(P4Adx *a, const AVFrame *f, int n, int ch) {
         a->pcm_cap = ncap;
     }
     int16_t *o = a->pcm + (size_t)a->pcm_frames * ch;
-    for (int i = 0; i < n; i++)
+    if (f->format == AV_SAMPLE_FMT_S16P) {
         for (int c = 0; c < ch; c++) {
-            int16_t v = 0;
-            if (f->format == AV_SAMPLE_FMT_S16P) v = ((const int16_t *)f->data[c])[i];
-            else if (f->format == AV_SAMPLE_FMT_S16) v = ((const int16_t *)f->data[0])[i * ch + c];
-            o[i * ch + c] = v;
+            const int16_t *plane = (const int16_t *)f->data[c];
+            for (int i = 0; i < n; i++) o[i * ch + c] = plane[i];
         }
+    } else if (f->format == AV_SAMPLE_FMT_S16) {
+        memcpy(o, f->data[0], (size_t)n * ch * sizeof *o);
+    } else {
+        memset(o, 0, (size_t)n * ch * sizeof *o);
+    }
     a->pcm_frames += n;
     a->total += n;
     if (a->limit > 0 && a->pcm_frames > a->limit * 2) {
