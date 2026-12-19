@@ -484,8 +484,9 @@ void p3_maestro_keep_snapshot(void *maestro)
     }
 }
 
-/* Whether the fade files are to be read ahead (H_Fade_Main, src/h_fade.c): at boot, and again after Rt2d is opened after a movie. */
-static int readAheadDue = 1;
+/* Whether the fade files are to be read ahead (H_Fade_Main, src/h_fade.c): after Rt2d is opened after a movie. Not at boot: the opening
+ * movie that follows closes Rt2d, which destroyed what was read before it (every scenario's boot). */
+static int readAheadDue;
 
 int p3_maestro_read_ahead_due(void)
 {

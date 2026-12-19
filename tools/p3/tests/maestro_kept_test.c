@@ -3,7 +3,8 @@
  * take must put back exactly the bytes the read left, at the same addresses. Also: a file in use is not taken twice, a file outside
  * camp/fade/ is not kept, a block of the read that the animation does not reach (the tessellation's scratch buffers) is not kept and may
  * be freed, a kept block that something frees stops its file from being taken, an animation whose task ends before its bytes are copied
- * is destroyed as before, and the engine's free-list slots point at the recorder only during a read.
+ * is destroyed as before, the engine's free-list slots point at the recorder only during a read, and the read-ahead is due once after each
+ * movie, not at boot.
  *
  * Build and run (from the repository root):
  *   clang -m32 -O1 -Iinclude tools/p3/tests/maestro_kept_test.c src/platform/maestro_kept.c -o maestro_kept_test && ./maestro_kept_test
@@ -23,6 +24,8 @@ extern int p3_maestro_keep_begin(const char *path);
 extern void p3_maestro_keep_end(const char *path, void *maestro, int inUse);
 extern void p3_maestro_keep_snapshot(void *maestro);
 extern int p3_maestro_kept_release(void *maestro);
+extern int p3_maestro_read_ahead_due(void);
+extern void p3_maestro_read_ahead_request(void);
 
 static int failures;
 
@@ -197,6 +200,11 @@ int main(void)
     }
     *(volatile uint32_t *)(uintptr_t)POOL_ALLOC_SLOT = (uint32_t)(uintptr_t)enginePoolAlloc;
     *(volatile uint32_t *)(uintptr_t)POOL_FREE_SLOT = (uint32_t)(uintptr_t)enginePoolFree;
+
+    check(p3_maestro_read_ahead_due() == 0, "nothing is read ahead before the opening movie");
+    p3_maestro_read_ahead_request();
+    check(p3_maestro_read_ahead_due() == 1, "Rt2d opened after a movie makes the read-ahead due");
+    check(p3_maestro_read_ahead_due() == 0, "once");
 
     for (f = 0; f < FILES; f++) {
         snprintf(path[f], sizeof(path[f]), "camp/fade/if_test_%ua.anm", (unsigned)f);
