@@ -4,8 +4,9 @@
 
     session-table.py RUN_DIR...       each RUN_DIR named SCENE-ROUTE, as prototype-session.sh makes them
 
-frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when the worst
-window's p95 is at most 33.3 ms. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
+frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when at most
+5 % of the flips took more than two 60 Hz ticks (the perf lines' cad= counts): a frame is on time within two screen refreshes, 33.37 ms
+at the Vita's 59.94 Hz, which the integer p95 rounds to 34. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
 the flips of the same windows) and its cycles per instruction (CPI) from the clean pmu spans; the clean spans cover only part of the
 thread's time, so their counts per flip would read low. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
 the main scene and the GPU's frame-to-frame period (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst
@@ -67,6 +68,7 @@ def row(run):
     outcome = (run / "outcome").read_text().strip() if (run / "outcome").exists() else "missing"
     flips = wall = 0
     p95 = worst = 0.0
+    within_two = over_two = 0
     cpu_ms = 0.0
     cycles = instructions = 0
     render, gpu, gpu_period = [], [], []
@@ -78,6 +80,9 @@ def row(run):
             wall += n * float(m[2])
             p95 = max(p95, float(m[3]))
             worst = max(worst, float(m[4]))
+            if c := re.search(r' cad=(\d+)/(\d+)/(\d+)/(\d+)', line):
+                within_two += int(c[1]) + int(c[2])
+                over_two += int(c[3]) + int(c[4])
         elif m := PMU.search(line):
             cpu_ms += float(m[1])
             cycles += int(m[2])
@@ -89,7 +94,8 @@ def row(run):
             late += int(n[1]) if (n := re.search(r' late=(\d+)', line)) else 0
     scene, _, route = run.name.partition("-")
     frame = f"{wall / flips:.1f}/{p95:.0f}/{worst:.0f}" if flips else "-"
-    holds = ("yes" if p95 <= 33.3 else "no") if flips else "-"
+    ticked = within_two + over_two
+    holds = ("yes" if over_two <= 0.05 * ticked else "no") if ticked else "-"
     game = f"{cpu_ms / flips:.1f} {cycles / instructions:.2f}" if flips and instructions else "-"
     return [scene, route, outcome, str(flips), frame, holds, game, merge(render), merge(gpu), merge(gpu_period), str(late)]
 
