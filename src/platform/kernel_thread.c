@@ -787,6 +787,20 @@ void p4pc_poll_devices(void) {
 }
 
 
+void p4pc_poll_until_next_timer(void) {
+    uint64_t due;
+    kt_enter();
+    if (kt_vtime() && kt_next_due(&due) && due > kt_virtual_ns) {
+        if (kt_carry())
+            kt_carry_wait(due);
+        else
+            kt_virtual_ns = due;
+        kt_service_timers();
+    }
+    if (p4pc_frame_alarm_seam)
+        p4pc_frame_alarm_seam->poll();
+    kt_leave();
+}
 /* Debug aid for gdb (call p4pc_kt_dump()): lists the live kernel threads, their state and what they wait on. */
 void p4pc_kt_dump(void) {
     static const char *const names[] = {"DORMANT", "READY", "RUN", "WAIT"};

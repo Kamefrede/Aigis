@@ -41,6 +41,10 @@ void p4pc_wait_frame_boundary(void);
 /* Nonblocking hardware status polls service device timers and runnable kernel work. Each
  * busy poll consumes a fixed logical microsecond, so bootstrap I/O progresses before any flip. */
 void p4pc_poll_devices(void);
+/* A busy wait whose condition only a timer can change (a stream stopping while its disc read completes at the next frame
+ * boundary): on a virtual or carried clock the scheduler clock moves straight to the next pending timer and serves it, as
+ * the busy poll would after one poll per microsecond; the caller keeps the CPU, as it does while it spins. The host clock is left alone. */
+void p4pc_poll_until_next_timer(void);
 /* Read-only logical scheduler time; querying it never polls, advances or services devices. */
 uint64_t p4pc_scheduler_time_ns(void);
 /* Read-only kwlnRunFrame update counter (p4only_iGpffffb1a0), independent of presentation/vsyncs. */

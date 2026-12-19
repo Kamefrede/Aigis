@@ -20,6 +20,7 @@
 
 #include "cri_mem.h"
 #include "nadx.h"
+#include "p4pc/platform.h"
 
 #define NADX_STM_INITCNT 0x00792BB8u   /* ADXSTM_Init nesting count */
 #define NADX_STM_RTIM_OFST 0x00792BBCu /* adxstmf_rtim_ofst, _rtim_num, _nrml_ofst, _nrml_num are consecutive words from here */
@@ -197,16 +198,20 @@ int32_t func_005463f0(void *stm, int32_t pos)
     return s->pos;
 }
 
-/* adxstm_Stop: ask the stream to stop, then run the file servers until it is idle in PREP with no chunk in flight. */
+/* adxstm_Stop: ask the stream to stop, then run the file servers until it is idle in PREP with no chunk in flight. A read in flight
+ * completes at a timer (the next frame boundary), so between two passes the clock goes to the next timer: retail's spin, one pass per
+ * timer instead of one per polled microsecond. */
 int32_t func_00546668(void *stm)
 {
     NadxStm *s = stm;
 
     func_005465a0(s);
-    do
+    for (;;) {
         func_0053e0b8();
-    while (s->stat != STM_PREP || s->ck.data != 0);
-    return 0;
+        if (s->stat == STM_PREP && s->ck.data == 0)
+            return 0;
+        p4pc_poll_until_next_timer();
+    }
 }
 
 /* adxstm_SetEos(stm, nsct): the end-of-sector callback's sector (a negative number: the end of the range). */
