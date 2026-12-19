@@ -176,8 +176,15 @@ va server status | tail -n 1 | jq .result.run >"$out/run.json"
 last_event="$(va server status | tail -n 1 | jq -r .result.latest_event)"
 : >"$out/events.jsonl"
 cursor="$first_event"
+# A page is capped at 1 MiB ("IPC reply exceeds 1 MiB; request a limit."): a long run's samples and tty lines overflowed 1024 events
+# a page, and the run ended before its log was collected (rooftop, 2026-12-20). The page shrinks until it fits.
+limit=1024
 while (( cursor < last_event )); do
-    page="$(va server events --after "$cursor" --limit 1024 | tail -n 1)"
+    page="$(va server events --after "$cursor" --limit "$limit" | tail -n 1 || true)"
+    if jq -e '.message // "" | contains("exceeds 1 MiB")' <<<"$page" >/dev/null 2>&1 && (( limit > 1 )); then
+        limit=$(( limit / 2 ))
+        continue
+    fi
     jq -e '.status == "ok"' <<<"$page" >/dev/null || { echo "server events: $page" >&2; exit 1; }
     jq -c '.result.events[]' <<<"$page" >>"$out/events.jsonl"
     cursor="$(jq -r .result.next <<<"$page")"
