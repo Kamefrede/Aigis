@@ -8,13 +8,19 @@
  * (func_004b0360) after its vertex array pointer is cleared (the parts share it). Returns arg0.
  *
  * Written from the literal translation tools/p3/mips2c_ee.py made of it (the retail order of every float operation, in host floats as the
- * translation does them), without the translation's register file and stack frame: a town world load calls it 3,689 times. */
+ * translation does them), without the translation's register file and stack frame: a town world load calls it 3,689 times.
+ *
+ * Retail calls the ear test (func_004b0560) for every other vertex of the polygon, and the ear test normalizes the edge normals of a b, b c and
+ * c a each time, then an inside vertex's depth normalizes c a's again: on town flip 899, 23,137 ear tests made 69,411 of its 75,096 normalizes.
+ * Here each of the three normals is normalized once, before the first vertex is tested (not at all when there is none), and the tests and the
+ * depth use it: the same float operations on the same inputs, so the same bits. The normalize has one side effect, an error report for an edge
+ * of length 0 (RwErrorSet, which keeps the first error until it is read; every report is the same code), so reporting it once instead of once
+ * per vertex leaves the same error behind. */
 
 #include "p4pc/ee_game.h"
 
 extern int32_t func_004b0360(int32_t);
 extern int32_t func_004b0430(void *, int32_t, void *, void *);
-extern int32_t func_004b0560(void *, int32_t, void *, void *, int32_t);
 extern int32_t func_004b08c0(int32_t, int32_t, int32_t);
 extern float rwV2dNormalize(float *, float *) __asm__("func_004c6b20");
 
@@ -27,20 +33,31 @@ static void emitVertex(uint32_t output, uint32_t node)
     list[0] = list[0] + 1u;
 }
 
-/* How far vertex p lies on the positive side of the line from c to a. */
-static float insideDepth(const uint8_t *vertices, uint32_t p, uint32_t a, uint32_t c)
-{
-    const float *pv = (const float *)(vertices + ((uint32_t)EE_LWU(p + 4u) << 3));
-    const float *av = (const float *)(vertices + ((uint32_t)EE_LWU(a + 4u) << 3));
-    const float *cv = (const float *)(vertices + ((uint32_t)EE_LWU(c + 4u) << 3));
+/* An edge of the ear's triangle, with its normal {to.y - from.y, from.x - to.x} normalized (func_004c6b20), as the ear test makes it. */
+typedef struct {
+    const float *from;
     float normal[2];
-    float depth;
+} EarEdge;
 
-    normal[0] = av[1] - cv[1];
-    normal[1] = cv[0] - av[0];
-    rwV2dNormalize(normal, normal);
-    depth = (cv[1] - pv[1]) * normal[1];
-    return depth + (cv[0] - pv[0]) * normal[0];
+static const float *nodeVertex(const uint8_t *vertices, uint32_t node)
+{
+    return (const float *)(vertices + ((uint32_t)EE_LWU(node + 4u) << 3));
+}
+
+static void earEdgeInit(EarEdge *edge, const float *from, const float *to)
+{
+    edge->from = from;
+    edge->normal[0] = to[1] - from[1];
+    edge->normal[1] = from[0] - to[0];
+    rwV2dNormalize(edge->normal, edge->normal);
+}
+
+/* How far p lies on the edge's positive side: the ear test's (y0 - yp) * ny + (x0 - xp) * nx. */
+static float earEdgeSide(const EarEdge *edge, const float *p)
+{
+    float side = (edge->from[1] - p[1]) * edge->normal[1];
+
+    return side + (edge->from[0] - p[0]) * edge->normal[0];
 }
 
 /* retail 0x004b0b10 (736 bytes) */
@@ -56,6 +73,10 @@ int32_t func_004b0b10(void * arg0)
     float deepestDepth = 0.0f;
     uint32_t p;
     int32_t split;
+    const uint8_t *vertices;
+    EarEdge edgeAB;
+    EarEdge edgeBC;
+    EarEdge edgeCA;
 
     if (polygon[3] == 3u) {
         a = polygon[1];
@@ -87,15 +108,27 @@ int32_t func_004b0b10(void * arg0)
     a = polygon[1];
     b = (uint32_t)EE_LWU(a);
     c = (uint32_t)EE_LWU(b);
-    for (p = (uint32_t)EE_LWU(c); p != a; p = (uint32_t)EE_LWU(p)) {
-        if (func_004b0560(polygon, (int32_t)p, P4_G2H(a), P4_G2H(b), (int32_t)c) == 8) {
-            float depth = insideDepth(P4_G2H(polygon[4]), p, a, c);
+    vertices = P4_G2H(polygon[4]);
+    p = (uint32_t)EE_LWU(c);
+    if (p != a) {
+        earEdgeInit(&edgeAB, nodeVertex(vertices, a), nodeVertex(vertices, b));
+        earEdgeInit(&edgeBC, nodeVertex(vertices, b), nodeVertex(vertices, c));
+        earEdgeInit(&edgeCA, nodeVertex(vertices, c), nodeVertex(vertices, a));
+    }
+    while (p != a) {
+        const uint32_t *node = P4_G2H(p);
+        const float *pv = (const float *)(vertices + (node[1] << 3));
 
-            if (!(depth <= deepestDepth)) {
-                deepestDepth = depth;
+        /* The ear test's 8: p on the positive side (or NaN) of all three edges. Its depth is its side of c a. */
+        if (!(earEdgeSide(&edgeAB, pv) <= 0.0f) && !(earEdgeSide(&edgeBC, pv) <= 0.0f)) {
+            float sideCA = earEdgeSide(&edgeCA, pv);
+
+            if (!(sideCA <= 0.0f) && !(sideCA <= deepestDepth)) {
+                deepestDepth = sideCA;
                 deepest = p;
             }
         }
+        p = node[0];
     }
     if (deepest != 0) {
         split = func_004b08c0(self, (int32_t)corner, (int32_t)deepest);

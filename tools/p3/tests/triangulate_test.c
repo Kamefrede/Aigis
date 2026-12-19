@@ -3,7 +3,8 @@
  * (checked against its translation then), copied below as they were:
  * random paths (as an RwSList and as an array) of polygons, convex, star-shaped, self-intersecting, with repeated and collinear vertices, of 3 to 48
  * vertices, each made into a polygon, triangulated and destroyed twice in the same memory. The triangles written, every free-list allocation and free and engine malloc and free (which list, which block, in order), every byte of the blocks
- * must come out the same, and so must the side and ear tests (func_004b0430, func_004b0560) on random vertex triples of the polygon.
+ * must come out the same, and whether a zero-length edge was reported by the normalize, and so must the side and ear tests (func_004b0430,
+ * func_004b0560) on random vertex triples of the polygon.
  *
  * Build and run (from the repository root):
  *   clang -m32 -O1 -ffp-contract=off -Iinclude tools/p3/tests/triangulate_test.c -o triangulate_test -lm && ./triangulate_test
@@ -16,12 +17,19 @@
 
 #include "p4pc/ee_game.h"
 
-/* The 2D normalize (func_004c6b20) as the RenderWare library does it: both versions call this one. */
+/* The 2D normalize (func_004c6b20) as the RenderWare library does it: both versions call this one. Its one side effect is an error report
+ * for a length that is not positive (RwErrorSet keeps the first error, and every report is the same code), so a run must report one exactly
+ * when the old code does: errorReported. */
+static int normalizes, errorReported;
+
 float func_004c6b20(float *out, float *in)
 {
     float x = in[0];
     float length = __builtin_sqrtf(in[1] * in[1] + x * x);
     float recip = length > 0.0f ? 1.0f / length : length;
+
+    normalizes++;
+    if (length <= 0.0f) errorReported = 1;
 
     out[0] = x * recip;
     out[1] = in[1] * recip;
@@ -881,6 +889,7 @@ typedef struct World {
     uint32_t logged[1 << 16];
     uint8_t vertexStore[8 * 64];
     int events;
+    int errorReported;
 } World;
 
 static void run(World *w, const float *vertices, int n, int useNew)
@@ -894,6 +903,7 @@ static void run(World *w, const float *vertices, int n, int useNew)
     *(uint32_t *)0x0095ed94u = (uint32_t)(uintptr_t)&w->nodes;
     *(uint32_t *)0x0095ed98u = (uint32_t)(uintptr_t)&w->polygons;
     events = 0;
+    errorReported = 0;
     for (int i = 0; i <= n; i++) {
         memset(&points[6 * i], 0xEE, 24);
         memcpy(&points[6 * i + 1], &vertices[2 * (i % n)], 8);
@@ -920,6 +930,7 @@ static void run(World *w, const float *vertices, int n, int useNew)
     memcpy(w->logged, eventLog, sizeof w->logged);
     memcpy(w->vertexStore, vertexStore, sizeof vertexStore);
     w->events = events;
+    w->errorReported = errorReported;
 }
 
 /* The side and ear tests on their own: their results 2 and 4 (and 4 and 16) lead the triangulation the same way. */
@@ -943,6 +954,7 @@ int main(void)
     static World world, newWorld;
     static float vertices[2 * 48];
     long triangles = 0;
+    long newNormalizes = 0, oldNormalizes = 0, errorRuns = 0;
 
     if (mmap((void *)0x0095e000, 0x3000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
         fprintf(stderr, "triangulate_test: cannot map the retail addresses\n");
@@ -956,9 +968,14 @@ int main(void)
         int n = 3 + (int)(next() % 46);
 
         randomPolygon(vertices, n);
+        normalizes = 0;
         run(&world, vertices, n, 1);
         newWorld = world;
+        newNormalizes += normalizes;
+        normalizes = 0;
         run(&world, vertices, n, 0);
+        oldNormalizes += normalizes;
+        errorRuns += world.errorReported;
         cases++;
         if (memcmp(&newWorld, &world, sizeof world) != 0 || sideTests(vertices, n)) {
             if (fails++ < 10)
@@ -967,6 +984,7 @@ int main(void)
         }
         triangles += newWorld.output[0] / 3;
     }
-    printf("triangulate_test: %d polygons, %ld triangles, %d failed\n", cases, triangles, fails);
+    printf("triangulate_test: %d polygons, %ld triangles, %d failed (normalizes %ld, the old code %ld; %ld polygons report a zero-length edge)\n", cases,
+           triangles, fails, newNormalizes, oldNormalizes, errorRuns);
     return fails != 0;
 }
