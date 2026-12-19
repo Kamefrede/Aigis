@@ -63,8 +63,6 @@ func 004a96b0
 func 004a9a80
 func 004aa2c0
 func 004ab6a0
-func 004ab910
-func 004aba20
 func 004abd50
 func 004ac020
 func 004ac390
