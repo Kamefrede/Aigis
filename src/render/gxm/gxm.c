@@ -729,9 +729,10 @@ typedef struct {
     float prelitAlphaMin; /* the smallest vertex alpha (lighting leaves alpha alone; 1 without prelit colours), -1 unknown */
 } Geometry;
 
-/* Assets are numbered in stream order; the packet build numbers them across streams for the whole run, so an asset lives in slot
- * index % MAX_ASSETS until a later asset takes the slot, which frees its copies. An asset still drawn 4096 assets later is lost
- * (drawn untextured or skipped); the front half sends every asset again when its key table starts over, at most 4096 keys later. */
+/* Assets are numbered in stream order; the packet build numbers them across streams for the whole run and releases each when no key
+ * holds it. An asset keeps its slot from its send to its release, however many assets come between: a calendar raster sent at boot is
+ * still drawn thousands of assets later, and a slot of index % MAX_ASSETS drew it white, a box (2026-12-18 hardware session). Only with
+ * every slot held is one taken from an asset never released, which is then lost. */
 #define MAX_ASSETS 4096
 #define MAX_DRAWS 4096
 
@@ -787,10 +788,49 @@ static void asset_used(int slot) { sAssetUse[slot] = sBuildSerial; }
 static void asset_used(int slot) { (void)slot; }
 #endif
 
+/* Index to slot: open addressing with linear probing, twice MAX_ASSETS entries so it stays at most half full; a removal shifts the
+ * entries after it back, so a probe ends at the first empty entry. */
+#define INDEX_SLOTS (2 * MAX_ASSETS)
+static uint32_t sIndexKey[INDEX_SLOTS]; /* index + 1; 0: empty */
+static uint16_t sIndexSlot[INDEX_SLOTS];
+static uint16_t sFreeSlot[MAX_ASSETS];
+static unsigned sFreeSlots;
+static int sSlotsReady;
+
+static uint32_t index_home(uint32_t index) { return (index * 2654435761u) % INDEX_SLOTS; }
+
 static int asset_slot(uint32_t index)
 {
-    const uint32_t slot = index % MAX_ASSETS;
-    return sAssetKey[slot] == index + 1u ? (int)slot : -1;
+    for (uint32_t at = index_home(index); sIndexKey[at] != 0; at = (at + 1u) % INDEX_SLOTS)
+        if (sIndexKey[at] == index + 1u) return sIndexSlot[at];
+    return -1;
+}
+
+static void index_put(uint32_t index, int slot)
+{
+    uint32_t at = index_home(index);
+    while (sIndexKey[at] != 0) at = (at + 1u) % INDEX_SLOTS;
+    sIndexKey[at] = index + 1u;
+    sIndexSlot[at] = (uint16_t)slot;
+}
+
+static void index_remove(uint32_t index)
+{
+    uint32_t hole = index_home(index);
+    while (sIndexKey[hole] != index + 1u) {
+        if (sIndexKey[hole] == 0) return;
+        hole = (hole + 1u) % INDEX_SLOTS;
+    }
+    for (uint32_t at = (hole + 1u) % INDEX_SLOTS; sIndexKey[at] != 0; at = (at + 1u) % INDEX_SLOTS) {
+        const uint32_t home = index_home(sIndexKey[at] - 1u);
+        /* The entry at `at` may move into the hole when its home is not cyclically inside (hole, at]. */
+        const int stays = hole <= at ? home > hole && home <= at : home > hole || home <= at;
+        if (stays) continue;
+        sIndexKey[hole] = sIndexKey[at];
+        sIndexSlot[hole] = sIndexSlot[at];
+        hole = at;
+    }
+    sIndexKey[hole] = 0;
 }
 
 /* PSMT8 and PSMT4 rasters become GXM P8 and P4 with their palettes: an 8-bit texel reads CLUT entry csm1(index) (bits 3 and 4 swapped), so the
@@ -2658,16 +2698,30 @@ static void asset_free(int slot)
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
+    if (sAssetKey[slot] == 0) return;
+    index_remove(sAssetKey[slot] - 1u);
     sAssetKey[slot] = 0;
+    sFreeSlot[sFreeSlots++] = (uint16_t)slot;
 }
 
-/* The slot for a new asset: an asset still in it was never released, and is lost. */
+/* A free slot for a new asset. An index sent again (a live loop rewinding its assets) replaces its own asset; with every slot held, an
+ * asset never released loses its slot. */
 static int asset_claim(uint32_t index)
 {
-    const int slot = (int)(index % MAX_ASSETS);
-    if (sAssetKey[slot] != 0) sMemory.assetsReplaced++;
-    asset_free(slot);
+    if (!sSlotsReady) {
+        for (unsigned i = 0; i < MAX_ASSETS; i++) sFreeSlot[i] = (uint16_t)(MAX_ASSETS - 1u - i);
+        sFreeSlots = MAX_ASSETS;
+        sSlotsReady = 1;
+    }
+    const int again = asset_slot(index);
+    if (again >= 0) asset_free(again);
+    if (sFreeSlots == 0) {
+        sMemory.assetsReplaced++;
+        asset_free((int)(index % MAX_ASSETS));
+    }
+    const int slot = sFreeSlot[--sFreeSlots];
     sAssetKey[slot] = index + 1u;
+    index_put(index, slot);
     return slot;
 }
 
