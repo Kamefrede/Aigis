@@ -2127,7 +2127,9 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
     d->supportCount = (uint8_t)count;
 }
 
-#define CUT_TRIANGLES 64
+/* The most triangles cut_to_cells cuts: Draw.cellRunEnd holds a triangle's index in a byte. The live front half records a PTank as one
+ * draw (the guardian's haze: 62 sprites, 124 triangles); the GL recorder of the captures records the layers its exact blend splits it into. */
+#define CUT_TRIANGLES 255
 
 /* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
