@@ -17,6 +17,7 @@ add_library(p3port OBJECT
   src/platform/ps2_libc.c
   src/platform/p4rw_mesh_sort.c
   src/platform/p4rw_tristrip_edges.c
+  src/platform/maestro_kept.c
   src/platform/p4rw_mipmap_k.c
   src/platform/ee_bytes.c
   src/platform/ps2_dma.c

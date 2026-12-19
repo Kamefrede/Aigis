@@ -833,6 +833,8 @@ src/platform/kernel_heap.c	00782f40	p3	twin:00710080
 src/platform/kernel_heap.c	00782f44	p3	twin:00710084
 src/platform/kernel_heap.c	00783348	p3	twin:00710488
 src/platform/kernel_heap.c	00783358	p3	content:00710498
+src/platform/maestro_kept.c	00960188	p3	manual:the engine's free-list allocate slot (RwEngineInstance 0x00960070 + 0x118; config/rwclean/bind/p3.h D_00960188, src/platform/rw_image_stream.c)
+src/platform/maestro_kept.c	0096018c	p3	manual:the engine's free-list free slot (RwEngineInstance 0x00960070 + 0x11c; config/rwclean/bind/p3.h D_0096018C)
 src/platform/os/os_posix.c	00100000	const	lowest guest RAM address
 src/platform/pad/input_script.c	00100000	const	lowest guest RAM address
 src/platform/pad/input_script.c	007cd540	p3	symbol:gMtScene (decomp symbols_recovered; the field scene: major +0, minor +4, manager +8)
