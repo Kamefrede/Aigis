@@ -21,7 +21,9 @@ saves="${P3VITA_SAVES:-$HOME/.cache/p3vita/saves}"
 agent="${VITA_AGENT_USE:-$HOME/tools/vita-agent-use}/vita-agent"
 export VITA_AGENT_CONFIG_DIR="${VITA_AGENT_CONFIG_DIR:-$HOME/.config/vita-agent-use}"
 data=ux0:data/Orpheus/Persona3FES
-declare -A save=([date94]=entrance-1-31 [battle]=tartarus-entrance-4-20 [town]=dorm-4-21-evening)
+# Each scene's save, as scenario.sh lists them; - boots without one (the save folder is emptied).
+declare -A save=([title]=- [movie]=- [dorm]=dorm-4-18-evening [tartarus]=tartarus-entrance-4-20 [battle]=tartarus-entrance-4-20
+    [sheet]=dorm-4-7-evening [rooftop]=dorm-4-7-evening [town]=dorm-4-21-evening [date94]=entrance-1-31 [boss]=tartarus-entrance-4-30)
 
 va_ok() { "$agent" "$@" | tail -n 1 | jq -e 'if has("status") then .status | IN("ok", "accepted") else (.code // 0) == 0 end' >/dev/null || { echo "vita-agent $* failed" >&2; exit 1; }; }
 exists() { [[ "$("$agent" fs stat "$1" | tail -n 1 | jq -r .status)" == ok ]]; }
@@ -41,10 +43,11 @@ files_under() { # every file below a Vita directory, recursively
 # a second upload of the same pair replied verified without writing anything (2026-12-17: every run loaded the same save).
 upload_save() {
     local dir="$saves/$1" file path state back
-    [[ -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }
+    [[ "$1" == - || -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }
     if exists "$data/save"; then
         while IFS= read -r path; do remove "$path"; done < <(files_under "$data/save")
     fi
+    [[ "$1" != - ]] || return 0
     for path in ux0:data/Orpheus "$data" "$data/save" $(cd "$dir" && find . -mindepth 1 -type d | sed "s|^\./|$data/save/|"); do
         exists "$path" || va_ok fs mkdir "$path"
     done
