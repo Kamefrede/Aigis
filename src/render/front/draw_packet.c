@@ -85,6 +85,52 @@ static int obj3_enabled(void)
 
 #define P4_CAMERA_NEAR 128 /* RwCamera.nearPlane */
 
+/* What the bucket counts need of a geometry or sector, kept per geometry as the GL cache keeps its index ranges (p4gl_atomic.c
+ * cache_lookup_or_build): the same key (the array pointers and counts), made again when the geometry was locked since its last draw.
+ * Gathering and counting every triangle on every draw was a quarter of the boss fight's game thread. A slot holds the last geometry
+ * whose triangles pointer hashed there. */
+typedef struct {
+    const void *triangles, *verts, *normals, *prelit, *uv, *uv2;
+    int32_t numVertices, numTriangles, numMaterials;
+    uint32_t *counts; /* the indices of each bucket (numMaterials + 1), every triangle drawn */
+    P4Tri *tris;      /* the triangles, kept from the geometry's first draw across the near plane (NULL until then) */
+    int32_t numTris;
+} BucketEntry;
+#define BUCKET_CACHE_BITS 10
+static BucketEntry sBuckets[1u << BUCKET_CACHE_BITS];
+
+/* The geometry's entry, with its triangles when withTriangles; NULL when out of memory. */
+static const BucketEntry *bucket_entry(const P4GeomView *g, int withTriangles)
+{
+    BucketEntry *e = &sBuckets[((uint32_t)(uintptr_t)g->triangles * 2654435761u) >> (32 - BUCKET_CACHE_BITS)];
+    const int hit = g->locked == 0 && e->counts != NULL && e->triangles == g->triangles && e->verts == g->verts &&
+                    e->normals == g->normals && e->prelit == g->prelit && e->uv == g->uv && e->uv2 == g->uv2 &&
+                    e->numVertices == g->numVertices && e->numTriangles == g->numTriangles && e->numMaterials == g->numMaterials;
+    if (hit && (e->tris != NULL || !withTriangles)) return e;
+    P4Tri *tris = NULL;
+    const int32_t n = p4rw_gather_triangles(g, &tris);
+    if (n < 0) return NULL;
+    if (!hit) {
+        uint32_t *counts = calloc((size_t)g->numMaterials + 1u, sizeof *counts);
+        if (counts == NULL) {
+            free(tris);
+            return NULL;
+        }
+        for (int32_t t = 0; t < n; t++) counts[tris[t].bucket] += 3u;
+        free(e->counts);
+        free(e->tris);
+        *e = (BucketEntry){g->triangles, g->verts, g->normals, g->prelit, g->uv, g->uv2, g->numVertices, g->numTriangles, g->numMaterials,
+                           counts, NULL, 0};
+    }
+    if (withTriangles) {
+        e->tris = tris;
+        e->numTris = n;
+    } else {
+        free(tris);
+    }
+    return e;
+}
+
 /* The indices (3 per triangle) of every material bucket, from the triangles the GL cache draws (p4rw_gather_triangles: bad and
  * degenerate triangles dropped). When a vertex lies closer than the near plane, the GL path draws a copy clipped there
  * (p4gl_atomic.c clip_near_prepare): a triangle wholly behind the plane goes, and a bucket left empty is not drawn. The packet build
@@ -92,9 +138,6 @@ static int obj3_enabled(void)
  * triangle behind the plane draws nothing either way). Skinned meshes are not clipped (positions = NULL). */
 static void bucket_counts(const P4GeomView *g, const float *positions, const float mvp[16], float nearPlane, uint32_t *counts)
 {
-    P4Tri *tris = NULL;
-    const int32_t n = p4rw_gather_triangles(g, &tris);
-    if (n < 0) return;
     static int nearOn = -1;
     if (nearOn < 0) {
         const char *v = getenv("P4PC_NEARPLANE");
@@ -106,6 +149,14 @@ static void bucket_counts(const P4GeomView *g, const float *positions, const flo
         for (int32_t i = 0; i < g->numVertices && !clip; i++)
             clip = mvp[3] * positions[3 * i] + mvp[7] * positions[3 * i + 1] + mvp[11] * positions[3 * i + 2] + mvp[15] < nearPlane;
     }
+    const BucketEntry *e = bucket_entry(g, clip);
+    if (e == NULL) return;
+    if (!clip) {
+        memcpy(counts, e->counts, sizeof(uint32_t) * ((size_t)g->numMaterials + 1u));
+        return;
+    }
+    const P4Tri *tris = e->tris;
+    const int32_t n = e->numTris;
     const float wClip = nearPlane * 1.001f + 1e-4f;
     static int wholeBuckets = -1;
     if (wholeBuckets < 0) {
@@ -116,32 +167,26 @@ static void bucket_counts(const P4GeomView *g, const float *positions, const flo
         /* Slice 9's rule, for the bisect: drop each triangle wholly behind the plane, so the bucket says fewer indices than the back
          * half draws (the "the stream says N indices" lines). */
         for (int32_t t = 0; t < n; t++) {
-            int in = !clip;
+            int in = 0;
             for (int k = 0; k < 3 && !in; k++) {
                 const uint32_t v = tris[t].idx[k];
                 in = mvp[3] * positions[3 * v] + mvp[7] * positions[3 * v + 1] + mvp[11] * positions[3 * v + 2] + mvp[15] >= wClip;
             }
             if (in) counts[tris[t].bucket] += 3u;
         }
-        free(tris);
         return;
     }
     static uint8_t front[P4_ATOMIC_MAX_MATERIALS + 1];
     memset(front, 0, sizeof(uint8_t) * ((size_t)g->numMaterials + 1u));
     for (int32_t t = 0; t < n; t++) {
-        counts[tris[t].bucket] += 3u;
-        if (!clip || front[tris[t].bucket]) {
-            front[tris[t].bucket] = 1;
-            continue;
-        }
+        if (front[tris[t].bucket]) continue;
         for (int k = 0; k < 3; k++) {
             const uint32_t v = tris[t].idx[k];
             front[tris[t].bucket] |= mvp[3] * positions[3 * v] + mvp[7] * positions[3 * v + 1] + mvp[11] * positions[3 * v + 2] + mvp[15] >= wClip;
         }
     }
     for (int32_t b = 0; b <= g->numMaterials; b++)
-        if (!front[b]) counts[b] = 0;
-    free(tris);
+        counts[b] = front[b] ? e->counts[b] : 0u;
 }
 
 int p4gl_atomic_draw(void *atomic)
