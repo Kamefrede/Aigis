@@ -55,7 +55,7 @@ static uint8_t *take(uint32_t size)
 #define POOL_ALLOC_SLOT 0x00960188u
 #define POOL_FREE_SLOT 0x0096018Cu
 typedef void *(*PoolAllocFn)(void *list, uint32_t hint);
-typedef int32_t (*PoolFreeFn)(void *list, void *entry);
+typedef void *(*PoolFreeFn)(void *list, void *entry);
 
 static uint8_t *take(uint32_t size);
 static uint8_t *poolBlock;
@@ -77,11 +77,10 @@ static void *enginePoolAlloc(void *list, uint32_t hint)
     return poolBlock + poolUsed - size;
 }
 
-static int32_t enginePoolFree(void *list, void *entry)
+static void *enginePoolFree(void *list, void *entry)
 {
-    (void)list;
     (void)entry;
-    return 1;
+    return list;
 }
 
 static uint32_t poolList[8] = { 48 };
@@ -93,7 +92,9 @@ static uint8_t *poolEntry(void)
 
 static void poolGiveBack(void *entry)
 {
-    ((PoolFreeFn)(uintptr_t)*(volatile uint32_t *)(uintptr_t)POOL_FREE_SLOT)(poolList, entry);
+    void *result = ((PoolFreeFn)(uintptr_t)*(volatile uint32_t *)(uintptr_t)POOL_FREE_SLOT)(poolList, entry);
+
+    check(result == poolList, "the free-list free slot returns the engine's result");
 }
 
 int32_t func_00503050(void)

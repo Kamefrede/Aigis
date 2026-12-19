@@ -219,21 +219,25 @@ void p3_maestro_note_free(void *block)
 
 /* The engine's free-list slots (RwEngineInstance's allocate and free entries, 0x00960188 and 0x0096018C): every Rt2d free list
  * allocates through them. While a read is recorded they point at the two functions below, which call the engine's own and report each
- * entry. */
+ * entry. Both have the types of the engine's own (_rwFreeListAllocReal "ppi", _rwFreeListFreeReal "ppp"), so a call that would reach
+ * the engine's directly reaches them directly too: a call through a slot whose declared types differ from its function's goes through
+ * an indirect-call adapter (src/platform/guest.c), about 160 guest instructions on the Vita, and the eight reads free 20,400 entries. */
 #define POOL_ALLOC_SLOT 0x00960188u
 #define POOL_FREE_SLOT 0x0096018Cu
 
 typedef void *(*PoolAllocFn)(void *list, uint32_t hint);
-typedef int32_t (*PoolFreeFn)(void *list, void *entry);
+typedef void *(*PoolFreeFn)(void *list, void *entry);
 
 static uint32_t poolAllocEngine, poolFreeEngine;
+static PoolAllocFn poolAllocCall;
+static PoolFreeFn poolFreeCall;
 
 static void *poolAlloc(void *list, uint32_t hint)
 {
     void *entry;
 
     inPool++;
-    entry = ((PoolAllocFn)p4_fn_g2h_sig(poolAllocEngine, P4_SIG(2, 1, 1, 0, 0, 0, 0, 0)))(list, hint);
+    entry = poolAllocCall(list, hint);
     inPool--;
     if (entry != NULL) {
         p3_maestro_note_alloc(entry, *(const uint32_t *)list);      /* RwFreeList's first word is its entry size */
@@ -241,21 +245,22 @@ static void *poolAlloc(void *list, uint32_t hint)
     return entry;
 }
 
-static int32_t poolFree(void *list, void *entry)
+static void *poolFree(void *list, void *entry)
 {
     p3_maestro_note_free(entry);
-    return ((PoolFreeFn)p4_fn_g2h_sig(poolFreeEngine, P4_SIG(2, 0, 1, 1, 0, 0, 0, 0)))(list, entry);
+    return poolFreeCall(list, entry);
 }
 
-/* The slots point at the functions above only while a read is recorded: a call through a slot to a function of another register
- * signature goes through an adapter (src/platform/guest.c), which would cost every free list of the game. */
+/* The slots point at the functions above only while a read is recorded, so the game's other free lists pay nothing. */
 static void hookPools(int on)
 {
     if (on) {
         poolAllocEngine = P4_G32(POOL_ALLOC_SLOT);
         poolFreeEngine = P4_G32(POOL_FREE_SLOT);
+        poolAllocCall = (PoolAllocFn)p4_fn_g2h_sig(poolAllocEngine, P4_SIG(2, 1, 1, 0, 0, 0, 0, 0));
+        poolFreeCall = (PoolFreeFn)p4_fn_g2h_sig(poolFreeEngine, P4_SIG(2, 1, 1, 1, 0, 0, 0, 0));
         P4_G32(POOL_ALLOC_SLOT) = p4_fn_h2g_sig((const void *)poolAlloc, "ppi");
-        P4_G32(POOL_FREE_SLOT) = p4_fn_h2g_sig((const void *)poolFree, "ipp");
+        P4_G32(POOL_FREE_SLOT) = p4_fn_h2g_sig((const void *)poolFree, "ppp");
     } else {
         P4_G32(POOL_ALLOC_SLOT) = poolAllocEngine;
         P4_G32(POOL_FREE_SLOT) = poolFreeEngine;
