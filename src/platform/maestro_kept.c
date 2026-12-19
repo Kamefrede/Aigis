@@ -24,7 +24,7 @@
 #include "p4pc/gmem.h"
 #include "p4pc/os.h"
 
-#define KEPT_MAX 8
+#define KEPT_MAX 10      /* the eight fade files and the two of the Dark Hour card */
 #define PATH_MAX_BYTES 256
 #define OWNER_RECORDING 0xFFu
 
@@ -42,6 +42,7 @@ typedef struct {
     uint8_t *bytes;     /* NULL until p3_maestro_keep_snapshot */
     uint8_t inUse;
     uint8_t broken;
+    uint8_t once;       /* a Dark Hour file: kept from its read ahead until its task ends, never copied */
 } Kept;
 
 typedef struct {
@@ -164,6 +165,43 @@ static Kept *keptFor(const char *path)
 static int isFadeFile(const char *path)
 {
     return strncmp(path, "camp/fade/", 10) == 0 && strlen(path) < PATH_MAX_BYTES;
+}
+
+/* The Dark Hour card's two files (h_Time25ChgDraw, decomp/src/datCalendar.c): read 41 M guest instructions in one flip (rooftop 12556). The
+ * time change to the Dark Hour queues them once camp/time_chg.pak, which holds them, is loaded (22 flips before the card reads them), and
+ * the card's tasks take what the reader read. One Dark Hour comes a night, so each is kept only from its read until its task ends. */
+static int isDarkHourFile(const char *path)
+{
+    return strcmp(path, "camp/if_t25_5a.anm") == 0 || strcmp(path, "camp/if_t25_5b.anm") == 0;
+}
+
+/* Forgets kept[i]: its blocks are no longer watched, and the last kept animation takes its place. */
+static void keptDrop(uint32_t i)
+{
+    Kept *k = &kept[i];
+    uint32_t b;
+
+    for (b = 0; b < k->count; b++) {
+        Slot *slot = slotFind(k->blocks[b].guest);
+
+        if (slot != NULL) {
+            slotRemove(slot);
+        }
+    }
+    free(k->blocks);
+    free(k->bytes);
+    keptCount--;
+    if (i != keptCount) {
+        *k = kept[keptCount];
+        for (b = 0; b < k->count; b++) {
+            Slot *slot = slotFind(k->blocks[b].guest);
+
+            if (slot != NULL) {
+                slot->owner = (uint8_t)i;
+            }
+        }
+    }
+    memset(&kept[keptCount], 0, sizeof(Kept));
 }
 
 /* Depth of calls of the engine's free-list allocate: the RwMalloc of a list's new block of entries is the list's, not the animation's
@@ -538,6 +576,11 @@ void *p3_maestro_kept_take(const char *path)
     if (k == NULL || k->inUse || k->broken) {
         return NULL;
     }
+    if (k->once) {
+        fprintf(stderr, "p3 maestro_kept: %s taken as read ahead at flip %u\n", path, (unsigned)p4pc_flip_count());
+        k->inUse = 1;
+        return k->maestro;
+    }
     if (k->bytes == NULL) {
         /* read ahead (H_Fade_KeepAnimations) and never played: as the read left it, its frames synced since */
         copyBytes(k);
@@ -552,7 +595,7 @@ void *p3_maestro_kept_take(const char *path)
 /* Before func_004b45b0 reads `path`: nonzero when the read is to be recorded and kept (a fade file not kept yet). */
 int p3_maestro_keep_begin(const char *path)
 {
-    if (!isFadeFile(path) || keptFor(path) != NULL || keptCount == KEPT_MAX) {
+    if (!(isFadeFile(path) || (onReader && isDarkHourFile(path))) || keptFor(path) != NULL || keptCount == KEPT_MAX) {
         return 0;
     }
     hookPools(1);
@@ -697,6 +740,7 @@ void p3_maestro_keep_end(const char *path, void *maestro, int inUse)
     k->total = total;
     k->inUse = (uint8_t)(inUse != 0);
     k->broken = 0;
+    k->once = (uint8_t)isDarkHourFile(path);
     keptCount++;
     fprintf(stderr, "p3 maestro_kept: %s kept, %u blocks, %u bytes (%u blocks of the read not reached)\n", path, (unsigned)kept_,
             (unsigned)total, (unsigned)(live - kept_));
@@ -713,7 +757,7 @@ void p3_maestro_keep_snapshot(void *maestro)
     for (i = 0; i < keptCount; i++) {
         Kept *k = &kept[i];
 
-        if (k->maestro == maestro && k->bytes == NULL && !k->broken) {
+        if (k->maestro == maestro && k->bytes == NULL && !k->broken && !k->once) {
             copyBytes(k);
         }
     }
@@ -774,6 +818,10 @@ int p3_maestro_kept_release(void *maestro)
     for (i = 0; i < keptCount; i++) {
         if (kept[i].maestro != maestro) {
             continue;
+        }
+        if (kept[i].once) {
+            keptDrop(i);
+            return 0;
         }
         kept[i].inUse = 0;
         if (kept[i].bytes == NULL) {

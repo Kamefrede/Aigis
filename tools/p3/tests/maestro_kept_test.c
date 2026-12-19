@@ -6,7 +6,8 @@
  * is destroyed as before, the engine's free-list slots point at the recorder only during a read, and the read-ahead is due once after each
  * movie, not at boot. The reader: files queued are read on a coroutine in slices that end at the flip's time budget, with the game's
  * coroutine, interrupt flag, recording and free-list slots in force between slices, keep the same blocks as a read in one go, finish at
- * once before another Maestro read, and the Rt2d device words a slice's settings changed are the game's again after it.
+ * once before another Maestro read, and the Rt2d device words a slice's settings changed are the game's again after it. The Dark Hour card's
+ * files: kept only when the reader reads them, taken as the read left them, and forgotten when their task ends, the other kept files intact.
  *
  * Build and run (from the repository root):
  *   clang -m32 -O1 -Iinclude tools/p3/tests/maestro_kept_test.c src/platform/maestro_kept.c -o maestro_kept_test && ./maestro_kept_test
@@ -359,6 +360,53 @@ static void testReader(void)
     check(!p3_maestro_read_pending() && readerFilesRead == 2, "and has finished the reads queued first");
 }
 
+/* The time change to the Dark Hour queues the card's two files behind whatever the reader has left. */
+static void testDarkHour(void)
+{
+    static const char *const paths[READER_FILES] = { "camp/fade/if_r_0a.anm", "camp/if_t25_5a.anm", "camp/if_t25_5b.anm" };
+    static uint8_t *left[BLOCKS];
+    uint32_t slices = 0, f, i;
+
+    while (p3_maestro_kept_forget() != NULL) {
+    }
+    readerFilesRead = 0;
+    check(p3_maestro_keep_begin(paths[1]) == 0, "the game's own read of a Dark Hour file is not kept");
+    for (f = 0; f < READER_FILES; f++) {
+        p3_maestro_read_queue(paths[f]);
+    }
+    while (p3_maestro_read_pending() && slices < 64) {
+        flips++;
+        flipStartNs = clockNs;
+        p3_maestro_read_run(0);
+        slices++;
+    }
+    check(slices > 1 && readerFilesRead == READER_FILES, "the Dark Hour files are read ahead in slices");
+
+    p3_maestro_keep_snapshot(readerRoot[1]);
+    scribble(readerLive[1], readerLiveCount[1]);
+    for (i = 0; i < readerLiveCount[1]; i++) {
+        left[i] = malloc(readerLive[1][i].size);
+        memcpy(left[i], readerLive[1][i].at, readerLive[1][i].size);
+    }
+    check(p3_maestro_kept_take(paths[1]) == readerRoot[1], "the card's task takes the Dark Hour file read ahead");
+    for (i = 0; i < readerLiveCount[1]; i++) {
+        if (memcmp(readerLive[1][i].at, left[i], readerLive[1][i].size) != 0) {
+            check(0, "a Dark Hour file is taken as it is, nothing put back");
+            break;
+        }
+        free(left[i]);
+    }
+    check(p3_maestro_kept_take(paths[1]) == NULL, "a Dark Hour file in use is not taken twice");
+    check(p3_maestro_kept_release(readerRoot[1]) == 0, "the card's task destroys its animation when it ends");
+    check(p3_maestro_kept_take(paths[1]) == NULL, "and the file is no longer kept");
+    p3_maestro_note_free(readerLive[1][0].at);
+
+    p3_maestro_note_free(readerLive[2][readerLiveCount[2] / 2].at);
+    check(p3_maestro_kept_take(paths[2]) == NULL, "a freed block still stops the file that moved into the forgotten one's place");
+    p3_maestro_keep_snapshot(readerRoot[0]);
+    check(p3_maestro_kept_take(paths[0]) == readerRoot[0], "the fade file read alongside is still kept");
+}
+
 /* Rt2d's globals around 0x0095ED00 and a camera: what the read's settings changed is the game's again; what the read changed stays. */
 static void testDevice(void)
 {
@@ -446,7 +494,14 @@ int main(void)
         p3_maestro_keep_end("camp/fade/if_cut_short.anm", cutRoot, 1);
         check(p3_maestro_kept_release(cutRoot) == 0, "an animation released before its bytes are copied is destroyed");
         check(p3_maestro_kept_take("camp/fade/if_cut_short.anm") == NULL, "and is not taken");
-        check(p3_maestro_keep_begin("camp/fade/if_ninth.anm") == 0, "no file is kept past the eighth");
+        static Live extraLive[2][BLOCKS];
+        uint32_t extraCount;
+
+        for (i = 0; i < 2; i++) {
+            check(p3_maestro_keep_begin(i == 0 ? "camp/fade/if_ninth.anm" : "camp/fade/if_tenth.anm") == 1, "ten files are kept");
+            p3_maestro_keep_end(i == 0 ? "camp/fade/if_ninth.anm" : "camp/fade/if_tenth.anm", readFile(extraLive[i], &extraCount, 20), 1);
+        }
+        check(p3_maestro_keep_begin("camp/fade/if_eleventh.anm") == 0, "no file is kept past the tenth");
     }
     check(p3_maestro_keep_begin("camp/if_t25_5a.anm") == 0, "a file outside camp/fade/ is not kept");
     {
@@ -472,6 +527,7 @@ int main(void)
           "the free-list slots hold the engine's functions again after a read");
 
     testReader();
+    testDarkHour();
     testDevice();
 
     if (failures != 0) {
