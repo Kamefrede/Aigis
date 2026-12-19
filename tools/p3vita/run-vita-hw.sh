@@ -131,9 +131,12 @@ out="$(cd "$out" && pwd)"
 [[ "$(va server status | tail -n 1 | jq -r .result.connected)" == true ]] || { echo "vita-agent serve is not running or not connected" >&2; exit 1; }
 
 if [[ -n "${P3VITA_HW_VPK:-}" ]]; then
-    staged=ux0:data/p3vita-hw/p3pc.vpk
+    # A new name each install, with a fresh transfer state. The file policy denies writing a path again once it was deleted (it needs
+    # a physical ACL approval) and denies overwriting it; and vita-agent reuses a completed transfer state per source and destination,
+    # replying "complete" without writing anything (2026-12-20: installs failed with policy denials and 0x80010002).
+    staged="ux0:data/p3vita-hw/p3pc-$(date +%s)-$$.vpk"
     exists ux0:data/p3vita-hw || va_ok fs mkdir ux0:data/p3vita-hw >/dev/null
-    reply="$(va_ok fs upload "$P3VITA_HW_VPK" "$staged" --skip-hash)"
+    reply="$(va_ok fs upload "$P3VITA_HW_VPK" "$staged" --skip-hash --transfer-state "$(mktemp -u)")"
     jq -e '(.result // .) | .complete == true and .code == 0' <<<"$reply" >/dev/null || { echo "vita-agent fs upload $P3VITA_HW_VPK: $reply" >&2; exit 1; }
     reply="$(va_ok app install "$staged" --yes)"
     jq -c '.result | {installed, state, code, running, title_id}' <<<"$reply"
