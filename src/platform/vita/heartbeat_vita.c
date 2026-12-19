@@ -156,17 +156,30 @@ static int beat(void)
     return 0;
 }
 
+static volatile int sQuit;
+static SceUID sThread = -1;
+
 static int heartbeat_thread(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
-    for (;;) {
+    while (!__atomic_load_n(&sQuit, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&sLock);
         beat();
         pthread_mutex_unlock(&sLock);
         sceKernelDelayThread(1000000);
     }
     return 0;
+}
+
+/* The exit's teardown destroys sLock under a running heartbeat, which then took the dead lock (data abort, midpoint session battle
+ * run 2026-12-20): the thread stops before the teardown, within one beat. */
+static void stop_at_exit(void)
+{
+    SceUInt timeout = 2 * 1000 * 1000;
+
+    __atomic_store_n(&sQuit, 1, __ATOMIC_RELEASE);
+    if (sceKernelWaitThreadEnd(sThread, NULL, &timeout) < 0) fprintf(stderr, "p3vita: heartbeat: its thread did not stop at exit\n");
 }
 
 void p3vita_heartbeat_start(void)
@@ -191,5 +204,7 @@ void p3vita_heartbeat_start(void)
         sFd = -1;
         return;
     }
+    sThread = thread;
+    atexit(stop_at_exit);
     fprintf(stderr, "p3vita: heartbeat in %s\n", PATH);
 }
