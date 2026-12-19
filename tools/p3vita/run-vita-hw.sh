@@ -162,6 +162,8 @@ first_event="$(va server status | tail -n 1 | jq -r .result.latest_event)"
 jq -n --arg title "$title" --argjson timeout "$timeout" --arg log "$log" --arg literal "$literal" \
     '{title_id: $title, timeout_s: $timeout, performance_interval_ms: 1000, close_on_completion: true,
       completion: {log: {path: $log, literal: $literal}}}' >"$out/run-spec.json"
+# A launch onto a sleeping screen is never confirmed (2026-12-20: the Vita had dimmed between runs, the run read `unconfirmed`).
+va_ok screen on >/dev/null
 va_ok run start "$out/run-spec.json" | jq -c .result
 while va server status | tail -n 1 | jq -e '.result.run.phase | IN("completed", "failed", "cancelled", "connection_lost") | not' >/dev/null; do
     sleep "$poll"
