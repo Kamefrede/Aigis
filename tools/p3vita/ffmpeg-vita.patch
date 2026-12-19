@@ -1,0 +1,127 @@
+FFmpeg n8.0.1 for the Vita (tools/p3vita/build-ffmpeg.sh applies this to the source before it configures it).
+
+libavcodec/arm/simple_idct_neon.S: the NEON IDCT decodes the pictures the ARMv6 IDCT (simple_idct_armv6.S) decodes, bit for bit: a row
+whose coefficients 1-7 are 0 is row[0] << 3, and the column pass rounds by adding 1 << 19 to the 32-bit sum. FFmpeg's NEON IDCT differs
+in both. It also uses vsub + vshrn #16 in place of vsubhn (the same bits): Vita3K does not implement VSUBHN.
+
+libswscale/arm: libswscale keeps its C paths. Its 32-bit ARM NEON YUV -> RGB wrappers return 0 instead of the slice height, so sws_scale
+reports every conversion as failed.
+
+diff --git a/libavcodec/arm/simple_idct_neon.S b/libavcodec/arm/simple_idct_neon.S
+index 726d4cb..5468439 100644
+--- a/libavcodec/arm/simple_idct_neon.S
++++ b/libavcodec/arm/simple_idct_neon.S
+@@ -94,6 +94,18 @@ function idct_row4_neon
+ 
+         idct_col4_top
+ 
++        /* p3vita: a row whose coefficients 1-7 are all 0 is row[0] << 3, as in the ARMv6 and C IDCTs; the sum gives
++         * (W4 * row[0] + (1 << (ROW_SHIFT - 1))) >> ROW_SHIFT, which differs once row[0] leaves -1023..1024. d30: that value,
++         * d31: the rows it applies to. q15 is free after idct_col4_top, and d2-d9 still hold the coefficients. */
++        vorr            d31, d4,  d6
++        vorr            d30, d8,  d3
++        vorr            d31, d31, d5
++        vorr            d30, d30, d7
++        vorr            d31, d31, d9
++        vorr            d31, d31, d30
++        vceq.i16        d31, d31, #0
++        vshl.i16        d30, d2,  #3
++
+         orrs            r3,  r3,  r4
+         beq             1f
+ 
+@@ -123,20 +135,28 @@ function idct_row4_neon
+         vshrn.i32       d4,  q4,  #ROW_SHIFT
+         vadd.i32        q7,  q13, q5
+         vadd.i32        q8,  q14, q6
+-        vtrn.16         d2,  d4
+         vshrn.i32       d6,  q7,  #ROW_SHIFT
+         vshrn.i32       d8,  q8,  #ROW_SHIFT
+         vsub.i32        q14, q14, q6
+         vsub.i32        q11, q11, q9
+-        vtrn.16         d6,  d8
+         vsub.i32        q13, q13, q5
+         vshrn.i32       d3,  q14, #ROW_SHIFT
+-        vtrn.32         d2,  d6
+         vsub.i32        q12, q12, q10
+-        vtrn.32         d4,  d8
+         vshrn.i32       d5,  q13, #ROW_SHIFT
+         vshrn.i32       d7,  q12, #ROW_SHIFT
+         vshrn.i32       d9,  q11, #ROW_SHIFT
++        vbit            d2,  d30, d31          /* p3vita: the DC-only rows */
++        vbit            d4,  d30, d31
++        vbit            d6,  d30, d31
++        vbit            d8,  d30, d31
++        vbit            d3,  d30, d31
++        vbit            d5,  d30, d31
++        vbit            d7,  d30, d31
++        vbit            d9,  d30, d31
++        vtrn.16         d2,  d4
++        vtrn.16         d6,  d8
++        vtrn.32         d2,  d6
++        vtrn.32         d4,  d8
+ 
+         vtrn.16         d3,  d5
+         vtrn.16         d7,  d9
+@@ -152,11 +172,12 @@ endfunc
+ function idct_col4_neon
+         mov             ip,  #16
+         vld1.64         {d2}, [r2,:64], ip /* d2 = col[0] */
+-        vdup.16         d30, w4c
++        /* p3vita: rounding as the ARMv6 IDCT, 1 << (COL_SHIFT - 1) added to the 32-bit sum (FFmpeg's adds (1 << (COL_SHIFT - 1)) / W4
++         * to col[0], 32 less) */
++        vmov.i32        q15, #(1<<(COL_SHIFT-1))
+         vld1.64         {d4}, [r2,:64], ip /* d3 = col[1] */
+-        vadd.i16        d30, d30, d2
++        vmlal.s16       q15, d2,  w4 /* q15 = W4*col[0] + (1<<(COL_SHIFT-1)) */
+         vld1.64         {d6}, [r2,:64], ip /* d4 = col[2] */
+-        vmull.s16       q15, d30, w4 /* q15 = W4*(col[0]+(1<<COL_SHIFT-1)/W4)*/
+         vld1.64         {d8}, [r2,:64], ip /* d5 = col[3] */
+ 
+         ldrd            r4,  r5,  [r2]
+@@ -216,10 +237,15 @@ function idct_col4_neon
+         vaddhn.i32      d3,  q12, q10
+         vaddhn.i32      d4,  q13, q5
+         vaddhn.i32      d5,  q14, q6
+-        vsubhn.i32      d9,  q11, q9
+-        vsubhn.i32      d8,  q12, q10
+-        vsubhn.i32      d7,  q13, q5
+-        vsubhn.i32      d6,  q14, q6
++        /* p3vita: vsub + vshrn #16 instead of vsubhn, the same bits: Vita3K has no VSUBHN (an undefined instruction there) */
++        vsub.i32        q11, q11, q9
++        vsub.i32        q12, q12, q10
++        vsub.i32        q13, q13, q5
++        vsub.i32        q14, q14, q6
++        vshrn.i32       d9,  q11, #16
++        vshrn.i32       d8,  q12, #16
++        vshrn.i32       d7,  q13, #16
++        vshrn.i32       d6,  q14, #16
+ 
+         bx              lr
+ endfunc
+diff --git a/libswscale/arm/swscale.c b/libswscale/arm/swscale.c
+index f4a9629..f05eb73 100644
+--- a/libswscale/arm/swscale.c
++++ b/libswscale/arm/swscale.c
+@@ -34,7 +34,7 @@ av_cold void ff_sws_init_swscale_arm(SwsInternal *c)
+ {
+     int cpu_flags = av_get_cpu_flags();
+ 
+-    if (have_neon(cpu_flags)) {
++    if (0 && have_neon(cpu_flags)) /* p3vita: libswscale keeps its C paths (tools/p3vita/build-ffmpeg.sh) */ {
+         if (c->srcBpc == 8 && c->dstBpc <= 14 &&
+             (c->hLumFilterSize % 8) == 0 &&
+             (c->hChrFilterSize % 8) == 0)
+diff --git a/libswscale/arm/swscale_unscaled.c b/libswscale/arm/swscale_unscaled.c
+index c526ea1..8c6cfef 100644
+--- a/libswscale/arm/swscale_unscaled.c
++++ b/libswscale/arm/swscale_unscaled.c
+@@ -178,7 +178,7 @@ static void get_unscaled_swscale_neon(SwsInternal *c) {
+ void ff_get_unscaled_swscale_arm(SwsInternal *c)
+ {
+     int cpu_flags = av_get_cpu_flags();
+-    if (have_neon(cpu_flags))
++    if (0 && have_neon(cpu_flags)) /* p3vita: libswscale keeps its C paths (tools/p3vita/build-ffmpeg.sh) */
+         get_unscaled_swscale_neon(c);
+ }
+ #else

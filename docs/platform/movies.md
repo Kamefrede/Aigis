@@ -42,7 +42,9 @@ without it, and the frame schedule above is unchanged. The decoder gets ahead be
 player demux about a second ahead. The thread logs `p4mpeg2: decode thread: ...` lines with the decode time per picture.
 `movie.skip` / `P4PC_MOVIE_SKIP=1` makes the decoder fail to open, which ends every movie at once.
 
-The Vita links its own FFmpeg build (`tools/p3vita/build-ffmpeg.sh`): the 8.0.1 decoders and libswscale with FFmpeg's NEON assembly off.
+The Vita links its own FFmpeg build (`tools/p3vita/build-ffmpeg.sh`): the 8.0.1 decoders with FFmpeg's NEON assembly, and libswscale on its C
+paths. `tools/p3vita/ffmpeg-vita.patch` makes the NEON IDCT decode the same pixels as FFmpeg's ARMv6 IDCT, so the NEON build's pictures are the
+ARMv6 build's.
 
 ## Upload and invariants
 
