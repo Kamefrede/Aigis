@@ -4564,6 +4564,53 @@ static void live_timing_open(void)
     if (sLiveSlowOn) say("p3gxm: gpuslow on: a line per frame of gpu %.1f ms or more, with its window's perf line\n", GXM_GPU_SLOW_MS);
 }
 
+/* P3VITA_DIAG=gpu: a line naming the haze group a live frame takes, or, when it takes none, its longest run of haze_draw draws and the
+ * find_haze tests that run fails (HAZE_MIN_PIXELS, HAZE_FINE_SHARE, HAZE_BEHIND); at most one line every LIVE_HAZE_EVERY flips. */
+#define LIVE_HAZE_EVERY 30u
+static void live_say_haze(int haze)
+{
+    static uint32_t lastFlip;
+    static int said;
+    if (said && sLiveFlip - lastFlip < LIVE_HAZE_EVERY) return;
+    if (haze) {
+        say("p3gxm: haze flip=%u draws %u to %u at %ux%u\n", (unsigned)sLiveFlip, sHazeFirst, sHazeEnd - 1, HAZE_W, HAZE_H);
+        said = 1;
+        lastFlip = sLiveFlip;
+        return;
+    }
+    unsigned first = 0, count = 0, cut = 0, runs = 0, bestFirst = 0, bestCount = 0, bestCut = 0, bestRuns = 0;
+    float pixels = 0.0f, area = 0.0f, fine = 0.0f, bestPixels = 0.0f, bestArea = 0.0f, bestFine = 0.0f;
+    for (unsigned i = 0; i <= sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        if (i < sDrawCount && d->pass != 0) continue;
+        if (i < sDrawCount && haze_draw(d)) {
+            if (count++ == 0) first = i;
+            cut += d->cellRuns != 0;
+            pixels += d->cellRuns != 0 ? d->cutPixels : 0.0f;
+            runs += d->cellBands != 0 ? d->cellRuns : 0u;
+            area += haze_area(d, &fine);
+            continue;
+        }
+        if (count > bestCount) {
+            bestFirst = first;
+            bestCount = count;
+            bestCut = cut;
+            bestRuns = runs;
+            bestPixels = pixels;
+            bestArea = area;
+            bestFine = fine;
+        }
+        count = cut = runs = 0;
+        pixels = area = fine = 0.0f;
+    }
+    if (bestCount < 8) return;
+    say("p3gxm: haze none flip=%u: draws %u to %u, %u cut, %.2fM of %.1fM cut pixels, fine %.4f of %.4f, runs %u of %u\n", (unsigned)sLiveFlip,
+        bestFirst, bestFirst + bestCount - 1, bestCut, (double)bestPixels / 1e6, (double)HAZE_MIN_PIXELS / 1e6,
+        bestArea > 0.0f ? (double)(bestFine / bestArea) : 0.0, (double)HAZE_FINE_SHARE, bestRuns, HAZE_BEHIND);
+    said = 1;
+    lastFlip = sLiveFlip;
+}
+
 static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze)
 {
     const unsigned serial = ++sLiveSerial;
@@ -4583,6 +4630,7 @@ static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze)
     __atomic_store_n(&s->serial, serial, __ATOMIC_RELEASE);
     const int err = sceGxmEndScene(sCtx, &v, &f);
     if (err < 0) fail("sceGxmEndScene", err);
+    if (sHazeLowres) live_say_haze(haze);
 }
 
 static double ms_between(SceUInt64 from, SceUInt64 to) { return to > from ? (double)(to - from) / 1000.0 : 0.0; }
