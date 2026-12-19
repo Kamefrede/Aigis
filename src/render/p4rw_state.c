@@ -38,7 +38,7 @@ static uint32_t sSkyAlpha1 = 0x44u; /* the ALPHA_1 word RpSkyRenderStateSet(2, .
 
 /* fpRenderStateSet: returns 1 for a known state id, 0 otherwise. The value is a 32-bit register word: an integer
  * (filter, address mode, a flag) or the guest address of a raster, never converted. */
-int32_t func_004d6b90(int32_t state, uint32_t value)
+static int32_t render_state_set(int32_t state, uint32_t value)
 {
     if ((uint32_t)state >= P4GL_RENDERSTATE_COUNT) {
         return 0;
@@ -51,6 +51,15 @@ int32_t func_004d6b90(int32_t state, uint32_t value)
         sSkyAlpha1 = P4GL_ALPHA1_SOURCE_ALPHA;
     }
     return 1;
+}
+
+/* The device's fpRenderStateSet. RwRenderStateSet calls it as (state, void *value), so it is declared that way and the indirect call
+ * needs no adapter; the value it records is the guest word p4_h2g makes of the pointer. The Ghidra-style units (src/rw/rtanim.c) call
+ * the word with an integer value: those calls go through an adapter, and their values, small integers and raster guest addresses,
+ * come back unchanged. */
+int32_t func_004d6b90(int32_t state, void *value)
+{
+    return render_state_set(state, P4_H2G(value));
 }
 
 /* fpRenderStateGet: writes the recorded value through out. Returns 1 for a known state id. */
@@ -76,7 +85,7 @@ uint32_t p4gl_render_state(uint32_t state)
 uint32_t p4gl_render_state_written(void) { return sRenderStateHit; }
 void p4gl_render_state_restore(uint32_t state, uint32_t value, uint32_t written_mask)
 {
-    if (!func_004d6b90((int32_t)state, value)) return;
+    if (!render_state_set((int32_t)state, value)) return;
     const uint32_t bit = 1u << state;
     sRenderStateHit = (sRenderStateHit & ~bit) | (written_mask & bit);
 }
