@@ -4,7 +4,9 @@
  * camp/fade/ is not kept, a block of the read that the animation does not reach (the tessellation's scratch buffers) is not kept and may
  * be freed, a kept block that something frees stops its file from being taken, an animation whose task ends before its bytes are copied
  * is destroyed as before, the engine's free-list slots point at the recorder only during a read, and the read-ahead is due once after each
- * movie, not at boot.
+ * movie, not at boot. The reader: files queued are read on a coroutine in slices that end at the flip's time budget, with the game's
+ * coroutine, interrupt flag, recording and free-list slots in force between slices, keep the same blocks as a read in one go, finish at
+ * once before another Maestro read, and the Rt2d device words a slice's settings changed are the game's again after it.
  *
  * Build and run (from the repository root):
  *   clang -m32 -O1 -Iinclude tools/p3/tests/maestro_kept_test.c src/platform/maestro_kept.c -o maestro_kept_test && ./maestro_kept_test
@@ -14,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <ucontext.h>
+
+#include "p4pc/os.h"
 
 _Static_assert(sizeof(void *) == 4, "build with -m32: guest addresses are host pointers");
 
@@ -26,6 +31,13 @@ extern void p3_maestro_keep_snapshot(void *maestro);
 extern int p3_maestro_kept_release(void *maestro);
 extern int p3_maestro_read_ahead_due(void);
 extern void p3_maestro_read_ahead_request(void);
+extern void *p3_maestro_kept_forget(void);
+extern void p3_maestro_read_queue(const char *path);
+extern int p3_maestro_read_pending(void);
+extern void p3_maestro_read_run(int all);
+extern void p3_maestro_device_save(void *camera);
+extern void p3_maestro_device_set(void);
+extern void p3_maestro_device_restore(void);
 
 static int failures;
 
@@ -105,6 +117,87 @@ int32_t func_00503050(void)
     return 1;
 }
 
+/* The kernel's side of the reader: one thread, whose coroutine the reader swaps; a clock that moves 1 us per reading. */
+struct p4_coro {
+    ucontext_t uc;
+};
+
+static p4_coro threadCo;
+static p4_coro *runningCo = &threadCo;
+static uint64_t clockNs, flipStartNs;
+static uint32_t flips;
+static int32_t intrEnabled = 1;
+
+p4_coro *p4_coro_create(void *stack, size_t stack_size, void (*entry)(void))
+{
+    p4_coro *c = calloc(1, sizeof *c);
+
+    getcontext(&c->uc);
+    c->uc.uc_stack.ss_sp = stack;
+    c->uc.uc_stack.ss_size = stack_size;
+    makecontext(&c->uc, entry, 0);
+    return c;
+}
+
+void p4_coro_switch(p4_coro *from, p4_coro *to)
+{
+    swapcontext(&from->uc, &to->uc);
+}
+
+p4_coro *p4pc_kt_swap_running_coro(p4_coro *co)
+{
+    p4_coro *was = runningCo;
+
+    runningCo = co;
+    return was;
+}
+
+uint32_t p4pc_kt_switch_count(void)
+{
+    return 0;
+}
+
+uint64_t p4pc_flip_started_ns(void)
+{
+    return flipStartNs;
+}
+
+uint32_t p4pc_flip_count(void)
+{
+    return flips;
+}
+
+uint64_t p4_os_now_ns(void)
+{
+    return clockNs += 1000u;
+}
+
+void *p4_guest_stack_alloc(size_t size)
+{
+    return malloc(size);
+}
+
+int32_t func_0050d3a0(void)
+{
+    int32_t was = intrEnabled;
+
+    intrEnabled = 0;
+    return was;
+}
+
+int32_t func_0050d3f0(void)
+{
+    int32_t was = intrEnabled;
+
+    intrEnabled = 1;
+    return was;
+}
+
+void H_Maestro_ReadAheadRun(int all)
+{
+    p3_maestro_read_run(all);
+}
+
 static uint32_t rng = 12345;
 
 static uint32_t next(void)
@@ -182,6 +275,109 @@ static void scribble(const Live *live, uint32_t count)
 
 #define FILES 7
 #define BLOCKS 3000
+#define READER_FILES 3
+
+static Live readerLive[READER_FILES][BLOCKS];
+static uint32_t readerLiveCount[READER_FILES];
+static uint8_t *readerRoot[READER_FILES];
+static uint32_t readerFilesRead;
+
+/* The reader's read of a queued file (src/uttmx.c): the model read, its allocations interleaved with the reader's slices. */
+void H_Maestro_ReadFile(const char *path)
+{
+    uint32_t f = readerFilesRead++;
+
+    check(runningCo != &threadCo, "the thread's coroutine is the reader's while it reads");
+    readerRoot[f] = readFile(readerLive[f], &readerLiveCount[f], 2500u);
+    p3_maestro_keep_end(path, readerRoot[f], 0);
+}
+
+static void testReader(void)
+{
+    static const char *const paths[READER_FILES] = { "camp/fade/if_r_0a.anm", "camp/fade/if_r_0b.anm", "camp/fade/if_r_1a.anm" };
+    uint8_t *gameBlocks[64];
+    uint32_t slices = 0, games = 0, f, i;
+
+    while (p3_maestro_kept_forget() != NULL) {
+    }
+    setenv("P3_MAESTRO_FLIP_BUDGET_US", "60", 1);
+    for (f = 0; f < READER_FILES; f++) {
+        p3_maestro_read_queue(paths[f]);
+    }
+    while (p3_maestro_read_pending() && slices < 64) {
+        flips++;
+        flipStartNs = clockNs;
+        func_0050d3a0();
+        p3_maestro_read_run(0);
+        slices++;
+        check(runningCo == &threadCo, "the thread's coroutine is the game's between slices");
+        check(intrEnabled == 0, "the game's interrupt flag is the game's between slices");
+        check(*(volatile uint32_t *)(uintptr_t)POOL_ALLOC_SLOT == (uint32_t)(uintptr_t)enginePoolAlloc,
+              "the free-list slots are the engine's between slices");
+        func_0050d3f0();
+        /* the game allocates between slices: none of it is the read's */
+        gameBlocks[games] = take(64);
+        p3_maestro_note_alloc(gameBlocks[games], 64);
+        games++;
+    }
+    check(slices > 3, "the reads run in several slices");
+    check(!p3_maestro_read_pending(), "the reads end");
+    check(readerFilesRead == READER_FILES, "every queued file is read");
+    for (i = 0; i < games; i++) {
+        p3_maestro_note_free(gameBlocks[i]);
+    }
+    for (f = 0; f < READER_FILES; f++) {
+        static uint8_t *copies[BLOCKS];
+
+        p3_maestro_keep_snapshot(readerRoot[f]);
+        for (i = 0; i < readerLiveCount[f]; i++) {
+            copies[i] = malloc(readerLive[f][i].size);
+            memcpy(copies[i], readerLive[f][i].at, readerLive[f][i].size);
+        }
+        scribble(readerLive[f], readerLiveCount[f]);
+        check(p3_maestro_kept_take(paths[f]) == readerRoot[f], "a file read in slices is kept, and the game's blocks are not its");
+        for (i = 0; i < readerLiveCount[f]; i++) {
+            if (memcmp(readerLive[f][i].at, copies[i], readerLive[f][i].size) != 0) {
+                check(0, "a file read in slices puts back the bytes its read left");
+                break;
+            }
+            free(copies[i]);
+        }
+    }
+
+    /* a Maestro task's take finishes the reads queued in its flip */
+    while (p3_maestro_kept_forget() != NULL) {
+    }
+    readerFilesRead = 0;
+    p3_maestro_read_queue(paths[0]);
+    p3_maestro_read_queue(paths[1]);
+    flips++;
+    flipStartNs = clockNs;
+    p3_maestro_read_run(0);
+    check(p3_maestro_read_pending(), "a slice leaves the rest queued");
+    check(p3_maestro_kept_take("camp/fade/if_lr_0a.anm") == NULL, "another file's take reads nothing kept");
+    check(!p3_maestro_read_pending() && readerFilesRead == 2, "and has finished the reads queued first");
+}
+
+/* Rt2d's globals around 0x0095ED00 and a camera: what the read's settings changed is the game's again; what the read changed stays. */
+static void testDevice(void)
+{
+    static uint32_t camera[16];
+    volatile uint32_t *word = (volatile uint32_t *)(uintptr_t)0x0095EF5Cu;
+    volatile uint32_t *readOwn = (volatile uint32_t *)(uintptr_t)0x0095EE00u;
+
+    *word = 1;
+    *readOwn = 7;
+    camera[7] = 0x1111;
+    p3_maestro_device_save(camera);
+    *word = 2;
+    camera[7] = 0x2222;
+    p3_maestro_device_set();
+    *readOwn = 8;
+    p3_maestro_device_restore();
+    check(*word == 1 && camera[7] == 0x1111, "the device settings are the game's after a slice");
+    check(*readOwn == 8, "a word the read changed stays");
+}
 
 int main(void)
 {
@@ -192,9 +388,7 @@ int main(void)
     char path[FILES][64];
     uint32_t f, i, round;
 
-    void *slotPage = (void *)(uintptr_t)(POOL_ALLOC_SLOT & ~0xFFFu);
-
-    if (mmap(slotPage, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+    if (mmap((void *)(uintptr_t)0x0095E000u, 0x3000u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
         perror("mmap");
         return 1;
     }
@@ -276,6 +470,9 @@ int main(void)
     check(*(volatile uint32_t *)(uintptr_t)POOL_ALLOC_SLOT == (uint32_t)(uintptr_t)enginePoolAlloc
               && *(volatile uint32_t *)(uintptr_t)POOL_FREE_SLOT == (uint32_t)(uintptr_t)enginePoolFree,
           "the free-list slots hold the engine's functions again after a read");
+
+    testReader();
+    testDevice();
 
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);

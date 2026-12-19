@@ -152,6 +152,8 @@ static uint64_t kt_order;
 static uint64_t kt_incarnation;
 static uint64_t kt_vsync_next_ns;
 static uint32_t kt_flips; /* flips so far (p4pc_vsync_wait) */
+static uint32_t kt_switches; /* thread switches so far (p4pc_kt_switch_count) */
+static uint64_t kt_flip_started_ns; /* host clock when the last flip's wait ended (p4pc_flip_started_ns) */
 static void *kt_sleep_ra, *kt_wake_ra; /* P4PC_KT_WHY: who put the game thread to sleep and who woke it */
 static int kt_wake_intr;
 #define KT_BT 10
@@ -677,6 +679,7 @@ static void kt_switch_away_raw(void) {
                     fprintf(stderr, "p4pc ktswitch: flip %u t=%llu polls=%llu thread %d (prio %d) -> %d (prio %d), from %p\n", (unsigned)kt_flips, (unsigned long long)kt_virtual_ns, (unsigned long long)kt_poll_total, (int)prev, (int)kt_threads[prev].priority, (int)next,
                             (int)kt_threads[next].priority, __builtin_return_address(0));
             }
+            kt_switches++;
             p4_coro_switch(kt_threads[prev].co, kt_threads[next].co);
             return;
         }
@@ -991,6 +994,27 @@ int32_t func_00503030(int32_t id) {
 int32_t func_00503040(int32_t id) {
     kt_init();
     return kt_release_wait(id);
+}
+
+/* Replaces the coroutine of the running thread with `co` and returns the one it had. src/platform/maestro_kept.c runs a read on a coroutine of
+ * its own inside the game thread: a switch to another thread while the read runs must save the read's context, not the thread's own. */
+p4_coro *p4pc_kt_swap_running_coro(p4_coro *co) {
+    p4_coro *was;
+    kt_init();
+    was = kt_threads[kt_cur].co;
+    kt_threads[kt_cur].co = co;
+    return was;
+}
+
+/* Thread switches so far: src/platform/maestro_kept.c logs those that happen inside a slice of its read. */
+uint32_t p4pc_kt_switch_count(void) {
+    return kt_switches;
+}
+
+/* The host clock (p4_os_now_ns) when the current flip's work began: src/platform/maestro_kept.c ends a slice of its read by the time the
+ * flip has taken. */
+uint64_t p4pc_flip_started_ns(void) {
+    return kt_flip_started_ns;
 }
 
 /* GetThreadId (0x2f). */
@@ -1585,6 +1609,7 @@ void p4pc_vsync_wait(void) {
         t0 = now;
     }
     p4pc_wait_frame_boundary();
+    kt_flip_started_ns = p4_os_now_ns();
     if (kt_frame_timing_hook != NULL)
         kt_frame_timing_hook(kt_now_ns());
     kt_pace_note();

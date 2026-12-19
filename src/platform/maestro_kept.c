@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "p4pc/gmem.h"
+#include "p4pc/os.h"
 
 #define KEPT_MAX 8
 #define PATH_MAX_BYTES 256
@@ -169,8 +170,9 @@ static int isFadeFile(const char *path)
  * (its entries are recorded one by one). */
 static int inPool;
 
-/* RwMalloc (H_ChkMem_RwMalloc) and the free-list allocate slot report each block they hand out. */
-void p3_maestro_note_alloc(void *block, uint32_t size)
+static void sliceCount(void);
+
+static void noteAlloc(void *block, uint32_t size)
 {
     uint32_t guest;
 
@@ -193,6 +195,17 @@ void p3_maestro_note_alloc(void *block, uint32_t size)
     recorded[recordedCount].size = size;
     slotPut(guest, OWNER_RECORDING, recordedCount);
     recordedCount++;
+}
+
+/* RwMalloc (H_ChkMem_RwMalloc) and the free-list allocate slot report each block they hand out; on the reader (below) a block can end
+ * its slice. A slice ends only here, after an allocation has returned, outside the free list's own allocate: RenderWare's free lists are
+ * consistent there. */
+void p3_maestro_note_alloc(void *block, uint32_t size)
+{
+    noteAlloc(block, size);
+    if (inPool == 0 && block != NULL) {
+        sliceCount();
+    }
 }
 
 /* RwFree (H_ChkMem_RwFree) reports each block given back, and the free-list free slot each entry while a read is recorded. */
@@ -295,10 +308,232 @@ static void putBack(const Kept *k)
     }
 }
 
+/* Reads ahead, in slices. A file queued (p3_maestro_read_queue) is read by func_004b45b0 on a coroutine of its own (p4_coro) inside the
+ * game thread. H_Fade_Main (src/h_fade.c) runs one slice a flip through H_Maestro_ReadAheadRun (src/uttmx.c), which sets the camera and
+ * the Rt2d device as H_Maestro_UpdateTask sets them for its read, and puts the game's back after (p3_maestro_device_*). A slice ends at
+ * the first allocation past its deadline: the flip's work so far (p4pc_flip_started_ns, the host clock: the Vita's real one) plus the
+ * slice's must stay inside FLIP_BUDGET_US, which leaves the rest of the 33.3 ms flip to the work after H_Fade_Main. Where a read is cut
+ * does not change what it builds, so the kept animations are the same on every host. Eight fade files read in one flip were 33 M guest
+ * instructions on the Vita (rooftop flips 351, 7705, 9244, 24491).
+ *
+ * Between slices the game runs with nothing of the read in force: the thread's coroutine is the game's again (a thread switch inside the
+ * read saves the read's context, p4pc_kt_swap_running_coro), the interrupt flag the game's (a slice can end inside the engine's DI/EI
+ * bracket around an allocation), the recording off and the free-list slots the engine's. Rt2d's tessellation keeps scratch buffers from
+ * one read to the next: every other Maestro read waits for the reads queued to end first (p3_maestro_read_finish, "forced finish"). */
+#define FLIP_BUDGET_US 20000u
+#define SLICE_CHECK_ALLOCS 32u
+#define QUEUE_MAX 8u
+#define READER_STACK (256u * 1024u)
+
+int p3_maestro_keep_begin(const char *path);
+extern void H_Maestro_ReadFile(const char *path);
+extern void H_Maestro_ReadAheadRun(int all);
+extern p4_coro *p4pc_kt_swap_running_coro(p4_coro *co);
+extern uint32_t p4pc_kt_switch_count(void);
+extern uint64_t p4pc_flip_started_ns(void);
+extern uint32_t p4pc_flip_count(void);
+extern int32_t func_0050d3a0(void);     /* DI */
+extern int32_t func_0050d3f0(void);     /* EI */
+
+static char queue[QUEUE_MAX][PATH_MAX_BYTES];
+static uint32_t queueHead, queueCount;
+static p4_coro *readerCo, *gameCo;
+static int onReader;
+static int sliceAll;
+static uint64_t sliceDeadline;
+static uint32_t sliceAllocs;
+/* The interrupt-enable flag of the game and of the reader. */
+static int32_t gameIntr, readerIntr;
+static uint64_t flipBudgetNs;
+static uint32_t readFirstFlip, readSlices, readAllocs;
+
+static void setIntr(int32_t enabled)
+{
+    if (enabled) {
+        func_0050d3f0();
+    } else {
+        func_0050d3a0();
+    }
+}
+
+static void readerYield(void)
+{
+    int wasRecording = recording;
+
+    if (wasRecording) {
+        recording = 0;
+        hookPools(0);
+    }
+    readerIntr = gameIntr ? func_0050d3f0() : func_0050d3a0();
+    onReader = 0;
+    p4pc_kt_swap_running_coro(gameCo);
+    p4_coro_switch(readerCo, gameCo);
+    setIntr(readerIntr);
+    if (wasRecording) {
+        hookPools(1);
+        recordingThread = func_00503050();
+        recording = 1;
+    }
+}
+
+static void sliceCount(void)
+{
+    if (!onReader) {
+        return;
+    }
+    readAllocs++;
+    if (sliceAll || ++sliceAllocs % SLICE_CHECK_ALLOCS != 0 || p4_os_now_ns() < sliceDeadline) {
+        return;
+    }
+    readerYield();
+}
+
+static void readerMain(void)
+{
+    for (;;) {
+        while (queueCount > 0) {
+            const char *path = queue[queueHead];
+
+            if (p3_maestro_keep_begin(path)) {
+                H_Maestro_ReadFile(path);
+            }
+            queueHead = (queueHead + 1u) % QUEUE_MAX;
+            queueCount--;
+        }
+        readerYield();
+    }
+}
+
+/* Queues `path` to be read ahead and kept (p3_maestro_keep_begin decides which files are). */
+void p3_maestro_read_queue(const char *path)
+{
+    if (queueCount == QUEUE_MAX || strlen(path) >= PATH_MAX_BYTES) {
+        fprintf(stderr, "p3 maestro_read: %s not queued (queue full)\n", path);
+        return;
+    }
+    strcpy(queue[(queueHead + queueCount) % QUEUE_MAX], path);
+    queueCount++;
+}
+
+int p3_maestro_read_pending(void)
+{
+    return queueCount > 0;
+}
+
+/* H_Maestro_ReadAheadRun, with the camera and the Rt2d device set: one slice of the reads queued, or (`all`) the rest of them. */
+void p3_maestro_read_run(int all)
+{
+    uint64_t start;
+    uint32_t switches, allocs, flip;
+
+    if (queueCount == 0 || onReader) {
+        return;
+    }
+    if (readerCo == NULL) {
+        void *stack = p4_guest_stack_alloc(READER_STACK);
+        const char *budget = getenv("P3_MAESTRO_FLIP_BUDGET_US");
+
+        readerCo = stack == NULL ? NULL : p4_coro_create(stack, READER_STACK, readerMain);
+        if (readerCo == NULL) {
+            fprintf(stderr, "p3 maestro_read: no coroutine for the reader\n");
+            abort();
+        }
+        flipBudgetNs = 1000ull * (budget != NULL ? strtoull(budget, NULL, 10) : FLIP_BUDGET_US);
+    }
+    flip = p4pc_flip_count();
+    if (readSlices == 0) {
+        readFirstFlip = flip;
+        readAllocs = 0;
+    }
+    start = p4_os_now_ns();
+    switches = p4pc_kt_switch_count();
+    allocs = readAllocs;
+    sliceAll = all;
+    sliceAllocs = 0;
+    sliceDeadline = p4pc_flip_started_ns() + flipBudgetNs;
+    gameIntr = func_0050d3a0();
+    setIntr(gameIntr);
+    gameCo = p4pc_kt_swap_running_coro(readerCo);
+    onReader = 1;
+    p4_coro_switch(gameCo, readerCo);
+    readSlices++;
+    fprintf(stderr, "p3 maestro_read: slice %u at flip %u: %llu us, %u blocks, %u files left, %u thread switches\n", (unsigned)readSlices,
+            (unsigned)flip, (unsigned long long)((p4_os_now_ns() - start) / 1000u), (unsigned)(readAllocs - allocs), (unsigned)queueCount,
+            (unsigned)(p4pc_kt_switch_count() - switches));
+    if (queueCount == 0) {
+        fprintf(stderr, "p3 maestro_read: done, flips %u-%u, %u slices, %u blocks\n", (unsigned)readFirstFlip, (unsigned)flip,
+                (unsigned)readSlices, (unsigned)readAllocs);
+        readSlices = 0;
+    }
+}
+
+/* Before a Maestro read of the game's (`who`), or Rt2d's close: the reads queued end now, in this flip. */
+void p3_maestro_read_finish(const char *who)
+{
+    if (queueCount == 0 || onReader) {
+        return;
+    }
+    fprintf(stderr, "p3 maestro_read: forced finish at flip %u (%s): %u files left, %u blocks read of them so far\n",
+            (unsigned)p4pc_flip_count(), who, (unsigned)queueCount, (unsigned)readAllocs);
+    H_Maestro_ReadAheadRun(1);
+}
+
+/* The Rt2d device's settings (func_004aa390, func_004aa3d0, func_004a9f20 and func_004aa410 write them: the words of Rt2d's globals in
+ * [0x0095ED00, 0x0095F000), and the camera's end-update callback at +0x18 and +0x1C) as the game had them before a slice set the read's:
+ * after the slice every word still as the read's settings left it is the game's again. A word the read itself changed stays. */
+#define DEVICE_LOW 0x0095ED00u
+#define DEVICE_WORDS 0xC0u
+#define CAMERA_WORDS 2u
+#define CAMERA_FIRST 0x18u
+
+static uint32_t deviceGame[DEVICE_WORDS + CAMERA_WORDS], deviceRead[DEVICE_WORDS + CAMERA_WORDS];
+static uint32_t deviceCamera;
+
+static void deviceWords(uint32_t *to)
+{
+    uint32_t i;
+
+    for (i = 0; i < DEVICE_WORDS; i++) {
+        to[i] = P4_G32(DEVICE_LOW + 4u * i);
+    }
+    for (i = 0; i < CAMERA_WORDS; i++) {
+        to[DEVICE_WORDS + i] = P4_G32(deviceCamera + CAMERA_FIRST + 4u * i);
+    }
+}
+
+void p3_maestro_device_save(void *camera)
+{
+    deviceCamera = P4_H2G(camera);
+    deviceWords(deviceGame);
+}
+
+void p3_maestro_device_set(void)
+{
+    deviceWords(deviceRead);
+}
+
+void p3_maestro_device_restore(void)
+{
+    uint32_t now[DEVICE_WORDS + CAMERA_WORDS];
+    uint32_t i;
+
+    deviceWords(now);
+    for (i = 0; i < DEVICE_WORDS + CAMERA_WORDS; i++) {
+        uint32_t guest = i < DEVICE_WORDS ? DEVICE_LOW + 4u * i : deviceCamera + CAMERA_FIRST + 4u * (i - DEVICE_WORDS);
+
+        if (now[i] == deviceRead[i]) {
+            P4_G32(guest) = deviceGame[i];
+        }
+    }
+}
+
 /* The kept animation of `path` as its read left it, now in use, or NULL: the caller reads the file. */
 void *p3_maestro_kept_take(const char *path)
 {
-    Kept *k = keptFor(path);
+    Kept *k;
+
+    p3_maestro_read_finish(path);
+    k = keptFor(path);
 
     if (k == NULL || k->inUse || k->broken) {
         return NULL;
@@ -507,6 +742,7 @@ void p3_maestro_read_ahead_request(void)
  * animation in use destroys it as before), or NULL when none is left. */
 void *p3_maestro_kept_forget(void)
 {
+    p3_maestro_read_finish("Rt2d close");
     while (keptCount > 0) {
         Kept *k = &kept[keptCount - 1u];
         void *maestro = k->inUse || k->broken ? NULL : k->maestro;

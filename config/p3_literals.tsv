@@ -835,6 +835,7 @@ src/platform/kernel_heap.c	00783348	p3	twin:00710488
 src/platform/kernel_heap.c	00783358	p3	content:00710498
 src/platform/maestro_kept.c	00960188	p3	manual:the engine's free-list allocate slot (RwEngineInstance 0x00960070 + 0x118; config/rwclean/bind/p3.h D_00960188, src/platform/rw_image_stream.c)
 src/platform/maestro_kept.c	0096018c	p3	manual:the engine's free-list free slot (RwEngineInstance 0x00960070 + 0x11c; config/rwclean/bind/p3.h D_0096018C)
+src/platform/maestro_kept.c	0095ed00	p3	manual:the Rt2d globals the device setters write (SLUS_216.21 func_004aa390 stores 0x0095EF5C/64, func_004aa3d0 0x0095EF50/58, func_004aa410 0x0095EE74..0x0095EFD0, func_004a9f20 0x0095EDB0..0x0095EDE8; llvm-objdump --triple=mipsel)
 src/platform/os/os_posix.c	00100000	const	lowest guest RAM address
 src/platform/pad/input_script.c	00100000	const	lowest guest RAM address
 src/platform/pad/input_script.c	007cd540	p3	symbol:gMtScene (decomp symbols_recovered; the field scene: major +0, minor +4, manager +8)
