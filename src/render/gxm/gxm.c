@@ -4552,7 +4552,9 @@ static int live_watcher(SceSize args, void *argp)
 
 static void live_timing_open(void)
 {
-    const SceUID thread = sceKernelCreateThread("p3gxm-gpu-watch", live_watcher, 0x10000100, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+    /* Above the default priority, so a busy thread of the default priority on core 2 cannot hold the watcher off and make its stamps late.
+     * It sleeps between polls, so it takes little from that thread. */
+    const SceUID thread = sceKernelCreateThread("p3gxm-gpu-watch", live_watcher, 0x10000100 - 32, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
     if (thread < 0 || sceKernelStartThread(thread, 0, NULL) < 0) {
         say("p3gxm: gpu timing off: watcher thread not started (0x%08x)\n", (unsigned)thread);
         return;
