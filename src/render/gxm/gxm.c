@@ -464,6 +464,18 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define HAZE_FINE_SHARE (1.0f / 64.0f)
 /* The stencil bit the composite sets where it is drawn. The group's cells take the values below it (find_haze keeps their runs under it). */
 #define HAZE_BEHIND 0x80u
+/* P3GXM_HAZE_FUSED (a prototype, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
+ * fire, drawn as a haze group at half size: its two streams through fused_source's program with the haze target's blend, the composite and
+ * the stencil clears over the run's bounding box. 2 leaves out the full-size redraw outside HAZE_BEHIND, to count its pixels by difference.
+ * Its own gates: the layers' area (haze_area: 1.68 M for the fire at date94-1370, 4.7% of it finer than FUSED_HAZE_SCALE). */
+#ifndef P3GXM_HAZE_FUSED
+#define P3GXM_HAZE_FUSED 0
+#endif
+#define FUSED_HAZE_SCALE 2
+#define FUSED_HAZE_W (WIDTH / FUSED_HAZE_SCALE)
+#define FUSED_HAZE_H (HEIGHT / FUSED_HAZE_SCALE)
+#define FUSED_HAZE_MIN_PIXELS 1.5e6f
+#define FUSED_HAZE_FINE_SHARE (1.0f / 16.0f)
 
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
 
@@ -2939,6 +2951,10 @@ static SceGxmDepthStencilSurface sDepth;
 static SceGxmTexture sHazeTexture;
 static SceGxmColorSurface sHazeColour;
 static SceGxmDepthStencilSurface sHazeDepth;
+/* P3GXM_HAZE_FUSED: the half-size target. */
+static SceGxmTexture sFusedHazeTexture;
+static SceGxmColorSurface sFusedHazeColour;
+static SceGxmDepthStencilSurface sFusedHazeDepth;
 static uint32_t *sColourMem;
 static SceGxmSyncObject *sLiveSync[LIVE_SURFACES];
 
@@ -3012,22 +3028,27 @@ static void gxm_init(void)
     if (err < 0) fail("sceGxmDepthStencilSurfaceInit", err);
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&sDepth, 1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&sDepth, 0);
-    if (sHazeLowres) {
-        void *haze = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, HAZE_W * HAZE_H * 4, SCE_GXM_MEMORY_ATTRIB_RW);
-        err = sceGxmColorSurfaceInit(&sHazeColour, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
-                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, HAZE_W, HAZE_H, HAZE_W, haze);
-        if (err >= 0) err = sceGxmTextureInitLinear(&sHazeTexture, haze, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, HAZE_W, HAZE_H, 0);
+    for (int fused = 0; fused <= (P3GXM_HAZE_FUSED != 0); fused++) {
+        if (!sHazeLowres) break;
+        const unsigned w = fused ? FUSED_HAZE_W : HAZE_W, h = fused ? FUSED_HAZE_H : HAZE_H;
+        SceGxmColorSurface *colour = fused ? &sFusedHazeColour : &sHazeColour;
+        SceGxmTexture *texture = fused ? &sFusedHazeTexture : &sHazeTexture;
+        SceGxmDepthStencilSurface *stencil = fused ? &sFusedHazeDepth : &sHazeDepth;
+        void *haze = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, w * h * 4, SCE_GXM_MEMORY_ATTRIB_RW);
+        err = sceGxmColorSurfaceInit(colour, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, haze);
+        if (err >= 0) err = sceGxmTextureInitLinear(texture, haze, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 0);
         if (err < 0) fail("haze target", err);
-        sceGxmTextureSetMinFilter(&sHazeTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&sHazeTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetUAddrMode(&sHazeTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
-        sceGxmTextureSetVAddrMode(&sHazeTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
-        const unsigned hazeDepthWidth = (HAZE_W + 31) & ~31u, hazeDepthHeight = (HAZE_H + 31) & ~31u;
+        sceGxmTextureSetMinFilter(texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        const unsigned hazeDepthWidth = (w + 31) & ~31u, hazeDepthHeight = (h + 31) & ~31u;
         void *hazeDepth = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, hazeDepthWidth * hazeDepthHeight * 4, SCE_GXM_MEMORY_ATTRIB_RW);
-        err = sceGxmDepthStencilSurfaceInit(&sHazeDepth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, hazeDepthWidth, hazeDepth, NULL);
+        err = sceGxmDepthStencilSurfaceInit(stencil, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24, SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, hazeDepthWidth, hazeDepth, NULL);
         if (err < 0) fail("sceGxmDepthStencilSurfaceInit (haze)", err);
-        sceGxmDepthStencilSurfaceSetBackgroundDepth(&sHazeDepth, 1.0f);
-        sceGxmDepthStencilSurfaceSetBackgroundStencil(&sHazeDepth, 0);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(stencil, 1.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(stencil, 0);
     }
 
     SceGxmShaderPatcherParams pp = {0};
@@ -3375,11 +3396,20 @@ static void build_mesh_programs(void)
 
 /* P3GXM_HAZE_LOWRES: P in RGB as the draws blend it, (Cs - Cd) * As + Cd, and T in alpha, Ad * (1 - As); the composite Cs + Cd * As over
  * RGB, the frame's alpha left to restore_alpha. */
+static const SceGxmBlendInfo kHazeLayer = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+                                           SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
+
+/* P3GXM_HAZE_FUSED: a fused layer variant's program with the haze target's blend. */
+static SceGxmFragmentProgram *fused_haze_fp(unsigned variant)
+{
+    static SceGxmFragmentProgram *cache[FUSED_VARIANTS];
+    if (cache[variant] == NULL) cache[variant] = fragment_program(&sFused[sFuse][variant].program, &sFusedVertexProg, &kHazeLayer);
+    return cache[variant];
+}
+
 static void build_haze(void)
 {
-    const SceGxmBlendInfo layer = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
-                                   SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
-    sHazeFp = fragment_program(&sFragment[FP_TEXTURE].program, &sImProg, &layer);
+    sHazeFp = fragment_program(&sFragment[FP_TEXTURE].program, &sImProg, &kHazeLayer);
     const SceGxmBlendInfo composite = {SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B, SCE_GXM_BLEND_FUNC_ADD,
                                        SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
                                        SCE_GXM_BLEND_FACTOR_ZERO};
@@ -3517,6 +3547,8 @@ static void set_depth(int test, int write)
 
 static unsigned sLimit = ~0u; /* the probe replays only the draws below this index */
 static unsigned sHazeFirst, sHazeEnd; /* P3GXM_HAZE_LOWRES: this frame's haze group (find_haze); empty when sHazeEnd <= sHazeFirst */
+static int sHazeFused;                /* P3GXM_HAZE_FUSED: the group is fused pairs, drawn at FUSED_HAZE_SCALE over sHazeBox */
+static uint16_t sHazeBox[4];          /* the group's bounding box in pixels, the whole frame for the Im3D haze */
 static unsigned sSkipBlend, sSkipKind; /* replay variants: Draw.blend and Draw.kind bits whose draws are left out */
 
 /* Probe overrides: replay only draw 0 (the frame-start clear) and `only`, with that draw's state changed. fp[0] serves Im draws, fp[1] meshes;
@@ -3613,15 +3645,16 @@ static void issue(const Draw *d, int half, const void *indices) { issue_part(d, 
 
 /* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1) through the same indices, the
  * layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
-static void issue_fused(const Draw *layer, const Draw *stamp, const SceGxmTexture *stampTexture, const void *indices, SceSize *used)
+static void issue_fused(const Draw *layer, const Draw *stamp, const SceGxmTexture *stampTexture, const void *indices, uint32_t count,
+                        SceGxmFragmentProgram *fp, SceSize *used)
 {
     const FragmentVariant *v = &sFused[sFuse][layer->variant[0]];
     sceGxmSetVertexProgram(sCtx, sFusedVp);
     sceGxmSetVertexStream(sCtx, 1, ring(used, stamp->vertices, stamp->vertexBytes));
     sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(v->stampTex), stampTexture);
-    sceGxmSetFragmentProgram(sCtx, fused_with((unsigned)sFuse, layer->variant[0], layer->blend, layer->mask));
+    sceGxmSetFragmentProgram(sCtx, fp);
     variant_uniforms(v, layer, 0);
-    gxm_draw(layer->primitive, indices, layer->indexCount);
+    gxm_draw(layer->primitive, indices, count);
 }
 
 /* A clear writes colour with the vertex colour alone, or only depth with the fragment program disabled: the ISP writes the depth and no
@@ -3677,6 +3710,7 @@ static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmCo
 
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed);
 static int find_haze(void);
+static int find_im3d_haze(void);
 static void haze_scene(SceSize *used);
 
 /* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. */
@@ -3876,7 +3910,7 @@ static int haze_draw(const Draw *d)
 /* P3GXM_HAZE_LOWRES: a haze_draw draw's triangles' area in pixels, and in *fine the area of those where a texel spans fewer than
  * P3GXM_HAZE_SCALE pixels along some direction: the smaller singular value of the triangle's map from texels to pixels, which its one w
  * makes affine. A triangle mapping no texel area has no texel detail to lose. */
-static float haze_area(const Draw *d, float *fine)
+static float haze_area(const Draw *d, float *fine, int fineScale)
 {
     const ImVertex *v = d->vertices;
     const float texW = (float)sceGxmTextureGetWidth(&d->texture), texH = (float)sceGxmTextureGetHeight(&d->texture);
@@ -3899,7 +3933,7 @@ static float haze_area(const Draw *d, float *fine)
         const float m10 = (ey * tv - fy * sv) / texels, m11 = (fy * su - ey * tu) / texels;
         const float squares = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, scale = fabsf(m00 * m11 - m01 * m10);
         const float largest = sqrtf((squares + sqrtf(fmaxf(0.0f, squares * squares - 4.0f * scale * scale))) * 0.5f);
-        if (largest == 0.0f || scale / largest < (float)P3GXM_HAZE_SCALE) *fine += area;
+        if (largest == 0.0f || scale / largest < (float)fineScale) *fine += area;
     }
     return all;
 }
@@ -3907,7 +3941,68 @@ static float haze_area(const Draw *d, float *fine)
 /* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws cover HAZE_MIN_PIXELS, with at
  * most HAZE_FINE_SHARE of its area finer than the target and fewer runs of cells than HAZE_BEHIND (draw_haze gives each its own stencil
  * value below it); draws of other targets between them leave the run whole. 1 when there is one: [sHazeFirst, sHazeEnd). */
+/* P3GXM_HAZE_FUSED: stamp i and its layer i + 1, fused (fuse_pairs), uncut, the layer blending (Cs - Cd) * As + Cd. */
+static int fused_haze_pair(unsigned i)
+{
+    const Draw *stamp = &sDraws[i], *layer = &sDraws[i + 1];
+    return sFuse != FUSE_OFF && stamp->fused == FUSED_STAMP && layer->fused == FUSED_LAYER && layer->kind == IM2D && layer->blend == 6 &&
+           layer->pass == 0 && stamp->pass == 0 && stamp->cellRuns == 0 && layer->cellRuns == 0 && !layer->depthWrite && !layer->date;
+}
+
+/* P3GXM_HAZE_FUSED: the haze group, the first run of fused_haze_pair pairs whose layers cover FUSED_HAZE_MIN_PIXELS with at most
+ * FUSED_HAZE_FINE_SHARE of it finer than FUSED_HAZE_SCALE, and its bounding box (even, so it lands on whole target pixels). */
+static struct {
+    unsigned first, pairs;
+    float area, fine;
+} sFusedBest; /* P3GXM_HAZE_FUSED: the frame's longest run of fused_haze_pair pairs, for the replay's line when no group is taken */
+
+static int find_fused_haze(void)
+{
+    unsigned first = 0, count = 0;
+    sFusedBest.pairs = 0;
+    float area = 0.0f, fine = 0.0f, box[4] = {(float)WIDTH, (float)HEIGHT, 0.0f, 0.0f};
+    for (unsigned i = 0; i <= sDrawCount; i++) {
+        if (i + 1 < sDrawCount && fused_haze_pair(i)) {
+            const Draw *layer = &sDraws[i + 1];
+            const ImVertex *v = layer->vertices;
+            if (count++ == 0) first = i;
+            sHazeEnd = i + 2;
+            area += haze_area(layer, &fine, FUSED_HAZE_SCALE);
+            for (uint32_t k = 0; k < layer->indexCount; k++) {
+                const float *p = v[layer->indices[k]].pos;
+                if (!(p[3] > 0.0f)) continue;
+                const float x = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH, y = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
+                box[0] = fminf(box[0], x), box[1] = fminf(box[1], y), box[2] = fmaxf(box[2], x), box[3] = fmaxf(box[3], y);
+            }
+            i++;
+            continue;
+        }
+        if (count > sFusedBest.pairs) sFusedBest.first = first, sFusedBest.pairs = count, sFusedBest.area = area, sFusedBest.fine = fine;
+        if (count > 0 && area >= FUSED_HAZE_MIN_PIXELS && fine <= area * FUSED_HAZE_FINE_SHARE && box[2] > box[0] && box[3] > box[1]) {
+            sHazeFirst = first;
+            sHazeBox[0] = (uint16_t)((int)fmaxf(0.0f, floorf(box[0])) & ~1);
+            sHazeBox[1] = (uint16_t)((int)fmaxf(0.0f, floorf(box[1])) & ~1);
+            sHazeBox[2] = (uint16_t)(((int)fminf((float)WIDTH, ceilf(box[2])) + 1) & ~1);
+            sHazeBox[3] = (uint16_t)(((int)fminf((float)HEIGHT, ceilf(box[3])) + 1) & ~1);
+            return 1;
+        }
+        count = 0;
+        area = fine = 0.0f;
+        box[0] = (float)WIDTH, box[1] = (float)HEIGHT, box[2] = box[3] = 0.0f;
+    }
+    return 0;
+}
+
 static int find_haze(void)
+{
+    sHazeFused = 0;
+    sHazeBox[0] = sHazeBox[1] = 0, sHazeBox[2] = WIDTH, sHazeBox[3] = HEIGHT;
+    if (find_im3d_haze()) return 1;
+    sHazeFused = P3GXM_HAZE_FUSED != 0 && find_fused_haze();
+    return sHazeFused;
+}
+
+static int find_im3d_haze(void)
 {
     unsigned first = 0, count = 0, runs = 0;
     float pixels = 0.0f, area = 0.0f, fine = 0.0f;
@@ -3919,7 +4014,7 @@ static int find_haze(void)
             sHazeEnd = i + 1;
             pixels += d->cellRuns != 0 ? d->cutPixels : 0.0f;
             runs += d->cellBands != 0 ? d->cellRuns : 0u;
-            area += haze_area(d, &fine);
+            area += haze_area(d, &fine, P3GXM_HAZE_SCALE);
             continue;
         }
         if (count > 0 && pixels >= HAZE_MIN_PIXELS && fine <= area * HAZE_FINE_SHARE && runs < HAZE_BEHIND) {
@@ -3932,14 +4027,15 @@ static int find_haze(void)
     return 0;
 }
 
-/* P3GXM_HAZE_LOWRES: the largest depth, as clip z / w, of any vertex in front of the camera of the haze group's draws: no fragment of
- * theirs is farther. */
+/* P3GXM_HAZE_LOWRES: the largest depth, as clip z / w, of any vertex in front of the camera of the haze group's depth-tested draws: no
+ * tested fragment of theirs is farther. -2 when none is tested: the composite is then drawn untested. An untested draw is left out, so
+ * where it reaches past that depth it is redrawn at full size outside HAZE_BEHIND. */
 static float haze_depth(void)
 {
-    float far = -1.0f;
+    float far = -2.0f;
     for (unsigned i = sHazeFirst; i < sHazeEnd; i++) {
         const Draw *d = &sDraws[i];
-        if (d->pass != 0) continue;
+        if (d->pass != 0 || !d->depthTest) continue;
         const ImVertex *v = d->vertices;
         for (uint32_t k = 0; k < d->indexCount; k++) {
             const float *p = v[d->indices[k]].pos;
@@ -3952,8 +4048,14 @@ static float haze_depth(void)
 /* P3GXM_HAZE_LOWRES: the haze group on the haze target, untested (the comment at the switch), its own scene before the main scene. Each
  * run of a cut draw is drawn inside its cells, as draw_pass draws it, with the haze target's own stencil; an uncut one is drawn whole, or
  * only its triangles drop_unseen keeps: the rest have alpha 0, which changes nothing here. */
+static void fused_haze_scene(SceSize *used);
+
 static void haze_scene(SceSize *used)
 {
+    if (sHazeFused) {
+        fused_haze_scene(used);
+        return;
+    }
     begin_scene(render_target(HAZE_W, HAZE_H), NULL, &sHazeColour, HAZE_W, HAZE_H, &sHazeDepth);
     static const uint16_t strip[4] = {0, 1, 2, 3};
     const ImVertex clear[4] = {{{-1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1},
@@ -4000,6 +4102,46 @@ static void haze_scene(SceSize *used)
     if (err < 0) fail("sceGxmEndScene (the haze)", err);
 }
 
+/* sHazeBox in clip space, grown by grow pixels: x0, y0 (bottom), x1, y1 (top). */
+static void haze_box_clip(int grow, float out[4])
+{
+    const float x0 = fmaxf(0.0f, (float)sHazeBox[0] - (float)grow), y0 = fmaxf(0.0f, (float)sHazeBox[1] - (float)grow);
+    const float x1 = fminf((float)WIDTH, (float)sHazeBox[2] + (float)grow), y1 = fminf((float)HEIGHT, (float)sHazeBox[3] + (float)grow);
+    out[0] = x0 / (float)WIDTH * 2.0f - 1.0f, out[2] = x1 / (float)WIDTH * 2.0f - 1.0f;
+    out[1] = 1.0f - y1 / (float)HEIGHT * 2.0f, out[3] = 1.0f - y0 / (float)HEIGHT * 2.0f;
+}
+
+/* P3GXM_HAZE_FUSED: the fused group on the half-size target, untested, each pair whole (the stamp's alpha is 0 outside its support, which
+ * changes nothing here). The target is cleared over the box grown by a target pixel, which the composite's filter reaches. */
+static void fused_haze_scene(SceSize *used)
+{
+    begin_scene(render_target(FUSED_HAZE_W, FUSED_HAZE_H), NULL, &sFusedHazeColour, FUSED_HAZE_W, FUSED_HAZE_H, &sFusedHazeDepth);
+    static const uint16_t strip[4] = {0, 1, 2, 3};
+    float b[4];
+    haze_box_clip(2 * FUSED_HAZE_SCALE, b);
+    const ImVertex clear[4] = {{{b[0], b[1], 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{b[2], b[1], 0, 1}, {0, 0, 0, 1}, {0}, 1},
+                               {{b[0], b[3], 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{b[2], b[3], 0, 1}, {0, 0, 0, 1}, {0}, 1}};
+    set_depth(0, 0);
+    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
+    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
+    sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
+    for (unsigned i = sHazeFirst + 1; i < sHazeEnd; i += 2) {
+        const Draw *d = &sDraws[i];
+        const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
+        const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
+        if (count == 0) continue;
+        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+        sceGxmSetVertexStream(sCtx, 0, ring(used, d->vertices, d->vertexBytes));
+        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        issue_fused(d, &sDraws[i - 1], &sDraws[i - 1].texture, ring(used, kept, count * 2), count, fused_haze_fp(d->variant[0]), used);
+    }
+    const int err = sceGxmEndScene(sCtx, NULL, NULL);
+    if (err < 0) fail("sceGxmEndScene (the fused haze)", err);
+}
+
 /* P3GXM_HAZE_LOWRES: in the main scene, at the haze group: the haze target blended on at the group's farthest depth (haze_depth),
  * depth-tested, marking HAZE_BEHIND where drawn, then the group's draws as draw_pass draws them, outside that mark: each cut run inside
  * its cells, marked below HAZE_BEHIND and nowhere it is set. The stencil starts and ends at 0, its values taken again from 1. Returns the
@@ -4007,25 +4149,43 @@ static void haze_scene(SceSize *used)
 static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
 {
     static const uint16_t strip[4] = {0, 1, 2, 3};
-    const uint16_t whole[4] = {0, 0, WIDTH, HEIGHT};
     set_depth(0, 0);
-    stencil_quad(whole, 0, 0, used);
+    stencil_quad(sHazeBox, 0, 0, used);
     const float z = haze_depth();
-    const ImVertex composite[4] = {{{-1, -1, z, 1}, {1, 1, 1, 1}, {0, 1}, 1}, {{1, -1, z, 1}, {1, 1, 1, 1}, {1, 1}, 1},
-                                   {{-1, 1, z, 1}, {1, 1, 1, 1}, {0, 0}, 1}, {{1, 1, z, 1}, {1, 1, 1, 1}, {1, 0}, 1}};
-    set_depth(1, 0);
+    float b[4];
+    haze_box_clip(0, b);
+    const float u0 = (b[0] + 1.0f) * 0.5f, u1 = (b[2] + 1.0f) * 0.5f, v0 = (1.0f - b[1]) * 0.5f, v1 = (1.0f - b[3]) * 0.5f;
+    const ImVertex composite[4] = {{{b[0], b[1], z, 1}, {1, 1, 1, 1}, {u0, v0}, 1}, {{b[2], b[1], z, 1}, {1, 1, 1, 1}, {u1, v0}, 1},
+                                   {{b[0], b[3], z, 1}, {1, 1, 1, 1}, {u0, v1}, 1}, {{b[2], b[3], z, 1}, {1, 1, 1, 1}, {u1, v1}, 1}};
+    set_depth(z > -2.0f, 0);
     sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
     sceGxmSetFrontStencilRef(sCtx, HAZE_BEHIND);
     sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
     sceGxmSetVertexProgram(sCtx, sImVp);
     sceGxmSetVertexStream(sCtx, 0, ring(used, composite, sizeof composite));
     sceGxmSetFragmentProgram(sCtx, sHazeCompositeFp);
-    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &sHazeTexture);
+    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), sHazeFused ? &sFusedHazeTexture : &sHazeTexture);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
     unsigned ref = 0, restoreFrom = ~0u;
     for (unsigned i = sHazeFirst; i < sHazeEnd; i++) {
         const Draw *d = &sDraws[i];
         if (d->pass != 0) continue;
+        if (sHazeFused) {
+            if (d->fused != FUSED_LAYER || P3GXM_HAZE_FUSED == 2) continue;
+            const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
+            const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
+            if (count == 0) continue;
+            set_depth(d->depthTest, 0);
+            sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+            sceGxmSetFrontStencilRef(sCtx, 0);
+            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                      HAZE_BEHIND, 0xff);
+            sceGxmSetVertexStream(sCtx, 0, ring(used, d->vertices, d->vertexBytes));
+            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+            issue_fused(d, &sDraws[i - 1], &sDraws[i - 1].texture, ring(used, kept, count * 2), count,
+                        fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), used);
+            continue;
+        }
         Draw seenOnly;
         if (d->seen != NULL) {
             if (d->seenCount == 0) continue;
@@ -4062,7 +4222,7 @@ static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
         }
     }
     set_depth(0, 0);
-    stencil_quad(whole, 0, 0, used);
+    stencil_quad(sHazeBox, 0, 0, used);
     *stencilRef = 0;
     return restoreFrom;
 }
@@ -4218,7 +4378,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
             if (fusing && d->fused == FUSED_LAYER) {
-                issue_fused(d, &sDraws[i - 1], sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, &used);
+                issue_fused(d, &sDraws[i - 1], sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, d->indexCount,
+                            fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), &used);
                 continue;
             }
             issue(d, 0, idx);
@@ -4330,7 +4491,13 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
     build_programs();
     assign_programs();
-    if (sHazeLowres && find_haze()) say("p3replay: haze group: draws %u to %u at %ux%u\n", sHazeFirst, sHazeEnd - 1, HAZE_W, HAZE_H);
+    if (P3GXM_HAZE_FUSED && sHazeLowres && !find_haze())
+        say("p3replay: haze none: fused run from draw %u, %u pairs, %.2fM of %.2fM pixels, fine %.4f of %.4f\n", sFusedBest.first, sFusedBest.pairs,
+            (double)sFusedBest.area / 1e6, (double)FUSED_HAZE_MIN_PIXELS / 1e6, sFusedBest.area > 0.0f ? (double)(sFusedBest.fine / sFusedBest.area) : 0.0,
+            (double)FUSED_HAZE_FINE_SHARE);
+    if (sHazeLowres && find_haze()) say("p3replay: haze group: draws %u to %u at %ux%u%s box %u,%u-%u,%u\n", sHazeFirst, sHazeEnd - 1,
+                                         sHazeFused ? FUSED_HAZE_W : HAZE_W, sHazeFused ? FUSED_HAZE_H : HAZE_H, sHazeFused ? " fused" : "",
+                                         sHazeBox[0], sHazeBox[1], sHazeBox[2], sHazeBox[3]);
     say_programs("p3replay");
     say_mesh_programs("p3replay");
     say_index_pool("p3replay");
@@ -4575,7 +4742,8 @@ static void live_say_haze(int haze)
     static int said;
     if (said && sLiveFlip - lastFlip < LIVE_HAZE_EVERY) return;
     if (haze) {
-        say("p3gxm: haze flip=%u draws %u to %u at %ux%u\n", (unsigned)sLiveFlip, sHazeFirst, sHazeEnd - 1, HAZE_W, HAZE_H);
+        say("p3gxm: haze flip=%u draws %u to %u at %ux%u%s\n", (unsigned)sLiveFlip, sHazeFirst, sHazeEnd - 1, sHazeFused ? FUSED_HAZE_W : HAZE_W,
+            sHazeFused ? FUSED_HAZE_H : HAZE_H, sHazeFused ? " fused" : "");
         said = 1;
         lastFlip = sLiveFlip;
         return;
@@ -4590,7 +4758,7 @@ static void live_say_haze(int haze)
             cut += d->cellRuns != 0;
             pixels += d->cellRuns != 0 ? d->cutPixels : 0.0f;
             runs += d->cellBands != 0 ? d->cellRuns : 0u;
-            area += haze_area(d, &fine);
+            area += haze_area(d, &fine, P3GXM_HAZE_SCALE);
             continue;
         }
         if (count > bestCount) {

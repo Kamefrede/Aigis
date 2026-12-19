@@ -1624,6 +1624,49 @@ def find_haze(cap, scale):
     return None
 
 
+# gxm.c P3GXM_HAZE_FUSED (a prototype): the fused group's target scale and the least area of its layers (FUSED_HAZE_MIN_PIXELS).
+FUSED_HAZE_SCALE = 2
+FUSED_HAZE_MIN_PIXELS = 1.5e6
+
+
+def triangles_area(triangles):
+    return sum(abs((t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1])) * 0.5 for t in triangles)
+
+
+def find_fused_haze(cap):
+    """gxm.c find_fused_haze: (first, end, box) of the first run of main-target fused pairs, each uncut, whose layers cover
+    FUSED_HAZE_MIN_PIXELS. The model has no texel spans for Im2D draws, so gxm.c's fine-texel gate (FUSED_HAZE_FINE_SHARE) is the
+    replay's alone. None when there is none."""
+    first = count = 0
+    area = 0.0
+    n = 0
+    draws = cap.draws
+    while n <= len(draws):
+        if n + 1 < len(draws):
+            a, b = draws[n], draws[n + 1]
+            if a.fused and b.fused and a.mask_alpha and b.mask_all and a.target == b.target == 0 and a.cells is None and b.cells is None:
+                if count == 0:
+                    first = n
+                count += 1
+                area += triangles_area(b.triangles)
+                n += 2
+                continue
+        if count and area >= FUSED_HAZE_MIN_PIXELS:
+            end = first + 2 * count
+            xs = [t[k] for d in draws[first + 1:end:2] for t in d.triangles for k in (0, 3, 6)]
+            ys = [t[k] for d in draws[first + 1:end:2] for t in d.triangles for k in (1, 4, 7)]
+            box = (max(0, int(min(xs)) & ~1), max(0, int(min(ys)) & ~1), min(WIDTH, (int(max(xs)) + 2) & ~1), min(HEIGHT, (int(max(ys)) + 2) & ~1))
+            return first, end, box
+        count, area = 0, 0.0
+        n += 1
+    return None
+
+
+def box_triangles(box, depth):
+    x0, y0, x1, y1 = box
+    return [(x0, y0, depth, x1, y0, depth, x0, y1, depth), (x1, y0, depth, x0, y1, depth, x1, y1, depth)]
+
+
 def haze_depth(group):
     """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of the group's haze draws, which no fragment of theirs passes."""
     return max(p[2] / p[3] * 0.5 + 0.5 for d in group if d.target == 0 and haze_draw(d) for p in (d.im_list[1][k] for k in d.im_list[0])
@@ -1639,7 +1682,7 @@ MAIN_FUSE = "raw"
 MAIN_HAZE = 4
 
 
-def build_passes(cap, as_of, bench=None, fuse="main", haze="main"):
+def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=False):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
     P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off. haze: as built with gxm.c
@@ -1664,6 +1707,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main"):
     fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
     group = find_haze(cap, haze) if cutting and haze else None
+    fused_group = find_fused_haze(cap) if group is None and fusing and haze and haze_fused else None
+    if fused_group is not None:
+        group, haze = fused_group[:2], FUSED_HAZE_SCALE
     if group is not None:
         cap.targets[HAZE] = (WIDTH // haze, HEIGHT // haze)
         passes[HAZE] = []
@@ -1737,13 +1783,48 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main"):
             passes[0].append(Pass(reset, "none", 0, 0, 0))
         passes[0].insert(-1, Pass(composite, "fp", 1, 1, 0, features=tex))
 
+    def fused_haze_passes(first, end, box):
+        """gxm.c fused_haze_scene and draw_haze for a fused group: on the half-size target a clear over the box grown by a target pixel, then
+        each layer whole, untested; on the main target the stencil resets and the composite over the box, at the tested draws' farthest
+        depth (untested when none is); the pairs then follow as main draws them, left out where the composite was drawn (Pass.under)."""
+        hz = passes[HAZE]
+        grown = (max(0, box[0] - 4), max(0, box[1] - 4), min(WIDTH, box[2] + 4), min(HEIGHT, box[3] + 4))
+        clear = Draw(CLEAR, HAZE)
+        clear.triangles = [shrunk(t, haze) for t in box_triangles(grown, 1.0)]
+        clear.indices = clear.vertices = 4
+        clear.label = "fused haze target clear"
+        hz.append(Pass(clear, "colour", 0, 0, 0))
+        tested = [t[k] for c in cap.draws[first:end] if c.depthTest for t in c.triangles for k in (2, 5, 8)]
+        under = max(tested) if tested else None
+        for c in cap.draws[first:end]:
+            c.haze_under = under if under is not None else -1.0
+            if not c.mask_all:
+                continue
+            run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (fused haze)")
+            hz.append(Pass(run, "fused-" + fuse, 1, 0, 0, features=(c.textured, False, c.fog, c.fix != 1.0)))
+        composite = Draw(IM2D, 0)
+        composite.triangles = box_triangles(box, under if under is not None else 0.5)
+        composite.indices = composite.vertices = 4
+        composite.textured = True
+        composite.mask_all = False
+        composite.label = "fused haze composite"
+        for label in ("haze stencil reset", "haze stencil reset after the group"):
+            reset = Draw(SEED, 0)
+            reset.triangles = box_triangles(box, 0.5)
+            reset.indices = reset.vertices = 4
+            reset.label = label
+            passes[0].append(Pass(reset, "none", 0, 0, 0))
+        passes[0].insert(-1, Pass(composite, "fp", 1, 1 if under is not None else 0, 0, features=(True, False, False, False)))
+
     for n, d in enumerate(cap.draws):
         if n >= bench.get("limit", 1 << 30):
             break
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
-        if group is not None and n == group[0]:
+        if fused_group is not None and n == group[0]:
+            fused_haze_passes(*fused_group)
+        elif group is not None and n == group[0]:
             haze_passes(group)
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
@@ -2089,9 +2170,9 @@ def klass(p, d):
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale, fuse="main", haze="main"):
+def predict(path, as_of, params, scale, fuse="main", haze="main", haze_fused=False):
     cap = path if isinstance(path, Capture) else Capture(path)
-    passes = build_passes(cap, as_of, fuse=fuse, haze=haze)
+    passes = build_passes(cap, as_of, fuse=fuse, haze=haze, haze_fused=haze_fused)
     for t, plist in passes.items():
         rasterise(plist, cap.targets[t], scale)
     return cap, passes, cost(cap, passes, params)
@@ -2306,12 +2387,12 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, fuse="main", haze="main"):
+def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused=False):
     if fuse == "main":
         fuse = MAIN_FUSE if as_of == "main" else None
     if haze == "main":
         haze = MAIN_HAZE if as_of == "main" else 0
-    cap, passes, c = predict(path, as_of, params, scale, fuse, haze)
+    cap, passes, c = predict(path, as_of, params, scale, fuse, haze, haze_fused)
     v, f, targets = totals(c)
     tw, dc, cf, cm = apply_alpha_counts(cap)
     fused = sum(d.fused for d in cap.draws) // 2
@@ -2373,6 +2454,8 @@ def main():
     ap.add_argument("--haze-scale", type=int, choices=(0, 2, 4), help="as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE: the "
                     "haze group drawn on a target 1/N of the frame's width and height and composited, 0 at full size (default: as main "
                     "builds, 4)")
+    ap.add_argument("--haze-fused", action="store_true", help="as built with gxm.c P3GXM_HAZE_FUSED=1: a run of fused stamp and layer "
+                    "pairs drawn as a haze group at half size over its bounding box")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
@@ -2384,7 +2467,7 @@ def main():
         table(params, a.scale)
     if a.capture:
         report(a.capture, a.as_of, params, a.scale, a.top, None if a.fuse == "off" else a.fuse,
-               "main" if a.haze_scale is None else a.haze_scale)
+               "main" if a.haze_scale is None else a.haze_scale, a.haze_fused)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2
