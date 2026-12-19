@@ -210,8 +210,12 @@ static uint64_t kt_cy_host, kt_cy_sched; /* host time at which scheduler time kt
 static uint64_t kt_cy_resyncs, kt_cy_late_max, kt_cy_sleeps;
 static uint64_t kt_cy_wake_n, kt_cy_wake_sum, kt_cy_wake_max, kt_cy_spin_sum; /* the waits that slept: how late the host woke (past the sleep's end, before the spin), and the spin after */
 
+static int kt_measure_paced; /* p4pc_pace_from_measure: a virtual-clock run whose scheduler clock is carried from here on */
+
 static int kt_carry(void) {
     static int mode = -1;
+    if (kt_measure_paced)
+        return 1;
     if (mode < 0) {
         const char *e = getenv("P4PC_PACING");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -295,6 +299,13 @@ void p4pc_frame_timing_install(void (*publish)(uint64_t))
 {
     kt_frame_timing_hook = publish;
     if (publish != NULL) publish(kt_now_ns());
+}
+
+void p4pc_pace_from_measure(void) {
+    if (!kt_virtual_clock() || kt_measure_paced)
+        return;
+    kt_measure_paced = 1;
+    fprintf(stderr, "p4pc: frame pacing carry from flip %u (P4PC_MEASURE_PACED): the virtual clock waits on the host from here on\n", (unsigned)kt_flips);
 }
 
 /* 1..16 quarters; refused (-1) on a virtual clock, where time is the run's. */
@@ -579,12 +590,12 @@ static void kt_idle(void) {
         kt_fatal("blocked with no runnable thread and no pending alarm or VBLANK handler");
     now = kt_now_ns();
     if (due > now) {
-        if (!kt_virtual_clock())
+        if (!kt_virtual_clock() || kt_measure_paced)
             waited = p4_os_now_ns();
-        if (kt_virtual_clock()) {
-            kt_virtual_ns = due;
-        } else if (kt_carry()) {
+        if (kt_carry()) {
             kt_carry_wait(due);
+        } else if (kt_virtual_clock()) {
+            kt_virtual_ns = due;
         } else if (!kt_pace_quarters) {
             const uint64_t spin = kt_wait_spin(due - now);
             if (due - now > spin)

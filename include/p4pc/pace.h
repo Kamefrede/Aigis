@@ -9,6 +9,10 @@
 /* Takes the rate at the next VBLANK. -1 on a virtual clock (P4PC_VIRTUAL_CLOCK, P4PC_TURBO,
  * lockstep), whose time is the run's own. */
 int p4pc_pace_request(unsigned quarters);
+/* A virtual-clock run (P4PC_TURBO) plays on from here as a player run does: the scheduler clock stays the virtual one, carried
+ * (P4PC_PACING=carry), so each timer is served no earlier than its host instant. The game's timeline is unchanged; only the host
+ * waits for it. The VBLANK audio hook keeps running, so the audio hash still covers the whole run. A no-op on a real-time run. */
+void p4pc_pace_from_measure(void);
 /* The rate in force; 4 when no pace was ever applied. */
 unsigned p4pc_pace_effective(void);
 /* Called at the VBLANK that changes whether the rate is other than 1x; p4pc_platform_init installs

@@ -6,6 +6,8 @@
 #   tools/p3vita/scenario.sh --list
 #
 # The run goes under P4PC_TURBO=2 (no draws) to the route's `measure` step, then draws every frame, unpaced, until the route's `exit 0`.
+# Unpaced, the frame times are CPU costs. P4PC_MEASURE_PACED=1 in the environment (P3VITA_SCENARIO_ENV for --vita) plays the measured part at
+# the game's own 30 Hz on the host clock instead, as a player sees it.
 # PASS needs the route's `exit 0` after `measure` (every state word on the way held), no TRAP line and a clean exit. The fps per area and the
 # costs count only the flips after `measure`. The route's `shot` steps are compared with the scenario's reference shots; --record makes this
 # run's shots the reference. --vita runs the VPK in the headless Vita3K on the host GPU (tools/p3vita/vita3k-headless.sh) instead of the Linux

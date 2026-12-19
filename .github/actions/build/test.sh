@@ -64,7 +64,8 @@ if [[ $TARGET == linux-* ]]; then
     # whose test is written for the i386 identity model
     "$cc" "${flags[@]}" -DP4_PC=1 -I"$platform" "$tests/fn_adapt_clamp_test.c" "$platform/guest.c" "$platform/os/$os" "${libs[@]}" -o "$build/fn_adapt_clamp.exe"
     "$cc" "${flags[@]}" --target=i386-linux-gnu -m32 -DP4_PC=1 -I"$platform" "$tests/kt_carry_poll_test.c" "$platform/kernel_thread.c" -o "$build/kt_carry_poll.exe"
-    host_tests=(fn_adapt_clamp kt_carry_poll)
+    "$cc" "${flags[@]}" --target=i386-linux-gnu -m32 -DP4_PC=1 -I"$platform" "$tests/kt_measure_paced_test.c" "$platform/kernel_thread.c" -o "$build/kt_measure_paced.exe"
+    host_tests=(fn_adapt_clamp kt_carry_poll kt_measure_paced)
 fi
 cd "$build"
 "${run[@]}" "./$exe" --version | tee version.txt

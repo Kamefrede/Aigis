@@ -47,6 +47,7 @@
 
 #include "p4pc/guest.h"
 #include "p4pc/input_script.h"
+#include "p4pc/pace.h"
 #include "p4pc/settings.h"
 #include "pad_sdl.h"
 
@@ -2822,7 +2823,10 @@ static void run(const State *s)
             return;   /* the settings code reads the event at the next pad poll */
         }
         case S_MEASURE:
-            /* tools/p3vita/scenario.sh reaches the scene under P4PC_TURBO=2 and measures from here: the perf lines after this step's line are the scene's */
+            /* tools/p3vita/scenario.sh reaches the scene under P4PC_TURBO=2 and measures from here: the perf lines after this step's line are the scene's.
+             * P4PC_MEASURE_PACED=1 measures at the game's own 30 Hz on the host clock, as a player sees it, instead of unpaced. */
+            if (getenv("P4PC_MEASURE_PACED") != NULL && getenv("P4PC_MEASURE_PACED")[0] == '1')
+                p4pc_pace_from_measure();
             p4gl_context_draw_between(0, 0x7fffffffu);
             p4diag_restart_window();
             stepOk(st, s, 0);
