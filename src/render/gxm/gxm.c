@@ -4480,7 +4480,8 @@ static unsigned sInflight = 2;
  * gpu = from the main scene's end (the busy time of the lessons), span = from the first scene's end, both to fragment done; gpuperiod =
  * fragment done to fragment done, the GPU's throughput. The render thread's times: wait = blocked on the fence, render = fence to the
  * display queue, queue = adding to it (blocked while two swaps are pending), period = start to start. late: flips that came more than two
- * vblanks after the flip before.
+ * vblanks after the flip before. stampgap: the watcher's poll gap that ended at the frame's fragment stamp, how late that stamp can be; a
+ * watcher held off its core stamps late and inflates gpu, span and gpuperiod by as much.
  * P3VITA_DIAG=gpuslow (timing on too): a `p3gxm: gpuslow` line for every frame whose gpu time is GXM_GPU_SLOW_MS or more, with the
  * game's flip and the frame's draws and scenes, written with its window's perf line so the render thread does no file write per frame;
  * at close the partial window's lines and the run's `p3gxm: gpuslow summary` histogram (gpuslow.h). */
@@ -4489,7 +4490,7 @@ static unsigned sInflight = 2;
 #define LIVE_POLL_US 100
 
 typedef struct {
-    SceUInt64 firstEnd, mainEnd, vertexDone, fragmentDone;
+    SceUInt64 firstEnd, mainEnd, vertexDone, fragmentDone, stampGap;
     unsigned serial, vertexSerial, fragmentSerial;
     uint32_t flip;
     unsigned draws, targets;
@@ -4500,11 +4501,11 @@ typedef struct {
     uint32_t flip;
     unsigned draws, targets;
     int haze;
-    double gpu, vertex, span;
+    double gpu, vertex, span, stampGap;
 } LiveSlow;
 
 typedef struct {
-    double gpu[LIVE_WINDOW], span[LIVE_WINDOW], gpuPeriod[LIVE_WINDOW], vertex[LIVE_WINDOW], render[LIVE_WINDOW], wait[LIVE_WINDOW], queue[LIVE_WINDOW],
+    double gpu[LIVE_WINDOW], span[LIVE_WINDOW], gpuPeriod[LIVE_WINDOW], vertex[LIVE_WINDOW], stampGap[LIVE_WINDOW], render[LIVE_WINDOW], wait[LIVE_WINDOW], queue[LIVE_WINDOW],
         period[LIVE_WINDOW];
     unsigned frames, stamped, first;
     LiveSlow slow[LIVE_WINDOW];
@@ -4518,13 +4519,14 @@ static LiveStamp sLiveStamp[LIVE_SLOTS];
 static LiveWindow sLiveWindow;
 static SceUInt64 sLivePrevStart;
 
-static void stamp_change(unsigned *last, unsigned now, int fragment, SceUInt64 at)
+static void stamp_change(unsigned *last, unsigned now, int fragment, SceUInt64 at, SceUInt64 gap)
 {
     if (now == *last) return;
     *last = now;
     LiveStamp *s = &sLiveStamp[now % LIVE_SLOTS];
     if (fragment) {
         __atomic_store_n(&s->fragmentDone, at, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->stampGap, gap, __ATOMIC_RELAXED);
         __atomic_store_n(&s->fragmentSerial, now, __ATOMIC_RELEASE);
     } else {
         __atomic_store_n(&s->vertexDone, at, __ATOMIC_RELAXED);
@@ -4537,11 +4539,13 @@ static int live_watcher(SceSize args, void *argp)
     (void)args;
     (void)argp;
     unsigned vertex = 0, fragment[CONTEXTS] = {0};
+    SceUInt64 polled = sceKernelGetProcessTimeWide();
     for (;;) {
         sceKernelDelayThread(LIVE_POLL_US);
-        const SceUInt64 now = sceKernelGetProcessTimeWide();
-        stamp_change(&vertex, sNotify[0], 0, now);
-        for (int c = 0; c < CONTEXTS; c++) stamp_change(&fragment[c], sNotify[2 + c], 1, now);
+        const SceUInt64 now = sceKernelGetProcessTimeWide(), gap = now - polled;
+        polled = now;
+        stamp_change(&vertex, sNotify[0], 0, now, gap);
+        for (int c = 0; c < CONTEXTS; c++) stamp_change(&fragment[c], sNotify[2 + c], 1, now, gap);
     }
     return 0;
 }
@@ -4595,8 +4599,8 @@ static void live_slow_print(LiveWindow *w)
 {
     for (unsigned i = 0; i < w->slowCount; i++) {
         const LiveSlow *s = &w->slow[i];
-        say("p3gxm: gpuslow flip=%u gpu=%.2fms vertex=%.2fms span=%.2fms draws=%u targets=%u haze=%d\n", (unsigned)s->flip, s->gpu, s->vertex,
-            s->span, s->draws, s->targets, s->haze);
+        say("p3gxm: gpuslow flip=%u gpu=%.2fms vertex=%.2fms span=%.2fms stampgap=%.2fms draws=%u targets=%u haze=%d\n", (unsigned)s->flip, s->gpu,
+            s->vertex, s->span, s->stampGap, s->draws, s->targets, s->haze);
     }
 }
 
@@ -4611,6 +4615,7 @@ static void live_window_print(void)
     window_stat("span", w->span, w->stamped, &at, end);
     window_stat("gpuperiod", w->gpuPeriod, w->stamped, &at, end);
     window_stat("vertex", w->vertex, w->stamped, &at, end);
+    window_stat("stampgap", w->stampGap, w->stamped, &at, end);
     window_stat("render", w->render, w->frames, &at, end);
     window_stat("wait", w->wait, w->frames, &at, end);
     window_stat("queue", w->queue, w->frames, &at, end);
@@ -4648,10 +4653,11 @@ static void live_account(SceUInt64 start, SceUInt64 fenced, SceUInt64 queued, Sc
             w->gpu[j] = ms_between(later(s->mainEnd, beforeDone), fragmentDone);
             w->span[j] = ms_between(later(s->firstEnd, beforeDone), fragmentDone);
             w->gpuPeriod[j] = ms_between(beforeDone, fragmentDone);
+            w->stampGap[j] = (double)__atomic_load_n(&s->stampGap, __ATOMIC_RELAXED) / 1000.0;
             w->vertex[j] = __atomic_load_n(&s->vertexSerial, __ATOMIC_ACQUIRE) == serial
                                ? ms_between(s->mainEnd, __atomic_load_n(&s->vertexDone, __ATOMIC_RELAXED)) : 0.0;
             if (sLiveSlowOn && gxm_gpu_hist_add(&sGpuHist, w->gpu[j]))
-                w->slow[w->slowCount++] = (LiveSlow){s->flip, s->draws, s->targets, s->haze, w->gpu[j], w->vertex[j], w->span[j]};
+                w->slow[w->slowCount++] = (LiveSlow){s->flip, s->draws, s->targets, s->haze, w->gpu[j], w->vertex[j], w->span[j], w->stampGap[j]};
         }
     }
     if (w->frames == LIVE_WINDOW) live_window_print();
