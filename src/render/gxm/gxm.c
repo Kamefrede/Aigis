@@ -22,6 +22,7 @@
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
 #include "cover.h"
+#include "gpuslow.h"
 #include "gxm.h"
 
 #include "png.h"
@@ -3677,16 +3678,18 @@ static int find_haze(void);
 static void haze_scene(SceSize *used);
 
 /* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. */
-static void live_end_scene(SceUInt64 firstEnd);
+static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze);
 
 static void replay_frame(unsigned skip, int dateRoute, Times *t)
 {
     SceSize used = 0;
     const SceUInt64 begin = sceKernelGetProcessTimeWide();
     SceUInt64 firstEnd = 0;
+    unsigned targets = 0;
     for (unsigned p = 1; p < sPassCount && !sBench.noTargetScenes; p++) {
         const int slot = sPassSlot[p];
         sBench.scenes++;
+        targets++;
         begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot], &sDepth);
         draw_pass(p, skip, dateRoute, &used);
         if (p == 1) firstEnd = sceKernelGetProcessTimeWide();
@@ -3704,7 +3707,7 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
         end_scene(begin, t);
         return;
     }
-    live_end_scene(firstEnd);
+    live_end_scene(firstEnd, targets, haze);
 }
 
 /* 1 when draw i is not drawn in this pass: another pass's, a group in `skip`, a variant's or the probe's. */
@@ -4477,7 +4480,10 @@ static unsigned sInflight = 2;
  * gpu = from the main scene's end (the busy time of the lessons), span = from the first scene's end, both to fragment done; gpuperiod =
  * fragment done to fragment done, the GPU's throughput. The render thread's times: wait = blocked on the fence, render = fence to the
  * display queue, queue = adding to it (blocked while two swaps are pending), period = start to start. late: flips that came more than two
- * vblanks after the flip before. */
+ * vblanks after the flip before.
+ * P3VITA_DIAG=gpuslow (timing on too): a `p3gxm: gpuslow` line for every frame whose gpu time is GXM_GPU_SLOW_MS or more, with the
+ * game's flip and the frame's draws and scenes, written with its window's perf line so the render thread does no file write per frame;
+ * at close the partial window's lines and the run's `p3gxm: gpuslow summary` histogram (gpuslow.h). */
 #define LIVE_SLOTS 8
 #define LIVE_WINDOW 150
 #define LIVE_POLL_US 100
@@ -4485,15 +4491,29 @@ static unsigned sInflight = 2;
 typedef struct {
     SceUInt64 firstEnd, mainEnd, vertexDone, fragmentDone;
     unsigned serial, vertexSerial, fragmentSerial;
+    uint32_t flip;
+    unsigned draws, targets;
+    int haze;
 } LiveStamp;
+
+typedef struct {
+    uint32_t flip;
+    unsigned draws, targets;
+    int haze;
+    double gpu, vertex, span;
+} LiveSlow;
 
 typedef struct {
     double gpu[LIVE_WINDOW], span[LIVE_WINDOW], gpuPeriod[LIVE_WINDOW], vertex[LIVE_WINDOW], render[LIVE_WINDOW], wait[LIVE_WINDOW], queue[LIVE_WINDOW],
         period[LIVE_WINDOW];
     unsigned frames, stamped, first;
+    LiveSlow slow[LIVE_WINDOW];
+    unsigned slowCount;
 } LiveWindow;
 
-static int sLiveTiming;
+static int sLiveTiming, sLiveSlowOn;
+static uint32_t sLiveFlip; /* the game's flip the frame being built draws */
+static GxmGpuHist sGpuHist;
 static LiveStamp sLiveStamp[LIVE_SLOTS];
 static LiveWindow sLiveWindow;
 static SceUInt64 sLivePrevStart;
@@ -4535,9 +4555,10 @@ static void live_timing_open(void)
     }
     sLiveTiming = 1;
     say("p3gxm: gpu timing on: watcher polls every %d us; a perf line every %d frames\n", LIVE_POLL_US, LIVE_WINDOW);
+    if (sLiveSlowOn) say("p3gxm: gpuslow on: a line per frame of gpu %.1f ms or more, with its window's perf line\n", GXM_GPU_SLOW_MS);
 }
 
-static void live_end_scene(SceUInt64 firstEnd)
+static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze)
 {
     const unsigned serial = ++sLiveSerial;
     SceGxmNotification v = {&sNotify[0], serial}, f = {&sNotify[2 + serial % CONTEXTS], serial};
@@ -4549,6 +4570,10 @@ static void live_end_scene(SceUInt64 firstEnd)
     LiveStamp *s = &sLiveStamp[serial % LIVE_SLOTS];
     s->mainEnd = sceKernelGetProcessTimeWide();
     s->firstEnd = firstEnd != 0 ? firstEnd : s->mainEnd;
+    s->flip = sLiveFlip;
+    s->draws = sDrawCount;
+    s->targets = targets;
+    s->haze = haze;
     __atomic_store_n(&s->serial, serial, __ATOMIC_RELEASE);
     const int err = sceGxmEndScene(sCtx, &v, &f);
     if (err < 0) fail("sceGxmEndScene", err);
@@ -4566,9 +4591,19 @@ static void window_stat(const char *key, double *v, unsigned n, char **at, char 
     *at += snprintf(*at, (size_t)(end - *at), " %s=%.2f/%.2f/%.2fms", key, sum / n, v[p95], v[n - 1]);
 }
 
+static void live_slow_print(LiveWindow *w)
+{
+    for (unsigned i = 0; i < w->slowCount; i++) {
+        const LiveSlow *s = &w->slow[i];
+        say("p3gxm: gpuslow flip=%u gpu=%.2fms vertex=%.2fms span=%.2fms draws=%u targets=%u haze=%d\n", (unsigned)s->flip, s->gpu, s->vertex,
+            s->span, s->draws, s->targets, s->haze);
+    }
+}
+
 static void live_window_print(void)
 {
     LiveWindow *w = &sLiveWindow;
+    live_slow_print(w);
     char line[512], *at = line, *end = line + sizeof line;
     at += snprintf(at, sizeof line, "p3gxm: perf frames=%u-%u stamped=%u date=%s (mean/p95/max)", w->first, w->first + w->frames - 1, w->stamped,
                    sLiveDate == DATE_NATIVE ? "native" : "stencil");
@@ -4615,6 +4650,8 @@ static void live_account(SceUInt64 start, SceUInt64 fenced, SceUInt64 queued, Sc
             w->gpuPeriod[j] = ms_between(beforeDone, fragmentDone);
             w->vertex[j] = __atomic_load_n(&s->vertexSerial, __ATOMIC_ACQUIRE) == serial
                                ? ms_between(s->mainEnd, __atomic_load_n(&s->vertexDone, __ATOMIC_RELAXED)) : 0.0;
+            if (sLiveSlowOn && gxm_gpu_hist_add(&sGpuHist, w->gpu[j]))
+                w->slow[w->slowCount++] = (LiveSlow){s->flip, s->draws, s->targets, s->haze, w->gpu[j], w->vertex[j], w->span[j]};
         }
     }
     if (w->frames == LIVE_WINDOW) live_window_print();
@@ -4640,7 +4677,7 @@ static void live_surfaces(void)
     }
 }
 
-int p3gxm_live_open(int gpuTiming)
+int p3gxm_live_open(int gpuTiming, int gpuSlow)
 {
     sLive = 1;
     gxm_init();
@@ -4678,7 +4715,8 @@ int p3gxm_live_open(int gpuTiming)
             say("p3gxm: P4PC_GXM_DATE=native asked, but its shader did not compile: stencil route\n");
     }
     say("p3gxm: DATE route %s\n", sLiveDate == DATE_NATIVE ? "native (colour read)" : "stencil");
-    if (gpuTiming) live_timing_open();
+    sLiveSlowOn = gpuSlow;
+    if (gpuTiming || gpuSlow) live_timing_open();
     return 0;
 }
 
@@ -4798,7 +4836,7 @@ static void context_acquire(unsigned serial)
 #endif
 }
 
-void p3gxm_live_frame(const uint8_t *data, size_t size)
+void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
 {
     const SceUInt64 start = sceKernelGetProcessTimeWide();
     const unsigned serial = sLiveSerial + 1;
@@ -4810,6 +4848,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size)
     const SceUInt64 fenced = sceKernelGetProcessTimeWide();
     if (sBuildSerial != serial) context_acquire(serial);
     frame_reset();
+    sLiveFlip = flip;
     sLiveFirstAsset = sNextAsset;
     if (!read_capture(data, size)) return;
     assign_programs();
@@ -4846,6 +4885,12 @@ void p3gxm_live_close(void)
 {
     sceGxmFinish(sCtx);
     sceGxmDisplayQueueFinish();
+    if (sLiveSlowOn && sLiveTiming) {
+        live_slow_print(&sLiveWindow);
+        char line[256];
+        gxm_gpu_hist_line(&sGpuHist, line, sizeof line);
+        say("%s\n", line);
+    }
 #if P3GXM_AUDIT
     say("p3gxm: audit done after frame %u: %u frees poisoned, %u trips\n", sBuildSerial, sPoisoned, sAuditTrips);
 #endif

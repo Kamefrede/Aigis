@@ -33,7 +33,7 @@ static int render_thread(SceSize args, void *argp)
     (void)args;
     (void)argp;
     unsigned read = 0;
-    p3gxm_live_open(p3vita_diag("gpu"));
+    p3gxm_live_open(p3vita_diag("gpu"), p3vita_diag("gpuslow"));
     for (;;) {
         sceKernelWaitSema(sFull, 1, NULL);
         if (__atomic_load_n(&sQuit, __ATOMIC_ACQUIRE)) {
@@ -43,7 +43,7 @@ static int render_thread(SceSize args, void *argp)
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
         p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
-        p3gxm_live_frame(sSlot[read].stream.data, sSlot[read].size);
+        p3gxm_live_frame(sSlot[read].stream.data, sSlot[read].size, sSlot[read].flip);
         p3vita_pmu_mark_render();
         /* The render thread is still on an earlier flip when the game asks: shooting it showed a movie picture two flips early. */
         if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE) && (int32_t)(sSlot[read].flip - sShotFlip) >= 0) {

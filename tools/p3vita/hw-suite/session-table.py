@@ -10,6 +10,9 @@ the flips of the same windows) and its cycles per instruction (CPI) from the cle
 thread's time, so their counts per flip would read low. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
 the main scene and the GPU's frame-to-frame period (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst
 window's. late: the flips that came more than two vblanks after the flip before, summed.
+
+Under the table, each run with p3gxm: gpuslow lines (P3VITA_DIAG=gpuslow) gets one line naming its slowest flips by GPU ms, slowest first:
+"battle-stencil slowest gpu: flips 2731 52.1 ms, 2810 48.0 ms, ... (whole run: 37 of 4500 stamped frames at 33.3 ms or more)".
 """
 import re
 import sys
@@ -18,6 +21,9 @@ from pathlib import Path
 PERF = re.compile(r'p4diag: perf t=\d+s area="[^"]*" fps=[\d.]+ n=(\d+) avg=([\d.]+)ms p50=\d+ p95=(\d+) p99=\d+ max=([\d.]+)ms')
 PMU = re.compile(r'p3vita: pmu t=\d+s .*thread=game .*cpu_ms=([\d.]+) .*cycles=(\d+) ev68=(\d+)')
 GXM = re.compile(r'p3gxm: perf frames=\S+ stamped=(\d+) .*')
+SLOW = re.compile(r'p3gxm: gpuslow flip=(\d+) gpu=([\d.]+)ms')
+SUMMARY = re.compile(r'p3gxm: gpuslow summary frames=(\d+) slow=(\d+)')
+SLOWEST = 10
 
 
 def stat(line, key):
@@ -35,17 +41,37 @@ def merge(rows):
     return f"{mean:.1f}/{max(s[1] for _, s in rows):.1f}/{max(s[2] for _, s in rows):.1f}"
 
 
-def row(run):
-    outcome = (run / "outcome").read_text().strip() if (run / "outcome").exists() else "missing"
+def measured(run):
+    """The lines of the run's orpheus.log after the route's measure starts."""
     log = (run / "orpheus.log").read_text(errors="replace").splitlines() if (run / "orpheus.log").exists() else []
     start = next((i for i, l in enumerate(log) if l.startswith("p4diag: window restarted")), 0)
+    return log[start:]
+
+
+def slowest(run):
+    """The run's slowest flips line, or None without gpuslow lines."""
+    slow, summary = [], None
+    for line in measured(run):
+        if m := SLOW.search(line):
+            slow.append((float(m[2]), int(m[1])))
+        elif m := SUMMARY.search(line):
+            summary = f" (whole run: {m[2]} of {m[1]} stamped frames at 33.3 ms or more)"
+    if not slow:
+        return None
+    slow.sort(reverse=True)
+    flips = ", ".join(f"{flip} {ms:.1f} ms" for ms, flip in slow[:SLOWEST])
+    return f"{run.name} slowest gpu: flips {flips}{summary or f' ({len(slow)} logged, no summary: the run did not exit cleanly)'}"
+
+
+def row(run):
+    outcome = (run / "outcome").read_text().strip() if (run / "outcome").exists() else "missing"
     flips = wall = 0
     p95 = worst = 0.0
     cpu_ms = 0.0
     cycles = instructions = 0
     render, gpu, gpu_period = [], [], []
     late = 0
-    for line in log[start:]:
+    for line in measured(run):
         if m := PERF.search(line):
             n = int(m[1])
             flips += n
@@ -77,6 +103,10 @@ def main():
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    lines = [s for s in (slowest(Path(r)) for r in sys.argv[1:]) if s]
+    if lines:
+        print()
+        print("\n".join(lines))
     return 0
 
 

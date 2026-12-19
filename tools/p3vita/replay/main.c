@@ -108,14 +108,14 @@ static void fusion_probe(char *names)
 static void live_loop(const char *mode, const uint8_t *data, size_t size)
 {
     const int churn = strcmp(mode, "churn") == 0;
-    p3gxm_live_open(1);
-    p3gxm_live_frame(data, size);
+    p3gxm_live_open(1, 0);
+    p3gxm_live_frame(data, size, 0);
     uint8_t *draws = malloc(size);
     const size_t drawBytes = churn ? size : strip_assets(data, size, draws);
     p3gxm_say("p3replay: live loop (%s), %u of %u bytes a frame\n", mode, (unsigned)drawBytes, (unsigned)size);
     for (int f = 0; f < LIVE_FRAMES; f++) {
         if (churn) p3gxm_live_rewind_assets();
-        p3gxm_live_frame(churn ? data : draws, drawBytes);
+        p3gxm_live_frame(churn ? data : draws, drawBytes, (uint32_t)f + 1u);
         p3live_flips++;
     }
     p3gxm_live_shot(DATA_DIR "/live.png");

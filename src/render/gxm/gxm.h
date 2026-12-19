@@ -27,9 +27,10 @@ int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source);
 
 /* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
  * surface as a PNG (0 on success); wait for the GPU and the display queue to go idle (before the process exits). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
- * frames (GPU and render-thread times). */
-int p3gxm_live_open(int gpuTiming);
-void p3gxm_live_frame(const uint8_t *data, size_t size);
+ * frames (GPU and render-thread times). gpuSlow: P3VITA_DIAG=gpuslow, the timing and a `p3gxm: gpuslow` line per slow frame naming its
+ * `flip` (the game's flip number), and a summary at close. */
+int p3gxm_live_open(int gpuTiming, int gpuSlow);
+void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip);
 int p3gxm_live_shot(const char *path);
 void p3gxm_live_close(void);
 /* The replay app's churn loop only: the next stream's assets take the numbers, and so the slots, of the last stream's. */
