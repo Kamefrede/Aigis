@@ -221,10 +221,14 @@ void *func_004df3f0(void *stream)
                 memcpy(pixels, idx, (size_t)w * (size_t)h);
             } else {
                 for (int32_t y = 0; y < h; y++) {
-                    for (int32_t x = 0; x < w; x += 2) {
-                        pixels[(size_t)y * (size_t)stride + (size_t)(x / 2)] =
-                            (uint8_t)(idx[(size_t)y * (size_t)w + (size_t)x] |
-                                      (x + 1 < w ? idx[(size_t)y * (size_t)w + (size_t)x + 1] << 4 : 0));
+                    const uint8_t *row = idx + (size_t)y * (size_t)w;
+                    uint8_t *packed = pixels + (size_t)y * (size_t)stride;
+                    int32_t x = 0;
+                    for (; x + 1 < w; x += 2) {
+                        packed[x / 2] = (uint8_t)(row[x] | row[x + 1] << 4);
+                    }
+                    if (x < w) {
+                        packed[x / 2] = row[x];
                     }
                 }
             }

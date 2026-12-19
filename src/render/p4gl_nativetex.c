@@ -81,39 +81,80 @@ static uint32_t ct16Address(uint32_t x, uint32_t y, uint32_t pagesAcross)
     return page * 4096u + blk * 128u + ((y >> 1) & 3u) * 32u + (y & 1u) * 4u + g;
 }
 
-static uint32_t t4Nibble(uint32_t x, uint32_t y)
+/* PSMT8: the byte offset in the 8 words from column 8k of the row of pixel x = 16k + i, ((i + swap) & 7) * 4 + ((i >> 2) & 2), for swap 0 and 4. */
+static const uint8_t kRow8[2][16] = {{0, 4, 8, 12, 16, 20, 24, 28, 2, 6, 10, 14, 18, 22, 26, 30},
+                                     {16, 20, 24, 28, 0, 4, 8, 12, 18, 22, 26, 30, 2, 6, 10, 14}};
+
+static inline __attribute__((always_inline)) void unswizzleRow8(const uint8_t *line, uint8_t *out, int32_t w, const uint8_t *offset)
 {
-    uint32_t col = (y >> 2) & 3u;
-    uint32_t yy = y & 3u;
-    uint32_t rot = (yy >> 1) * 4u;
-    if (col & 1u) {
-        rot = (rot + 4u) & 7u;
+    for (int32_t x = 0; x < w; x += 16) {
+        const uint8_t *words = line + (uint32_t)x * 2u;
+#pragma GCC unroll 16
+        for (int32_t i = 0; i < 16; i++) {
+            out[x + i] = words[offset[i]];
+        }
     }
-    uint32_t b = ((x & 7u) + rot) & 7u;
-    uint32_t f = (b & 1u) * 8u + (b >> 1) * 32u;
-    return col * 128u + 2u * ((x >> 3) & 3u) + f + (yy >> 1) + (yy & 1u) * 16u;
 }
 
-/* PSMT8 image of w x h bytes from its (w/2 x h/2)-word pre-swizzled stream. */
+/* PSMT8 image of w x h bytes from its (w/2 x h/2)-word pre-swizzled stream. Within a row, the 16 pixels from x = 16k read the word columns
+ * 8k.. 8k+7 in the order of the row's swap, at a byte offset that depends only on x & 15 (kRow8). */
 static int unswizzle8(const uint8_t *src, uint32_t srcBytes, int32_t w, int32_t h, uint8_t *dst)
 {
     if ((w & 15) != 0 || (h & 15) != 0 || srcBytes < (uint32_t)w * (uint32_t)h) {
         return 0;
     }
     for (int32_t y = 0; y < h; y++) {
-        uint32_t swap = (((uint32_t)y + 2u) >> 2 & 1u) * 4u;
         uint32_t posY = ((((uint32_t)y & ~3u) >> 1) + ((uint32_t)y & 1u)) & 7u;
         uint32_t row = ((uint32_t)y >> 4) * 8u + posY;
-        for (int32_t x = 0; x < w; x++) {
-            uint32_t col = ((uint32_t)x >> 4) * 8u + (((uint32_t)x + swap) & 7u);
-            uint32_t byte = (((uint32_t)y >> 1) & 1u) + (((uint32_t)x >> 2) & 2u);
-            dst[(size_t)y * (size_t)w + (size_t)x] = src[(row * ((uint32_t)w / 2u) + col) * 4u + byte];
+        const uint8_t *line = src + row * ((uint32_t)w / 2u) * 4u + (((uint32_t)y >> 1) & 1u);
+        uint8_t *out = dst + (size_t)y * (size_t)w;
+        if ((((uint32_t)y + 2u) >> 2 & 1u) != 0) {
+            unswizzleRow8(line, out, w, kRow8[1]);
+        } else {
+            unswizzleRow8(line, out, w, kRow8[0]);
         }
     }
     return 1;
 }
 
-/* PSMT4 image of w x h nibbles (one per byte) from its (w/2 x h/2)-half-word pre-swizzled stream. */
+/* PSMT4: for the PSMT4 pixel x = 32k + i of a row, (the half word offset from the row's block << 2) | the nibble, by the row's rotation (0 or 4)
+ * and bit 1 of y: with b = ((i & 7) + rot) & 7 and low = 2 * ((i >> 3) & 3) + (y >> 1 & 1), the half word 2 * ((b & 1) + 4 * (b >> 1)) + (low >> 2),
+ * the nibble low & 3 (t4Nibble's column word, split into its row and column parts). */
+#define P4_T4B(r, i) ((((i) & 7) + (r) * 4) & 7)
+#define P4_T4E(r, high, i) ((2 * ((P4_T4B(r, i) & 1) + 4 * (P4_T4B(r, i) >> 1)) + ((2 * (((i) >> 3) & 3) + (high)) >> 2)) << 2 | ((2 * (((i) >> 3) & 3) + (high)) & 3))
+#define P4_T4E4(r, high, i) P4_T4E(r, high, i), P4_T4E(r, high, (i) + 1), P4_T4E(r, high, (i) + 2), P4_T4E(r, high, (i) + 3)
+#define P4_T4E32(r, high) {P4_T4E4(r, high, 0), P4_T4E4(r, high, 4), P4_T4E4(r, high, 8), P4_T4E4(r, high, 12), \
+                           P4_T4E4(r, high, 16), P4_T4E4(r, high, 20), P4_T4E4(r, high, 24), P4_T4E4(r, high, 28)}
+static const uint16_t kColumn4[2][2][32] = {{P4_T4E32(0, 0), P4_T4E32(0, 1)}, {P4_T4E32(1, 0), P4_T4E32(1, 1)}};
+#undef P4_T4E32
+#undef P4_T4E4
+#undef P4_T4E
+#undef P4_T4B
+
+static inline __attribute__((always_inline)) void unswizzleRow4(const uint16_t *memory, uint32_t rowBase, const uint8_t *blocks, uint8_t *out, int32_t w,
+                                                                const uint16_t *table)
+{
+    int32_t x0 = 0;
+    for (; x0 + 32 <= w; x0 += 32) {
+        const uint16_t *words = memory + rowBase + ((uint32_t)x0 >> 7) * 4096u + blocks[((uint32_t)x0 >> 5) & 3u] * 128u;
+#pragma GCC unroll 32
+        for (int32_t i = 0; i < 32; i++) {
+            out[x0 + i] = (uint8_t)((words[table[i] >> 2] >> (4u * (table[i] & 3u))) & 15u);
+        }
+    }
+    if (x0 < w) {   /* a width of 16 mod 32: the first 16 of the last column of blocks */
+        const uint16_t *words = memory + rowBase + ((uint32_t)x0 >> 7) * 4096u + blocks[((uint32_t)x0 >> 5) & 3u] * 128u;
+        for (int32_t i = 0; i < w - x0; i++) {
+            out[x0 + i] = (uint8_t)((words[table[i] >> 2] >> (4u * (table[i] & 3u))) & 15u);
+        }
+    }
+}
+
+/* PSMT4 image of w x h nibbles (one per byte) from its (w/2 x h/2)-half-word pre-swizzled stream. The stream is first laid out as the GS memory it
+ * was written to (PSMCT16, half words it does not hold read as 0), then each pixel reads its PSMT4 nibble there. The nibble address of PSMT4 pixel
+ * (x, y) is half word page * 4096 + blk * 128 + 32 * ((y >> 2) & 3) + 4 * (y & 1) + T[x & 31], nibble N[x & 31]: the page and block come from
+ * (x >> 7, y >> 7) and kBlock16, and T, N (kColumn4) from the column word of x & 31, whose rotation depends only on bit 1 of y and bit 2 of y
+ * (the column's parity). */
 static int unswizzle4(const uint8_t *src, uint32_t srcBytes, int32_t w, int32_t h, uint8_t *dst)
 {
     if ((w & 15) != 0 || (h & 7) != 0 || srcBytes < (uint32_t)w * (uint32_t)h / 2u) {
@@ -123,31 +164,35 @@ static int unswizzle4(const uint8_t *src, uint32_t srcBytes, int32_t w, int32_t 
     uint32_t chh = (uint32_t)h / 2u;
     uint32_t across = (cw + 63u) / 64u;
     uint32_t down = (chh + 63u) / 64u;
-    uint32_t *inv = malloc((size_t)across * down * 4096u * sizeof *inv);
-    if (inv == NULL) {
+    uint16_t *memory = calloc((size_t)across * down * 4096u, sizeof *memory);   /* the PSMT4 pages of the w x h pixels are these pages */
+    if (memory == NULL) {
         return 0;
     }
-    memset(inv, 0xFF, (size_t)across * down * 4096u * sizeof *inv);   /* half words the stream does not hold: a block of a narrow or short texture is only partly written */
     for (uint32_t y = 0; y < chh; y++) {
         for (uint32_t x = 0; x < cw; x++) {
-            inv[ct16Address(x, y, across)] = y * cw + x;
+            memcpy(&memory[ct16Address(x, y, across)], src + 2u * ((size_t)y * cw + x), sizeof *memory);
         }
     }
-    uint32_t pagesAcross = ((uint32_t)w + 127u) / 128u;
     for (int32_t y = 0; y < h; y++) {
-        for (int32_t x = 0; x < w; x++) {
-            uint32_t page = ((uint32_t)y >> 7) * pagesAcross + ((uint32_t)x >> 7);
-            uint32_t blk = kBlock16[((uint32_t)y >> 4) & 7u][((uint32_t)x >> 5) & 3u];
-            uint32_t n = t4Nibble((uint32_t)x, (uint32_t)y);
-            uint32_t hw = 2u * (page * 2048u + blk * 64u + (n >> 3)) + ((n & 7u) >> 2);
-            uint16_t v = 0;
-            if (hw < across * down * 4096u && inv[hw] != 0xFFFFFFFFu) {
-                memcpy(&v, src + 2u * (size_t)inv[hw], sizeof v);
+        uint32_t yy = (uint32_t)y & 3u;
+        uint32_t col = ((uint32_t)y >> 2) & 3u;
+        uint32_t rot = ((yy >> 1) + (col & 1u)) & 1u;
+        const uint8_t *blocks = kBlock16[((uint32_t)y >> 4) & 7u];
+        uint32_t rowBase = ((uint32_t)y >> 7) * across * 4096u + 32u * col + 4u * (yy & 1u);
+        uint8_t *out = dst + (size_t)y * (size_t)w;
+        if (rot != 0) {
+            if ((yy >> 1) != 0) {
+                unswizzleRow4(memory, rowBase, blocks, out, w, kColumn4[1][1]);
+            } else {
+                unswizzleRow4(memory, rowBase, blocks, out, w, kColumn4[1][0]);
             }
-            dst[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)((v >> (4u * (n & 3u))) & 15u);
+        } else if ((yy >> 1) != 0) {
+            unswizzleRow4(memory, rowBase, blocks, out, w, kColumn4[0][1]);
+        } else {
+            unswizzleRow4(memory, rowBase, blocks, out, w, kColumn4[0][0]);
         }
     }
-    free(inv);
+    free(memory);
     return 1;
 }
 
