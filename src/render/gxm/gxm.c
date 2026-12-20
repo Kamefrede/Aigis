@@ -1808,30 +1808,34 @@ __attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, con
 
 /* A geometry's bounds for the box of a skinned draw without skinning its vertices: each bone's sphere around the geometry-space positions of
  * the vertices it moves (weight other than 0; radius -1 for none), and the range of the vertices' weight sums (weightMin -1: a negative
- * weight, which no box bounds). Built from the vertices the GPU reads (mesh_vertices), at the geometry's first DATE draw. */
+ * weight, which no box bounds). Built at the geometry's first DATE draw from its cached copy, read as mesh_vertices reads it for the GPU,
+ * whose uncached vertices cost a memory access a load. */
 typedef struct {
     float (*sphere)[4]; /* centre x, y, z, radius */
     float weightMin, weightMax;
 } BoneBounds;
 static BoneBounds sBoneBounds[MAX_ASSETS];
 
-static BoneBounds bone_bounds(const MeshVertex *v, uint32_t count, uint32_t bones)
+static BoneBounds bone_bounds(const Geometry *g, uint32_t bones)
 {
+    const P4PktGeometry *h = g->head;
     BoneBounds b = {calloc(bones, sizeof *b.sphere), INFINITY, -INFINITY};
     float(*lo)[3] = malloc(bones * sizeof *lo), (*hi)[3] = malloc(bones * sizeof *hi);
     for (uint32_t i = 0; i < bones; i++)
         for (int c = 0; c < 3; c++) lo[i][c] = INFINITY, hi[i][c] = -INFINITY;
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t i = 0; i < h->vertexCount; i++) {
+        const float *pos = g->positions + i * 3;
         float sum = 0.0f;
         for (int k = 0; k < 4; k++) {
-            const float w = v[i].boneWeight[k];
-            const uint8_t bone = v[i].boneIndex[k];
+            const int skinned = h->boneCount > 0 && g->boneIndices[i * 4 + k] < h->boneCount;
+            const float w = skinned ? g->boneWeights[i * 4 + k] : (h->boneCount == 0 && k == 0 ? 1.0f : 0.0f);
+            const uint8_t bone = skinned ? g->boneIndices[i * 4 + k] : 0;
             sum += w;
             if (w < 0.0f) b.weightMin = -1.0f;
             if (w == 0.0f) continue;
             for (int c = 0; c < 3; c++) {
-                lo[bone][c] = gxm_minf(lo[bone][c], v[i].pos[c]);
-                hi[bone][c] = gxm_maxf(hi[bone][c], v[i].pos[c]);
+                lo[bone][c] = gxm_minf(lo[bone][c], pos[c]);
+                hi[bone][c] = gxm_maxf(hi[bone][c], pos[c]);
             }
         }
         if (b.weightMin >= 0.0f) b.weightMin = gxm_minf(b.weightMin, sum);
@@ -2045,7 +2049,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
     uv_transform(d, mat ? mat->uv : noTransform);
     if (d->date) {
-        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = bone_bounds(v, h->vertexCount, d->boneCount);
+        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = bone_bounds(g, d->boneCount);
         if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
             memcpy(d->box, sBoxLast, sizeof d->box);
         } else {
