@@ -260,6 +260,54 @@ void p4pkt_raster_released(const void *raster)
 static const void *sGeomOrder[KEY_SLOTS / 2];
 static uint32_t sGeomOrderCount;
 
+/* One bit per 64 bytes of the guest heap, set where a key of sGeomOrder lies, cleared only with the list: a free whose bytes hold no set
+ * bit holds no key, so it skips the search. A Tartarus floor's unload frees about 4,500 blocks; the search was 105 guest instructions
+ * each. A key outside the heap has no bit, and a block outside the heap always searches. */
+#define GEOM_GRANULE_SHIFT 6
+#define GEOM_GRANULES_CHECKED 64 /* a larger block searches: the bits would cost more than the search */
+static uint32_t *sGeomGranules, sGeomGranuleWords;
+static uintptr_t sGeomHeapLow, sGeomHeapHigh;
+
+static int geom_granule_index(const void *at, uint32_t *index)
+{
+    if ((uintptr_t)at < sGeomHeapLow || (uintptr_t)at >= sGeomHeapHigh) return 0;
+    *index = (uint32_t)(((uintptr_t)at - sGeomHeapLow) >> GEOM_GRANULE_SHIFT);
+    return 1;
+}
+
+static void geom_granule_mark(const void *key)
+{
+    uint32_t g;
+    if (sGeomGranules != NULL && geom_granule_index(key, &g)) sGeomGranules[g / 32] |= 1u << (g % 32);
+}
+
+/* Called once, when the observer is added: the keys already listed get their bits. Without the heap's span or the memory, every free
+ * searches. */
+static void geom_granules_start(void)
+{
+    uint32_t begin, end;
+    if (p4pc_heap_guest_span(&begin, &end) != 0) return;
+    sGeomGranuleWords = (((end - begin) >> GEOM_GRANULE_SHIFT) + 32) / 32;
+    sGeomGranules = calloc(sGeomGranuleWords, sizeof *sGeomGranules);
+    if (sGeomGranules == NULL) return;
+    sGeomHeapLow = (uintptr_t)P4_G2H(begin);
+    sGeomHeapHigh = sGeomHeapLow + (end - begin);
+    for (uint32_t i = 0; i < sGeomOrderCount; i++) geom_granule_mark(sGeomOrder[i]);
+}
+
+static int geom_granules_clear(const void *pointer, size_t size)
+{
+    uint32_t first, last;
+    if (sGeomGranules == NULL || size == 0 || !geom_granule_index(pointer, &first) ||
+        size > sGeomHeapHigh - (uintptr_t)pointer)
+        return 0;
+    last = (uint32_t)(((uintptr_t)pointer + size - 1 - sGeomHeapLow) >> GEOM_GRANULE_SHIFT);
+    if (last - first >= GEOM_GRANULES_CHECKED) return 0;
+    for (uint32_t g = first; g <= last; g++)
+        if (sGeomGranules[g / 32] >> (g % 32) & 1u) return 0;
+    return 1;
+}
+
 static uint32_t geom_order_find(const void *at)
 {
     uint32_t lo = 0, hi = sGeomOrderCount;
@@ -274,15 +322,20 @@ static uint32_t geom_order_find(const void *at)
 /* A new key in sGeomKeys; a full table starts over in key_store, and so does this list. */
 static void geom_order_add(const void *triangles)
 {
-    if (sGeomKeyCount >= KEY_SLOTS / 2) sGeomOrderCount = 0;
+    if (sGeomKeyCount >= KEY_SLOTS / 2) {
+        sGeomOrderCount = 0;
+        if (sGeomGranules != NULL) memset(sGeomGranules, 0, sGeomGranuleWords * sizeof *sGeomGranules);
+    }
     const uint32_t at = geom_order_find(triangles);
     memmove(&sGeomOrder[at + 1], &sGeomOrder[at], (sGeomOrderCount - at) * sizeof *sGeomOrder);
     sGeomOrder[at] = triangles;
     sGeomOrderCount++;
+    geom_granule_mark(triangles);
 }
 
 static void geometry_freed(const void *pointer, size_t size)
 {
+    if (geom_granules_clear(pointer, size)) return;
     const uintptr_t end = (uintptr_t)pointer + size;
     for (uint32_t i = geom_order_find(pointer); i < sGeomOrderCount && (uintptr_t)sGeomOrder[i] < end; i++) {
         KeySlot *k = key_slot(sGeomKeys, sGeomOrder[i]);
@@ -629,7 +682,10 @@ void p4pkt_begin(P4PktBuffer *into, uint32_t flip, uint32_t canvasWidth, uint32_
     memset(sGeomKeys, 0, sizeof sGeomKeys);
 #else
     static int observing;
-    if (!observing) observing = p4pc_heap_observer_add(geometry_freed) == 0;
+    if (!observing) {
+        observing = p4pc_heap_observer_add(geometry_freed) == 0;
+        if (observing) geom_granules_start();
+    }
 #endif
     sLightsSent = 0;
     sNs = sInstructions = sAssetNs = sAssetInstructions = 0;

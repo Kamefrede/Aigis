@@ -21,7 +21,6 @@ func 004aae60
 func 004ebfb0
 func 004e98a0
 func 004eb8c0
-func 004d1900
 func 004d6b60
 func 004eac00
 func 004b6500  # the Rt2d close that the movie task calls at its start (func_004b1090 / FUN_004aa550 are the open: kwlnInitRenderer and the end of the movie)
