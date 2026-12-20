@@ -2042,7 +2042,10 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
     return drawable;
 }
 
-static float *vertex_attribute(ImVertex *v, int a) { return a == 0 ? &v->pos[2] : a < 5 ? &v->col[a - 1] : &v->uv[a - 5]; }
+/* Where an Im vertex keeps each attribute keep_attribute_field moves: depth, colour, texture coordinates. */
+static const size_t kVertexAttribute[7] = {offsetof(ImVertex, pos[2]), offsetof(ImVertex, col[0]), offsetof(ImVertex, col[1]), offsetof(ImVertex, col[2]),
+                                           offsetof(ImVertex, col[3]), offsetof(ImVertex, uv[0]),  offsetof(ImVertex, uv[1])};
+static float *vertex_attribute(ImVertex *v, int a) { return (float *)((uint8_t *)v + kVertexAttribute[a]); }
 
 /* The Im2D vertices that gxm_cell_edge moved by shift (canvas pixels) take the depth, colour and texture coordinates their first triangle with an
  * area has where they now lie, so a pixel's attributes stay those at its centre's canvas position and only the coverage moves: a texture
@@ -2059,17 +2062,22 @@ static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2],
         const uint32_t k[3] = {primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[t],
                                primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 1] : order[t + 1],
                                primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 2] : order[t + 2]};
-        if (done[k[0]] && done[k[1]] && done[k[2]]) continue;
+        uint32_t open[3], opens = 0;
+        for (int j = 0; j < 3; j++)
+            if (!done[k[j]]) open[opens++] = k[j];
+        if (opens == 0) continue;
         const float e1x = at[k[1]][0] - at[k[0]][0], e1y = at[k[1]][1] - at[k[0]][1];
         const float e2x = at[k[2]][0] - at[k[0]][0], e2y = at[k[2]][1] - at[k[0]][1];
         const float det = e1x * e2y - e1y * e2x;
         if (fabsf(det) < 1.0f / 256.0f) continue;
+        /* Unrolled, each attribute's offset is a constant: 0.09 M instructions a flip on date94-1050. */
+#pragma GCC unroll 7
         for (int a = 0; a < 7; a++) {
             const float a0 = *vertex_attribute(&before[k[0]], a);
             const float d1 = *vertex_attribute(&before[k[1]], a) - a0, d2 = *vertex_attribute(&before[k[2]], a) - a0;
             const float perX = (d1 * e2y - d2 * e1y) / det, perY = (d2 * e1x - d1 * e2x) / det;
-            for (int j = 0; j < 3; j++)
-                if (!done[k[j]]) *vertex_attribute(&v[k[j]], a) = *vertex_attribute(&before[k[j]], a) + perX * shift[k[j]][0] + perY * shift[k[j]][1];
+            for (uint32_t o = 0; o < opens; o++)
+                *vertex_attribute(&v[open[o]], a) = *vertex_attribute(&before[open[o]], a) + perX * shift[open[o]][0] + perY * shift[open[o]][1];
         }
         done[k[0]] = done[k[1]] = done[k[2]] = 1;
     }
