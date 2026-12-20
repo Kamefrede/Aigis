@@ -6,7 +6,9 @@
  * classifies each palette entry once and stops as soon as the classes seen are all the palette has; an 8-bit palette with no entry
  * below 240 answers 1 without reading a texel. A 32-bit row whose texels AND to alpha 255 is opaque without a look at each one. The
  * literal translation was 2.77 M guest instructions over the 11 textures of the Tartarus Entrance entry (flip 1168), 30% of that flip;
- * tools/p3/tests/alpha_scan_test.c holds it and checks this one against it. */
+ * tools/p3/tests/alpha_scan_test.c holds it and checks this one against it.
+ *
+ * The mirror pastes this file into its unit (rwcore.c), which builds as gnu89: a for statement's declaration would outlive its loop. */
 #include <stdint.h>
 #include <string.h>
 
@@ -49,18 +51,18 @@ static int32_t scan_truecolour(const AlphaScanImage *image)
 {
     uint32_t row = image->pixels;
     uint32_t seen = 0;
+    int32_t x, y;
 
-    for (int32_t y = 0; y < image->height; y++, row += (uint32_t)image->stride) {
+    for (y = 0; y < image->height; y++, row += (uint32_t)image->stride) {
         const uint8_t *texels = P4_G2H(row);
         uint32_t all = 0xFFFFFFFFu;
-        for (int32_t x = 0; x < image->width; x++) {
-            uint32_t texel;
+        uint32_t texel;
+        for (x = 0; x < image->width; x++) {
             memcpy(&texel, texels + 4 * x, sizeof texel);
             all &= texel;
         }
         if (all >> 24 == 255) continue;
-        for (int32_t x = 0; x < image->width; x++) {
-            uint32_t texel;
+        for (x = 0; x < image->width; x++) {
             memcpy(&texel, texels + 4 * x, sizeof texel);
             seen |= texel_class(texel);
         }
@@ -69,8 +71,8 @@ static int32_t scan_truecolour(const AlphaScanImage *image)
     return alpha_answer(seen);
 }
 
-/* An 8-bit image's palette has 256 entries and a 4-bit image's 16 (RwImageAllocatePixels); a 4-bit texel byte past 15, which RW
- * never writes, reads its entry when met, as retail would. */
+/* An 8-bit image's palette has 256 entries and a 4-bit image's 16 (RwImageAllocatePixels, from tmxDecodeStream); a 4-bit texel byte past
+ * 15, which tmxUnpackNibbles never writes, reads its entry when met, as retail would. */
 static int32_t scan_palettised(const AlphaScanImage *image)
 {
     const uint8_t *palette = P4_G2H(image->palette);
@@ -79,8 +81,10 @@ static int32_t scan_palettised(const AlphaScanImage *image)
     uint32_t possible = 0;
     uint32_t seen = 0;
     uint32_t row = image->pixels;
+    uint32_t i;
+    int32_t x, y;
 
-    for (uint32_t i = 0; i < entries; i++) {
+    for (i = 0; i < entries; i++) {
         classes[i] = palette_class(palette, i);
         possible |= classes[i];
     }
@@ -90,13 +94,13 @@ static int32_t scan_palettised(const AlphaScanImage *image)
     }
     if (possible == 0) return 1;
 
-    for (int32_t y = 0; y < image->height; y++, row += (uint32_t)image->stride) {
+    for (y = 0; y < image->height; y++, row += (uint32_t)image->stride) {
         const uint8_t *texels = P4_G2H(row);
         uint32_t rowSeen = 0;
-        for (int32_t x = 0; x < image->width; x++) rowSeen |= classes[texels[x]];
+        for (x = 0; x < image->width; x++) rowSeen |= classes[texels[x]];
         if (rowSeen & ALPHA_UNREAD) {
             rowSeen = 0;
-            for (int32_t x = 0; x < image->width; x++) {
+            for (x = 0; x < image->width; x++) {
                 if (classes[texels[x]] == ALPHA_UNREAD) classes[texels[x]] = palette_class(palette, texels[x]);
                 rowSeen |= classes[texels[x]];
             }
