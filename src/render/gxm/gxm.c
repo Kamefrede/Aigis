@@ -2042,23 +2042,9 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
     return drawable;
 }
 
-/* The target pixel edge of the GS pixels from x on, as p4gl_im2d.c draws its exact rectangles on a target larger than the canvas
- * (kExactVertexSource pixelEdge): the first of `pixels` pixels whose centre lies in GS pixel ceil(x) or past it, on a canvas `cells` GS
- * pixels wide; an edge on the target's border moves one pixel out (P4_X_OVER). Every edge sits between pixels, never on a centre. */
-static float cell_edge(float x, int cells, int pixels)
-{
-    /* 32 bits hold 2 * 4096 * pixels for any target under 262,144 pixels: a 64-bit division was a library call. */
-    const int32_t cell = (int32_t)ceilf(gxm_minf(gxm_maxf(x, -4096.0f), 4096.0f));
-    const int32_t numerator = 2 * cell * pixels - cells, denominator = 2 * cells;
-    int32_t edge = numerator >= 0 ? (numerator + denominator - 1) / denominator : -(-numerator / denominator);
-    if (edge <= 0) edge -= 1;
-    else if (edge >= pixels) edge += 1;
-    return (float)edge;
-}
-
 static float *vertex_attribute(ImVertex *v, int a) { return a == 0 ? &v->pos[2] : a < 5 ? &v->col[a - 1] : &v->uv[a - 5]; }
 
-/* The Im2D vertices that cell_edge moved by shift (canvas pixels) take the depth, colour and texture coordinates their first triangle with an
+/* The Im2D vertices that gxm_cell_edge moved by shift (canvas pixels) take the depth, colour and texture coordinates their first triangle with an
  * area has where they now lie, so a pixel's attributes stay those at its centre's canvas position and only the coverage moves: a texture
  * sampled where the moved vertex was shifted the HUD's text and sprites by up to a GS pixel. Exact for a draw whose attributes are affine
  * across its triangles (a sprite, a flat or linear fill); a vertex in no triangle with an area keeps its own. */
@@ -2616,16 +2602,16 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
              * byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %)
              * hid the battle it fades in over.
              * On a target larger than the canvas (the main target), each pixel shows the GS pixel its centre lies in, as p4gl_im2d.c's exact
-             * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (cell_edge), which for an edge along an axis
+             * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (gxm_cell_edge), which for an edge along an axis
              * is the GS's coverage exactly, and keeps the attributes each pixel had (keep_attribute_field). The pixel centre scaled up put a
              * full-canvas quad 0.75 pixel in, and the frame showed through a one-pixel border on the left and top (date94's banner: 1,503
              * pixels). A line stays on its GS pixels' centres. */
-            const float gx = floorf(f[0] * 16.0f) / 16.0f, gy = floorf(f[1] * 16.0f) / 16.0f;
+            const float gx = gxm_floorf(f[0] * 16.0f) / 16.0f, gy = gxm_floorf(f[1] * 16.0f) / 16.0f;
             const float x = gx + 0.5f, y = gy + 0.5f;
             const float depth = (1.0f - gxm_minf(gxm_maxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
             float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
             if (cellEdges) {
-                const float ex = cell_edge(gx, (int)canvasW, pixelsW), ey = cell_edge(gy, (int)canvasH, pixelsH);
+                const float ex = gxm_cell_edge(gx, (int)canvasW, pixelsW), ey = gxm_cell_edge(gy, (int)canvasH, pixelsH);
                 p[0] = ex / (float)pixelsW * 2.0f - 1.0f;
                 p[1] = 1.0f - ey / (float)pixelsH * 2.0f;
                 at[i][0] = gx;
@@ -4106,8 +4092,8 @@ static int find_fused_haze(void)
             i++;
             continue;
         }
-        const int x0 = (int)fmaxf(0.0f, floorf(box[0])) & ~1, y0 = (int)fmaxf(0.0f, floorf(box[1])) & ~1;
-        const int x1 = ((int)fminf((float)WIDTH, ceilf(box[2])) + 1) & ~1, y1 = ((int)fminf((float)HEIGHT, ceilf(box[3])) + 1) & ~1;
+        const int x0 = (int)gxm_maxf(0.0f, gxm_floorf(box[0])) & ~1, y0 = (int)gxm_maxf(0.0f, gxm_floorf(box[1])) & ~1;
+        const int x1 = ((int)gxm_minf((float)WIDTH, gxm_ceilf(box[2])) + 1) & ~1, y1 = ((int)gxm_minf((float)HEIGHT, gxm_ceilf(box[3])) + 1) & ~1;
         const float boxPixels = x1 > x0 && y1 > y0 ? (float)((x1 - x0) * (y1 - y0)) : 0.0f;
         const int taken = count > 0 && boxPixels > 0.0f && area * FUSED_HAZE_LAYER_NS >= boxPixels * FUSED_HAZE_BOX_NS + FUSED_HAZE_SCENE_NS &&
                           fine <= area * FUSED_HAZE_FINE_SHARE;

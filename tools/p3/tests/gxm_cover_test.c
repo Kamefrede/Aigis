@@ -155,6 +155,29 @@ int main(void)
         GxmRunCover culled;
         assert(gxm_run_cover(square, 2, 960, 544, 1, 1, &culled) && !culled.covers && !gxm_run_hides(&culled, &small));
     }
+    /* gxm_floorf and gxm_ceilf are libm's bit for bit on every float (a NaN on any NaN). */
+    for (uint64_t bits = 0; bits <= UINT32_MAX; bits++) {
+        const uint32_t word = (uint32_t)bits;
+        float x;
+        memcpy(&x, &word, sizeof x);
+        const float want[2] = {floorf(x), ceilf(x)}, got[2] = {gxm_floorf(x), gxm_ceilf(x)};
+        for (int k = 0; k < 2; k++) assert(x != x ? got[k] != got[k] : memcmp(&want[k], &got[k], sizeof x) == 0);
+    }
+
+    /* gxm_cell_edge is the integer ceiling division it replaced, for every cell of the clamp and the canvas and target sizes of the captures. */
+    const int sizes[][2] = {{640, 960}, {448, 544}, {512, 960}, {448, 960}, {640, 544}, {480, 544}, {960, 960}, {320, 960}};
+    for (unsigned s = 0; s < sizeof sizes / sizeof *sizes; s++) {
+        const int cells = sizes[s][0], pixels = sizes[s][1];
+        for (int32_t cell = -4096; cell <= 4096; cell++) {
+            const int32_t numerator = 2 * cell * pixels - cells, denominator = 2 * cells;
+            int32_t edge = numerator >= 0 ? (numerator + denominator - 1) / denominator : -(-numerator / denominator);
+            if (edge <= 0) edge -= 1;
+            else if (edge >= pixels) edge += 1;
+            for (float x = (float)cell - 0.9375f; x <= (float)cell; x += 0.0625f) assert(gxm_cell_edge(x, cells, pixels) == (float)edge);
+        }
+    }
+    assert(gxm_cell_edge(-INFINITY, 640, 960) == gxm_cell_edge(-4096.0f, 640, 960) && gxm_cell_edge(NAN, 640, 960) == gxm_cell_edge(-4096.0f, 640, 960));
+    assert(gxm_cell_edge(1e9f, 640, 960) == gxm_cell_edge(4096.0f, 640, 960));
     puts("gxm_cover_test: ok");
     return 0;
 }

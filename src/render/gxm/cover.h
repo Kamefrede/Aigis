@@ -13,6 +13,41 @@
 static inline float gxm_minf(float x, float y) { return x != x ? y : y != y ? x : x < y ? x : y; }
 static inline float gxm_maxf(float x, float y) { return x != x ? y : y != y ? x : x > y ? x : y; }
 
+/* floorf and ceilf, bit for bit, inline: the Vita's VFPv3 has no rounding instruction, so newlib's are calls (0.24 M instructions a flip on
+ * date94's Entrance menu, Vita3K block counts, date94-1050). A float of 2^23 or more is whole, as are the infinities; a NaN comes back as
+ * it is. The result has the sign of x, so floorf(-0) and ceilf(-0.5) stay -0. */
+static inline float gxm_floorf(float x)
+{
+    if (!(fabsf(x) < 8388608.0f)) return x;
+    const float whole = (float)(int32_t)x;
+    return copysignf(whole > x ? whole - 1.0f : whole, x);
+}
+
+static inline float gxm_ceilf(float x)
+{
+    if (!(fabsf(x) < 8388608.0f)) return x;
+    const float whole = (float)(int32_t)x;
+    return copysignf(whole < x ? whole + 1.0f : whole, x);
+}
+
+/* The target pixel edge of the GS pixels from x on, as p4gl_im2d.c draws its exact rectangles on a target larger than the canvas
+ * (kExactVertexSource pixelEdge): the first of `pixels` pixels whose centre lies in GS pixel ceil(x) or past it, on a canvas `cells` GS
+ * pixels wide; an edge on the target's border moves one pixel out (P4_X_OVER). Every edge sits between pixels, never on a centre.
+ * The quotient is a double's: the Vita has no integer divide, and newlib's __divsi3 cost 0.37 M instructions a flip on date94's Entrance
+ * menu. For any target under 262,144 pixels both operands are integers below 2^31, and a double quotient of integers below 2^52
+ * truncates to the integer quotient exactly. */
+static inline float gxm_cell_edge(float x, int cells, int pixels)
+{
+    const float clamped = gxm_minf(gxm_maxf(x, -4096.0f), 4096.0f);
+    const int32_t whole = (int32_t)clamped, cell = whole + (whole < clamped);
+    const int32_t numerator = 2 * cell * pixels - cells, denominator = 2 * cells;
+    const int32_t quotient = (int32_t)((double)numerator / (double)denominator);
+    int32_t edge = quotient + (quotient * denominator < numerator);
+    if (edge <= 0) edge -= 1;
+    else if (edge >= pixels) edge += 1;
+    return (float)edge;
+}
+
 /* A triangle whose three vertices lie at or beyond three corners of the target (clip x and y each -1 or below, or 1 or above, w 1). Its
  * vertex beyond the corner opposite the one it misses keeps both its other edges outside the target, so it covers every pixel of the
  * target on its side of its third edge, the diagonal joining the two corners next to the one it misses. */
