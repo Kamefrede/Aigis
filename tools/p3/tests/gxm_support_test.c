@@ -167,7 +167,7 @@ static int band_misses(const GxmSupportBand *band, int count, float margin, int 
         const uint16_t corner[2][3] = {{0, 2, 1}, {0, 3, 2}};
         float map[6], ga, gb;
         assert(gxm_support_map(W, H, (const float (*)[2])screen, (const float (*)[2])uv, corner, 2, margin, map, &ga, &gb));
-        gxm_band_corners(band, count, map, ga, gb, corners);
+        for (int k = 0; k < count; k++) gxm_band_clip(&band[k], map, ga, gb, 480.0f, 272.0f, &corners[k * 4]);
         for (int t = 0; t < 2; t++) {
             const float *p0 = screen[corner[t][0]], *p1 = screen[corner[t][1]], *p2 = screen[corner[t][2]];
             const float det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
@@ -182,7 +182,7 @@ static int band_misses(const GxmSupportBand *band, int count, float margin, int 
                     const float u = q0[0] + b1 * (q1[0] - q0[0]) + b2 * (q2[0] - q0[0]), v = q0[1] + b1 * (q1[1] - q0[1]) + b2 * (q2[1] - q0[1]);
                     if (!taps_alpha(u, v)) continue;
                     int in = 0;
-                    for (int k = 0; k < count && !in; k++) in = inside((const float (*)[2])&corners[k * 4], 4, x, y);
+                    for (int k = 0; k < count && !in; k++) in = inside((const float (*)[2])&corners[k * 4], 4, x / 480.0f - 1.0f, 1.0f - y / 272.0f);
                     missed += !in;
                 }
         }

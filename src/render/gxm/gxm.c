@@ -2149,6 +2149,14 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * draw (the guardian's haze: 62 sprites, 124 triangles); the GL recorder of the captures records the layers its exact blend splits it into. */
 #define CUT_TRIANGLES 255
 
+static inline void cell_corner(ImVertex *corner, const float clip[2])
+{
+    corner->pos[0] = clip[0];
+    corner->pos[1] = clip[1];
+    corner->pos[3] = 1.0f;
+    corner->fog = 1.0f;
+}
+
 /* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
  * alphatest.h gxm_gs_alpha, as p4gl_im3d.c floors it): 0 wherever the texture's sample alpha times the vertex alpha is under one step, so
@@ -2222,7 +2230,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     d->cutPixels = covered * area;
     ImVertex *cells = calloc((size_t)triangles * bands * 4u, sizeof *cells);
     uint8_t *runEnd = malloc(triangles);
-    float (*at)[2] = malloc((size_t)bands * 4u * sizeof *at);
+    const float halfW = (float)pixelsW * 0.5f, halfH = (float)pixelsH * 0.5f;
     uint32_t runs = 0;
     for (uint32_t first = 0, end; first < triangles; first = end) {
         for (end = first + 1; end < triangles; end++) {
@@ -2237,22 +2245,22 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         float map[6], ga, gb;
         if (!gxm_support_map(texW, texH, (const float (*)[2])screen, (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first),
                              0.5f, map, &ga, &gb)) {
-            free(at);
             free(runEnd);
             free(cells);
             return;
         }
-        gxm_band_corners(band, (int)bands, map, ga, gb, at);
-        ImVertex *run = cells + runs * bands * 4u;
-        for (uint32_t k = 0; k < bands * 4u; k++) {
-            run[k].pos[0] = at[k][0] / (float)pixelsW * 2.0f - 1.0f;
-            run[k].pos[1] = 1.0f - at[k][1] / (float)pixelsH * 2.0f;
-            run[k].pos[3] = 1.0f;
-            run[k].fog = 1.0f;
+        ImVertex *corner = cells + runs * bands * 4u;
+        for (uint32_t q = 0; q < bands; q++, corner += 4) {
+            float clip[4][2];
+            gxm_band_clip(&band[q], map, ga, gb, halfW, halfH, clip);
+            /* one by one: a loop over the four sends clip through the stack */
+            cell_corner(&corner[0], clip[0]);
+            cell_corner(&corner[1], clip[1]);
+            cell_corner(&corner[2], clip[2]);
+            cell_corner(&corner[3], clip[3]);
         }
         runEnd[runs++] = (uint8_t)end;
     }
-    free(at);
     uint16_t *order = malloc(bands * 6u * sizeof *order);
     for (uint32_t q = 0; q < bands; q++) {
         const uint16_t c = (uint16_t)(q * 4u), quad[6] = {c, (uint16_t)(c + 1u), (uint16_t)(c + 2u), c, (uint16_t)(c + 2u), (uint16_t)(c + 3u)};

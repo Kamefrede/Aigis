@@ -272,18 +272,22 @@ static inline int gxm_alpha_bands(const uint8_t *palette, const uint8_t *texels,
     return count;
 }
 
-/* Band k grown by a in u and b in v (gxm_support_map), its four corners mapped to the target into out[k * 4 .. k * 4 + 3], in order around
- * it. */
-static inline void gxm_band_corners(const GxmSupportBand *band, int count, const float map[6], float a, float b, float (*out)[2])
+/* A band grown by a in u and b in v (gxm_support_map), its four corners (u0, v0), (u1, v0), (u1, v1), (u0, v1) mapped to the target as
+ * map[0] + map[1] u + map[2] v, into out in the clip space of a target 2 halfW by 2 halfH pixels: x / w * 2 - 1 to the bit, as doubling
+ * commutes with rounding. Each sum and product once: the cut maps every band of every run each frame. */
+static inline void gxm_band_clip(const GxmSupportBand *band, const float map[6], float a, float b, float halfW, float halfH, float out[4][2])
 {
-    for (int k = 0; k < count; k++) {
-        const float u[4] = {band[k].u0 - a, band[k].u1 + a, band[k].u1 + a, band[k].u0 - a};
-        const float v[4] = {band[k].v0 - b, band[k].v0 - b, band[k].v1 + b, band[k].v1 + b};
-        for (int c = 0; c < 4; c++) {
-            out[k * 4 + c][0] = map[0] + map[1] * u[c] + map[2] * v[c];
-            out[k * 4 + c][1] = map[3] + map[4] * u[c] + map[5] * v[c];
-        }
-    }
+    const float u0 = band->u0 - a, u1 = band->u1 + a, v0 = band->v0 - b, v1 = band->v1 + b;
+    const float xu0 = map[0] + map[1] * u0, xu1 = map[0] + map[1] * u1, xv0 = map[2] * v0, xv1 = map[2] * v1;
+    const float yu0 = map[3] + map[4] * u0, yu1 = map[3] + map[4] * u1, yv0 = map[5] * v0, yv1 = map[5] * v1;
+    out[0][0] = (xu0 + xv0) / halfW - 1.0f;
+    out[0][1] = 1.0f - (yu0 + yv0) / halfH;
+    out[1][0] = (xu1 + xv0) / halfW - 1.0f;
+    out[1][1] = 1.0f - (yu1 + yv0) / halfH;
+    out[2][0] = (xu1 + xv1) / halfW - 1.0f;
+    out[2][1] = 1.0f - (yu1 + yv1) / halfH;
+    out[3][0] = (xu0 + xv1) / halfW - 1.0f;
+    out[3][1] = 1.0f - (yu0 + yv1) / halfH;
 }
 
 #endif
