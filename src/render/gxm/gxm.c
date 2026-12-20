@@ -15,6 +15,7 @@
 #include <arm_neon.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -198,6 +199,52 @@ static void pool_free(Pool *p, void *payload)
     } else {
         p->block[b].free = span;
     }
+}
+
+/* The frame's own memory: what reading a frame builds for its Im draws and clears (vertices, indices, cells, support polygons) and its
+ * scratch, all dead at frame_reset. Each allocation is a bump in one block; a frame that outgrows the block spills into blocks of their own,
+ * and the next frame gets one block twice what the last one needed. newlib's malloc and free cost the render thread 0.76 M instructions a
+ * flip on date94's Entrance menu (3,600 allocations and 6,700 frees a flip, Vita3K block counts, date94-1050). */
+typedef union Spill { union Spill *next; max_align_t align; } Spill;
+static struct { uint8_t *base; size_t size, used, spilled; Spill *spills; } sFrameMemory;
+
+static void *frame_alloc(size_t bytes)
+{
+    const size_t need = (bytes + _Alignof(max_align_t) - 1) & ~(_Alignof(max_align_t) - 1);
+    if (sFrameMemory.size - sFrameMemory.used >= need) {
+        void *at = sFrameMemory.base + sFrameMemory.used;
+        sFrameMemory.used += need;
+        return at;
+    }
+    Spill *spill = malloc(sizeof *spill + need);
+    if (spill == NULL) return NULL;
+    spill->next = sFrameMemory.spills;
+    sFrameMemory.spills = spill;
+    sFrameMemory.spilled += need;
+    return spill + 1;
+}
+
+static void *frame_calloc(size_t count, size_t size)
+{
+    void *at = frame_alloc(count * size);
+    if (at != NULL) memset(at, 0, count * size);
+    return at;
+}
+
+static void frame_memory_reset(void)
+{
+    const size_t needed = sFrameMemory.used + sFrameMemory.spilled;
+    while (sFrameMemory.spills != NULL) {
+        Spill *next = sFrameMemory.spills->next;
+        free(sFrameMemory.spills);
+        sFrameMemory.spills = next;
+    }
+    sFrameMemory.spilled = 0;
+    sFrameMemory.used = 0;
+    if (needed <= sFrameMemory.size) return;
+    free(sFrameMemory.base);
+    sFrameMemory.base = malloc(2 * needed);
+    sFrameMemory.size = sFrameMemory.base != NULL ? 2 * needed : 0;
 }
 
 static int pool_holds(const Pool *p, const uint8_t *at, size_t bytes)
@@ -2018,8 +2065,8 @@ static float *vertex_attribute(ImVertex *v, int a) { return a == 0 ? &v->pos[2] 
 static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2], uint32_t vertexCount, const uint16_t *order,
                                  uint32_t count, SceGxmPrimitiveType primitive)
 {
-    ImVertex *before = malloc(vertexCount * sizeof *before);
-    uint8_t *done = calloc(vertexCount, 1);
+    ImVertex *before = frame_alloc(vertexCount * sizeof *before);
+    uint8_t *done = frame_calloc(vertexCount, 1);
     memcpy(before, v, vertexCount * sizeof *before);
     const uint32_t triangles = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
     for (uint32_t t = 0; t < triangles; t++) {
@@ -2040,8 +2087,6 @@ static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2],
         }
         done[k[0]] = done[k[1]] = done[k[2]] = 1;
     }
-    free(done);
-    free(before);
 }
 
 /* Alpha-support clipping. date94's DistortParticle effect (mdlEffect.c) draws each particle as a pair of Im2D quads over the same pixels:
@@ -2155,7 +2200,7 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
                                           (int)sceGxmTextureGetHeight(&d->texture), (const float (*)[2])screen, (const float (*)[2])uv,
                                           (const uint16_t (*)[3])local, (int)triangles, 0.5f, polygon);
     if (count == 0) return;
-    ImVertex *fan = calloc((size_t)count, sizeof *fan);
+    ImVertex *fan = frame_calloc((size_t)count, sizeof *fan);
     for (int k = 0; k < count; k++) {
         fan[k].pos[0] = polygon[k][0] / (float)pixelsW * 2.0f - 1.0f;
         fan[k].pos[1] = 1.0f - polygon[k][1] / (float)pixelsH * 2.0f;
@@ -2249,8 +2294,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     }
     if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
     d->cutPixels = covered * area;
-    ImVertex *cells = calloc((size_t)triangles * bands * 4u, sizeof *cells);
-    uint8_t *runEnd = malloc(triangles);
+    ImVertex *cells = frame_calloc((size_t)triangles * bands * 4u, sizeof *cells);
+    uint8_t *runEnd = frame_alloc(triangles);
     const float halfW = (float)pixelsW * 0.5f, halfH = (float)pixelsH * 0.5f;
     uint32_t runs = 0;
     for (uint32_t first = 0, end; first < triangles; first = end) {
@@ -2265,11 +2310,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         }
         float map[6], ga, gb;
         if (!gxm_support_map(texW, texH, (const float (*)[2])screen, (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first),
-                             0.5f, map, &ga, &gb)) {
-            free(runEnd);
-            free(cells);
+                             0.5f, map, &ga, &gb))
             return;
-        }
         ImVertex *corner = cells + runs * bands * 4u;
         for (uint32_t q = 0; q < bands; q++, corner += 4) {
             float clip[4][2];
@@ -2282,7 +2324,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         }
         runEnd[runs++] = (uint8_t)end;
     }
-    uint16_t *order = malloc(bands * 6u * sizeof *order);
+    uint16_t *order = frame_alloc(bands * 6u * sizeof *order);
     for (uint32_t q = 0; q < bands; q++) {
         const uint16_t c = (uint16_t)(q * 4u), quad[6] = {c, (uint16_t)(c + 1u), (uint16_t)(c + 2u), c, (uint16_t)(c + 2u), (uint16_t)(c + 3u)};
         memcpy(order + q * 6u, quad, sizeof quad);
@@ -2292,17 +2334,6 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     d->cellBands = (uint16_t)bands;
     d->cellRuns = (uint8_t)runs;
     d->cellRunEnd = runEnd;
-}
-
-static void uncut(Draw *d)
-{
-    free(d->cells);
-    free(d->cellOrder);
-    free(d->cellRunEnd);
-    d->cells = NULL;
-    d->cellOrder = NULL;
-    d->cellRunEnd = NULL;
-    d->cellRuns = 0;
 }
 
 /* A cut draw that drop_unseen leaves triangles out of stays cut. Its triangles left out have alpha 0 at every fragment, so inside its cells
@@ -2320,7 +2351,7 @@ static void uncut(Draw *d)
 static void keep_seen_runs(Draw *d)
 {
     const uint32_t corners = d->cellBands * 4u;
-    uint16_t *kept = malloc(d->indexCount * sizeof *kept);
+    uint16_t *kept = frame_alloc(d->indexCount * sizeof *kept);
     uint32_t count = 0, seenAt = 0, runs = 0;
     for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
         const uint32_t end = d->cellRunEnd[g];
@@ -2336,11 +2367,9 @@ static void keep_seen_runs(Draw *d)
         memmove(d->cells + runs * corners, d->cells + g * corners, corners * sizeof *d->cells);
         d->cellRunEnd[runs++] = (uint8_t)(count / 3u);
     }
-    free(d->indices);
     d->indices = kept;
     d->indexCount = count;
     d->cellRuns = (uint8_t)runs;
-    free(d->seen);
     d->seen = NULL;
     d->seenCount = 0;
 }
@@ -2425,7 +2454,7 @@ static void drop_unseen(Draw *d)
     const int byColour = (d->blend == 2 || d->blend == 3 || d->blend == 4 || d->blend == 9) && !d->fog;
     if (!byAlpha && !byColour) return;
     const ImVertex *v = d->vertices;
-    uint16_t *seen = malloc(d->indexCount * sizeof *seen);
+    uint16_t *seen = frame_alloc(d->indexCount * sizeof *seen);
     uint32_t count = 0;
     for (uint32_t t = 0; t + 3u <= d->indexCount; t += 3u) {
         const float *c[3] = {v[d->indices[t]].col, v[d->indices[t + 1]].col, v[d->indices[t + 2]].col};
@@ -2436,10 +2465,7 @@ static void drop_unseen(Draw *d)
         memcpy(seen + count, d->indices + t, 3 * sizeof *seen);
         count += 3;
     }
-    if (count == d->indexCount - d->indexCount % 3u) {
-        free(seen);
-        return;
-    }
+    if (count == d->indexCount - d->indexCount % 3u) return;
     d->seen = seen;
     d->seenCount = count;
 }
@@ -2564,7 +2590,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         return 0;
     }
     const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
-    uint16_t *order = malloc(count * 2);
+    uint16_t *order = frame_alloc(count * 2);
     for (uint32_t i = 0; i < count; i++) {
         uint32_t index = i;
         if (im->indexCount > 0 && im->indexSize == 2) {
@@ -2578,9 +2604,9 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         order[i] = (uint16_t)index;
     }
     const int cellEdges = tag == P4PKT_DRAW_IM2D && primitive != SCE_GXM_PRIMITIVE_LINES && ((int)canvasW != pixelsW || (int)canvasH != pixelsH);
-    float (*at)[2] = cellEdges ? malloc(im->vertexCount * sizeof *at) : NULL;
-    float (*shift)[2] = cellEdges ? malloc(im->vertexCount * sizeof *shift) : NULL;
-    ImVertex *out = malloc(im->vertexCount * sizeof *out);
+    float (*at)[2] = cellEdges ? frame_alloc(im->vertexCount * sizeof *at) : NULL;
+    float (*shift)[2] = cellEdges ? frame_alloc(im->vertexCount * sizeof *shift) : NULL;
+    ImVertex *out = frame_alloc(im->vertexCount * sizeof *out);
     for (uint32_t i = 0; i < im->vertexCount; i++) {
         const float *f = (const float *)(vertices + i * im->vertexSize);
         if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 */
@@ -2624,11 +2650,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
             out[i].fog = im->state.fog ? gxm_minf(gxm_maxf((cam->farPlane - f[3]) / gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
         }
     }
-    if (cellEdges) {
-        keep_attribute_field(out, at, shift, im->vertexCount, order, count, primitive);
-        free(at);
-        free(shift);
-    }
+    if (cellEdges) keep_attribute_field(out, at, shift, im->vertexCount, order, count, primitive);
     float material[4];
     for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
     float alphaMin = 1.0f;
@@ -2679,7 +2701,7 @@ static void add_clear(const P4PktClear *c)
         return;
     }
     Draw *d = new_draw(NULL, CLEAR, -1.0f);
-    ImVertex *q = malloc(4 * sizeof *q);
+    ImVertex *q = frame_alloc(4 * sizeof *q);
     const float xy[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
     for (int i = 0; i < 4; i++) {
         const float p[4] = {xy[i][0], xy[i][1], 1.0f, 1.0f};
@@ -2690,7 +2712,7 @@ static void add_clear(const P4PktClear *c)
     }
     d->vertices = q;
     d->vertexBytes = sizeof(ImVertex) * 4;
-    d->indices = malloc(4 * 2);
+    d->indices = frame_alloc(4 * 2);
     for (uint16_t i = 0; i < 4; i++) d->indices[i] = i;
     d->indexCount = 4;
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLE_STRIP;
@@ -5121,22 +5143,15 @@ int p3gxm_live_open(int gpuTiming, int gpuSlow)
     return 0;
 }
 
-/* The draws of the frame before: Im vertices and indices, mesh bones and heap indices, are the frame's own. Mesh draws sharing bones (a
- * palette reused, an extra pass) or heap indices (an extra pass) follow each other among the mesh draws. */
+/* The draws of the frame before: mesh bones and heap indices are the frame's own, as is the frame memory (frame_alloc). Mesh draws sharing
+ * bones (a palette reused, an extra pass) or heap indices (an extra pass) follow each other among the mesh draws. */
 static void frame_reset(void)
 {
     const float *freedBones = NULL;
     const uint16_t *freedIndices = NULL;
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
-        if (d->kind != MESH) {
-            free(d->vertices);
-            free(d->indices);
-            free(d->seen);
-            free(d->supportPolygon);
-            uncut(d);
-            continue;
-        }
+        if (d->kind != MESH) continue;
         if (d->bones != freedBones) {
             freedBones = d->bones;
             free(d->bones);
@@ -5147,6 +5162,7 @@ static void frame_reset(void)
         }
     }
     sDrawCount = 0;
+    frame_memory_reset();
 }
 
 /* Waits until the frame with this serial has retired: its main scene's fragment work is done. */
