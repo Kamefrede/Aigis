@@ -323,7 +323,7 @@ class Draw:
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
-        self.texel_spans = None  # textured Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
+        self.texel_spans = None  # textured Im2D draw or Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
         self.haze_under = None  # gxm.c draw_haze: a haze group's draw, the composite's depth (Pass.under)
 
 
@@ -578,6 +578,8 @@ class Capture:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
             d.support = alpha_support(data, r) if d.textured and isinstance(r, Raster) else None
+            if d.textured and isinstance(r, Raster):
+                d.texel_spans = texel_spans(d.corners, pos, uv, r.width, r.height, tsize)
             if not d.feedback:
                 # gxm.c add_im: an Im2D draw cut at level 0, its float alpha 0 outside its cells
                 raster = r if d.textured and isinstance(r, Raster) else None
@@ -1625,21 +1627,34 @@ def find_haze(cap, scale):
     return None
 
 
-# gxm.c P3GXM_HAZE_FUSED (a prototype): the fused group's target scale and the least area of its layers (FUSED_HAZE_MIN_PIXELS).
+# gxm.c P3GXM_HAZE_FUSED: the fused group's target scale; what half size saves per pixel of its layers, and costs per pixel of its box and
+# for its scene (FUSED_HAZE_LAYER_NS); the most of its layers' area where a texel spans fewer pixels than the target's scale.
 FUSED_HAZE_SCALE = 2
-FUSED_HAZE_MIN_PIXELS = 1.5e6
+FUSED_HAZE_LAYER_NS = 1.05
+FUSED_HAZE_BOX_NS = 3.79
+FUSED_HAZE_SCENE_NS = 0.94e6
+FUSED_HAZE_FINE_SHARE = 1.0 / 12.0
 
 
-def triangles_area(triangles):
-    return sum(abs((t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1])) * 0.5 for t in triangles)
+def fused_run(draws, first, end):
+    """gxm.c find_fused_haze's measure of the run of pairs draws[first:end]: (its layers' area, the area of those finer than the target
+    (haze_area), its box (even, on the target), the box's pixels)."""
+    layers = draws[first + 1:end:2]
+    area = fine = 0.0
+    for d in layers:
+        a, f = haze_area(d, FUSED_HAZE_SCALE)
+        area, fine = area + a, fine + f
+    xs = [t[k] for d in layers for t in d.triangles for k in (0, 3, 6)]
+    ys = [t[k] for d in layers for t in d.triangles for k in (1, 4, 7)]
+    box = (max(0, int(min(xs)) & ~1), max(0, int(min(ys)) & ~1), min(WIDTH, (int(math.ceil(max(xs))) + 1) & ~1),
+           min(HEIGHT, (int(math.ceil(max(ys))) + 1) & ~1))
+    return area, fine, box, max(0, box[2] - box[0]) * max(0, box[3] - box[1])
 
 
 def find_fused_haze(cap):
-    """gxm.c find_fused_haze: (first, end, box) of the first run of main-target fused pairs, each uncut, whose layers cover
-    FUSED_HAZE_MIN_PIXELS. The model has no texel spans for Im2D draws, so gxm.c's fine-texel gate (FUSED_HAZE_FINE_SHARE) is the
-    replay's alone. None when there is none."""
+    """gxm.c find_fused_haze: (first, end, box) of the first run of main-target fused pairs, each uncut, that saves more than it costs at
+    half size (FUSED_HAZE_LAYER_NS) with at most FUSED_HAZE_FINE_SHARE of its layers' area finer than the target. None when there is none."""
     first = count = 0
-    area = 0.0
     n = 0
     draws = cap.draws
     while n <= len(draws):
@@ -1649,16 +1664,15 @@ def find_fused_haze(cap):
                 if count == 0:
                     first = n
                 count += 1
-                area += triangles_area(b.triangles)
                 n += 2
                 continue
-        if count and area >= FUSED_HAZE_MIN_PIXELS:
+        if count:
             end = first + 2 * count
-            xs = [t[k] for d in draws[first + 1:end:2] for t in d.triangles for k in (0, 3, 6)]
-            ys = [t[k] for d in draws[first + 1:end:2] for t in d.triangles for k in (1, 4, 7)]
-            box = (max(0, int(min(xs)) & ~1), max(0, int(min(ys)) & ~1), min(WIDTH, (int(max(xs)) + 2) & ~1), min(HEIGHT, (int(max(ys)) + 2) & ~1))
-            return first, end, box
-        count, area = 0, 0.0
+            area, fine, box, box_pixels = fused_run(draws, first, end)
+            if box_pixels and area * FUSED_HAZE_LAYER_NS >= box_pixels * FUSED_HAZE_BOX_NS + FUSED_HAZE_SCENE_NS and \
+                    fine <= area * FUSED_HAZE_FINE_SHARE:
+                return first, end, box
+        count = 0
         n += 1
     return None
 

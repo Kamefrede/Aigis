@@ -467,7 +467,8 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 /* P3GXM_HAZE_FUSED (1 on, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
  * fire, drawn as a haze group at half size: its two streams through fused_source's program with the haze target's blend, the composite and
  * the stencil clears over the run's bounding box. 2 leaves out the full-size redraw outside HAZE_BEHIND, to count its pixels by difference.
- * Its own gates: the layers' area (haze_area: 1.68 M for the fire at date94-1370, 4.7% of it finer than FUSED_HAZE_SCALE). */
+ * Its own gates: what half size saves against what it costs (FUSED_HAZE_LAYER_NS), and the share of the layers' area finer than
+ * FUSED_HAZE_SCALE (FUSED_HAZE_FINE_SHARE). */
 #ifndef P3GXM_HAZE_FUSED
 #define P3GXM_HAZE_FUSED 1
 #endif
@@ -480,8 +481,20 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define FUSED_HAZE_SCALE 2
 #define FUSED_HAZE_W (WIDTH / FUSED_HAZE_SCALE)
 #define FUSED_HAZE_H (HEIGHT / FUSED_HAZE_SCALE)
-#define FUSED_HAZE_MIN_PIXELS 1.5e6f
-#define FUSED_HAZE_FINE_SHARE (1.0f / 16.0f)
+/* What drawing a run at half size saves and costs, as gpu-model.py prices the fire at date94-1351 to -1381, each at its least favourable:
+ * it saves FUSED_HAZE_LAYER_NS per pixel of its layers (haze_area; 1.05 at date94-1381 to 1.56 at -1351: what the full-size pairs shade,
+ * less the half-size pairs, untested, and the full-size redraw where the depth test fails), and costs FUSED_HAZE_BOX_NS per pixel of its
+ * box (3.07 to 3.79: the composite, the clear and the two stencil resets) and FUSED_HAZE_SCENE_NS for the half-size scene (its vertex
+ * phase, 0.62 ms, and its tile setup and store, 0.32). The fire at date94-1366 and -1370 saves 1.8 and 1.9 ms of the frame by the model;
+ * at -1381 it would save 0.2 (this test: -0.06) and at -1351 cost 1.2 more, so those two stay at full size. */
+#define FUSED_HAZE_LAYER_NS 1.05f
+#define FUSED_HAZE_BOX_NS 3.79f
+#define FUSED_HAZE_SCENE_NS 0.94e6f
+/* Nearly every pixel half size changes by more than 2 levels lies on a layer triangle whose texels span fewer than FUSED_HAZE_SCALE pixels
+ * (93 to 99%, date94-1351 to -1381). Where those are a small share of the layers, the coarse layers drawn over them hide what they lose:
+ * date94-1366 at 7.0% changes no pixel by more than 8 levels, as -1370 at 4.7% none by more than 11; -1351 at 12.3% changes 447 by more
+ * than 16, up to 34. */
+#define FUSED_HAZE_FINE_SHARE (1.0f / 12.0f)
 
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
 
@@ -3927,18 +3940,24 @@ static int haze_draw(const Draw *d)
     return 1;
 }
 
-/* P3GXM_HAZE_LOWRES: a haze_draw draw's triangles' area in pixels, and in *fine the area of those where a texel spans fewer than
+/* P3GXM_HAZE_LOWRES: a haze_draw draw's (or a fused layer's) triangles' area in pixels, and in *fine the area of those where a texel spans fewer than
  * P3GXM_HAZE_SCALE pixels along some direction: the smaller singular value of the triangle's map from texels to pixels, which its one w
  * makes affine. A triangle mapping no texel area has no texel detail to lose. */
 static float haze_area(const Draw *d, float *fine, int fineScale)
 {
     const ImVertex *v = d->vertices;
     const float texW = (float)sceGxmTextureGetWidth(&d->texture), texH = (float)sceGxmTextureGetHeight(&d->texture);
+    const uint16_t *order = d->indices;
+    const SceGxmPrimitiveType primitive = d->primitive;
+    const uint32_t triangles = triangle_count(primitive, d->indexCount);
     float all = 0.0f;
-    for (uint32_t i = 0; i + 2 < d->indexCount; i += 3) {
+    for (uint32_t i = 0; i < triangles; i++) {
+        const uint32_t corner[3] = {primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[i],
+                                    primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3 + 1] : order[i + 1],
+                                    primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3 + 2] : order[i + 2]};
         float x[3], y[3], u[3], t[3];
         for (int k = 0; k < 3; k++) {
-            const ImVertex *p = &v[d->indices[i + (uint32_t)k]];
+            const ImVertex *p = &v[corner[k]];
             x[k] = (p->pos[0] / p->pos[3] + 1.0f) * 0.5f * (float)WIDTH;
             y[k] = (1.0f - p->pos[1] / p->pos[3]) * 0.5f * (float)HEIGHT;
             u[k] = p->uv[0] * texW;
@@ -3969,12 +3988,13 @@ static int fused_haze_pair(unsigned i)
            layer->pass == 0 && stamp->pass == 0 && stamp->cellRuns == 0 && layer->cellRuns == 0 && !layer->depthWrite && !layer->date;
 }
 
-/* P3GXM_HAZE_FUSED: the haze group, the first run of fused_haze_pair pairs whose layers cover FUSED_HAZE_MIN_PIXELS with at most
- * FUSED_HAZE_FINE_SHARE of it finer than FUSED_HAZE_SCALE, and its bounding box (even, so it lands on whole target pixels). */
+/* P3GXM_HAZE_FUSED: the haze group, the first run of fused_haze_pair pairs that saves more than it costs at half size (FUSED_HAZE_LAYER_NS)
+ * with at most FUSED_HAZE_FINE_SHARE of its layers' area finer than FUSED_HAZE_SCALE, and its bounding box (even, so it lands on whole
+ * target pixels). */
 static struct {
     unsigned first, pairs;
-    float area, fine;
-} sFusedBest; /* P3GXM_HAZE_FUSED: the frame's longest run of fused_haze_pair pairs, for the replay's line when no group is taken */
+    float area, fine, boxPixels;
+} sFusedBest; /* P3GXM_HAZE_FUSED: the group's run, or when none is taken the frame's longest run of fused_haze_pair pairs: the replay's line */
 
 static int find_fused_haze(void)
 {
@@ -3997,13 +4017,16 @@ static int find_fused_haze(void)
             i++;
             continue;
         }
-        if (count > sFusedBest.pairs) sFusedBest.first = first, sFusedBest.pairs = count, sFusedBest.area = area, sFusedBest.fine = fine;
-        if (count > 0 && area >= FUSED_HAZE_MIN_PIXELS && fine <= area * FUSED_HAZE_FINE_SHARE && box[2] > box[0] && box[3] > box[1]) {
+        const int x0 = (int)fmaxf(0.0f, floorf(box[0])) & ~1, y0 = (int)fmaxf(0.0f, floorf(box[1])) & ~1;
+        const int x1 = ((int)fminf((float)WIDTH, ceilf(box[2])) + 1) & ~1, y1 = ((int)fminf((float)HEIGHT, ceilf(box[3])) + 1) & ~1;
+        const float boxPixels = x1 > x0 && y1 > y0 ? (float)((x1 - x0) * (y1 - y0)) : 0.0f;
+        const int taken = count > 0 && boxPixels > 0.0f && area * FUSED_HAZE_LAYER_NS >= boxPixels * FUSED_HAZE_BOX_NS + FUSED_HAZE_SCENE_NS &&
+                          fine <= area * FUSED_HAZE_FINE_SHARE;
+        if (taken || count > sFusedBest.pairs)
+            sFusedBest.first = first, sFusedBest.pairs = count, sFusedBest.area = area, sFusedBest.fine = fine, sFusedBest.boxPixels = boxPixels;
+        if (taken) {
             sHazeFirst = first;
-            sHazeBox[0] = (uint16_t)((int)fmaxf(0.0f, floorf(box[0])) & ~1);
-            sHazeBox[1] = (uint16_t)((int)fmaxf(0.0f, floorf(box[1])) & ~1);
-            sHazeBox[2] = (uint16_t)(((int)fminf((float)WIDTH, ceilf(box[2])) + 1) & ~1);
-            sHazeBox[3] = (uint16_t)(((int)fminf((float)HEIGHT, ceilf(box[3])) + 1) & ~1);
+            sHazeBox[0] = (uint16_t)x0, sHazeBox[1] = (uint16_t)y0, sHazeBox[2] = (uint16_t)x1, sHazeBox[3] = (uint16_t)y1;
             return 1;
         }
         count = 0;
@@ -4572,10 +4595,11 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
     build_programs();
     assign_programs();
-    if (P3GXM_HAZE_FUSED && sHazeLowres && !find_haze())
-        say("p3replay: haze none: fused run from draw %u, %u pairs, %.2fM of %.2fM pixels, fine %.4f of %.4f\n", sFusedBest.first, sFusedBest.pairs,
-            (double)sFusedBest.area / 1e6, (double)FUSED_HAZE_MIN_PIXELS / 1e6, sFusedBest.area > 0.0f ? (double)(sFusedBest.fine / sFusedBest.area) : 0.0,
-            (double)FUSED_HAZE_FINE_SHARE);
+    if (P3GXM_HAZE_FUSED && sHazeLowres && (!find_haze() || sHazeFused))
+        say("p3replay: fused run from draw %u, %u pairs: layers %.3fM pixels, box %.3fM, saves %.2f ms, fine %.4f of %.4f\n", sFusedBest.first,
+            sFusedBest.pairs, (double)sFusedBest.area / 1e6, (double)sFusedBest.boxPixels / 1e6,
+            (double)(sFusedBest.area * FUSED_HAZE_LAYER_NS - sFusedBest.boxPixels * FUSED_HAZE_BOX_NS - FUSED_HAZE_SCENE_NS) / 1e6,
+            sFusedBest.area > 0.0f ? (double)(sFusedBest.fine / sFusedBest.area) : 0.0, (double)FUSED_HAZE_FINE_SHARE);
     if (sHazeLowres && find_haze()) say("p3replay: haze group: draws %u to %u at %ux%u%s box %u,%u-%u,%u\n", sHazeFirst, sHazeEnd - 1,
                                          sHazeFused ? FUSED_HAZE_W : HAZE_W, sHazeFused ? FUSED_HAZE_H : HAZE_H, sHazeFused ? " fused" : "",
                                          sHazeBox[0], sHazeBox[1], sHazeBox[2], sHazeBox[3]);
