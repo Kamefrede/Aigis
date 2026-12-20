@@ -33,6 +33,11 @@ void p4diag_restart_window(void);
 extern void (*p4diag_pmu_flip_hook)(void);
 extern void (*p4diag_window_hook)(const char *keys);
 
+/* Time the game thread spent blocked on the render thread (the Vita's two-slot packet ring, live.c; the GL render thread's chunks, calls and frames, p4gl_rt.c).
+ * With P3VITA_DIAG=waits in the environment each hitch line is followed by a `p4diag: hitch waits` line: that flip's render wait, its I/O worker wait (io_worker.h),
+ * the disc reads and bytes of every thread (iso_read_at) and the flip's time none of those nor the game thread's CPU explain. Called on the game thread only. */
+void p4diag_render_wait(uint64_t ns);
+
 /* ---- the parts the test drives ---- */
 
 enum { P4DIAG_HIST = 291 }; /* 1 ms bins up to 100 ms, 10 ms bins up to 2 s; the last bin holds everything slower */

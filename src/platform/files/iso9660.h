@@ -28,5 +28,7 @@ int iso_read_at(FILE *fp, long long offset, void *dst, size_t n);
 /* Installs the positioned read iso_read_at uses (p4_os_pread: 0, -1 with errno, or -2 for a stream it cannot read through, which then goes through fseeko and
  * fread as before). A hook, not a call, because several unit tests link this file without the OS layer. */
 void iso_set_pread(int (*pread_fn)(FILE *, void *, size_t, long long));
+/* The calls of iso_read_at and the bytes they asked for, on every thread, since the start (diagnostics: p4diag's hitch waits). */
+void iso_read_counters(unsigned long long *reads, unsigned long long *bytes);
 
 #endif

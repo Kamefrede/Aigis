@@ -2,11 +2,13 @@
  * slots and hands it over at present; the render thread walks it through gxm.c and presents it. The game thread waits, at its flip's
  * first record, only while the render thread is still on the flip two before (a third buffer, the recorder's own, let it wait only at
  * present, at the cost of a multi-MB copy per flip). GXM is touched on the render thread only. */
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../platform/diag/p4diag.h"
 #include "../../platform/vita/diag_vita.h"
 #include "../../platform/vita/pmu_diag_vita.h"
 #include "gxm.h"
@@ -99,7 +101,9 @@ P4PktBuffer *p3gxm_stream_slot(void)
         start();
     }
     if (sFree >= 0 && !sHeld) {
+        const SceUInt64 start = sceKernelGetProcessTimeWide();
         sceKernelWaitSema(sFree, 1, NULL);
+        p4diag_render_wait((sceKernelGetProcessTimeWide() - start) * 1000u);
         sHeld = 1;
     }
     return &sSlot[sWrite].stream;

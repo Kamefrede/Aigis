@@ -17,6 +17,7 @@
 #endif
 
 #include "p4pc/os.h"
+#include "../platform/diag/p4diag.h"
 #include "p4gl_fence.h"
 #include "p4gl_gl.h"
 #include "p4gl_ring.h"
@@ -413,7 +414,12 @@ static RT_NOINLINE Chunk *chunk_acquire(size_t need)
                 fprintf(stderr, "p4gl: render thread: waiting 5 s for the driver to finish a chunk of commands\n");
             }
         }
-        S.freeWaitNs += SDL_GetTicksNS() - t0;
+        {
+            const uint64_t waited = SDL_GetTicksNS() - t0;
+
+            S.freeWaitNs += waited;
+            p4diag_render_wait(waited);
+        }
     }
     c = S.freeList;
     S.freeList = c->next;
@@ -519,7 +525,12 @@ static RT_NOINLINE uint64_t rpc(RpcCall *c)
         }
         SDL_UnlockMutex(S.mu);
     }
-    S.rpcWaitNs += SDL_GetTicksNS() - t0;
+    {
+        const uint64_t waited = SDL_GetTicksNS() - t0;
+
+        S.rpcWaitNs += waited;
+        p4diag_render_wait(waited);
+    }
     return c->ret;
 }
 
@@ -2138,7 +2149,12 @@ RT_NOINLINE void p4gl_rt_frame_end(void)
         }
     }
     SDL_UnlockMutex(S.mu);
-    S.fenceWaitNs += SDL_GetTicksNS() - t0;
+    {
+        const uint64_t waited = SDL_GetTicksNS() - t0;
+
+        S.fenceWaitNs += waited;
+        p4diag_render_wait(waited);
+    }
     if (S.stats && ++S.statFrames >= 1000u) {
         const double f = (double)S.statFrames;
 

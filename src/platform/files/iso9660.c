@@ -32,11 +32,21 @@ void iso_set_pread(int (*pread_fn)(FILE *, void *, size_t, long long))
     sPread = pread_fn;
 }
 
+static unsigned long long sReads, sReadBytes;
+
+void iso_read_counters(unsigned long long *reads, unsigned long long *bytes)
+{
+    *reads = __atomic_load_n(&sReads, __ATOMIC_RELAXED);
+    *bytes = __atomic_load_n(&sReadBytes, __ATOMIC_RELAXED);
+}
+
 int iso_read_at(FILE *fp, long long offset, void *dst, size_t n)
 {
     unsigned char *out = dst;
     int rc;
 
+    __atomic_add_fetch(&sReads, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&sReadBytes, n, __ATOMIC_RELAXED);
     /* A positioned read of the file itself: the stream is shared by every reader and each fseeko below dropped stdio's read-ahead, so a run of small sequential reads
      * went to the device one by one (a FUSE round trip each for an Android content:// disc). The stream's position is never relied on after a read. */
     if (sPread != NULL) {

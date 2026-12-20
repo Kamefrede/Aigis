@@ -25,6 +25,7 @@
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
+#include "../../platform/vita/diag_vita.h"
 
 #include "png.h"
 #include "support.h"
@@ -70,6 +71,21 @@ static void fail(const char *what, int code)
 
 static P3GxmMemory sMemory;
 
+/* P3VITA_DIAG=waits: the render thread's first-use work in the live frame being built, in microseconds and counts, for the slow-frame line
+ * (live_first_use). The raster and geometry times include the memory blocks they take. */
+enum { FIRST_MEMBLOCK, FIRST_RASTER, FIRST_GEOMETRY, FIRST_MESH_INDEX, FIRST_FRAGMENT_PROGRAM, FIRST_KINDS };
+static struct {
+    SceUInt64 us[FIRST_KINDS];
+    unsigned count[FIRST_KINDS];
+    size_t rasterBytes, geometryBytes;
+} sFirst;
+
+static void first_use(unsigned kind, SceUInt64 since)
+{
+    sFirst.us[kind] += sceKernelGetProcessTimeWide() - since;
+    sFirst.count[kind]++;
+}
+
 static void memory_add(size_t *now, size_t *peak, size_t bytes)
 {
     *now += bytes;
@@ -81,6 +97,7 @@ static void memory_add(size_t *now, size_t *peak, size_t bytes)
 static void *gpu_try_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAttribFlags attribs, int *err)
 {
     const SceSize align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 256 * 1024 : 4 * 1024;
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
     const SceUID uid = sceKernelAllocMemBlock("p3replay", type, (size + align - 1) & ~(align - 1), NULL);
     void *base = NULL;
 
@@ -94,6 +111,7 @@ static void *gpu_try_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemor
         const int mapErr = sceGxmMapMemory(base, (size + align - 1) & ~(align - 1), attribs);
         if (mapErr < 0) fail("sceGxmMapMemory", mapErr);
     }
+    first_use(FIRST_MEMBLOCK, start);
     return base;
 }
 
@@ -107,10 +125,12 @@ static void *gpu_alloc(SceKernelMemBlockType type, SceSize size, SceGxmMemoryAtt
 
 static void gpu_free(void *base)
 {
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
     SceKernelMemBlockInfo info = {.size = sizeof info};
     if (sceKernelGetMemBlockInfoByAddr(base, &info) >= 0) sMemory.gpuBlocks -= info.mappedSize;
     sceGxmUnmapMemory(base);
     sceKernelFreeMemBlock(sceKernelFindMemBlockByAddr(base, 0));
+    first_use(FIRST_MEMBLOCK, start);
 }
 
 /* A pool: first fit over mapped blocks, so many small copies stay out of newlib's heap (os_vita.c) and cost no memblock each. A span's
@@ -1501,7 +1521,11 @@ static void as_recorded(const Geometry *g, uint32_t bucket, uint16_t *out)
 static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *d, uint32_t *count)
 {
     const uint32_t buckets = g->head->materialCount + 1;
-    if (sMeshBucketEnd[slot] == NULL) mesh_index_block(slot, g);
+    if (sMeshBucketEnd[slot] == NULL) {
+        const SceUInt64 start = sceKernelGetProcessTimeWide();
+        mesh_index_block(slot, g);
+        first_use(FIRST_MESH_INDEX, start);
+    }
     const uint32_t *end = sMeshBucketEnd[slot];
     uint32_t first = 0;
     *count = 0;
@@ -2878,10 +2902,15 @@ static int read_capture(const uint8_t *data, size_t size)
         if (at > size) return 0;
 
         switch (chunk->tag) {
-        case P4PKT_RASTER:
+        case P4PKT_RASTER: {
+            const SceUInt64 start = sceKernelGetProcessTimeWide();
             upload_raster(asset_claim(sNextAsset++), (const P4PktRaster *)body);
+            first_use(FIRST_RASTER, start);
+            sFirst.rasterBytes += chunk->size;
             break;
+        }
         case P4PKT_GEOMETRY: {
+            const SceUInt64 start = sceKernelGetProcessTimeWide();
             const int slot = asset_claim(sNextAsset++);
             sAssetBody[slot] = geom_alloc(chunk->size);
             sAssetBodyBytes[slot] = chunk->size;
@@ -2915,6 +2944,8 @@ static int read_capture(const uint8_t *data, size_t size)
                     if (out->prelit[i * 4 + 3] < least) least = out->prelit[i * 4 + 3];
                 out->prelitAlphaMin = (float)least / 255.0f;
             }
+            first_use(FIRST_GEOMETRY, start);
+            sFirst.geometryBytes += chunk->size;
             break;
         }
         case P4PKT_RELEASE: {
@@ -3188,8 +3219,10 @@ static int program(const char *name, const char *source, int fragment, Program *
 static SceGxmFragmentProgram *fragment_program(const Program *fp, const Program *vp, const SceGxmBlendInfo *blend)
 {
     SceGxmFragmentProgram *out = NULL;
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
     const int err = sceGxmShaderPatcherCreateFragmentProgram(sPatcher, fp->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, blend, vp->gxp, &out);
     if (err < 0) fail("sceGxmShaderPatcherCreateFragmentProgram", err);
+    first_use(FIRST_FRAGMENT_PROGRAM, start);
     sFragmentProgramsMade++;
     return out;
 }
@@ -5249,10 +5282,32 @@ static void context_acquire(unsigned serial)
 #endif
 }
 
+/* P3VITA_DIAG=waits: a render-thread frame of this long or longer gets a `p3gxm: slow frame` line (the game thread waits for its slot behind it). */
+#define LIVE_SLOW_US 100000u
+
+static int live_waits(void)
+{
+    static int on = -1;
+    if (on < 0) on = p3vita_diag("waits");
+    return on;
+}
+
+static void live_first_use(uint32_t flip, SceUInt64 start, SceUInt64 fenced, SceUInt64 end)
+{
+    const double ms = 1.0 / 1000.0;
+    say("p3gxm: slow frame flip=%u render %.1f ms (fence %.1f ms): memblocks %u %.1f ms, rasters %u %.1f ms %zu KiB, geometry %u %.1f ms %zu KiB, mesh index %u %.1f ms, "
+        "fragment programs %u %.1f ms\n",
+        (unsigned)flip, (double)(end - start) * ms, (double)(fenced - start) * ms, sFirst.count[FIRST_MEMBLOCK], (double)sFirst.us[FIRST_MEMBLOCK] * ms,
+        sFirst.count[FIRST_RASTER], (double)sFirst.us[FIRST_RASTER] * ms, sFirst.rasterBytes / 1024, sFirst.count[FIRST_GEOMETRY],
+        (double)sFirst.us[FIRST_GEOMETRY] * ms, sFirst.geometryBytes / 1024, sFirst.count[FIRST_MESH_INDEX], (double)sFirst.us[FIRST_MESH_INDEX] * ms,
+        sFirst.count[FIRST_FRAGMENT_PROGRAM], (double)sFirst.us[FIRST_FRAGMENT_PROGRAM] * ms);
+}
+
 void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
 {
     const SceUInt64 start = sceKernelGetProcessTimeWide();
     const unsigned serial = sLiveSerial + 1;
+    memset(&sFirst, 0, sizeof sFirst);
 #if P3GXM_AUDIT
     if (!sFenceSkip && serial > sInflight) fence_wait(serial - sInflight);
 #else
@@ -5279,7 +5334,9 @@ void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
         say_alpha_tests("p3gxm");
         say_programs("p3gxm");
     }
-    if (sLiveTiming) live_account(start, fenced, queued, sceKernelGetProcessTimeWide());
+    const SceUInt64 end = sceKernelGetProcessTimeWide();
+    if (sLiveTiming) live_account(start, fenced, queued, end);
+    if (end - start >= LIVE_SLOW_US && live_waits()) live_first_use(flip, start, fenced, end);
 }
 
 void p3gxm_live_rewind_assets(void) { sNextAsset = sLiveFirstAsset; }
@@ -5287,10 +5344,14 @@ void p3gxm_live_rewind_assets(void) { sNextAsset = sLiveFirstAsset; }
 int p3gxm_live_shot(const char *path)
 {
     if (sLiveFrames == 0) return -1;
+    const SceUInt64 start = sceKernelGetProcessTimeWide();
     sceGxmFinish(sCtx);
     sceGxmDisplayQueueFinish();
+    const SceUInt64 idle = sceKernelGetProcessTimeWide();
     const int err = png_write_opaque(path, (const uint8_t *)sLiveMem[sLiveBuffer], WIDTH, HEIGHT, WIDTH * 4);
-    say("p3gxm: shot %s of frame %u (%d)\n", path, sLiveFrames, err);
+    const SceUInt64 written = sceKernelGetProcessTimeWide();
+    say("p3gxm: shot %s of frame %u (%d): idle in %.1f ms, written in %.1f ms\n", path, sLiveFrames, err, (double)(idle - start) / 1000.0,
+        (double)(written - idle) / 1000.0);
     return err;
 }
 

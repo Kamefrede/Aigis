@@ -29,6 +29,8 @@
 #endif
 
 #include "../config/p4cfg.h"
+#include "../files/io_worker.h"
+#include "../files/iso9660.h"
 #include "../config/p4iso.h"
 #include "p4pc/build_id.h"
 #include "../sound/p4snd.h"
@@ -88,7 +90,11 @@ static struct {
     uint64_t audio_xruns, audio_starved, audio_grown, audio_device_callbacks;
     int audio_device, audio_aaudio;
     char build[200];
-} D = {.active = -1};
+    /* P3VITA_DIAG=waits (p4diag_render_wait): the counters' totals at the last flip; waits: -1 unknown */
+    int waits;
+    uint64_t render_wait_ns, last_render_wait_ns;
+    unsigned long long last_io_wait_ns, last_reads, last_read_bytes;
+} D = {.active = -1, .waits = -1};
 
 static void say(const char *fmt, ...)
 {
@@ -99,6 +105,29 @@ static void say(const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
+}
+
+void p4diag_render_wait(uint64_t ns)
+{
+    D.render_wait_ns += ns;
+}
+
+/* P3VITA_DIAG is a comma-separated list (src/platform/vita/diag_vita.c reads it too). */
+static int waits_on(void)
+{
+    if (D.waits < 0) {
+        const char *at = getenv("P3VITA_DIAG");
+
+        D.waits = 0;
+        while (at != NULL && *at != '\0') {
+            if (strncmp(at, "waits", 5) == 0 && (at[5] == ',' || at[5] == '\0')) {
+                D.waits = 1;
+            }
+            at = strchr(at, ',');
+            at = at != NULL ? at + 1 : NULL;
+        }
+    }
+    return D.waits;
 }
 
 int p4diag_active(void)
@@ -1086,6 +1115,12 @@ static void on_frame(unsigned flip)
     const uint64_t now = p4_os_now_ns();
     uint64_t cpu = 0;
     const int have_cpu = p4_os_thread_cpu_ns(&cpu) == 0;
+    unsigned long long queued = 0, ready = 0, io_wait_ns = 0, reads = 0, read_bytes = 0;
+
+    if (waits_on()) {
+        p4_io_counters(&queued, &ready, &io_wait_ns);
+        iso_read_counters(&reads, &read_bytes);
+    }
 
     if (p4diag_pmu_flip_hook != NULL) {
         p4diag_pmu_flip_hook();
@@ -1110,6 +1145,14 @@ static void on_frame(unsigned flip)
 
                 p4diag_area_format(&D.area, area, sizeof area);
                 say("hitch t=%.1fs area=\"%s\": one flip took %.0f ms, %.0f ms of it game-thread CPU", seconds(now), area, (double)dt / 1e6, (double)busy / 1e6);
+                if (waits_on()) {
+                    const uint64_t render = D.render_wait_ns - D.last_render_wait_ns;
+                    const uint64_t io = io_wait_ns - D.last_io_wait_ns;
+                    const uint64_t explained = busy + render + io;
+
+                    say("hitch waits flip=%u: render %.1f ms, io-worker %.1f ms, unexplained %.1f ms; disc reads %llu, %llu KiB", flip, (double)render / 1e6,
+                        (double)io / 1e6, dt > explained ? (double)(dt - explained) / 1e6 : 0.0, reads - D.last_reads, (read_bytes - D.last_read_bytes) / 1024);
+                }
                 D.hitch_lines++;
                 D.last_hitch_ns = now;
             }
@@ -1122,6 +1165,10 @@ static void on_frame(unsigned flip)
     }
     D.last_ns = now;
     D.last_cpu_ns = cpu;
+    D.last_render_wait_ns = D.render_wait_ns;
+    D.last_io_wait_ns = io_wait_ns;
+    D.last_reads = reads;
+    D.last_read_bytes = read_bytes;
     D.have_last = 1;
     D.have_cpu = have_cpu;
     if (flip % AREA_EVERY == 0) {
