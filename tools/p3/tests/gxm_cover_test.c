@@ -178,6 +178,35 @@ int main(void)
     }
     assert(gxm_cell_edge(-INFINITY, 640, 960) == gxm_cell_edge(-4096.0f, 640, 960) && gxm_cell_edge(NAN, 640, 960) == gxm_cell_edge(-4096.0f, 640, 960));
     assert(gxm_cell_edge(1e9f, 640, 960) == gxm_cell_edge(4096.0f, 640, 960));
+    {
+        /* boss-2916's darkening: 8 x 7 tiles from pixel -1 to 961 and 545, each a strip of four vertices. Together they hold the target;
+         * less one tile, or a tile that misses a column, they do not. */
+        const float xs[9] = {-1, 120, 240, 360, 480, 600, 720, 840, 961}, ys[8] = {-1, 78, 155, 233, 311, 389, 466, 545};
+        uint16_t box[56][4];
+        unsigned n = 0;
+        for (int j = 0; j < 7; j++)
+            for (int i = 0; i < 8; i++, n++) {
+                float v[4][4];
+                const float at[4][2] = {{xs[i], ys[j]}, {xs[i + 1], ys[j]}, {xs[i], ys[j + 1]}, {xs[i + 1], ys[j + 1]}};
+                for (int k = 0; k < 4; k++) v[k][0] = at[k][0] / 480.0f - 1.0f, v[k][1] = 1.0f - at[k][1] / 272.0f, v[k][2] = 0.0f, v[k][3] = 1.0f;
+                const float *const p[6] = {v[0], v[1], v[2], v[1], v[2], v[3]};
+                assert(gxm_rect_pixels(p, 960, 544, box[n]));
+            }
+        assert(box[0][0] == 0 && box[0][1] == 0 && box[0][2] == 120 && box[1][0] == 120 && box[55][2] == 960 && box[55][3] == 544);
+        const uint16_t whole[4] = {0, 0, 960, 544}, part[4] = {100, 70, 300, 200}, none[4] = {0, 0, 0, 0};
+        assert(gxm_boxes_cover((const uint16_t (*)[4])box, 56, whole) && gxm_boxes_cover((const uint16_t (*)[4])box, 56, part));
+        assert(!gxm_boxes_cover((const uint16_t (*)[4])box, 55, whole) && !gxm_boxes_cover((const uint16_t (*)[4])box, 56, none));
+        box[9][2]--;
+        assert(!gxm_boxes_cover((const uint16_t (*)[4])box, 56, whole));
+        /* Not a rectangle: a diagonal not shared, or a slanted side. */
+        float v[4][4] = {{-1, 1, 0, 1}, {1, 1, 0, 1}, {-1, -1, 0, 1}, {1, -1, 0, 1}};
+        const float *const apart[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
+        uint16_t b[4];
+        assert(!gxm_rect_pixels(apart, 960, 544, b));
+        v[3][0] = 0.5f;
+        const float *const slanted[6] = {v[0], v[1], v[2], v[1], v[2], v[3]};
+        assert(!gxm_rect_pixels(slanted, 960, 544, b));
+    }
     puts("gxm_cover_test: ok");
     return 0;
 }

@@ -2382,15 +2382,13 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     d->cellRunEnd = runEnd;
 }
 
-/* A cut draw that drop_unseen leaves triangles out of stays cut. Its triangles left out have alpha 0 at every fragment, so inside its cells
- * they change nothing either: a run left out whole goes, its cells with it, and a run left out in part is drawn whole. bossfine-2819's haze
- * has a draw of 25 sprites, one of them at alpha 0, which uncut shaded 3.8 M fragments for 0.7 M inside its cells.
- * Drawn uncut, the kept triangles blended their float alpha wherever a texel above 0 reaches, also under the GS's first step (cut_to_cells):
- * bossfine-2813 had 95 pixels 1 level off when the cut kept its dead level. So it is cut at level 0 (anyAlpha), where every fragment left
- * out has alpha 0 exactly. Whether drop_unseen leaves a triangle out depends on the draws after it, so alpha_reads cuts each Im3D draw, once:
- * cut at load at its dead level and again, the boss's haze was cut twice a frame. The level 0 cut is the one the two cuts ended on: it
- * holds only where the dead level's would (its cells cover at least as much of the texture, and the bands of any level number at most the
- * texture's height and one), and where neither holds the draw stays uncut. */
+/* A cut draw that drop_unseen leaves triangles out of stays cut, at the level it is cut at when none is left out: its triangles left out
+ * have alpha 0 at every fragment and add nothing to its largest vertex alpha, so they change neither its dead level nor any colour inside
+ * its cells. A run left out whole goes, its cells with it, and a run left out in part is drawn whole. bossfine-2819's haze has a draw of 25
+ * sprites, one of them at alpha 0, which uncut shaded 3.8 M fragments for 0.7 M inside its cells. Whether drop_unseen leaves a triangle
+ * out depends on the draws after it, so alpha_reads cuts each Im draw once, when it knows. Until the guardian's screen-wide darkening
+ * (rect_pixels) let drop_unseen thin the boss's haze, a thinned Im3D draw was cut at level 0, as its uncut float alpha had drawn it; the dead
+ * level is the GS's own (a fragment under its first step changes nothing) and the level every other Im3D draw is cut at. */
 
 /* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their cells moved
  * down to match; seen goes. */
@@ -2437,13 +2435,35 @@ static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
     return (int)triangles;
 }
 
+/* Draw d's pixel box (cover.h gxm_rect_pixels), when it writes alpha at every pixel of it, whatever was there: a draw corner_triangles
+ * would take, of two triangles making a rectangle. boss-2916 darkens the whole screen after the guardian's haze with 56 such tiles. */
+static int rect_pixels(const Draw *d, uint16_t box[4])
+{
+    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
+    if (triangle_count(d->primitive, d->indexCount) != 2) return 0;
+    uint16_t corner[2][3];
+    triangle_corners(d->primitive, d->indices, d->indexCount, corner);
+    const ImVertex *v = d->vertices;
+    const float *const p[6] = {v[corner[0][0]].pos, v[corner[0][1]].pos, v[corner[0][2]].pos,
+                               v[corner[1][0]].pos, v[corner[1][1]].pos, v[corner[1][2]].pos};
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    return gxm_rect_pixels(p, (float)width, (float)height, box);
+}
+
+/* The most rectangles AlphaAhead keeps since the last read (gxm_boxes_cover takes 64). */
+#define ALPHA_RECTS 64
+
 /* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
- * empty when x1 <= x0), and the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover
- * together rewrites them all at the earlier one). */
+ * empty when x1 <= x0); the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover together
+ * rewrites them all at the earlier one); and the rectangles drawn since the last read (rect_pixels: a set of them that holds the box
+ * rewrites it all). */
 typedef struct {
     uint16_t read[4];
     GxmCornerTriangle corner[4];
     uint8_t corners;
+    uint8_t rects;
+    uint16_t rect[ALPHA_RECTS][4];
 } AlphaAhead;
 
 static void box_union(uint16_t box[4], const uint16_t add[4])
@@ -2474,9 +2494,14 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->corner[corner[t].missing] = corner[t];
         a->corners |= (uint8_t)(1u << corner[t].missing);
     }
+    if (!rewrites && a->rects < ALPHA_RECTS && rect_pixels(d, a->rect[a->rects])) {
+        a->rects++;
+        rewrites = gxm_boxes_cover((const uint16_t (*)[4])a->rect, a->rects, a->read);
+    }
     if (rewrites) {
         memset(a->read, 0, sizeof a->read);
         a->corners = 0;
+        a->rects = 0;
     }
     /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments); a feedback draw and a draw
      * blended by Ad, other than a stamp's layer, wherever they land. */
@@ -2484,6 +2509,7 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     else if (d->feedback || ((d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp)) memcpy(a->read, whole, sizeof whole);
     else return;
     a->corners = 0;
+    a->rects = 0;
 }
 
 /* Leaves out (Draw.seen) the triangles of an Im triangle list that write only an alpha, when no later draw reads its alpha and it writes no
@@ -2575,6 +2601,7 @@ static void alpha_reads(void)
         const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
         memcpy(ahead[p].read, whole, sizeof whole);
         ahead[p].corners = 0;
+        ahead[p].rects = 0;
     }
     for (unsigned i = sDrawCount; i-- > 0;) {
         Draw *d = &sDraws[i];
@@ -2588,13 +2615,13 @@ static void alpha_reads(void)
         }
         const int unread = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         if (unread) drop_unseen(d);
-        /* Cut once, at level 0 for an Im3D draw drop_unseen leaves triangles out of, then kept to its runs that keep a triangle
-         * (keep_seen_runs), and for an Im2D draw where no later draw reads its alpha (writing it again would cost what the cut saves). */
+        /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
+         * where no later draw reads its alpha (writing it again would cost what the cut saves). */
         const int thinned = d->seen != NULL && d->seenCount != 0;
         if (d->kind == IM3D || (d->kind == IM2D && unread)) {
             unsigned width, height;
             target_size(d->pass, &width, &height);
-            cut_to_cells(d, d->cutTexture, (int)width, (int)height, d->kind == IM2D || thinned);
+            cut_to_cells(d, d->cutTexture, (int)width, (int)height, d->kind == IM2D);
         }
         if (thinned && d->cellRuns != 0) keep_seen_runs(d);
         d->restoreAlpha = d->cellRuns != 0 && !unread;

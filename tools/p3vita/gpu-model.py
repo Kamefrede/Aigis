@@ -39,7 +39,7 @@ triangle list blended by As, with no test and no depth write, is drawn run by ru
 above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under its largest vertex alpha), which a stencil draw with the
 fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells), and so is such an Im2D list, at
 level 0, where no later draw reads its alpha; one that drop_unseen leaves
-triangles out of is cut at level 0 instead, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
+triangles out of is cut at the same level, less its runs left out whole (gxm.c keep_seen_runs); where a later draw reads its alpha,
 the run of such draws is drawn again after its last, alpha alone, blending off, run by run in reverse, a pixel shaded by the first run to
 reach it, less each run inside the outline of a run drawn before it and farther (gxm.c restore_alpha, cover.h gxm_run_hides).
 `--fuse MODE` draws main as built with gxm.c P3GXM_FUSE (raw by default, as main builds; off: two draws): each stamp and layer pair that gxm.c fuse_pairs
@@ -594,7 +594,6 @@ class Capture:
                 # gxm.c add_im: an Im2D draw cut at level 0, its float alpha 0 outside its cells
                 raster = r if d.textured and isinstance(r, Raster) else None
                 d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, [0.0] * vc, raster, data, tsize, any_alpha=True)
-                d.any_cut = (d.cut_cells, d.cut_runs, getattr(d, "cut_pixels", 0.0))
         if tag == 10:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
@@ -604,11 +603,6 @@ class Capture:
             if raster is not None and prim == 4 and all(p[3] > 0.0 for p in pos):
                 d.texel_spans = texel_spans(triangle_corners(prim, idx), pos, uv, raster.width, raster.height, tsize)
             d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
-            if d.cut_cells is not None:
-                # gxm.c alpha_reads cuts again at level 0 a cut draw that drop_unseen leaves triangles out of
-                at_dead = d.cut_runs, d.cut_pixels
-                d.any_cut = (cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize, any_alpha=True), d.cut_runs, d.cut_pixels)
-                d.cut_runs, d.cut_pixels = at_dead
         if d.date:
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -1357,6 +1351,57 @@ def corner_triangles(d, size):
     return out
 
 
+def rect_pixels(d, size):
+    """gxm.c rect_pixels (cover.h gxm_rect_pixels): for a draw corner_triangles would take whose two triangles make an axis-aligned
+    rectangle, sharing its diagonal vertex for vertex, the pixel box (x0, y0, x1, y1) of the pixels whose centres lie inside it by 1/64 of
+    a pixel or more, cut to the target; None for any other draw."""
+    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0] != 0 \
+            or d.im_order is None:
+        return None
+    prim, idx, pos = d.im_order
+    corners = triangle_corners(prim, list(idx))
+    if len(corners) != 2:
+        return None
+    p = [tuple(pos[k]) for t in corners for k in t]
+    shared = [(a, b) for a in range(3) for b in range(3) if p[a] == p[3 + b]]
+    if len(shared) != 2 or any(v[3] != 1.0 for v in p):
+        return None
+    w, h = size
+    xy = [(f32(f32(f32(v[0] / v[3]) + 1.0) * 0.5 * w), f32(f32(1.0 - f32(v[1] / v[3])) * 0.5 * h)) for v in p]
+    if len(set(xy[:3])) != 3 or len(set(xy[3:])) != 3:
+        return None
+    xs, ys = sorted(set(x for x, _ in xy)), sorted(set(y for _, y in xy))
+    (a0, _), (a1, _) = shared
+    if len(xs) != 2 or len(ys) != 2 or xy[a0][0] == xy[a1][0] or xy[a0][1] == xy[a1][1]:
+        return None
+    margin = 1.0 / 64.0
+
+    def span(lo, hi, n):
+        return max(0, min(n, math.ceil(lo - 0.5 + margin))), max(0, min(n, math.floor(hi - 0.5 - margin) + 1))
+    (x0, x1), (y0, y1) = span(xs[0], xs[1], w), span(ys[0], ys[1], h)
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+
+
+def boxes_cover(boxes, of):
+    """cover.h gxm_boxes_cover: every pixel of box `of` lies in one of `boxes`."""
+    if of[2] <= of[0] or of[3] <= of[1]:
+        return False
+    inside = sum(max(0, min(b[2], of[2]) - max(b[0], of[0])) * max(0, min(b[3], of[3]) - max(b[1], of[1])) for b in boxes)
+    if inside < (of[2] - of[0]) * (of[3] - of[1]):
+        return False
+    xs = sorted({of[0], of[2]} | {c for b in boxes for c in (b[0], b[2]) if of[0] < c < of[2]})
+    ys = sorted({of[1], of[3]} | {c for b in boxes for c in (b[1], b[3]) if of[1] < c < of[3]})
+    if (len(xs) - 1) * (len(ys) - 1) > RECT_CELLS:
+        return False
+    return all(any(b[0] <= xs[i] and xs[i + 1] <= b[2] and b[1] <= ys[j] and ys[j + 1] <= b[3] for b in boxes)
+               for i in range(len(xs) - 1) for j in range(len(ys) - 1))
+
+
+# gxm.c AlphaAhead: the most rectangles kept since the last read; cover.h gxm_boxes_cover: the most cells it checks
+RECTS = 64
+RECT_CELLS = 1024
+
+
 def box_union(box, add):
     """gxm.c box_union: the box holding both (an empty one, x1 <= x0 or y1 <= y0, adds nothing)."""
     if add[2] <= add[0] or add[3] <= add[1]:
@@ -1416,11 +1461,11 @@ def depth_reads(cap):
 
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
-    whose alpha some later draw reads before a rewrite: a colour clear, or two corner triangles missing opposite corners on one diagonal,
-    rewrite it all; a DATE draw reads its box, a feedback draw or one blended by Ad (other than a stamp's layer) the whole target. A draw
+    whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
+    rectangles drawn since the last read that together hold the box (rect_pixels, boxes_cover), rewrite it all; a DATE draw reads its box, a feedback draw or one blended by Ad (other than a stamp's layer) the whole target. A draw
     writing alpha alone that no stamp's layer reads gets that box (alpha_read); a stamp's layer learns whether it is empty (alpha_rewritten):
     a cut layer then leaves out its alpha redraw."""
-    ahead = {t: [(0, 0) + size, {}] for t, size in cap.targets.items()}
+    ahead = {t: [(0, 0) + size, {}, []] for t, size in cap.targets.items()}
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
         a = ahead[d.target]
@@ -1432,17 +1477,14 @@ def alpha_reads(cap):
         d.seen = None
         if empty:
             drop_unseen(d)
-        d.cells = d.cut_cells if d.seen is None or d.seen_indices == 0 else None
+        d.cells = d.cut_cells
         d.cell_runs = d.cut_runs
         if d.cut_cells is not None and d.seen is not None and d.seen_indices:
-            # gxm.c alpha_reads: cut again at level 0, then keep_seen_runs, less the runs drop_unseen left out whole
-            cells, runs, pixels = d.any_cut
-            if cells is not None:
-                kept = [k for k, (a, b) in enumerate(runs) if any(t in d.seen_kept for t in range(a, b))]
-                d.cells = [cells[k] for k in kept]
-                d.cell_runs = [runs[k] for k in kept]
-                d.cut_pixels = pixels
-                d.seen = None
+            # gxm.c alpha_reads: keep_seen_runs, the runs drop_unseen left out whole left out
+            kept = [k for k, (a, b) in enumerate(d.cut_runs) if any(t in d.seen_kept for t in range(a, b))]
+            d.cells = [d.cut_cells[k] for k in kept]
+            d.cell_runs = [d.cut_runs[k] for k in kept]
+            d.seen = None
         if d.kind == IM2D and d.cells is not None and not empty:
             # gxm.c alpha_reads: an Im2D draw whose alpha a later draw reads is drawn uncut
             d.cells = None
@@ -1458,15 +1500,19 @@ def alpha_reads(cap):
                 break
             rewrites = a[1].get(missing ^ 3) == ends
             a[1][missing] = ends
+        rect = None if rewrites else rect_pixels(d, (w, h))
+        if rect is not None and len(a[2]) < RECTS:
+            a[2].append(rect)
+            rewrites = boxes_cover(a[2], a[0])
         if rewrites:
-            a[0], a[1] = (0, 0, 0, 0), {}
+            a[0], a[1], a[2] = (0, 0, 0, 0), {}, []
         if d.date:
             a[0] = box_union(a[0], d.box)
         elif d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
             a[0] = (0, 0, w, h)
         else:
             continue
-        a[1] = {}
+        a[1], a[2] = {}, []
 
 
 def split_by_polygon(triangles, poly):

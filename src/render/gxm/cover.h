@@ -84,6 +84,88 @@ static inline int gxm_corner_triangles_cover(const GxmCornerTriangle *a, const G
     return same || swapped;
 }
 
+/* The pixel box (x0, y0, x1, y1, x1 and y1 past the last) a rectangle with sides along the axes fills on a w x h target: two triangles,
+ * vertices p (clip x, y, z, w at w 1; three a triangle, in order), that share its diagonal vertex for vertex, so the rasteriser's fill rule
+ * gives each pixel on it to exactly one of them. The box holds the pixels whose centres lie inside it by 1/64 of a pixel or more, cut to
+ * the target. Returns 0 for any other shape, or when it holds no pixel. */
+static inline int gxm_rect_pixels(const float *const p[6], float w, float h, uint16_t box[4])
+{
+    int shared = 0, diagonal[2] = {0, 0};
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++)
+            if (memcmp(p[a], p[3 + b], 4 * sizeof *p[a]) == 0) {
+                if (shared < 2) diagonal[shared] = a;
+                shared++;
+            }
+    if (shared != 2) return 0;
+    float x[6], y[6];
+    for (int k = 0; k < 6; k++) {
+        if (p[k][3] != 1.0f) return 0;
+        x[k] = (p[k][0] / p[k][3] + 1.0f) * 0.5f * w;
+        y[k] = (1.0f - p[k][1] / p[k][3]) * 0.5f * h;
+    }
+    for (int t = 0; t < 6; t += 3)
+        for (int a = t; a < t + 3; a++)
+            if (x[a] == x[t + (a - t + 1) % 3] && y[a] == y[t + (a - t + 1) % 3]) return 0;
+    const float x0 = gxm_minf(x[0], gxm_minf(x[1], x[2])), x1 = gxm_maxf(x[0], gxm_maxf(x[1], x[2]));
+    const float y0 = gxm_minf(y[0], gxm_minf(y[1], y[2])), y1 = gxm_maxf(y[0], gxm_maxf(y[1], y[2]));
+    for (int k = 0; k < 6; k++)
+        if ((x[k] != x0 && x[k] != x1) || (y[k] != y0 && y[k] != y1)) return 0;
+    const int a = diagonal[0], b = diagonal[1];
+    if (x0 == x1 || y0 == y1 || x[a] == x[b] || y[a] == y[b]) return 0;
+    const float margin = 1.0f / 64.0f;
+    const float at[4] = {gxm_ceilf(x0 - 0.5f + margin), gxm_ceilf(y0 - 0.5f + margin), gxm_floorf(x1 - 0.5f - margin) + 1.0f, gxm_floorf(y1 - 0.5f - margin) + 1.0f};
+    const float size[4] = {w, h, w, h};
+    for (int k = 0; k < 4; k++) box[k] = (uint16_t)gxm_minf(gxm_maxf(at[k], 0.0f), size[k]);
+    return box[2] > box[0] && box[3] > box[1];
+}
+
+/* The most cells gxm_boxes_cover checks: past it, it answers 0. */
+#define GXM_BOXES_CELLS 1024
+
+/* 1 when every pixel of box `of` lies in one of the count boxes (pixel boxes as gxm_rect_pixels makes them, count at most 64). It splits
+ * `of` at every box edge inside it and asks each cell for a box holding it; first, the boxes' areas inside `of` must add up to its own. */
+static inline int gxm_boxes_cover(const uint16_t (*box)[4], unsigned count, const uint16_t of[4])
+{
+    if (of[2] <= of[0] || of[3] <= of[1] || count > 64u) return 0;
+    uint32_t inside = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const int w = (box[i][2] < of[2] ? box[i][2] : of[2]) - (box[i][0] > of[0] ? box[i][0] : of[0]);
+        const int h = (box[i][3] < of[3] ? box[i][3] : of[3]) - (box[i][1] > of[1] ? box[i][1] : of[1]);
+        if (w > 0 && h > 0) inside += (uint32_t)w * (uint32_t)h;
+    }
+    if (inside < (uint32_t)(of[2] - of[0]) * (uint32_t)(of[3] - of[1])) return 0;
+    uint16_t edge[2][130];
+    unsigned edges[2] = {0, 0};
+    for (int axis = 0; axis < 2; axis++) {
+        uint16_t *e = edge[axis];
+        e[edges[axis]++] = of[axis];
+        e[edges[axis]++] = of[axis + 2];
+        for (unsigned i = 0; i < count; i++)
+            for (int side = 0; side < 4; side += 2)
+                if (box[i][axis + side] > of[axis] && box[i][axis + side] < of[axis + 2]) e[edges[axis]++] = box[i][axis + side];
+        unsigned kept = 0;
+        for (unsigned i = 0; i < edges[axis]; i++) {
+            unsigned at = kept;
+            while (at > 0 && e[at - 1] > e[i]) at--;
+            if (at > 0 && e[at - 1] == e[i]) continue;
+            const uint16_t value = e[i];
+            memmove(e + at + 1, e + at, (kept - at) * sizeof *e);
+            e[at] = value;
+            kept++;
+        }
+        edges[axis] = kept;
+    }
+    if ((edges[0] - 1u) * (edges[1] - 1u) > GXM_BOXES_CELLS) return 0;
+    for (unsigned i = 0; i + 1 < edges[0]; i++)
+        for (unsigned j = 0; j + 1 < edges[1]; j++) {
+            unsigned k = 0;
+            while (k < count && !(box[k][0] <= edge[0][i] && edge[0][i + 1] <= box[k][2] && box[k][1] <= edge[1][j] && edge[1][j + 1] <= box[k][3])) k++;
+            if (k == count) return 0;
+        }
+    return 1;
+}
+
 /* 1 when every point of the box [lo, hi] in geometry space lands beyond one side plane of the view (clip x or y past w or -w), placed by
  * rows (3 x 4, geometry to world, as gxm.c's bone palette) and seen through clip (4 x 4 rows, world to clip): a triangle within it has no
  * pixel, whatever the GPU clips it against, since clipping keeps a point within the convex hull of its triangle's vertices. Each corner must
