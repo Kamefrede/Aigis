@@ -45,7 +45,9 @@ prints one line per finished step on stderr (`[input_script] line 22 ok flip=438
 | `near=X,Z,R`, `event=N`, `flip=N`, `word=ADDR[>OFF..]:VALUE` | the hero's last controller position (from `p4pc_hero_log`; it updates only while he moves), the field event task's state, "at least this flip", any game word (`>` follows a pointer; `:!V` not equal) |
 
 Every wait must hold on `stable` consecutive flips (default 2, 4 with `control`) and has a `timeout` in flips (default 6000). A timeout prints the step, the state, every
-condition (yes/NO), the first 40 task names and the last 8 game lines, and exits with code 4:
+condition (yes/NO), the first 40 task names and the last 8 game lines, and exits with code 4. The game lines are kept only when a step of the
+script waits on one (`proc=`, `proc_end=`, `log=`): formatting each print a second time cost a scripted run up to 0.8 M game-thread
+instructions on a floor-load flip that a player run never pays. A timeout looks like this:
 
 ```
 p4pc: INPUT_SCRIPT FAIL line 36 (step 23): TIMEOUT: wait menu=townmap timeout=1500
