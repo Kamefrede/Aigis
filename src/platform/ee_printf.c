@@ -337,6 +337,25 @@ int p4pf_snprintf(char *buf, size_t cap, const char *fmt, ...)
  * the guest memory and the script ring (p4pc_input_script_log_line gets the unstamped text) see no difference. */
 extern uint32_t p4pc_flip_count(void) __attribute__((weak));
 
+/* On the Vita the TTY is off unless P3VITA_DIAG names `tty` (diag_vita.h): the call returns 0 before any formatting. A player never reads these lines. On a boss
+ * floor load (Vita3K block counts) they cost the game thread 1.1-1.6 M instructions in one flip: 0.45-0.66 M the TTY, the rest the input script's ring, which a
+ * player run without a script never feeds. No decomp site reads printf's value. The PC builds keep the TTY: the oracle tools (ttycmp.py, dayloop.py, btlroute.py)
+ * read it. The callers feed the input script's ring, so `wait proc=` and `wait log=` see the lines either way. */
+#ifdef __vita__
+#include "vita/diag_vita.h"
+
+static int tty_wanted(void)
+{
+    static int wanted = -1;
+
+    if (wanted < 0)
+        wanted = p3vita_diag("tty");
+    return wanted;
+}
+#else
+static int tty_wanted(void) { return 1; }
+#endif
+
 int p4pc_tty_vprintf(const char *fmt, unsigned mask, va_list ap)
 {
     static int on = -1;
@@ -345,6 +364,8 @@ int p4pc_tty_vprintf(const char *fmt, unsigned mask, va_list ap)
     int n, len;
     const char *p, *end;
 
+    if (!tty_wanted())
+        return 0;
     if (on < 0) {
         const char *e = getenv("P4PC_TTY_FLIP");
         on = e != NULL && e[0] != '\0' && e[0] != '0' && p4pc_flip_count != NULL;

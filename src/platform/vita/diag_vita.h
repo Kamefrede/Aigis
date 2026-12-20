@@ -5,7 +5,8 @@
  *   heartbeat  heartbeat.log beside orpheus.log, one synced line a second (heartbeat_vita.h)
  *   memory     the memory high-water marks in orpheus.log (memory_vita.h)
  *   pmu        the Cortex-A9 counters per thread, through the p3pmu.skprx plugin (pmu_diag_vita.h)
- *   powertick  sceKernelPowerTick once a second (power_vita.h) */
+ *   powertick  sceKernelPowerTick once a second (power_vita.h)
+ *   tty        the game's own debug prints (printf, scePrintf, vprintf) in orpheus.log (src/platform/ee_printf.c) */
 #ifndef P4PC_VITA_DIAG_VITA_H
 #define P4PC_VITA_DIAG_VITA_H
 

@@ -107,12 +107,10 @@ int func_005288c8(char *buf, const char *fmt, va_list ap)
 }
 
 /* p4only_func_00446e88 is vprintf: retail passes the reent's stdout (*(0x00782F30) + 8) and its two
- * arguments to vfprintf. Output flushes as in func_005225a8. */
+ * arguments to vfprintf. It is the game's TTY like func_005225a8. */
 int p4only_func_00446e88(const char *fmt, va_list ap)
 {
-    int n = p4pc_ee_vfprintf(stdout, fmt, 0, ap);
-    fflush(stdout);
-    return n;
+    return p4pc_tty_vprintf(fmt, 0, ap);
 }
 
 int func_00523ac8(char *buf, const char *fmt, ...)
