@@ -1938,9 +1938,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
     for t in passes:
         if restoring[t]:
             restore_alpha(t)
-    for plist in passes.values():
+    for t, plist in passes.items():
         for p in plist:
-            p.under = p.draw.haze_under
+            # the composite's depth leaves out the group's draws on the main target; the haze target's copies of them are drawn untested
+            p.under = p.draw.haze_under if t != HAZE else None
             if p.draw.kind == MESH:
                 p.instructions = program_instructions(p.draw, as_of)
     return passes

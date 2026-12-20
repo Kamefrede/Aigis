@@ -456,7 +456,7 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)
 /* The haze scene, the composite and the full-size layers in front of it cost a few ms (gpu-model.py --haze-lowres), so only a group whose
  * cut draws cover this many pixels inside their cells (Draw.cutPixels, off-screen parts too) pays them back: the bossfine-2813 to -2828
- * groups, 6.6 M pixels and over, save 5.0 to 13.6 ms at a quarter. */
+ * groups, 6.6 M pixels and over, save 4.2 to 12.4 ms at a quarter. */
 #define HAZE_MIN_PIXELS 6.0e6f
 /* Where a texel spans fewer than P3GXM_HAZE_SCALE pixels along some direction, the target samples the texture more coarsely than its
  * texels and loses their detail, so find_haze takes a group only when that is at most this share of its triangles' area (haze_area). The
