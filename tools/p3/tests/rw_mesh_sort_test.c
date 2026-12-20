@@ -203,6 +203,7 @@ static void test_sort(void)
     RwRaster rasters[6];
     RwTexture textures[6];
     static RpMaterial materials[MAX_TRIS];
+    RpBuildMeshTriangle follow[17];
     int trial, i;
     for (trial = 0; trial < 4000; trial++) {
         u32 n = 1 + rnd(trial % 10 == 0 ? MAX_TRIS : 400);
@@ -235,14 +236,34 @@ static void test_sort(void)
             materials[i].texture = rnd(4) ? &textures[rnd(6)] : NULL;
             materials[i].alpha = rnd(3) ? 0xff : (u8)rnd(256);
         }
+        for (i = 0; i <= (int)n_materials; i++) {
+            follow[i].matIndex = (u16)(rnd(2) ? i : rnd(index_range));
+            follow[i].textureIndex = (u16)rnd(index_range);
+            follow[i].rasterIndex = (u16)rnd(index_range);
+            follow[i].pipelineIndex = (u16)rnd(index_range);
+        }
         for (i = 0; i < (int)n; i++) {
             u32 m = rnd(n_materials + 1);
             tris[i].material = m == n_materials ? NULL : &materials[m];
-            /* indices that follow the material, as RpGeometryUnlock sets them, or not (the comparator must not assume it) */
-            tris[i].matIndex = (u16)(rnd(2) ? m : rnd(index_range));
-            tris[i].textureIndex = (u16)rnd(index_range);
-            tris[i].rasterIndex = (u16)rnd(index_range);
-            tris[i].pipelineIndex = (u16)rnd(index_range);
+            if (trial % 2 == 0) {
+                /* indices that follow the material, as RpGeometryUnlock sets them, materials sharing them included */
+                tris[i].matIndex = follow[m].matIndex;
+                tris[i].textureIndex = follow[m].textureIndex;
+                tris[i].rasterIndex = follow[m].rasterIndex;
+                tris[i].pipelineIndex = follow[m].pipelineIndex;
+            } else {
+                /* or not, now and then or for every triangle (the comparator must not assume they do) */
+                tris[i].matIndex = (u16)(rnd(2) ? m : rnd(index_range));
+                tris[i].textureIndex = (u16)rnd(index_range);
+                tris[i].rasterIndex = (u16)rnd(index_range);
+                tris[i].pipelineIndex = (u16)rnd(index_range);
+                if (trial % 4 == 1) {
+                    tris[i].matIndex = follow[m].matIndex;
+                    tris[i].textureIndex = follow[m].textureIndex;
+                    tris[i].rasterIndex = follow[m].rasterIndex;
+                    tris[i].pipelineIndex = (u16)(rnd(50) ? follow[m].pipelineIndex : rnd(index_range));
+                }
+            }
             retail[i] = &tris[i];
             port[i] = (u32)(uintptr_t)&tris[i];
         }

@@ -3,12 +3,17 @@
  *
  * Retail sorts the build mesh's triangle pointers with the C library's qsort (func_005225f8) and SortPolygons, which follows four
  * guest pointers of each triangle on every comparison to find whether its material is transparent. In the port each of those reads
- * is a guest address translation, and each comparison an indirect call through p4_fn_for_site: about 220 guest instructions a
- * comparison on the Vita, 2.1 M on battle flip 3060, where a clump's geometries are unlocked as it loads. Here each triangle's
- * material, transparency and four indices are read once into a key (the materials do not change during the sort), and a copy of
- * retail's qsort specialised to the keys sorts them with SortPolygons's comparison inline. The qsort's permutation depends only on
- * the comparison's results and the element count, so the triangle pointers come out in the order retail's sort leaves them
- * (tools/p3/tests/rw_mesh_sort_test.c checks it against retail's qsort and SortPolygons). */
+ * is a guest address translation, and each comparison an indirect call through p4_fn_for_site. Here a copy of retail's qsort
+ * (p4rw_mesh_qsort.inc) sorts 32-bit words that stand for the triangles, with the comparison inline. The qsort's permutation depends
+ * only on the comparison's results and the element count, so the triangle pointers come out in the order retail's sort leaves them
+ * (tools/p3/tests/rw_mesh_sort_test.c checks it against retail's qsort and SortPolygons).
+ *
+ * SortPolygons orders two triangles by transparency, then raster, pipeline, texture and material index, and calls two triangles of
+ * the same material equal. When every triangle of a material carries the same indices, as RpGeometryUnlock sets them, that is an
+ * order of the materials alone: each triangle's word is its material's rank in that order above its own index, and the comparison is
+ * one subtraction. On battle flip 3060, a Persona's model loading, the sort and its caller went from 0.63 M guest instructions to
+ * 0.41 M. When two triangles of one material carry different indices, SortPolygons is not an order of materials, and the words are
+ * indices into keys read from each triangle, compared field by field. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,10 +24,7 @@
 
 /* Retail 32-bit layouts (decomp/include/rw: world/bamesh.h, inc/rpworld.h, inc/rwcore.h). */
 #define TRIANGLE_MATERIAL 8         /* RpBuildMeshTriangle.material, after RwUInt16 vertIndex[3] */
-#define TRIANGLE_MAT_INDEX 12
-#define TRIANGLE_TEXTURE_INDEX 14
-#define TRIANGLE_RASTER_INDEX 16
-#define TRIANGLE_PIPELINE_INDEX 18
+#define TRIANGLE_INDICES 12         /* RwUInt16 matIndex, textureIndex, rasterIndex, pipelineIndex */
 #define MATERIAL_TEXTURE 0
 #define MATERIAL_ALPHA 7            /* RpMaterial.color.alpha */
 #define TEXTURE_RASTER 0
@@ -30,9 +32,12 @@
 
 #define TRANSPARENT_BIT 16u
 
+/* a ranked word: the material's rank above the triangle's index */
+#define RANK_SHIFT 16
+#define RANKED_MAX_TRIANGLES (1u << RANK_SHIFT)
+
 typedef struct {
     uint32_t material;
-    uint32_t triangle;
     uint16_t mat_index, texture_index, raster_index, pipeline_index;
     uint32_t transparent;
 } TriangleKey;
@@ -66,6 +71,13 @@ static uint32_t material_transparent(uint32_t material)
     return order;
 }
 
+static void read_key(TriangleKey *k, uint32_t triangle)
+{
+    const uint8_t *t = P4_G2H(triangle);
+    memcpy(&k->material, t + TRIANGLE_MATERIAL, sizeof k->material);
+    memcpy(&k->mat_index, t + TRIANGLE_INDICES, 4 * sizeof k->mat_index);
+}
+
 /* SortPolygons on two keys: transparency, then raster, pipeline, texture and material index; 0 for the same material */
 static inline int key_cmp(const TriangleKey *a, const TriangleKey *b)
 {
@@ -83,137 +95,126 @@ static inline int key_cmp(const TriangleKey *a, const TriangleKey *b)
     return (int)(order_a - order_b);
 }
 
-static inline void key_swap(TriangleKey *a, TriangleKey *b)
-{
-    const TriangleKey t = *a;
-    *a = *b;
-    *b = t;
-}
-
-static void key_swap_run(TriangleKey *a, TriangleKey *b, ptrdiff_t n)
-{
-    while (n-- > 0)
-        key_swap(a++, b++);
-}
-
-static inline TriangleKey *key_med3(TriangleKey *a, TriangleKey *b, TriangleKey *c)
-{
-    return key_cmp(a, b) < 0
-        ? (key_cmp(b, c) < 0 ? b : (key_cmp(a, c) < 0 ? c : a))
-        : (key_cmp(b, c) > 0 ? b : (key_cmp(a, c) < 0 ? a : c));
-}
-
-static void key_insertion_sort(TriangleKey *a, uint32_t n)
-{
-    TriangleKey *pm, *pl;
-    for (pm = a + 1; pm < a + n; pm++)
-        for (pl = pm; pl > a && key_cmp(pl - 1, pl) > 0; pl--)
-            key_swap(pl, pl - 1);
-}
-
-/* Retail's qsort (func_005225f8, decomp/src/libc_core.c: Bentley and McIlroy's) step for step, counted in keys instead of bytes */
-static void key_sort(TriangleKey *a, uint32_t n)
-{
-    TriangleKey *pa, *pb, *pc, *pd, *pl, *pm, *pn;
-    int swapped;
-    ptrdiff_t r;
-    uint32_t d;
-
-    for (;;) {
-        if (n < 7) {
-            key_insertion_sort(a, n);
-            return;
-        }
-        pm = a + (n >> 1);
-        if (n > 7) {
-            pl = a;
-            pn = a + (n - 1);
-            if (n > 40) {
-                d = n >> 3;
-                pl = key_med3(pl, pl + d, pl + 2 * d);
-                pm = key_med3(pm - d, pm, pm + d);
-                pn = key_med3(pn - 2 * d, pn - d, pn);
-            }
-            pm = key_med3(pl, pm, pn);
-        }
-        key_swap(a, pm);
-        pa = pb = a + 1;
-        pc = pd = a + (n - 1);
-        swapped = 0;
-        for (;;) {
-            int c;
-            while (pb <= pc && (c = key_cmp(pb, a)) <= 0) {
-                if (c == 0) {
-                    swapped = 1;
-                    key_swap(pa, pb);
-                    pa++;
-                }
-                pb++;
-            }
-            while (pb <= pc && (c = key_cmp(pc, a)) >= 0) {
-                if (c == 0) {
-                    swapped = 1;
-                    key_swap(pc, pd);
-                    pd--;
-                }
-                pc--;
-            }
-            if (pb > pc)
-                break;
-            key_swap(pb, pc);
-            swapped = 1;
-            pb++;
-            pc--;
-        }
-        if (!swapped) {
-            key_insertion_sort(a, n);
-            return;
-        }
-        pn = a + n;
-        r = pa - a < pb - pa ? pa - a : pb - pa;
-        key_swap_run(a, pb - r, r);
-        r = pd - pc < pn - pd - 1 ? pd - pc : pn - pd - 1;
-        key_swap_run(pb, pn - r, r);
-        r = pb - pa;
-        if (r > 1)
-            key_sort(a, (uint32_t)r);
-        r = pd - pc;
-        if (r <= 1)
-            return;
-        a = pn - r;
-        n = (uint32_t)r;
-    }
-}
-
-/* The keys of the largest mesh so far: a mesh is sorted on the game thread and the buffer is reused, never freed. */
+/* Scratch of the largest mesh so far: a mesh is sorted on the game thread and the buffers are reused, never freed.
+ * keys: one per material when ranking, one per triangle otherwise; slots: the open-addressed table of materials to keys. */
+static uint32_t capacity, slot_count, slot_shift;
+static uint32_t *saved, *words, *slots;
 static TriangleKey *keys;
-static uint32_t keys_capacity;
+
+#define QSORT_NAME(part) key_##part
+#define QSORT_CMP(a, b) key_cmp(&keys[a], &keys[b])
+#include "p4rw_mesh_qsort.inc"
+
+#define QSORT_NAME(part) rank_##part
+#define QSORT_CMP(a, b) ((int)((a) >> RANK_SHIFT) - (int)((b) >> RANK_SHIFT))
+#include "p4rw_mesh_qsort.inc"
+
+static void *grow(void *p, size_t n, size_t size)
+{
+    void *grown = realloc(p, n * size);
+    if (!grown) {
+        fprintf(stderr, "p4rw: out of memory for the sort of %u triangles\n", (unsigned)capacity);
+        abort();
+    }
+    return grown;
+}
+
+static void reserve(uint32_t count)
+{
+    if (count <= capacity)
+        return;
+    capacity = count;
+    for (slot_shift = 31; (1u << (32 - slot_shift)) < 2 * capacity; slot_shift--) {
+    }
+    slot_count = 1u << (32 - slot_shift);
+    saved = grow(saved, capacity, sizeof *saved);
+    words = grow(words, capacity, sizeof *words);
+    keys = grow(keys, capacity, sizeof *keys);
+    slots = grow(slots, slot_count, sizeof *slots);
+}
+
+static int material_order(const void *pa, const void *pb)
+{
+    const TriangleKey *a = &keys[*(const uint32_t *)pa], *b = &keys[*(const uint32_t *)pb];
+    if (a->transparent != b->transparent)
+        return a->transparent < b->transparent ? -1 : 1;
+    if (a->raster_index != b->raster_index)
+        return a->raster_index < b->raster_index ? -1 : 1;
+    if (a->pipeline_index != b->pipeline_index)
+        return a->pipeline_index < b->pipeline_index ? -1 : 1;
+    if (a->texture_index != b->texture_index)
+        return a->texture_index < b->texture_index ? -1 : 1;
+    if (a->mat_index != b->mat_index)
+        return a->mat_index < b->mat_index ? -1 : 1;
+    return 0;
+}
+
+/* Fills words with ranked words, or returns 0 when two triangles of one material carry different indices. Materials with the same
+ * transparency and indices share a rank, as SortPolygons calls them equal. */
+static int rank_triangles(const uint32_t *triangles, uint32_t count)
+{
+    const uint32_t mask = slot_count - 1;
+    uint32_t i, n_materials = 0, rank = 0, last = 0;
+    uint32_t *order = slots;
+
+    memset(slots, 0, slot_count * sizeof *slots);
+    for (i = 0; i < count; i++) {
+        TriangleKey k;
+        uint32_t slot, m;
+        read_key(&k, triangles[i]);
+        if (n_materials == 0 || k.material != keys[last].material) {
+            for (slot = (k.material * 2654435761u) >> slot_shift; slots[slot] != 0 && keys[slots[slot] - 1].material != k.material;
+                 slot = (slot + 1) & mask) {
+            }
+            if (slots[slot] == 0) {
+                k.transparent = material_transparent(k.material);
+                keys[n_materials++] = k;
+                slots[slot] = n_materials;
+            }
+            last = slots[slot] - 1;
+        }
+        m = last;
+        if (memcmp(&keys[m].mat_index, &k.mat_index, 4 * sizeof k.mat_index) != 0)
+            return 0;
+        words[i] = m;
+    }
+
+    /* the table is done with: its first slots order the materials, and saved[m] takes material m's rank */
+    for (i = 0; i < n_materials; i++)
+        order[i] = i;
+    qsort(order, n_materials, sizeof *order, material_order);
+    for (i = 0; i < n_materials; i++) {
+        if (i > 0 && material_order(&order[i - 1], &order[i]) != 0)
+            rank++;
+        saved[order[i]] = rank;
+    }
+    for (i = 0; i < count; i++)
+        words[i] = saved[words[i]] << RANK_SHIFT | i;
+    return 1;
+}
 
 /* triangles: the build mesh's array of guest RpBuildMeshTriangle pointers, sorted in place */
 void p4_mesh_sort_triangles(uint32_t *triangles, uint32_t count)
 {
     uint32_t i;
-    if (count > keys_capacity) {
-        TriangleKey *grown = realloc(keys, (size_t)count * sizeof *grown);
-        if (!grown) {
-            fprintf(stderr, "p4rw: out of memory for the sort keys of %u triangles\n", (unsigned)count);
-            abort();
-        }
-        keys = grown;
-        keys_capacity = count;
+    if (count < 2)
+        return;
+    reserve(count);
+    if (count <= RANKED_MAX_TRIANGLES && rank_triangles(triangles, count)) {
+        rank_sort(words, count);
+        memcpy(saved, triangles, count * sizeof *saved);
+        for (i = 0; i < count; i++)
+            triangles[i] = saved[words[i] & (RANKED_MAX_TRIANGLES - 1)];
+        return;
     }
     for (i = 0; i < count; i++) {
-        const uint8_t *t = P4_G2H(triangles[i]);
-        TriangleKey *k = &keys[i];
-        k->triangle = triangles[i];
-        memcpy(&k->material, t + TRIANGLE_MATERIAL, sizeof k->material);
-        memcpy(&k->mat_index, t + TRIANGLE_MAT_INDEX, sizeof k->mat_index);
-        memcpy(&k->texture_index, t + TRIANGLE_TEXTURE_INDEX, sizeof k->texture_index);
-        memcpy(&k->raster_index, t + TRIANGLE_RASTER_INDEX, sizeof k->raster_index);
-        memcpy(&k->pipeline_index, t + TRIANGLE_PIPELINE_INDEX, sizeof k->pipeline_index);
-        k->transparent = i > 0 && k->material == keys[i - 1].material ? keys[i - 1].transparent : material_transparent(k->material);
+        read_key(&keys[i], triangles[i]);
+        keys[i].transparent = i > 0 && keys[i].material == keys[i - 1].material ? keys[i - 1].transparent
+                                                                                    : material_transparent(keys[i].material);
+        words[i] = i;
     }
-    key_sort(keys, count);
+    key_sort(words, count);
+    memcpy(saved, triangles, count * sizeof *saved);
     for (i = 0; i < count; i++)
-        triangles[i] = keys[i].triangle;
+        triangles[i] = saved[words[i]];
 }
