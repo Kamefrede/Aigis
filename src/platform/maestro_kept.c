@@ -65,10 +65,6 @@ extern int32_t func_00503050(void);     /* GetThreadId */
 /* Every recorded or kept block by its guest address (linear probing, deletion by backward shift). */
 static Slot *slots;
 static uint32_t slotMask, slotUsed;
-/* Every address in the table lies in [slotLowest, slotHighest]: RwFree gives back about 4,500 blocks when a Tartarus floor unloads, and
- * one outside the kept blocks' span costs a compare instead of a probe (74 guest instructions a free). The span widens with each block
- * and narrows only when the table empties. */
-static uint32_t slotLowest = UINT32_MAX, slotHighest;
 
 static uint32_t slotHome(uint32_t guest)
 {
@@ -129,8 +125,6 @@ static void slotPut(uint32_t guest, uint8_t owner, uint32_t index)
     slots[at].owner = owner;
     slots[at].index = index;
     slotUsed++;
-    if (guest < slotLowest) slotLowest = guest;
-    if (guest > slotHighest) slotHighest = guest;
 }
 
 static void slotRemove(Slot *slot)
@@ -154,10 +148,6 @@ static void slotRemove(Slot *slot)
     }
     slots[hole].guest = 0;
     slotUsed--;
-    if (slotUsed == 0) {
-        slotLowest = UINT32_MAX;
-        slotHighest = 0;
-    }
 }
 
 static Kept *keptFor(const char *path)
@@ -260,16 +250,11 @@ void p3_maestro_note_alloc(void *block, uint32_t size)
 void p3_maestro_note_free(void *block)
 {
     Slot *slot;
-    uint32_t guest;
 
-    if (block == NULL) {
+    if (slotUsed == 0 || block == NULL) {
         return;
     }
-    guest = P4_H2G(block);
-    if (guest < slotLowest || guest > slotHighest) {
-        return;
-    }
-    slot = slotFind(guest);
+    slot = slotFind(P4_H2G(block));
     if (slot == NULL) {
         return;
     }
