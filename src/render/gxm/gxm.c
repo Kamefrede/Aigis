@@ -563,10 +563,12 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define FUSED_HAZE_BOX_NS 3.79f
 #define FUSED_HAZE_SCENE_NS 0.94e6f
 /* Nearly every pixel half size changes by more than 2 levels lies on a layer triangle whose texels span fewer than FUSED_HAZE_SCALE pixels
- * (93 to 99%, date94-1351 to -1381). Where those are a small share of the layers, the coarse layers drawn over them hide what they lose:
- * date94-1366 at 7.0% changes no pixel by more than 8 levels, as -1370 at 4.7% none by more than 11; -1351 at 12.3% changes 447 by more
- * than 16, up to 34. */
-#define FUSED_HAZE_FINE_SHARE (1.0f / 12.0f)
+ * (93 to 99%, date94-1351 to -1381). Where those are a small share of the layers, the coarse layers drawn over them hide what they lose.
+ * What reads as blur is how many pixels move by more than 2 levels. Over date94-1355 to -1380 that count follows the share: at most 2,633
+ * from 3.1 to 7.2% (-1363 to -1379; up to 8 pixels over 16, in one spot), 3,454 at -1362 (8.41%) and 5,956 at -1361 (8.43%), each at most
+ * 2 pixels over 16 and a softening the eye barely finds side by side; 8,601 at -1360 (8.97%), whose fine red stripes visibly soften, and
+ * 11,335 at -1351 (12.3%), whose moire blurs. The bound sits between -1361 and -1360. */
+#define FUSED_HAZE_FINE_SHARE (1.0f / 11.5f)
 
 static char sFusedText[FUSE_MODES][FUSED_VARIANTS][768];
 
