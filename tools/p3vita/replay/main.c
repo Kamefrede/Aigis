@@ -1,5 +1,6 @@
 /* The capture replay app: reads a recorded flip and the optional compiler bisect or bench request from ux0:data/p3replay, and hands them to
- * the GXM back half (src/render/gxm/). bench.txt names a capture in that folder (one word) and runs the GPU cost bench on it instead.
+ * the GXM back half (src/render/gxm/). bench.txt names a capture in that folder (one word) and runs the GPU cost bench on it instead;
+ * the numbers after it are the bench's sweep stops (draw indices, ascending; tools/p3vita/gpu-sweep.py stops).
  * live.txt runs the capture through the live path instead (p3gxm_live_open, p3gxm_live_frame LIVE_FRAMES times, a shot of the last frame
  * as live.png): its first word "live" sends the capture's assets once and then only its draws, as a live flip does once its assets are
  * resident; "churn" sends the whole capture every frame and rewinds the asset numbers first, so every frame replaces, and frees, the
@@ -26,6 +27,7 @@
 #define FUSION_FILE DATA_DIR "/fusion.txt"
 #define FUSION_LOG DATA_DIR "/fusion.log"
 #define LIVE_FRAMES 300
+#define MAX_STOPS 256
 
 /* gxm.c stamps a movie picture with the game's flip count, and logs the display clock against the game's host clock (os_vita.c's); the
  * replay app has no game and no movie. */
@@ -144,15 +146,25 @@ int main(void)
         return 0;
     }
     char capture[128];
-    if (first_word(BENCH_FILE, name, sizeof name)) {
+    size_t benchBytes = 0;
+    char *bench = (char *)read_file(BENCH_FILE, &benchBytes);
+    if (bench != NULL) {
+        bench = realloc(bench, benchBytes + 1);
+        bench[benchBytes] = '\0';
         p3gxm_log_to(BENCH_LOG);
+        const char *word = strtok(bench, " \t\r\n");
+        snprintf(name, sizeof name, "%s", word != NULL ? word : "");
+        static unsigned stops[MAX_STOPS];
+        unsigned stopCount = 0;
+        for (word = strtok(NULL, " \t\r\n"); word != NULL && stopCount < MAX_STOPS; word = strtok(NULL, " \t\r\n"))
+            stops[stopCount++] = (unsigned)strtoul(word, NULL, 10);
         snprintf(capture, sizeof capture, DATA_DIR "/%s", name);
         uint8_t *data = read_file(capture, &size);
         if (data == NULL) {
             p3gxm_say("p3replay: no capture at %s\n", capture);
             return 1;
         }
-        const int rc = p3gxm_bench(data, size, capture);
+        const int rc = p3gxm_bench(data, size, capture, stops, stopCount);
         sceKernelExitProcess(0);
         return rc;
     }

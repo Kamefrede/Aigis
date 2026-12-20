@@ -3581,6 +3581,15 @@ static void set_depth(int test, int write)
 }
 
 static unsigned sLimit = ~0u; /* the probe replays only the draws below this index */
+/* The bench's sweep (p3gxm_bench): the draws below this index, drawn as the whole frame draws them (fused, the haze group at its size, cut
+ * as when every draw is drawn), so the GPU time of each prefix is the shipped frame's up to that draw. */
+static unsigned sStop = ~0u;
+
+static unsigned drawn_end(void)
+{
+    const unsigned end = sLimit < sStop ? sLimit : sStop;
+    return end < sDrawCount ? end : sDrawCount;
+}
 static unsigned sHazeFirst, sHazeEnd; /* P3GXM_HAZE_LOWRES: this frame's haze group (find_haze); empty when sHazeEnd <= sHazeFirst */
 static int sHazeFused;                /* P3GXM_HAZE_FUSED: the group is fused pairs, drawn at FUSED_HAZE_SCALE over sHazeBox */
 static uint16_t sHazeBox[4];          /* the group's bounding box in pixels, the whole frame for the Im3D haze */
@@ -3768,7 +3777,7 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
         if (err < 0) fail("sceGxmEndScene (target)", err);
     }
     const int haze = sHazeLowres && skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u && !bench_draws_differ() &&
-                     find_haze();
+                     find_haze() && sHazeFirst < sStop;
     if (!haze) sHazeFirst = sHazeEnd = 0;
     if (haze) haze_scene(&used);
     sBench.scenes++;
@@ -3793,7 +3802,7 @@ static int left_out(unsigned i, unsigned pass, unsigned skip)
 static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4])
 {
     memcpy(box, sDraws[first].box, 4 * sizeof *box);
-    for (unsigned i = first + 1; i < sDrawCount && i < sLimit; i++) {
+    for (unsigned i = first + 1; i < drawn_end(); i++) {
         if (left_out(i, pass, skip)) continue;
         const Draw *d = &sDraws[i];
         if (!d->date) break;
@@ -4344,7 +4353,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     const int fusing = sFuse != FUSE_OFF && everyDraw && !bench_draws_differ();
     const float *paletteBones = NULL; /* the last palette copied into the ring, and its copy: draws sharing a palette share the copy */
     const void *palette = NULL;
-    for (unsigned i = 0; i < sDrawCount && i < sLimit; i++) {
+    for (unsigned i = 0; i < drawn_end(); i++) {
         const Draw *d = &sDraws[i];
         if (left_out(i, pass, skip)) continue;
         if (restoreFrom != ~0u && !(d->restoreAlpha && everyDraw)) {
@@ -4452,7 +4461,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             }
             /* A pair is cut only when both its draws are drawn: a stamp alone writes Ad = 0 where its support is not, and a layer alone
              * blends by whatever alpha was there. */
-            if (d->clip == CLIP_STAMP && i + 1 < sLimit && !left_out(i + 1, pass, skip)) {
+            if (d->clip == CLIP_STAMP && i + 1 < drawn_end() && !left_out(i + 1, pass, skip)) {
                 stencil_support(d, next_stencil_ref(pass, &stencilRef, &used), &used);
                 set_depth(d->depthTest, d->depthWrite);
                 sceGxmSetVertexProgram(sCtx, d->vp);
@@ -4518,7 +4527,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             issue(d, 1, idx);
         }
     }
-    if (restoreFrom != ~0u) restore_alpha(restoreFrom, sDrawCount < sLimit ? sDrawCount : sLimit, pass, skip, &stencilRef, &used);
+    if (restoreFrom != ~0u) restore_alpha(restoreFrom, drawn_end(), pass, skip, &stencilRef, &used);
     *ringUsed = used;
 }
 
@@ -5531,7 +5540,17 @@ static void bench_variant(const BenchVariant *v)
         percentile95(times.issueMs, times.count), wall / n, percentile95(times.wallMs, times.count), times.count, times.missed);
 }
 
-int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
+/* A sweep stop as the frame can be cut there: a stop inside the haze group moves to its end (the group is one scene and one composite),
+ * and one between a fused pair's stamp and layer to the stamp (a fused stamp draws nothing of its own). Needs this frame's haze group. */
+static unsigned sweep_stop(unsigned stop)
+{
+    if (stop > sDrawCount) stop = sDrawCount;
+    if (sHazeEnd > sHazeFirst && stop > sHazeFirst && stop < sHazeEnd) return sHazeEnd;
+    if (sFuse != FUSE_OFF && stop > 0 && stop < sDrawCount && sDraws[stop - 1].fused == FUSED_STAMP) return stop - 1;
+    return stop;
+}
+
+int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount)
 {
     const SceUID thread = replay_open(data, size, source);
     if (thread < 0) return 1;
@@ -5584,6 +5603,23 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
     surface_diff(linear, sColourMem, "bench swizzled against linear");
     free(linear);
     texel_layout(0);
+
+    if (stopCount > 0) {
+        replay_frame(0, DATE_STENCIL, NULL);
+        say("p3replay: bench sweep: %u stops of %u draws, haze group %u-%u\n", stopCount, sDrawCount, sHazeFirst, sHazeEnd);
+        unsigned last = ~0u;
+        for (unsigned k = 0; k < stopCount; k++) {
+            const unsigned stop = sweep_stop(stops[k]);
+            if (stop == last) continue;
+            last = stop;
+            char name[24];
+            snprintf(name, sizeof name, "upto-%u", stop);
+            const BenchVariant upto = {.name = name, .limit = ~0u};
+            sStop = stop;
+            bench_variant(&upto);
+        }
+        sStop = ~0u;
+    }
 
     sQuit = 1;
     sceKernelWaitThreadEnd(thread, NULL, NULL);
