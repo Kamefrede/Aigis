@@ -78,6 +78,13 @@ static void read_key(TriangleKey *k, uint32_t triangle)
     memcpy(&k->mat_index, t + TRIANGLE_INDICES, 4 * sizeof k->mat_index);
 }
 
+static uint64_t indices_of(const TriangleKey *k)
+{
+    uint64_t indices;
+    memcpy(&indices, &k->mat_index, sizeof indices);
+    return indices;
+}
+
 /* SortPolygons on two keys: transparency, then raster, pipeline, texture and material index; 0 for the same material */
 static inline int key_cmp(const TriangleKey *a, const TriangleKey *b)
 {
@@ -160,7 +167,7 @@ static int rank_triangles(const uint32_t *triangles, uint32_t count)
     memset(slots, 0, slot_count * sizeof *slots);
     for (i = 0; i < count; i++) {
         TriangleKey k;
-        uint32_t slot, m;
+        uint32_t slot;
         read_key(&k, triangles[i]);
         if (n_materials == 0 || k.material != keys[last].material) {
             for (slot = (k.material * 2654435761u) >> slot_shift; slots[slot] != 0 && keys[slots[slot] - 1].material != k.material;
@@ -173,10 +180,9 @@ static int rank_triangles(const uint32_t *triangles, uint32_t count)
             }
             last = slots[slot] - 1;
         }
-        m = last;
-        if (memcmp(&keys[m].mat_index, &k.mat_index, 4 * sizeof k.mat_index) != 0)
+        if (indices_of(&keys[last]) != indices_of(&k))
             return 0;
-        words[i] = m;
+        words[i] = last;
     }
 
     /* the table is done with: its first slots order the materials, and saved[m] takes material m's rank */
