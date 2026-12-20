@@ -311,7 +311,8 @@ class Draw:
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
-        self.box = None       # DATE: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment it can draw
+        self.box = None       # DATE, and an Im draw blended by Ad: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment
+        #                       it can draw
         self.texture_opaque = False
         self.screen_uv = self.corners = self.support = None  # Im2D: gxm.c clip_to_support's inputs
         self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
@@ -490,6 +491,9 @@ class Capture:
             d.blend = 8 if s.alphaFix == 0 else 0 if s.alphaFix == 0x80 else 1
         else:
             d.blend = BLEND.get(a, 1)
+        if d.blend == 8:
+            # gxm.c new_draw: Cd on RGB writes alpha alone
+            d.mask_all, d.mask_alpha = False, True
         d.recorded_blend = d.blend
         if a in (0x68, 0x62):
             d.fix = (s.alphaFix & 0xFF) / 128.0
@@ -603,7 +607,7 @@ class Capture:
             if raster is not None and prim == 4 and all(p[3] > 0.0 for p in pos):
                 d.texel_spans = texel_spans(triangle_corners(prim, idx), pos, uv, raster.width, raster.height, tsize)
             d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
-        if d.date:
+        if d.date or d.blend in (5, 6, 7):
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         self.draws.append(d)
@@ -1462,7 +1466,8 @@ def depth_reads(cap):
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
-    rectangles drawn since the last read that together hold the box (rect_pixels, boxes_cover), rewrite it all; a DATE draw reads its box, a feedback draw or one blended by Ad (other than a stamp's layer) the whole target. A draw
+    rectangles drawn since the last read that together hold the box (rect_pixels, boxes_cover), rewrite it all; a DATE draw, or an Im draw
+    blended by Ad other than a stamp's layer, reads its box; a feedback draw or a mesh draw blended by Ad the whole target. A draw
     writing alpha alone that no stamp's layer reads gets that box (alpha_read); a stamp's layer learns whether it is empty (alpha_rewritten):
     a cut layer then leaves out its alpha redraw."""
     ahead = {t: [(0, 0) + size, {}, []] for t, size in cap.targets.items()}
@@ -1506,7 +1511,7 @@ def alpha_reads(cap):
             rewrites = boxes_cover(a[2], a[0])
         if rewrites:
             a[0], a[1], a[2] = (0, 0, 0, 0), {}, []
-        if d.date:
+        if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp and not d.feedback):
             a[0] = box_union(a[0], d.box)
         elif d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
             a[0] = (0, 0, w, h)

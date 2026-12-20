@@ -1159,7 +1159,8 @@ typedef struct {
     uint8_t cull;        /* SceGxmCullMode */
     float fogColour[4];
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
-    uint16_t box[4];     /* DATE: x0, y0, x1, y1 (ends exclusive), pixels of its target holding every fragment it can draw */
+    uint16_t box[4];     /* DATE, and an Im draw blended by Ad (reads_dest_alpha): x0, y0, x1, y1 (ends exclusive), pixels of its target
+                          * holding every fragment it can draw */
     uint8_t textureOpaque; /* every texel alpha the texture can give is 1 (or no texture) */
     float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
     uint8_t clip;          /* enum Clip */
@@ -1425,6 +1426,10 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
         static uint8_t told[256];
         if (!told[s->alphaFix & 0xffu]++) say("p3replay: GS ALPHA 0x%x FIX 0x%x drawn with As\n", (unsigned)s->alpha1, (unsigned)s->alphaFix);
     }
+    /* Cd leaves the colour as it was and writes As: a draw writing alpha alone, exactly. So it gets what such a draw gets: no blend, the
+     * pixels whose alpha is read alone (alpha_reads) and a stamp's support (clip_to_support). The title's Start frame (flip 391) draws a
+     * screen-wide alpha mask before each of six Ad-weighted text strips, 3.1 M blended fragments. */
+    if (d->blend == 8) d->mask = SCE_GXM_COLOR_MASK_A;
     d->fog = s->fog != 0;
     if (s->fog) {
         /* rwRENDERSTATEFOGCOLOR is a << 24 | r << 16 | g << 8 | b, as p4gl_atomic.c reads it. */
@@ -2234,6 +2239,12 @@ static int same_triangles(const Draw *a, const Draw *b)
     return 1;
 }
 
+/* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before) or a feedback draw. */
+static int reads_dest_alpha(const Draw *d)
+{
+    return (d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp && !d->feedback;
+}
+
 /* The pair's layer when d follows a stamp with a support polygon; then d's own polygon when d is a stamp candidate. */
 /* An Im2D draw that writes alpha alone, at every pixel it covers. */
 static int writes_alpha_alone(const Draw *d)
@@ -2538,10 +2549,10 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->corners = 0;
         a->rects.count = 0;
     }
-    /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments); a feedback draw and a draw
-     * blended by Ad, other than a stamp's layer, wherever they land. */
-    if (d->date) box_union(a->read, d->box);
-    else if (d->feedback || ((d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp)) memcpy(a->read, whole, sizeof whole);
+    /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments), and so does an Im draw
+     * blended by Ad, other than a stamp's layer (im_box); a feedback draw and a mesh draw blended by Ad wherever they land. */
+    if (d->date || (d->kind != MESH && reads_dest_alpha(d))) box_union(a->read, d->box);
+    else if (d->feedback || reads_dest_alpha(d)) memcpy(a->read, whole, sizeof whole);
     else return;
     a->corners = 0;
     a->rects.count = 0;
@@ -2779,7 +2790,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->vertexBytes = im->vertexCount * sizeof *out;
     d->indexCount = count;
     d->primitive = primitive;
-    if (d->date) im_box(d);
+    if (d->date || reads_dest_alpha(d)) im_box(d);
     d->cutTexture = im->state.texture;
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
     return 1;
