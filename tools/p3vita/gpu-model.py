@@ -1682,7 +1682,7 @@ MAIN_FUSE = "raw"
 MAIN_HAZE = 4
 
 
-def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=False):
+def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=True):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
     P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off. haze: as built with gxm.c
@@ -2170,7 +2170,7 @@ def klass(p, d):
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale, fuse="main", haze="main", haze_fused=False):
+def predict(path, as_of, params, scale, fuse="main", haze="main", haze_fused=True):
     cap = path if isinstance(path, Capture) else Capture(path)
     passes = build_passes(cap, as_of, fuse=fuse, haze=haze, haze_fused=haze_fused)
     for t, plist in passes.items():
@@ -2387,7 +2387,7 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused=False):
+def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused=True):
     if fuse == "main":
         fuse = MAIN_FUSE if as_of == "main" else None
     if haze == "main":
@@ -2454,8 +2454,8 @@ def main():
     ap.add_argument("--haze-scale", type=int, choices=(0, 2, 4), help="as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE: the "
                     "haze group drawn on a target 1/N of the frame's width and height and composited, 0 at full size (default: as main "
                     "builds, 4)")
-    ap.add_argument("--haze-fused", action="store_true", help="as built with gxm.c P3GXM_HAZE_FUSED=1: a run of fused stamp and layer "
-                    "pairs drawn as a haze group at half size over its bounding box")
+    ap.add_argument("--haze-fused", action=argparse.BooleanOptionalAction, default=True, help="as built with gxm.c P3GXM_HAZE_FUSED: a "
+                    "run of fused stamp and layer pairs drawn as a haze group at half size over its bounding box (default: as main builds, on)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")

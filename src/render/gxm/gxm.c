@@ -464,12 +464,12 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define HAZE_FINE_SHARE (1.0f / 64.0f)
 /* The stencil bit the composite sets where it is drawn. The group's cells take the values below it (find_haze keeps their runs under it). */
 #define HAZE_BEHIND 0x80u
-/* P3GXM_HAZE_FUSED (a prototype, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
+/* P3GXM_HAZE_FUSED (1 on, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
  * fire, drawn as a haze group at half size: its two streams through fused_source's program with the haze target's blend, the composite and
  * the stencil clears over the run's bounding box. 2 leaves out the full-size redraw outside HAZE_BEHIND, to count its pixels by difference.
  * Its own gates: the layers' area (haze_area: 1.68 M for the fire at date94-1370, 4.7% of it finer than FUSED_HAZE_SCALE). */
 #ifndef P3GXM_HAZE_FUSED
-#define P3GXM_HAZE_FUSED 0
+#define P3GXM_HAZE_FUSED 1
 #endif
 #define FUSED_HAZE_SCALE 2
 #define FUSED_HAZE_W (WIDTH / FUSED_HAZE_SCALE)
