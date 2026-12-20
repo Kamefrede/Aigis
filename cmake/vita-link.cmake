@@ -22,6 +22,8 @@ endforeach()
 foreach(_p4_thread IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKernelExitDeleteThread)
   target_link_options(p3pc PRIVATE "-Wl,--wrap=${_p4_thread}")
 endforeach()
+# src/platform/vita/log_vita.c writes what orpheus.log's ring still holds before the process ends: every exit, abort and _Exit ends in sceKernelExitProcess.
+target_link_options(p3pc PRIVATE "-Wl,--wrap=sceKernelExitProcess")
 # memory_vita.c says when newlib's heap cannot grow (malloc is about to return NULL).
 # It also gives blocks of 1 MiB and up their own memblock: the link sends every malloc, calloc, realloc and free through it.
 target_link_options(p3pc PRIVATE "-Wl,--wrap=_sbrk_r" "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc" "-Wl,--wrap=free")

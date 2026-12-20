@@ -22,6 +22,7 @@
 
 #include "env_vita.h"
 #include "heartbeat_vita.h"
+#include "log_vita.h"
 #include "memory_vita.h"
 #include "p4pc/os.h"
 #include "power_vita.h"
@@ -66,6 +67,7 @@ void p4_os_init(void)
     p3vita_power_start();
     p3vita_memory_start();
     p3vita_pmu_start();
+    p3vita_log_bench();
 }
 void p4_os_crash_build_set(const char *id) { (void)id; }
 void p4_os_crash_note_set(const char *text) { (void)text; }

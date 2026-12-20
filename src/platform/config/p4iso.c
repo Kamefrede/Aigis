@@ -25,6 +25,9 @@
 #include "p4elf_cache.h"
 #include "p4pc/hostpath.h"
 #include "p4pc/os.h"
+#ifdef __vita__
+#include "../vita/log_vita.h"
+#endif
 
 #define ELF_NAME P4_GAME_ELF
 
@@ -322,6 +325,7 @@ void p4iso_player_log(void)
     }
     setvbuf(stdout, NULL, _IOLBF, 4096);
     setvbuf(stderr, NULL, _IONBF, 0);
+    p3vita_log_start(path); /* the card is written by a thread of its own (log_vita.h) */
 #else
     if (p4_host_freopen(path, "w", stdout) == NULL) {
         return;

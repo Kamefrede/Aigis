@@ -38,8 +38,8 @@ endforeach()
 foreach(_p4_pmu IN ITEMS p3pmuInfo p3pmuConfigure p3pmuRead)
   list(APPEND P4_HOST_LIB_ARGS --host-name "${_p4_pmu}")
 endforeach()
-# The linker supplies the real calls behind memory_vita.c's thread and allocator wrappers (--wrap).
-foreach(_p4_real IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKernelExitDeleteThread _sbrk_r malloc calloc realloc free)
+# The linker supplies the real calls behind memory_vita.c's thread and allocator wrappers and log_vita.c's exit wrapper (--wrap).
+foreach(_p4_real IN ITEMS sceKernelCreateThread sceKernelDeleteThread sceKernelExitDeleteThread sceKernelExitProcess _sbrk_r malloc calloc realloc free)
   list(APPEND P4_HOST_LIB_ARGS --host-name "__real_${_p4_real}")
 endforeach()
 set(P4_CLANG "${CMAKE_C_COMPILER}" CACHE FILEPATH "clang the 64-bit mirror's rewrite and layout oracle run (tools/port64/unit64.py)")
