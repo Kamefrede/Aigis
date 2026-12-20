@@ -871,8 +871,8 @@ static GxmSupportBand *sBands[MAX_ASSETS];
 static uint16_t sBandCount[MAX_ASSETS];
 static float sBandArea[MAX_ASSETS];
 /* The bands of the texels with alpha above each level (gxm_dead_alpha) an Im3D draw of the raster asked for (band NULL: not asked yet), their
- * count and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), copied from its uncached GPU memory when a
- * draw first asks for a level. The boss's haze asks for a new level at nearly every draw, and a frame asks for dozens: keeping only the
+ * count and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), from a cached copy of its GPU memory
+ * (raster_copy) when a draw first asks for a level. The boss's haze asks for a new level at nearly every draw, and a frame asks for dozens: keeping only the
  * last level rebuilt the bands at 53 of its 65 draws (Vita3K block counts, bossfine-2819: 0.46 M instructions a flip). */
 typedef struct {
     GxmSupportBand *band[256];
@@ -881,6 +881,10 @@ typedef struct {
 } DeadBands;
 static DeadBands *sDeadBands[MAX_ASSETS];
 static uint8_t *sAlphaPlane[MAX_ASSETS];
+/* Whether a raster's support and bands are built (alpha_facts): NONE for a raster that has none to build (not P8 or P4, or a width the
+ * scan cannot read). */
+enum { ALPHA_FACTS_NONE, ALPHA_FACTS_UNBUILT, ALPHA_FACTS_BUILT };
+static uint8_t sAlphaFacts[MAX_ASSETS];
 
 /* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
@@ -1024,7 +1028,7 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
         sAlphaMin[asset] = 255;
         for (int32_t y = 0; y < r->height; y++)
             for (int32_t x = 0; x < r->width; x++)
-                if ((texels[((uint32_t)y * rowTexels + (uint32_t)x) * 2u + 1u] & 0x80u) == 0u) sAlphaMin[asset] = 0;
+                if ((pixels[(uint32_t)y * (uint32_t)r->stride + (uint32_t)x * 2u + 1u] & 0x80u) == 0u) sAlphaMin[asset] = 0;
         return;
     }
     /* The PTank rasters (26, 32, 33 in v5) record depth 0; their format still says PSMT4 (0x45) or PSMT8 (0x25). */
@@ -1041,8 +1045,8 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     uint8_t *texels = gxmPalette + 1024;
     sAssetGpu[asset] = gxmPalette;
     for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowBytes, pixels + (uint32_t)y * (uint32_t)r->stride, rowBytes);
-    /* The scans below read cached copies: the palette built here, and the stream's texels when their rows are the copy's. Reading the
-     * GPU's uncached copy costs a memory access a byte. */
+    /* The scan below reads cached copies, the palette built here and the stream's texels: reading the GPU's uncached copy costs a memory
+     * access a byte. */
     uint8_t rgba[256 * 4];
     for (uint32_t i = 0; i < entries; i++) {
         const uint32_t from = depth == 8 ? ((i & ~0x18u) | ((i & 8u) << 1) | ((i & 16u) >> 1)) : i;
@@ -1061,28 +1065,54 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     }
     sceGxmTextureSetPalette(&sTexture[asset], gxmPalette);
     sHasTexture[asset] = 1;
-    /* The palette entries the texels use, and where their alpha lies. At a width that is not a multiple of 16, GXM's row stride may differ
-     * from the copy's rowBytes, and the sampler read bytes the scan did not: unknown. */
+    /* The palette entries the texels use. At a width that is not a multiple of 16, GXM's row stride may differ from the copy's rowBytes,
+     * and the sampler read bytes the scan did not: unknown. Where their alpha lies waits for a draw that asks (alpha_facts). */
     if (r->width % 16 != 0) return;
-    const uint8_t *scan = (uint32_t)r->stride == rowBytes ? pixels : texels;
-    sAlphaMin[asset] = gxm_palette_alpha_min(rgba, scan, rowBytes * (uint32_t)r->height, depth);
-    int *lo = malloc((size_t)(2 * (r->height + 1)) * sizeof *lo), *hi = lo + r->height + 1;
-    gxm_alpha_cells(rgba, scan, depth, r->width, r->height, 0, lo, hi);
-    GxmSupportBand *bands = malloc((size_t)(r->height + 1) * sizeof *bands);
-    const int bandCount = gxm_cells_bands(lo, hi, r->width, r->height, bands, &sBandArea[asset]);
+    sAlphaMin[asset] = gxm_palette_alpha_min(rgba, pixels, rowBytes, (uint32_t)r->height, (uint32_t)r->stride, depth);
+    sAlphaFacts[asset] = ALPHA_FACTS_UNBUILT;
+}
+
+/* The raster's palette and texels as GXM reads them, copied whole out of its uncached GPU memory into a cached block, which the caller frees:
+ * a bulk copy reads many bytes an access, where a scan of the GPU copy reads one. */
+static uint8_t *raster_copy(int slot)
+{
+    const SceGxmTexture *t = &sTexture[slot];
+    const int p8 = sceGxmTextureGetFormat(t) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
+    const uint32_t w = sceGxmTextureGetWidth(t), h = sceGxmTextureGetHeight(t);
+    const size_t bytes = 1024u + (p8 ? w : w / 2u) * h;
+    uint8_t *copy = malloc(bytes);
+    memcpy(copy, sAssetGpu[slot], bytes);
+    return copy;
+}
+
+/* A P8 or P4 raster's alpha support and bands (support.h), from its palette and texels, at the first draw that asks: only Im draws read
+ * them, and they sample about half the rasters an area sends (boss2819 26 of 60, rooftop-25449 9 of 32, battle-2780 50 of 87). */
+static void alpha_facts(int slot)
+{
+    if (sAlphaFacts[slot] != ALPHA_FACTS_UNBUILT) return;
+    sAlphaFacts[slot] = ALPHA_FACTS_BUILT;
+    const SceGxmTexture *t = &sTexture[slot];
+    const int depth = sceGxmTextureGetFormat(t) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR ? 8 : 4;
+    const int w = (int)sceGxmTextureGetWidth(t), h = (int)sceGxmTextureGetHeight(t);
+    uint8_t *copy = raster_copy(slot);
+    int *lo = malloc((size_t)(2 * (h + 1)) * sizeof *lo), *hi = lo + h + 1;
+    gxm_alpha_cells(copy, copy + 1024, depth, w, h, 0, lo, hi);
+    free(copy);
+    GxmSupportBand *bands = malloc((size_t)(h + 1) * sizeof *bands);
+    const int bandCount = gxm_cells_bands(lo, hi, w, h, bands, &sBandArea[slot]);
     if (bandCount > 0) {
-        sBands[asset] = realloc(bands, (size_t)bandCount * sizeof *bands);
-        sBandCount[asset] = (uint16_t)bandCount;
+        sBands[slot] = realloc(bands, (size_t)bandCount * sizeof *bands);
+        sBandCount[slot] = (uint16_t)bandCount;
     } else {
         free(bands);
     }
     GxmSupportVertex outline[GXM_SUPPORT_MAX];
-    const int count = gxm_cells_support(lo, hi, r->width, r->height, outline, &sSupportArea[asset]);
+    const int count = gxm_cells_support(lo, hi, w, h, outline, &sSupportArea[slot]);
     free(lo);
     if (count == 0) return;
-    sSupport[asset] = malloc((size_t)count * sizeof *outline);
-    memcpy(sSupport[asset], outline, (size_t)count * sizeof *outline);
-    sSupportCount[asset] = (uint8_t)count;
+    sSupport[slot] = malloc((size_t)count * sizeof *outline);
+    memcpy(sSupport[slot], outline, (size_t)count * sizeof *outline);
+    sSupportCount[slot] = (uint8_t)count;
 }
 
 /* ---- Draws, resolved once at load; the frame loop only issues them. ---- */
@@ -2218,8 +2248,9 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
         }
     }
     const int slot = asset_slot(texture);
-    if (!writes_alpha_alone(d) || slot < 0 || sSupportCount[slot] == 0 || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
-        return;
+    if (!writes_alpha_alone(d) || slot < 0 || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot])) return;
+    alpha_facts(slot);
+    if (sSupportCount[slot] == 0) return;
     const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     if (triangles == 0 || triangles > CLIP_TRIANGLES) return;
     uint16_t corner[CLIP_TRIANGLES][3], local[CLIP_TRIANGLES][3];
@@ -2288,11 +2319,13 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
 {
     const int slot = asset_slot(texture);
     if (d->kind == MESH || d->feedback || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
-        d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 || sBandCount[slot] == 0 ||
+        d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 ||
         sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
         return;
     const uint32_t triangles = d->indexCount / 3u;
     if (triangles == 0 || triangles > CUT_TRIANGLES) return;
+    alpha_facts(slot);
+    if (sBandCount[slot] == 0) return;
     const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
     const ImVertex *v = d->vertices;
     float vertexAlpha = 0.0f;
@@ -2306,13 +2339,15 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         static uint8_t identity[256 * 4];
         for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
         if (sAlphaPlane[slot] == NULL) {
-            const uint8_t *palette = sAssetGpu[slot], *texels = palette + 1024;
+            uint8_t *copy = raster_copy(slot);
+            const uint8_t *palette = copy, *texels = copy + 1024;
             const int p8 = sceGxmTextureGetFormat(&d->texture) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
             uint8_t *plane = malloc((size_t)texW * (size_t)texH);
             for (int k = 0; k < texW * texH; k++) {
                 const uint8_t entry = p8 ? texels[k] : k % 2 == 0 ? texels[k / 2] & 15u : texels[k / 2] >> 4;
                 plane[k] = palette[entry * 4 + 3];
             }
+            free(copy);
             sAlphaPlane[slot] = plane;
         }
         levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
@@ -2883,6 +2918,7 @@ static void asset_free(int slot)
     sDeadBands[slot] = NULL;
     free(sAlphaPlane[slot]);
     sAlphaPlane[slot] = NULL;
+    sAlphaFacts[slot] = ALPHA_FACTS_NONE;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);

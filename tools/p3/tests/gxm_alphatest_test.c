@@ -86,13 +86,16 @@ int main(void)
     palette[7 * 4 + 3] = 0;
     palette[3 * 4 + 3] = 0x90;
     const uint8_t p8[] = {1, 2, 3, 200}, p4Low[] = {0x13, 0x21}, p4High[] = {0x71, 0x12};
-    assert(gxm_palette_alpha_min(palette, p8, sizeof p8, 8) == 0x90);
-    assert(gxm_palette_alpha_min(palette, p4Low, sizeof p4Low, 4) == 0x90);
-    assert(gxm_palette_alpha_min(palette, p4High, sizeof p4High, 4) == 0);
+    assert(gxm_palette_alpha_min(palette, p8, sizeof p8, 1, sizeof p8, 8) == 0x90);
+    assert(gxm_palette_alpha_min(palette, p4Low, sizeof p4Low, 1, sizeof p4Low, 4) == 0x90);
+    assert(gxm_palette_alpha_min(palette, p4High, sizeof p4High, 1, sizeof p4High, 4) == 0);
     /* A texel at the palette's smallest alpha ends the scan; the bound does not depend on where that texel lies. */
     const uint8_t floorFirst[] = {7, 3, 200}, floorLast[] = {3, 200, 7};
-    assert(gxm_palette_alpha_min(palette, floorFirst, sizeof floorFirst, 8) == 0);
-    assert(gxm_palette_alpha_min(palette, floorLast, sizeof floorLast, 8) == 0);
+    assert(gxm_palette_alpha_min(palette, floorFirst, sizeof floorFirst, 1, sizeof floorFirst, 8) == 0);
+    assert(gxm_palette_alpha_min(palette, floorLast, sizeof floorLast, 1, sizeof floorLast, 8) == 0);
+    /* Rows a stride apart: the bytes between rows are not texels. */
+    const uint8_t strided[] = {3, 7, 1, 7};
+    assert(gxm_palette_alpha_min(palette, strided, 1, 2, 2, 8) == 0x90);
 
     puts("gxm_alphatest_test: ok");
     return 0;
