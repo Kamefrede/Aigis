@@ -1160,6 +1160,11 @@ static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its fir
 static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
 static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
 static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, per bucket: where its vertices can go */
+/* Per skinned geometry: the bones its vertices name in any of their four slots (as mesh_vertices keeps them: an index past the bones is
+ * bone 0), ascending. No other palette row is read, by the mesh program or the culling: a character's skin names 3 to 58 of its 94 to 123
+ * bones. */
+static uint8_t *sNamedBones[MAX_ASSETS];
+static uint16_t sNamedBoneCount[MAX_ASSETS];
 /* Per bucket of a geometry with an index block: the order the block keeps its triangles in (bucket_indices), and, for a bucket kept
  * reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first later draw whose order shows. */
 enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
@@ -1479,7 +1484,14 @@ static void mesh_index_block(int slot, const Geometry *g)
     /* Each bucket's bounds, over its vertices once each: a vertex is in about six of its bucket's triangles, and a bound is the same
      * however often a vertex is seen. */
     float (*box)[6] = malloc(buckets * sizeof *box);
-    if (h->boneCount > 0) sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
+    if (h->boneCount > 0) {
+        sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
+        uint8_t named[MAX_BONES] = {0};
+        for (uint32_t i = 0; i < h->vertexCount * 4u; i++) named[g->boneIndices[i] < h->boneCount ? g->boneIndices[i] : 0] = 1;
+        sNamedBones[slot] = malloc(h->boneCount);
+        for (uint32_t i = 0; i < h->boneCount; i++)
+            if (named[i]) sNamedBones[slot][sNamedBoneCount[slot]++] = (uint8_t)i;
+    }
     uint32_t *seenIn = calloc(h->vertexCount, sizeof *seenIn); /* the bucket + 1 that last listed the vertex */
     uint16_t *vertices = malloc((size_t)total * sizeof *vertices);
     for (uint32_t b = 0, first = 0; b < buckets; first = end[b++]) {
@@ -1710,35 +1722,45 @@ static const P4PktDrawMesh *sPaletteMesh;
 static float *sPalette;
 static int sPaletteSpare;
 
-/* n words, a multiple of 4. Not memcmp: comparing the nodes with newlib's memcmp cost more render-thread instructions than the bone_rows
- * calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). NEON, with no early exit: a mismatch rebuilds the palette, which
- * costs far more than the words left; the word loop was 0.57 M of bossfine-2819's 7.2 M a flip. */
-static int words_equal(const uint32_t *a, const uint32_t *b, size_t n)
+/* Node i of the two draws, for each of the `count` bones `named`, 16 words each. Not memcmp: comparing the nodes with newlib's memcmp cost
+ * more render-thread instructions than the bone_rows calls it saved (Vita3K block counts, battle-3453: +0.12 M per flip). NEON, with no
+ * early exit: a mismatch rebuilds the palette, which costs far more than the words left. */
+static int named_nodes_equal(const uint32_t *a, const uint32_t *b, const uint8_t *named, uint32_t count)
 {
     uint32x4_t differ = vdupq_n_u32(0);
-    for (size_t i = 0; i < n; i += 4) differ = vorrq_u32(differ, veorq_u32(vld1q_u32(a + i), vld1q_u32(b + i)));
+    for (uint32_t k = 0; k < count; k++) {
+        const uint32_t *x = a + named[k] * 16u, *y = b + named[k] * 16u;
+        for (int q = 0; q < 16; q += 4) differ = vorrq_u32(differ, veorq_u32(vld1q_u32(x + q), vld1q_u32(y + q)));
+    }
     const uint32x2_t half = vorr_u32(vget_low_u32(differ), vget_high_u32(differ));
     return (vget_lane_u32(half, 0) | vget_lane_u32(half, 1)) == 0;
 }
 
 static const float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+static const uint8_t kBoneZero[1] = {0};
 
-/* The draw's palette of boneCount bones: bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An
- * unskinned geometry, and a skinned one drawn without bones, is placed by the world matrix. Kept out of line: GCC inlined it into
- * read_capture once mesh_buckets lost a caller, and read_capture then ran 0.15 M more instructions a flip than the call had cost
- * (Vita3K block counts, date94-1370: 0.07 M). */
-__attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, const Geometry *g, uint32_t boneCount)
+/* The draw's palette of boneCount bones, built over the `count` bones `named` (ascending; every other row stays zero, and nothing reads
+ * it): bone i is skinToBone[i] then node[i]; a bone the draw does not carry stays zero (RW skips it). An unskinned geometry, and a skinned
+ * one drawn without bones, is placed by the world matrix. It reuses the last palette when the geometry, the world matrix and the named
+ * nodes are the same, which are all the palette reads. Kept out of line: GCC inlined it into read_capture once mesh_buckets lost a caller,
+ * and read_capture then ran 0.15 M more instructions a flip than the call had cost (Vita3K block counts, date94-1370: 0.07 M). */
+__attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, const Geometry *g, uint32_t boneCount, const uint8_t *named,
+                                                     uint32_t count)
 {
     const float *nodes = (const float *)(m + 1);
+    uint32_t carried = 0;
+    while (carried < count && named[carried] < m->boneCount) carried++;
     const P4PktDrawMesh *last = sPaletteMesh;
     if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
-        words_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, (size_t)m->boneCount * 16))
+        named_nodes_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, named, carried))
         return sPalette;
     if (sPaletteSpare) free(sPalette);
     float *bones = calloc(boneCount * 12, sizeof(float));
-    for (uint32_t i = 0; i < boneCount; i++) {
-        if (g->head->boneCount == 0 || m->boneCount == 0) bone_rows(kIdentity, m->world, bones + i * 12);
-        else if (i < m->boneCount) bone_rows((const float *)(g->skinToBone + i * 64), nodes + i * 16, bones + i * 12);
+    if (g->head->boneCount == 0 || m->boneCount == 0) {
+        for (uint32_t k = 0; k < count; k++) bone_rows(kIdentity, m->world, bones + named[k] * 12);
+    } else {
+        for (uint32_t k = 0; k < carried; k++)
+            bone_rows((const float *)(g->skinToBone + named[k] * 64), nodes + named[k] * 16, bones + named[k] * 12);
     }
     sPaletteMesh = m;
     sPalette = bones;
@@ -1938,7 +1960,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         }
     }
     const uint32_t boneCount = h->boneCount > 0 ? h->boneCount : 1;
-    float *bones = mesh_palette(m, g, boneCount);
+    const uint8_t *named = h->boneCount > 0 ? sNamedBones[slot] : kBoneZero;
+    float *bones = mesh_palette(m, g, boneCount, named, h->boneCount > 0 ? sNamedBoneCount[slot] : 1u);
     if (h->boneCount > 0 && gxm_spheres_outside(&sMeshBucketBones[slot][m->materialIndex], bones, clip)) {
         if (sMeshIndices[slot] == NULL) free(indices);
         return -1;
@@ -2816,6 +2839,9 @@ static void asset_free(int slot)
     sMeshBuckets[slot] = NULL;
     free(sBoneBounds[slot].sphere);
     sBoneBounds[slot].sphere = NULL;
+    free(sNamedBones[slot]);
+    sNamedBones[slot] = NULL;
+    sNamedBoneCount[slot] = 0;
     sHasTexture[slot] = sFrameAsset[slot] = 0;
     sAlphaMin[slot] = -1;
     free(sSupport[slot]);
