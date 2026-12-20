@@ -20,6 +20,107 @@ static int sprite(float x0, float y0, float x1, float y1, float z, int depthTest
     return gxm_run_cover(p, 2, 960.0f, 544.0f, depthTest, 0, out);
 }
 
+/* cover.h's gxm_boxes_cover before gxm_boxes_add, the reference gxm_boxes_add must match: 1 when every pixel of box `of` lies in one of the count boxes (pixel boxes as gxm_rect_pixels makes them, count at most 64). It splits
+ * `of` at every box edge inside it and asks each cell for a box holding it; first, the boxes' areas inside `of` must add up to its own. */
+static int reference_cover(const uint16_t (*box)[4], unsigned count, const uint16_t of[4])
+{
+    if (of[2] <= of[0] || of[3] <= of[1] || count > 64u) return 0;
+    uint32_t inside = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const int w = (box[i][2] < of[2] ? box[i][2] : of[2]) - (box[i][0] > of[0] ? box[i][0] : of[0]);
+        const int h = (box[i][3] < of[3] ? box[i][3] : of[3]) - (box[i][1] > of[1] ? box[i][1] : of[1]);
+        if (w > 0 && h > 0) inside += (uint32_t)w * (uint32_t)h;
+    }
+    if (inside < (uint32_t)(of[2] - of[0]) * (uint32_t)(of[3] - of[1])) return 0;
+    uint16_t edge[2][130];
+    unsigned edges[2] = {0, 0};
+    for (int axis = 0; axis < 2; axis++) {
+        uint16_t *e = edge[axis];
+        e[edges[axis]++] = of[axis];
+        e[edges[axis]++] = of[axis + 2];
+        for (unsigned i = 0; i < count; i++)
+            for (int side = 0; side < 4; side += 2)
+                if (box[i][axis + side] > of[axis] && box[i][axis + side] < of[axis + 2]) e[edges[axis]++] = box[i][axis + side];
+        unsigned kept = 0;
+        for (unsigned i = 0; i < edges[axis]; i++) {
+            unsigned at = kept;
+            while (at > 0 && e[at - 1] > e[i]) at--;
+            if (at > 0 && e[at - 1] == e[i]) continue;
+            const uint16_t value = e[i];
+            memmove(e + at + 1, e + at, (kept - at) * sizeof *e);
+            e[at] = value;
+            kept++;
+        }
+        edges[axis] = kept;
+    }
+    if ((edges[0] - 1u) * (edges[1] - 1u) > GXM_BOXES_CELLS) return 0;
+    for (unsigned i = 0; i + 1 < edges[0]; i++)
+        for (unsigned j = 0; j + 1 < edges[1]; j++) {
+            unsigned k = 0;
+            while (k < count && !(box[k][0] <= edge[0][i] && edge[0][i + 1] <= box[k][2] && box[k][1] <= edge[1][j] && edge[1][j + 1] <= box[k][3])) k++;
+            if (k == count) return 0;
+        }
+    return 1;
+}
+
+/* gxm_boxes_add over count boxes in order, from an empty set, as alpha_ahead adds them: after each, its answer must be the reference's
+ * over the boxes so far. Returns the last answer, or the first 1 (the set then holds the box and alpha_ahead starts again). */
+static int add_all(const uint16_t (*box)[4], unsigned count, const uint16_t of[4])
+{
+    GxmBoxes set = {.count = 0};
+    for (unsigned n = 1; n <= count; n++) {
+        const int covers = gxm_boxes_add(&set, box[n - 1], of);
+        assert(covers == reference_cover(box, n, of));
+        if (covers) return 1;
+    }
+    return 0;
+}
+
+static uint32_t sRandom = 12345u;
+static unsigned random_below(unsigned n)
+{
+    sRandom = sRandom * 1664525u + 1013904223u;
+    return (sRandom >> 8) % n;
+}
+
+/* Random sets of up to GXM_BOXES boxes against random boxes `of`, each set's boxes added one at a time as alpha_ahead does: on a coarse
+ * grid of edges (so sets often cover), a fine one (past GXM_BOXES_CELLS), a corner of 12 x 12 pixels or grid steps, and boss-1000's shape,
+ * many boxes over the whole target. */
+static void random_sets(void)
+{
+    unsigned covered = 0, total = 0;
+    for (int round = 0; round < 6000; round++) {
+        const unsigned step = (const unsigned[]){120, 40, 8, 1, 1}[random_below(5)];
+        const int corner = random_below(5) == 0;
+        const unsigned cols = corner ? 12 : 960 / step, rows = corner ? 12 : 544 / step;
+        uint16_t of[4];
+        if (!corner && random_below(3) == 0) {
+            of[0] = 0, of[1] = 0, of[2] = 960, of[3] = 544;
+        } else {
+            for (int k = 0; k < 2; k++) {
+                const unsigned cells = k == 0 ? cols : rows, a = random_below(cells + 1), b = random_below(cells + 1);
+                of[k] = (uint16_t)((a < b ? a : b) * step);
+                of[k + 2] = (uint16_t)((a < b ? b : a) * step);
+            }
+        }
+        uint16_t box[GXM_BOXES][4];
+        const unsigned count = 1 + random_below(GXM_BOXES);
+        for (unsigned i = 0; i < count; i++) {
+            const unsigned big = random_below(2);
+            for (int k = 0; k < 2; k++) {
+                const unsigned cells = k == 0 ? cols : rows;
+                const unsigned a = random_below(cells), size = 1 + random_below(big ? cells : 1 + cells / 4);
+                box[i][k] = (uint16_t)(a * step);
+                box[i][k + 2] = (uint16_t)((a + size > cells ? cells : a + size) * step);
+            }
+        }
+        covered += (unsigned)add_all((const uint16_t (*)[4])box, count, of);
+        total++;
+    }
+    printf("gxm_cover_test: %u of %u random sets cover\n", covered, total);
+    assert(covered > total / 20 && covered < total - total / 20);
+}
+
 int main(void)
 {
     /* Two halves of a full-target quad, in two draws: together they cover it, alone neither does. */
@@ -194,10 +295,13 @@ int main(void)
             }
         assert(box[0][0] == 0 && box[0][1] == 0 && box[0][2] == 120 && box[1][0] == 120 && box[55][2] == 960 && box[55][3] == 544);
         const uint16_t whole[4] = {0, 0, 960, 544}, part[4] = {100, 70, 300, 200}, none[4] = {0, 0, 0, 0};
-        assert(gxm_boxes_cover((const uint16_t (*)[4])box, 56, whole) && gxm_boxes_cover((const uint16_t (*)[4])box, 56, part));
-        assert(!gxm_boxes_cover((const uint16_t (*)[4])box, 55, whole) && !gxm_boxes_cover((const uint16_t (*)[4])box, 56, none));
+        assert(add_all((const uint16_t (*)[4])box, 56, whole) && add_all((const uint16_t (*)[4])box, 56, part));
+        assert(!add_all((const uint16_t (*)[4])box, 55, whole) && !add_all((const uint16_t (*)[4])box, 56, none));
+        uint16_t reversed[56][4];
+        for (unsigned k = 0; k < 56; k++) memcpy(reversed[k], box[55 - k], sizeof reversed[k]);
+        assert(add_all((const uint16_t (*)[4])reversed, 56, whole));
         box[9][2]--;
-        assert(!gxm_boxes_cover((const uint16_t (*)[4])box, 56, whole));
+        assert(!add_all((const uint16_t (*)[4])box, 56, whole));
         /* Not a rectangle: a diagonal not shared, or a slanted side. */
         float v[4][4] = {{-1, 1, 0, 1}, {1, 1, 0, 1}, {-1, -1, 0, 1}, {1, -1, 0, 1}};
         const float *const apart[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
@@ -207,6 +311,7 @@ int main(void)
         const float *const slanted[6] = {v[0], v[1], v[2], v[1], v[2], v[3]};
         assert(!gxm_rect_pixels(slanted, 960, 544, b));
     }
+    random_sets();
     puts("gxm_cover_test: ok");
     return 0;
 }

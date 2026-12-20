@@ -2451,19 +2451,15 @@ static int rect_pixels(const Draw *d, uint16_t box[4])
     return gxm_rect_pixels(p, (float)width, (float)height, box);
 }
 
-/* The most rectangles AlphaAhead keeps since the last read (gxm_boxes_cover takes 64). */
-#define ALPHA_RECTS 64
-
 /* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
  * empty when x1 <= x0); the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover together
  * rewrites them all at the earlier one); and the rectangles drawn since the last read (rect_pixels: a set of them that holds the box
- * rewrites it all). */
+ * rewrites it all, gxm_boxes_add). */
 typedef struct {
     uint16_t read[4];
     GxmCornerTriangle corner[4];
     uint8_t corners;
-    uint8_t rects;
-    uint16_t rect[ALPHA_RECTS][4];
+    GxmBoxes rects;
 } AlphaAhead;
 
 static void box_union(uint16_t box[4], const uint16_t add[4])
@@ -2494,14 +2490,12 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->corner[corner[t].missing] = corner[t];
         a->corners |= (uint8_t)(1u << corner[t].missing);
     }
-    if (!rewrites && a->rects < ALPHA_RECTS && rect_pixels(d, a->rect[a->rects])) {
-        a->rects++;
-        rewrites = gxm_boxes_cover((const uint16_t (*)[4])a->rect, a->rects, a->read);
-    }
+    uint16_t rect[4];
+    if (!rewrites && a->rects.count < GXM_BOXES && rect_pixels(d, rect)) rewrites = gxm_boxes_add(&a->rects, rect, a->read);
     if (rewrites) {
         memset(a->read, 0, sizeof a->read);
         a->corners = 0;
-        a->rects = 0;
+        a->rects.count = 0;
     }
     /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments); a feedback draw and a draw
      * blended by Ad, other than a stamp's layer, wherever they land. */
@@ -2509,7 +2503,7 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     else if (d->feedback || ((d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp)) memcpy(a->read, whole, sizeof whole);
     else return;
     a->corners = 0;
-    a->rects = 0;
+    a->rects.count = 0;
 }
 
 /* Leaves out (Draw.seen) the triangles of an Im triangle list that write only an alpha, when no later draw reads its alpha and it writes no
@@ -2601,7 +2595,7 @@ static void alpha_reads(void)
         const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
         memcpy(ahead[p].read, whole, sizeof whole);
         ahead[p].corners = 0;
-        ahead[p].rects = 0;
+        ahead[p].rects.count = 0;
     }
     for (unsigned i = sDrawCount; i-- > 0;) {
         Draw *d = &sDraws[i];

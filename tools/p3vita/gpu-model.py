@@ -1383,7 +1383,7 @@ def rect_pixels(d, size):
 
 
 def boxes_cover(boxes, of):
-    """cover.h gxm_boxes_cover: every pixel of box `of` lies in one of `boxes`."""
+    """cover.h gxm_boxes_add: every pixel of box `of` lies in one of `boxes`."""
     if of[2] <= of[0] or of[3] <= of[1]:
         return False
     inside = sum(max(0, min(b[2], of[2]) - max(b[0], of[0])) * max(0, min(b[3], of[3]) - max(b[1], of[1])) for b in boxes)
@@ -1397,7 +1397,7 @@ def boxes_cover(boxes, of):
                for i in range(len(xs) - 1) for j in range(len(ys) - 1))
 
 
-# gxm.c AlphaAhead: the most rectangles kept since the last read; cover.h gxm_boxes_cover: the most cells it checks
+# cover.h GXM_BOXES: the most rectangles kept since the last read; GXM_BOXES_CELLS: the most cells gxm_boxes_add checks
 RECTS = 64
 RECT_CELLS = 1024
 

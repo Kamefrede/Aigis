@@ -120,22 +120,27 @@ static inline int gxm_rect_pixels(const float *const p[6], float w, float h, uin
     return box[2] > box[0] && box[3] > box[1];
 }
 
-/* The most cells gxm_boxes_cover checks: past it, it answers 0. */
+/* The most boxes a GxmBoxes set holds, and the most cells gxm_boxes_add checks: past them, a set holds nothing. */
+#define GXM_BOXES 64
 #define GXM_BOXES_CELLS 1024
 
-/* 1 when every pixel of box `of` lies in one of the count boxes (pixel boxes as gxm_rect_pixels makes them, count at most 64). It splits
- * `of` at every box edge inside it and asks each cell for a box holding it; first, the boxes' areas inside `of` must add up to its own. */
-static inline int gxm_boxes_cover(const uint16_t (*box)[4], unsigned count, const uint16_t of[4])
+/* Pixel boxes, as gxm_rect_pixels makes them, that may together hold every pixel of a box `of` (gxm_boxes_add). The set starts again at
+ * the box after count goes to 0. */
+typedef struct {
+    uint16_t box[GXM_BOXES][4];
+    uint8_t count;
+    uint8_t state;     /* GXM_BOXES_*: what the set's last full check found */
+    uint16_t missed[2]; /* GXM_BOXES_MISSED: a pixel of `of` that no box holds */
+    uint32_t inside;   /* the boxes' areas inside `of`, summed */
+} GxmBoxes;
+
+enum { GXM_BOXES_UNCHECKED, GXM_BOXES_MISSED, GXM_BOXES_TOO_MANY_CELLS };
+
+/* What gxm_boxes_add's full check finds of count boxes and `of`: it splits `of` at every box edge inside it and asks each cell for a box
+ * holding it. Returns 1 when each has one; otherwise 0 and the state, with a pixel of a cell no box holds in missed. */
+static inline int gxm_boxes_check(const uint16_t (*box)[4], unsigned count, const uint16_t of[4], uint8_t *state, uint16_t missed[2])
 {
-    if (of[2] <= of[0] || of[3] <= of[1] || count > 64u) return 0;
-    uint32_t inside = 0;
-    for (unsigned i = 0; i < count; i++) {
-        const int w = (box[i][2] < of[2] ? box[i][2] : of[2]) - (box[i][0] > of[0] ? box[i][0] : of[0]);
-        const int h = (box[i][3] < of[3] ? box[i][3] : of[3]) - (box[i][1] > of[1] ? box[i][1] : of[1]);
-        if (w > 0 && h > 0) inside += (uint32_t)w * (uint32_t)h;
-    }
-    if (inside < (uint32_t)(of[2] - of[0]) * (uint32_t)(of[3] - of[1])) return 0;
-    uint16_t edge[2][130];
+    uint16_t edge[2][2 + 2 * GXM_BOXES];
     unsigned edges[2] = {0, 0};
     for (int axis = 0; axis < 2; axis++) {
         uint16_t *e = edge[axis];
@@ -156,14 +161,43 @@ static inline int gxm_boxes_cover(const uint16_t (*box)[4], unsigned count, cons
         }
         edges[axis] = kept;
     }
-    if ((edges[0] - 1u) * (edges[1] - 1u) > GXM_BOXES_CELLS) return 0;
+    if ((edges[0] - 1u) * (edges[1] - 1u) > GXM_BOXES_CELLS) {
+        *state = GXM_BOXES_TOO_MANY_CELLS;
+        return 0;
+    }
     for (unsigned i = 0; i + 1 < edges[0]; i++)
         for (unsigned j = 0; j + 1 < edges[1]; j++) {
             unsigned k = 0;
             while (k < count && !(box[k][0] <= edge[0][i] && edge[0][i + 1] <= box[k][2] && box[k][1] <= edge[1][j] && edge[1][j + 1] <= box[k][3])) k++;
-            if (k == count) return 0;
+            if (k < count) continue;
+            *state = GXM_BOXES_MISSED;
+            missed[0] = edge[0][i];
+            missed[1] = edge[1][j];
+            return 0;
         }
     return 1;
+}
+
+/* Adds box to set s (count below GXM_BOXES, `of` the same since count was 0) and returns 1 when the boxes then hold every pixel of `of`:
+ * their areas inside it add up to its own, and the full check (gxm_boxes_check) finds a box for each cell, the cells being at most
+ * GXM_BOXES_CELLS. A box only adds edges and pixels, so the full check runs again only when the new box holds the pixel it last missed:
+ * too many cells stay too many, and a missed pixel the new box leaves out is still missed. The full check before, run at every box,
+ * sorted every box edge each time: boss-1000's 49 boxes over the whole target took 0.5 M instructions a flip (Vita3K block counts). */
+static inline int gxm_boxes_add(GxmBoxes *s, const uint16_t box[4], const uint16_t of[4])
+{
+    if (s->count == 0) {
+        s->state = GXM_BOXES_UNCHECKED;
+        s->inside = 0;
+    }
+    memcpy(s->box[s->count++], box, sizeof s->box[0]);
+    if (of[2] <= of[0] || of[3] <= of[1] || s->state == GXM_BOXES_TOO_MANY_CELLS) return 0;
+    const int w = (box[2] < of[2] ? box[2] : of[2]) - (box[0] > of[0] ? box[0] : of[0]);
+    const int h = (box[3] < of[3] ? box[3] : of[3]) - (box[1] > of[1] ? box[1] : of[1]);
+    if (w > 0 && h > 0) s->inside += (uint32_t)w * (uint32_t)h;
+    const int holdsMissed = box[0] <= s->missed[0] && s->missed[0] < box[2] && box[1] <= s->missed[1] && s->missed[1] < box[3];
+    if (s->state == GXM_BOXES_MISSED && holdsMissed) s->state = GXM_BOXES_UNCHECKED;
+    if (s->inside < (uint32_t)(of[2] - of[0]) * (uint32_t)(of[3] - of[1]) || s->state != GXM_BOXES_UNCHECKED) return 0;
+    return gxm_boxes_check((const uint16_t (*)[4])s->box, s->count, of, &s->state, s->missed);
 }
 
 /* 1 when every point of the box [lo, hi] in geometry space lands beyond one side plane of the view (clip x or y past w or -w), placed by
