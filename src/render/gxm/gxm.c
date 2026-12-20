@@ -4281,6 +4281,7 @@ static void issue_fused_run(unsigned i, unsigned end, SceGxmFragmentProgram *fp,
     uint8_t *layers = ring_reserve(used, layerBytes), *stamps = ring_reserve(used, stampBytes);
     uint16_t *indices = ring_reserve(used, indexBound * sizeof *indices);
     uint32_t count = 0, base = 0;
+    uint16_t last = 0; /* indices[count - 1], kept here: the ring is uncached, and a read from it waits on memory */
     SceSize layerAt = 0, stampAt = 0;
     for (unsigned k = i; k < end; k += 2) {
         const Draw *layer = &sDraws[k], *stamp = &sDraws[k - 1];
@@ -4289,12 +4290,12 @@ static void issue_fused_run(unsigned i, unsigned end, SceGxmFragmentProgram *fp,
         memcpy(layers + layerAt, layer->vertices, layer->vertexBytes);
         memcpy(stamps + stampAt, stamp->vertices, stamp->vertexBytes);
         if (strip && count != 0 && keptCount != 0) {
-            indices[count] = indices[count - 1];
-            count++;
+            indices[count++] = last;
             do indices[count++] = (uint16_t)(kept[0] + base);
             while (count & 1u);
         }
         for (uint32_t n = 0; n < keptCount; n++) indices[count++] = (uint16_t)(kept[n] + base);
+        if (keptCount != 0) last = (uint16_t)(kept[keptCount - 1] + base);
         layerAt += layer->vertexBytes;
         stampAt += stamp->vertexBytes;
         base += layer->vertexBytes / sizeof(ImVertex);
