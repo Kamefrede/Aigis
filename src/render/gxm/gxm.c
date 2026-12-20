@@ -4100,6 +4100,7 @@ static int find_fused_haze(void)
             i++;
             continue;
         }
+        if (count == 0) continue;
         const int x0 = (int)gxm_maxf(0.0f, gxm_floorf(box[0])) & ~1, y0 = (int)gxm_maxf(0.0f, gxm_floorf(box[1])) & ~1;
         const int x1 = ((int)gxm_minf((float)WIDTH, gxm_ceilf(box[2])) + 1) & ~1, y1 = ((int)gxm_minf((float)HEIGHT, gxm_ceilf(box[3])) + 1) & ~1;
         const float boxPixels = x1 > x0 && y1 > y0 ? (float)((x1 - x0) * (y1 - y0)) : 0.0f;
