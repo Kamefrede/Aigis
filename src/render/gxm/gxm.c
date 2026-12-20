@@ -471,6 +471,12 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #ifndef P3GXM_HAZE_FUSED
 #define P3GXM_HAZE_FUSED 1
 #endif
+/* P3GXM_SWIZZLE (1 on, 0 off): the replay draws the frame's heavily sampled palettised textures (texel_layout) from swizzled copies of their
+ * texels instead of the linear ones upload_raster makes. The same texels either way, so the frame is the same; only the texture cache's
+ * reads change. The bench times both layouts in one run whatever this says. */
+#ifndef P3GXM_SWIZZLE
+#define P3GXM_SWIZZLE 0
+#endif
 #define FUSED_HAZE_SCALE 2
 #define FUSED_HAZE_W (WIDTH / FUSED_HAZE_SCALE)
 #define FUSED_HAZE_H (HEIGHT / FUSED_HAZE_SCALE)
@@ -4577,12 +4583,15 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     return thread;
 }
 
+static void texel_layout(int swizzled);
+
 int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
 {
     static Times times;
 
     const SceUID thread = replay_open(data, size, source);
     if (thread < 0) return 1;
+    if (P3GXM_SWIZZLE) texel_layout(1);
     if (sSeedFp == NULL) say("p3replay: the seed shader did not compile: the DATE draws run untested\n");
     const int route = DATE_STENCIL;
     replay_variants(route);
@@ -4637,7 +4646,7 @@ static unsigned surface_diff(const uint32_t *a, const uint32_t *b, const char *w
         if (shown < 4) snprintf(first[shown++], sizeof first[0], " (%u,%u) %08x %08x", i % WIDTH, i / WIDTH, (unsigned)a[i], (unsigned)b[i]);
         count++;
     }
-    say("p3replay: fusion %s: %u pixels differ (largest channel difference %u)%s%s%s%s%s\n", what, count, most, shown ? "; first (x,y) unfused fused:" : "",
+    say("p3replay: %s: %u pixels differ (largest channel difference %u)%s%s%s%s%s\n", what, count, most, shown ? "; first (x,y), reference then probed:" : "",
         shown > 0 ? first[0] : "", shown > 1 ? first[1] : "", shown > 2 ? first[2] : "", shown > 3 ? first[3] : "");
     return count;
 }
@@ -4677,7 +4686,7 @@ int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source)
     fusion_frames(FUSE_OFF, "fusion unfused");
     memcpy(unfused, sColourMem, WIDTH * HEIGHT * 4);
     ms[FUSE_OFF] = fusion_frames(FUSE_OFF, "fusion unfused again (control)");
-    const unsigned control = surface_diff(unfused, sColourMem, "control, unfused twice");
+    const unsigned control = surface_diff(unfused, sColourMem, "fusion control, unfused twice");
     int exact = 0;
     char line[400];
     int at = snprintf(line, sizeof line, "fusion %s: %u pairs fused;", source, fused);
@@ -4686,7 +4695,7 @@ int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source)
         char what[48];
         snprintf(what, sizeof what, "fusion %s", modes[mode]);
         ms[mode] = fusion_frames(mode, what);
-        const unsigned differ = surface_diff(unfused, sColourMem, modes[mode]);
+        const unsigned differ = surface_diff(unfused, sColourMem, what);
         if (differ == 0) exact |= 1 << mode;
         at += snprintf(line + at, sizeof line - (size_t)at, " %s %s (%u pixels differ, GPU %.3f ms);", modes[mode], differ ? "FAIL" : "PASS", differ, ms[mode]);
     }
@@ -5246,6 +5255,111 @@ static void *moved(Moved *list, unsigned *count, const void *from)
     return NULL;
 }
 
+/* texel_layout's rule: a palettised texture (the rasters uploaded from the game's own texels; the 32-bit ones are render targets, linear by
+ * need) with power-of-two sides, the swizzled layout's requirement, at least 16 texels wide (a narrower P4 or P8 row's linear stride is not
+ * its bytes, upload_raster), whose Im draws in the frame cover at least this many pixels (draw_area; meshes are not measured, so stay
+ * linear): the textures that fetch enough for their layout to show in the frame's GPU time, about 1 ms at date94-1370's 4.55 ns a fused
+ * fragment. */
+#define SWIZZLE_MIN_PIXELS 0.25e6f
+#define SWIZZLE_MAX 64
+
+/* A texel's place in GXM's swizzled layout (Vita3K's texture::encode_morton): x and y interleaved over the square of the shorter side, y in
+ * the lowest bit, then the longer side's remaining bits above them. */
+static uint32_t morton(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    const uint32_t side = w < h ? w : h;
+    uint32_t k = 0;
+    while ((1u << k) < side) k++;
+    uint32_t code = ((x >> k) | (y >> k)) << (2 * k);
+    for (uint32_t b = 0; b < k; b++) code |= ((x >> b & 1u) << (2 * b + 1)) | ((y >> b & 1u) << (2 * b));
+    return code;
+}
+
+/* t over other texels of the same format and size, linear or swizzled, with t's palette, filters and address modes. */
+static SceGxmTexture with_texels(const SceGxmTexture *t, const void *texels, int swizzled)
+{
+    SceGxmTexture r;
+    const SceGxmTextureFormat format = sceGxmTextureGetFormat(t);
+    const unsigned w = sceGxmTextureGetWidth(t), h = sceGxmTextureGetHeight(t);
+    const int err = swizzled ? sceGxmTextureInitSwizzled(&r, texels, format, w, h, 0) : sceGxmTextureInitLinear(&r, texels, format, w, h, 0);
+    if (err < 0) fail(swizzled ? "sceGxmTextureInitSwizzled" : "sceGxmTextureInitLinear (texel_layout)", err);
+    sceGxmTextureSetPalette(&r, sceGxmTextureGetPalette(t));
+    sceGxmTextureSetMinFilter(&r, sceGxmTextureGetMinFilter(t));
+    sceGxmTextureSetMagFilter(&r, sceGxmTextureGetMagFilter(t));
+    sceGxmTextureSetUAddrMode(&r, sceGxmTextureGetUAddrMode(t));
+    sceGxmTextureSetVAddrMode(&r, sceGxmTextureGetVAddrMode(t));
+    return r;
+}
+
+/* Every draw's texture that the rule above takes, drawn from its swizzled copy (1) or from upload_raster's linear texels again (0). The
+ * copies are made on the first call, for the capture loaded then; the linear texels stay, as the load's CPU scans read them. */
+static void texel_layout(int swizzled)
+{
+    static Moved copies[SWIZZLE_MAX];
+    static unsigned count;
+    static int chosen;
+    if (!chosen) {
+        chosen = 1;
+        const void *found[SWIZZLE_MAX];
+        unsigned firstDraw[SWIZZLE_MAX];
+        float pixels[SWIZZLE_MAX] = {0};
+        unsigned candidates = 0, left = 0;
+        for (unsigned i = 0; i < sDrawCount; i++) {
+            const SceGxmTexture *t = &sDraws[i].texture;
+            const unsigned w = sceGxmTextureGetWidth(t), h = sceGxmTextureGetHeight(t);
+            const float area = draw_area(&sDraws[i]);
+            if (!palettised(t) || w < 16 || (w & (w - 1)) != 0 || (h & (h - 1)) != 0 || area <= 0.0f) continue;
+            const void *texels = sceGxmTextureGetData(t);
+            unsigned k = 0;
+            while (k < candidates && found[k] != texels) k++;
+            if (k == SWIZZLE_MAX) {
+                left++;
+                continue;
+            }
+            if (k == candidates) {
+                firstDraw[candidates] = i;
+                found[candidates++] = texels;
+            }
+            pixels[k] += area;
+        }
+        if (left > 0) say("p3replay: swizzle rule: %u draws of textures past the first %d left linear unmeasured\n", left, SWIZZLE_MAX);
+        for (unsigned k = 0; k < candidates; k++) {
+            const SceGxmTexture *t = &sDraws[firstDraw[k]].texture;
+            const unsigned w = sceGxmTextureGetWidth(t), h = sceGxmTextureGetHeight(t);
+            const int p8 = sceGxmTextureGetFormat(t) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
+            say("p3replay: swizzle rule: %ux%u P%d %.2fM pixels: %s\n", w, h, p8 ? 8 : 4, (double)pixels[k] / 1e6,
+                pixels[k] >= SWIZZLE_MIN_PIXELS ? "swizzled" : "left linear");
+            if (pixels[k] < SWIZZLE_MIN_PIXELS) continue;
+            size_t bytes, palette;
+            palettised_size(t, &bytes, &palette);
+            const uint8_t *from = found[k];
+            uint8_t *to = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, (SceSize)((bytes + 4095) & ~(size_t)4095), SCE_GXM_MEMORY_ATTRIB_READ);
+            /* Built in a cached buffer: the GPU's copy is uncached, and P4 writes it a nibble at a time. */
+            uint8_t *staged = calloc(1, bytes);
+            for (unsigned y = 0; y < h; y++)
+                for (unsigned x = 0; x < w; x++) {
+                    const unsigned at = y * w + x, code = morton(x, y, w, h);
+                    const unsigned index = p8 ? from[at] : (from[at / 2] >> (at & 1u ? 4 : 0)) & 15u;
+                    if (p8) staged[code] = (uint8_t)index;
+                    else staged[code / 2] |= (uint8_t)(index << (code & 1u ? 4 : 0));
+                }
+            memcpy(to, staged, bytes);
+            free(staged);
+            copies[count++] = (Moved){from, to};
+        }
+    }
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        SceGxmTexture *t = &sDraws[i].texture;
+        const void *texels = sceGxmTextureGetData(t);
+        for (unsigned k = 0; k < count; k++) {
+            const void *current = swizzled ? copies[k].from : copies[k].to;
+            if (texels != current) continue;
+            *t = with_texels(t, swizzled ? copies[k].to : copies[k].from, swizzled);
+            break;
+        }
+    }
+}
+
 /* The texture tables: every draw white; bilinear off (point); the palettised rasters copied into CDRAM (they live in uncached LPDDR); the
  * palettised rasters decoded to U8U8U8U8 in the same uncached LPDDR, so the palette lookup alone goes. P4 reads its low nibble first. */
 static void bench_textures(void)
@@ -5318,6 +5432,7 @@ typedef struct {
     int texture; /* a TEX_ table plus 1; 0: as recorded */
     int fp;      /* a fragment variant (fragment_source) with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes, present;
+    int swizzled; /* texel_layout's textures drawn from their swizzled copies */
 } BenchVariant;
 
 static double percentile95(double *v, int n)
@@ -5338,6 +5453,7 @@ static void bench_variant(const BenchVariant *v)
     sBench.oneTestPass = v->oneTestPass;
     sBench.noDepth = v->noDepth;
     sBench.noTargetScenes = v->noTargetScenes;
+    texel_layout(v->swizzled);
 
     unsigned front = 0, gxmDraws = 0, scenes = 0;
     double fragments = 0;
@@ -5397,6 +5513,8 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
     /* Name: the mechanism the variant switches off or swaps; "full" is every draw as recorded (the "all" of the draw limits). */
     const BenchVariant variants[] = {
         {.name = "full", .limit = ~0u},
+        {.name = "full-swizzled", .limit = ~0u, .swizzled = 1},
+        {.name = "full-again", .limit = ~0u},
         {.name = "limit-0-empty-scene", .limit = 0},
         {.name = "limit-1", .limit = 1},
         {.name = "limit-10", .limit = 10},
@@ -5420,8 +5538,18 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source)
     sLimit = ~0u;
     sSkipKind = 0;
     memset(&sBench, 0, sizeof sBench);
+    texel_layout(0);
     replay_frame(0, DATE_STENCIL, NULL);
     save_png("bench-full");
+    /* The layouts hold the same texels, so the surfaces must match word for word; this GPU's reading of the swizzled layout decides it. */
+    uint32_t *linear = malloc(WIDTH * HEIGHT * 4);
+    memcpy(linear, sColourMem, WIDTH * HEIGHT * 4);
+    texel_layout(1);
+    replay_frame(0, DATE_STENCIL, NULL);
+    sceGxmFinish(sCtx);
+    surface_diff(linear, sColourMem, "bench swizzled against linear");
+    free(linear);
+    texel_layout(0);
 
     sQuit = 1;
     sceKernelWaitThreadEnd(thread, NULL, NULL);
