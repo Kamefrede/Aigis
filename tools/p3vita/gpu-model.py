@@ -17,7 +17,9 @@ buffer, so a fragment is counted shaded only when the GPU would shade it:
   translucent or discard fragment over it makes it shade first.
 
 `--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
-FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter;
+FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter, the latter also
+where gxm.c depth_reads drops a depth write no later test can see (a flat Im2D draw that tests depth, no later test farther up to a
+depth clear);
 each draw runs gxm.c fragment_source's variant with only what it uses (texture, discard, fog, FIX; the cost of each from the bench's
 classes, the fog and FIX split UNVERIFIED); a clear joins the clear before it in its pass, and is drawn with the colour-only variant, or,
 when it writes depth alone, with the fragment program disabled (costed as no fragment work: UNVERIFIED on hardware); a DATE run's stencil
@@ -462,6 +464,8 @@ class Capture:
                 self._add_mesh(body, cam, clip, cur, slot_of, assets, material, palette_cache)
                 material = None
         self.draws = self.recorded = [d for d in self.draws if d.target >= 0]
+        for d in self.recorded:
+            d.recorded_depth_write = d.depthWrite  # depth_reads drops the dead ones at main
 
     # -- draws, as gxm.c new_draw / add_im / add_mesh / add_clear build them
 
@@ -1314,6 +1318,7 @@ def cut_pairs(cap):
         if poly is None:
             continue
         a.cut, b.cut, a.cut_polygon = "stamp", "layer", poly
+    depth_reads(cap)
     alpha_reads(cap)
 
 
@@ -1383,6 +1388,28 @@ def drop_unseen(d):
         d.seen = triangles_from(4, kept, pos, tsize, d.cull)
         d.seen_indices = len(kept)
         d.seen_dropped = (len(idx) - len(idx) % 3 - len(kept)) // 3
+
+
+DEPTH_SLACK = 1e-5 / 2  # gxm.c DEPTH_SLACK, in clip z; the triangles hold window depth, half of it
+
+
+def depth_reads(cap):
+    """gxm.c depth_reads: walking each target backwards, a draw that tests and writes depth at one depth z (an Im2D draw whose triangles
+    are flat) drops its write when no later draw up to a depth clear tests a fragment farther than z; a mesh or Im3D draw tests at any
+    depth, an Im2D draw that is not flat DEPTH_SLACK past its farthest vertex. A two-pass FB_ONLY test then cannot matter (alpha_test_main)."""
+    farthest = {t: -math.inf for t in cap.targets}
+    for d in reversed(cap.draws):
+        if d.kind == CLEAR:
+            if d.depthWrite:
+                farthest[d.target] = -math.inf
+            continue
+        zs = [t[k] for t in d.triangles for k in (2, 5, 8)] if d.kind == IM2D else []
+        near, far = (min(zs), max(zs)) if zs else (-math.inf, math.inf)
+        flat = near == far
+        if d.depthTest and d.depthWrite and not d.date and flat and farthest[d.target] <= near:
+            d.depthWrite = 0
+        if d.depthTest or d.date:
+            farthest[d.target] = max(farthest[d.target], far if flat else far + DEPTH_SLACK)
 
 
 def alpha_reads(cap):
@@ -1719,6 +1746,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
     cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
     for d in cap.draws:
         d.blend = main_blend(d) if as_of == "main" else d.recorded_blend
+        d.depthWrite = d.recorded_depth_write
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
     walk_buckets(cap, as_of)

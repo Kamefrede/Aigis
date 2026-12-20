@@ -2444,6 +2444,50 @@ static void drop_unseen(Draw *d)
     d->seenCount = count;
 }
 
+/* Drops each depth write no test can see, so a two-pass test with FB_ONLY needs one pass (alphatest.h, "cannot matter"), and the cuts
+ * that need no depth write (alpha_reads) reach the draw. No depth outlives its scene, so each pass is walked back from the frame's end.
+ * A draw that tests depth, writes it, and is flat at depth z has passed only where the depth before it was z or farther. A later test
+ * of a fragment at z or nearer passes against either depth, and so does the draw's own failing half and its later triangles. So the
+ * write is dead when no draw after it, up to the next depth clear, tests a fragment farther than z. Meshes and Im3D draws count as
+ * testing at any depth. An Im2D draw that is not flat counts DEPTH_SLACK farther, above the interpolation's rounding and below the
+ * GS's Z step of 2 * 0.999 / 65535. */
+#define DEPTH_SLACK 1e-5f
+
+static void depth_reads(void)
+{
+    float farthestRead[MAX_PASSES];
+    for (unsigned p = 0; p < MAX_PASSES; p++) farthestRead[p] = -INFINITY;
+    for (unsigned i = sDrawCount; i-- > 0;) {
+        Draw *d = &sDraws[i];
+        if (d->pass >= MAX_PASSES) continue;
+        float *read = &farthestRead[d->pass];
+        if (d->kind == CLEAR) {
+            if (d->depthWrite) *read = -INFINITY;
+            continue;
+        }
+        if (!d->depthTest && !d->date) continue;
+        float nearZ = -INFINITY, farZ = INFINITY;
+        if (d->kind == IM2D) { /* clip z, w 1 */
+            const ImVertex *v = d->vertices;
+            nearZ = farZ = v[0].pos[2];
+            for (uint32_t k = 1; k < d->vertexBytes / sizeof *v; k++) {
+                const float z = v[k].pos[2];
+                if (z < nearZ) nearZ = z;
+                if (z > farZ) farZ = z;
+            }
+        }
+        const int flat = nearZ == farZ;
+        if (d->depthTest && d->depthWrite && !d->date && flat && *read <= nearZ) {
+            d->depthWrite = 0;
+            if (d->testMode == ALPHA_TEST_TWO_PASS && !d->failRgbOnly) {
+                d->testMode = ALPHA_TEST_OFF;
+                d->onePass = ONE_PASS_CANNOT_MATTER;
+            }
+        }
+        *read = gxm_maxf(*read, flat ? farZ : farZ + DEPTH_SLACK);
+    }
+}
+
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
@@ -2953,6 +2997,7 @@ static int read_capture(const uint8_t *data, size_t size)
     }
     if (!sLive) say("p3replay: %u assets, %u draws issued: %u meshes, %u Im, %u DATE meshes, canvas %ux%u; %u mesh draws outside the view left out\n",
         (unsigned)(sNextAsset - firstAsset), sDrawCount, meshes, ims, dateDraws, (unsigned)file->canvasWidth, (unsigned)file->canvasHeight, culled);
+    depth_reads();
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
     fuse_pairs();
