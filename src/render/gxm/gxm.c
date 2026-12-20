@@ -1071,7 +1071,7 @@ typedef struct {
                              * (restore_alpha), through `fill` */
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
-    uint32_t cutTexture;    /* Im: its texture's asset index, for alpha_reads to cut it (again) at level 0 */
+    uint32_t cutTexture;    /* Im: its texture's asset index, for alpha_reads to cut it */
 } Draw;
 
 typedef struct {
@@ -2301,8 +2301,11 @@ static void uncut(Draw *d)
  * they change nothing either: a run left out whole goes, its cells with it, and a run left out in part is drawn whole. bossfine-2819's haze
  * has a draw of 25 sprites, one of them at alpha 0, which uncut shaded 3.8 M fragments for 0.7 M inside its cells.
  * Drawn uncut, the kept triangles blended their float alpha wherever a texel above 0 reaches, also under the GS's first step (cut_to_cells):
- * bossfine-2813 had 95 pixels 1 level off when the cut kept its dead level. So alpha_reads cuts it again at level 0 (anyAlpha), where every
- * fragment left out has alpha 0 exactly. */
+ * bossfine-2813 had 95 pixels 1 level off when the cut kept its dead level. So it is cut at level 0 (anyAlpha), where every fragment left
+ * out has alpha 0 exactly. Whether drop_unseen leaves a triangle out depends on the draws after it, so alpha_reads cuts each Im3D draw, once:
+ * cut at load at its dead level and again, the boss's haze was cut twice a frame. The level 0 cut is the one the two cuts ended on: it
+ * holds only where the dead level's would (its cells cover at least as much of the texture, and the bands of any level number at most the
+ * texture's height and one), and where neither holds the draw stays uncut. */
 
 /* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their cells moved
  * down to match; seen goes. */
@@ -2437,8 +2440,8 @@ static void drop_unseen(Draw *d)
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
  * the pair may be fused (fuse_pairs); an Im draw
- * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); and an Im3D draw cut to its texture's alpha
- * cells (cut_to_cells) whether its alpha is written again after it (restoreAlpha). */
+ * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); and each Im3D draw is cut to its texture's alpha
+ * cells (cut_to_cells), and learns whether its alpha is written again after it (restoreAlpha). */
 static void alpha_reads(void)
 {
     static AlphaAhead ahead[MAX_PASSES];
@@ -2459,18 +2462,18 @@ static void alpha_reads(void)
             d->alphaAlone = 1;
             memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
         }
-        if (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]) drop_unseen(d);
-        /* Cut at level 0: again, a cut Im3D draw drop_unseen leaves triangles out of, then kept to its runs that keep a triangle
-         * (keep_seen_runs); an Im2D draw where no later draw reads its alpha (writing it again would cost what the cut saves). */
-        const int recut = d->kind == IM3D && d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0;
-        if (recut || (d->kind == IM2D && (a->read[2] <= a->read[0] || a->read[3] <= a->read[1]))) {
+        const int unread = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
+        if (unread) drop_unseen(d);
+        /* Cut once, at level 0 for an Im3D draw drop_unseen leaves triangles out of, then kept to its runs that keep a triangle
+         * (keep_seen_runs), and for an Im2D draw where no later draw reads its alpha (writing it again would cost what the cut saves). */
+        const int thinned = d->seen != NULL && d->seenCount != 0;
+        if (d->kind == IM3D || (d->kind == IM2D && unread)) {
             unsigned width, height;
             target_size(d->pass, &width, &height);
-            uncut(d);
-            cut_to_cells(d, d->cutTexture, (int)width, (int)height, 1);
+            cut_to_cells(d, d->cutTexture, (int)width, (int)height, d->kind == IM2D || thinned);
         }
-        if (d->seen != NULL && d->seenCount != 0 && d->cellRuns != 0) keep_seen_runs(d);
-        d->restoreAlpha = d->cellRuns != 0 && !(a->read[2] <= a->read[0] || a->read[3] <= a->read[1]);
+        if (thinned && d->cellRuns != 0) keep_seen_runs(d);
+        d->restoreAlpha = d->cellRuns != 0 && !unread;
         alpha_ahead(a, d);
     }
 }
@@ -2597,7 +2600,6 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     if (d->date) im_box(d);
     d->cutTexture = im->state.texture;
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
-    else cut_to_cells(d, im->state.texture, pixelsW, pixelsH, 0);
     return 1;
 }
 
