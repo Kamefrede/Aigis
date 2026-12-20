@@ -456,14 +456,24 @@ static float parseNum(const char **pp)
 
 static int parseCond1(const char *tok, Cond *c, int line);
 
+/* 1 when a parsed step has a `proc=`, `proc_end=` or `log=` condition: only then do the printf callers format a line for the ring (p4pc_input_script_wants_game_lines). */
+static int sWantsGameLines;
+
 static int parseCond(const char *tok, Cond *c, int line)
 {
+    int r;
+
     if (tok[0] == '!' && tok[1] != '\0') {   /* !COND: true while the condition is false (`wait !battle=target`) */
         parseCond1(tok + 1, c, line);
         c->inv = 1;
-        return 0;
+        r = 0;
+    } else {
+        r = parseCond1(tok, c, line);
     }
-    return parseCond1(tok, c, line);
+    if (c->kind == C_LOG) {
+        sWantsGameLines = 1;
+    }
+    return r;
 }
 
 /* The game's calendar: days since April 5 (day 0), the year of the story 4/5/2009 .. 3/31/2010 (February 2010 has 28 days). `date=M/D` and the state log's date use it
@@ -2952,6 +2962,11 @@ int p4pc_input_script_active(void)
         }
     }
     return sMode > 0;
+}
+
+int p4pc_input_script_wants_game_lines(void)
+{
+    return p4pc_input_script_active() && sWantsGameLines;
 }
 
 /* P4PC_RNG_LOAD=FILE without an `rngload` step in the route: the snapshot goes in at the first command wheel (an action of the battle in state 5 COMMAND) that has stood for 2 flips

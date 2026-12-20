@@ -27,7 +27,7 @@ int func_005225a8(const char *fmt, ...)
     va_copy(ap2, ap);
     n = p4pc_tty_vprintf(fmt, 0, ap);
     va_end(ap);
-    if (p4pc_input_script_active()) {
+    if (p4pc_input_script_wants_game_lines()) {
         /* P4PC_INPUT_SCRIPT: `wait proc=` / `wait log=` see the game's own prints ("procedure start <name>") */
         char line[256];
 

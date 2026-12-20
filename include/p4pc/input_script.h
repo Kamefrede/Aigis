@@ -13,6 +13,9 @@
 int p4pc_input_script_active(void);
 /* The buttons (P4PC_PAD_* mask) the script holds down on this flip; the state is read here, once per flip, on the game thread (the pad poll). */
 uint16_t p4pc_input_script_buttons(uint32_t flip);
+/* 1 when the script is active and one of its steps waits on a game line (`proc=`, `proc_end=`, `log=`), decided when the script is parsed. The printf callers format a line
+ * for p4pc_input_script_log_line only then: a script without such waits pays no more for the game's prints than a player run does, and its FAIL dump shows no game lines. */
+int p4pc_input_script_wants_game_lines(void);
 /* A line the game printed (printf of the decomp: "procedure start <name>", dialogue and choice prints): `wait log=...` and `wait proc=...` see it. Any thread. */
 void p4pc_input_script_log_line(const char *line);
 /* A macro: a built-in script the port runs on its own over the same engine (the Config shortcut presses Triangle, moves the COMMAND menu to System and the System list to Config).

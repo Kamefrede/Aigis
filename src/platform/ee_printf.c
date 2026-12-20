@@ -340,7 +340,8 @@ extern uint32_t p4pc_flip_count(void) __attribute__((weak));
 /* On the Vita the TTY is off unless P3VITA_DIAG names `tty` (diag_vita.h): the call returns 0 before any formatting. A player never reads these lines. On a boss
  * floor load (Vita3K block counts) they cost the game thread 1.1-1.6 M instructions in one flip: 0.45-0.66 M the TTY, the rest the input script's ring, which a
  * player run without a script never feeds. No decomp site reads printf's value. The PC builds keep the TTY: the oracle tools (ttycmp.py, dayloop.py, btlroute.py)
- * read it. The callers feed the input script's ring, so `wait proc=` and `wait log=` see the lines either way. */
+ * read it. The callers feed the input script's ring when a step of the script waits on a game line (p4pc_input_script_wants_game_lines), so `wait proc=` and `wait log=`
+ * see the lines either way, and a script without such waits pays what a player run pays. */
 #ifdef __vita__
 #include "vita/diag_vita.h"
 
@@ -392,7 +393,7 @@ int p4pc_tty_vprintf(const char *fmt, unsigned mask, va_list ap)
 }
 
 /* The printf of the rewritten game C. It does what func_005225a8 (ps2_libc.c: the retail printf the i386 builds call) does: the output is flushed on every call, and with
- * P4PC_INPUT_SCRIPT the formatted line goes to the script's ring (`wait proc=NAME` / `wait log=TEXT` see the game's own prints). Without the second half every x64 route
+ * a script that waits on game lines the formatted line goes to the script's ring (`wait proc=NAME` / `wait log=TEXT` see the game's own prints). Without the second half every x64 route
  * that waits for a "procedure start <name>" ran into its timeout (thebel-grind-5-12.route, the `get_out_here` step) while the i386 builds passed it. */
 int p4pf_printf(const char *fmt, ...)
 {
@@ -405,7 +406,7 @@ int p4pf_printf(const char *fmt, ...)
     va_copy(ap2, ap);
     n = p4pc_tty_vprintf(fmt, mask, ap);
     va_end(ap);
-    if (p4pc_input_script_active()) {
+    if (p4pc_input_script_wants_game_lines()) {
         char line[256];
 
         p4pc_ee_vsnprintf(line, sizeof line, fmt, mask, ap2);
