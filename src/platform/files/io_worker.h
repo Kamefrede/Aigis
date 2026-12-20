@@ -1,5 +1,6 @@
-/* A thread that reads a disc extent into host memory while the game thread goes on (sceCdRead's disc reads: a read of a content:// disc image on Android
- * is a FUSE round trip, tens of milliseconds on a cold one, and the game thread used to wait for it inside the call).
+/* A thread that reads a disc extent into host memory while the game thread goes on (sceCdRead's disc reads and the ADXF/ROFS file reads, adxf_partition.c:
+ * a read of a content:// disc image on Android is a FUSE round trip, tens of milliseconds on a cold one, and the game thread used to wait for them inside
+ * the call).
  *
  * The thread only reads the file into a staging buffer of its own. The bytes reach guest memory when the game thread asks (p4_io_wait, at the read's frame
  * boundary completion), so guest memory never changes asynchronously and the guest-visible timing is the one the synchronous read had. */

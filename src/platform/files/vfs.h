@@ -69,6 +69,12 @@ int vfs_open(const char *path, int writable);
  * (0 at end of file), or -1 for a bad descriptor or a host read error; a short host transfer
  * is continued and never reported as the end of the file. */
 int vfs_read(int fd, void *dst, int n);
+/* vfs_read of exactly `n` bytes in two halves, for a read that runs on the I/O thread (io_worker.h): vfs_read_extent says whether the next `n` bytes
+ * lie in one host stream (0, with the stream, the absolute byte offset in it and the position in the file the bytes start at; the position moves past them
+ * as vfs_read moves it) or not (-1: a bad descriptor, a virtual handle, or fewer than `n` bytes left); vfs_read_delivered then does what vfs_read does after
+ * the read, for bytes that reached `dst` (the provenance observer and the profile span, which began at `trace_start`, p4pc_prof_span_begin). */
+int vfs_read_extent(int fd, int n, FILE **fp, long long *offset, long long *file_pos);
+void vfs_read_delivered(int fd, const void *dst, int n, long long file_pos, uint64_t trace_start);
 /* Moves the position (SEEK_SET 0, SEEK_CUR 1, SEEK_END 2). Returns the new position or -1. */
 long long vfs_seek(int fd, long long offset, int whence);
 int vfs_close(int fd);

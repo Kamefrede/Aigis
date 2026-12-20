@@ -660,11 +660,10 @@ int vfs_read_observer_remove(P4VfsReadObserver observer, void *user)
 }
 
 __attribute__((noinline))
-static void observe_slot(slot_t *slot, const void *bytes, size_t size)
+static void observe_slot(slot_t *slot, const void *bytes, size_t size, int64_t offset)
 {
     P4VfsOrigin origin;
     if (!slot_origin(slot, &origin)) {
-        int64_t offset = slot->pos - (long long)size;
         read_observer(&origin, bytes, size, offset, (slot->owned || slot->virtual_handle) ? -1 : slot->base + offset, read_observer_user);
     }
 }
@@ -706,7 +705,7 @@ static int read_slot(slot_t *s, void *dst, int n)
     }
     trace_end = p4pc_prof_span_stop(trace_start);
     s->pos += (long long)n;
-    if (read_observer && n) observe_slot(s, dst, (size_t)n);
+    if (read_observer && n) observe_slot(s, dst, (size_t)n, s->pos - n);
     trace_read(s, trace_start, trace_end, (uint64_t)n, (int64_t)n, (uint64_t)offset);
     return n;
 }
@@ -714,6 +713,29 @@ int vfs_read(int fd, void *dst, int n)
 {
     if (fd < 0 || fd >= OPEN_MAX || !slots[fd].used || n < 0) return -1;
     return read_slot(&slots[fd], dst, n);
+}
+
+int vfs_read_extent(int fd, int n, FILE **fp, long long *offset, long long *file_pos)
+{
+    slot_t *s;
+    if (fd < 0 || fd >= OPEN_MAX || !slots[fd].used || n <= 0) return -1;
+    s = &slots[fd];
+    if (s->virtual_handle || !s->fp || (long long)n > s->size - s->pos) return -1;
+    *fp = s->fp;
+    *offset = s->base + s->pos;
+    *file_pos = s->pos;
+    s->pos += n;
+    return 0;
+}
+
+void vfs_read_delivered(int fd, const void *dst, int n, long long file_pos, uint64_t trace_start)
+{
+    slot_t *s;
+    const uint64_t trace_end = p4pc_prof_span_stop(trace_start);
+    if (fd < 0 || fd >= OPEN_MAX || !slots[fd].used || n <= 0) return;
+    s = &slots[fd];
+    if (read_observer) observe_slot(s, dst, (size_t)n, file_pos);
+    trace_read(s, trace_start, trace_end, (uint64_t)n, (int64_t)n, (uint64_t)(s->base + file_pos));
 }
 
 int vfs_source_plan_acquire(P4VfsOriginKind layer, const char *path, P4VfsSourcePlan **out)

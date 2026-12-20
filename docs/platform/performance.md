@@ -63,9 +63,9 @@ Player runs log frame-time statistics per area, game-thread CPU time and audio u
   POSIX pthread token), operation, requested count, result, detail and context
   (the rest of the line). Counts/details are operation-specific: heap calloc
   retains count/element-size separately; physical disc detail is byte offset.
-  The accepted ADXF partition state-machine body remains untouched: its physical
-  reads are observable through VFS, but ADXF-specific submit/completion spans
-  are not emitted.
+  ADXF/ROFS file reads run on the I/O thread (io_worker.h): `io.worker.read` is
+  the thread's own read (bytes, disc offset), and the file's `vfs.read.disc` span
+  runs from the submit to the delivery at the read's frame alarm.
   `PROF-EXTENT <disc_offset> <size> <canonical_key>` dumps the already-built
   immutable disc index once; raw-sector reads can intersect several extents and
   must not be guessed to belong to one file. Physical read spans exclude the

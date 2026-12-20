@@ -10,6 +10,7 @@
 
 #include "io_worker.h"
 #include "p4pc/os.h"
+#include "p4pc/profile_trace.h"
 
 struct P4IoJob {
     FILE *fp;
@@ -31,6 +32,8 @@ static unsigned long long sQueued, sReady, sWaitNs;
 
 static __attribute__((noinline)) int SDLCALL io_main(void *unused)
 {
+    uint64_t trace_start;
+
     (void)unused;
     SDL_LockMutex(sMutex);
     for (;;) {
@@ -45,7 +48,9 @@ static __attribute__((noinline)) int SDLCALL io_main(void *unused)
             sTail = NULL;
         }
         SDL_UnlockMutex(sMutex);
+        trace_start = p4pc_prof_span_begin();
         job->result = p4_os_pread(job->fp, job->data, job->n, job->offset) == 0 ? 0 : -1;
+        p4pc_prof_span_end(trace_start, "io.worker.read", job->n, job->result, (uint64_t)job->offset, "disc");
         SDL_LockMutex(sMutex);
         job->done = 1;
         SDL_BroadcastCondition(sCond);

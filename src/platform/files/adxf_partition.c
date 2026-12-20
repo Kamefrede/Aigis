@@ -10,9 +10,9 @@
  * lock wrappers around it, and the ADXF handle primitives it calls: 0x0053CAE0 open by name,
  * 0x0053CCC0/0x0053CBA0 open by archive member, 0x0053CE00 close, 0x0053D3D8 read start,
  * 0x0053DBC8 state, 0x004c9a28 member lookup). The retail handle layer sits on ADXSTM and the ROFS CD
- * driver, which the host replaces. Host I/O fills the destination synchronously, but the public ADXF
- * and ROFS states stay busy until the next scheduler frame boundary, preserving asynchronous disc
- * ordering without restoring PS2 seek/transfer delays. The version-6 reference C is
+ * driver, which the host replaces. Host I/O runs on the I/O thread (io_worker.h) and fills the destination
+ * when the read completes at the next scheduler frame boundary, the public ADXF and ROFS states staying
+ * busy until then, preserving asynchronous disc ordering without restoring PS2 seek/transfer delays. The version-6 reference C is
  * decomp/src/cri/libadxe/adx_fs.c; the retail layout and extra request history come from the asm.
  *
  * Retail state kept in the retail data image (so translated retail code that reads it agrees):
@@ -83,7 +83,65 @@ static unsigned char *adxf_tmpbuf(void)
 }
 
 #include "adxf_host.h"
+#include "io_worker.h"
+#include "p4pc/profile_trace.h"
 typedef P4AdxfHandle PartHandle;
+
+/* Reads `bytes` bytes at `file_pos` of the file into `buffer` on this thread. 0, or -1 on a read error. */
+static int adxf_read_at(int fd, long long file_pos, int bytes, unsigned char *buffer)
+{
+    int got = 0;
+
+    vfs_seek(fd, file_pos, 0);
+    while (got < bytes) {
+        const int n = vfs_read(fd, buffer + got, bytes - got);
+
+        if (n <= 0) {
+            return -1;
+        }
+        got += n;
+    }
+    return 0;
+}
+
+/* A read on the I/O thread (p4pc_adxf_read). The handle is guest memory, so the job lives here, not in it. */
+typedef struct {
+    P4AdxfHandle *h;
+    P4IoJob *job;
+    unsigned char *buffer;
+    int bytes; /* the file's bytes */
+    int want;  /* the sectors' bytes: the rest is zero filled */
+    long long file_pos;
+    uint64_t trace_start;
+} AdxfAsync;
+
+static AdxfAsync sAsync[16];
+
+/* Puts a queued read's bytes into its buffer: at its frame alarm, or when the game stops or closes the handle first, the moments a synchronous read's
+ * bytes could first be seen. Returns 0, or -1 when the read failed (the handle then ends in the error state). */
+static int adxf_async_finish(P4AdxfHandle *h)
+{
+    AdxfAsync *a = NULL;
+    int result = 0;
+
+    for (size_t i = 0; i < sizeof sAsync / sizeof sAsync[0]; i++) {
+        if (sAsync[i].h == h) {
+            a = &sAsync[i];
+            break;
+        }
+    }
+    if (a == NULL) {
+        return 0;
+    }
+    if (p4_io_finish(a->job, a->buffer) == 0) {
+        vfs_read_delivered(h->fd, a->buffer, a->bytes, a->file_pos, a->trace_start);
+    } else {
+        result = adxf_read_at(h->fd, a->file_pos, a->bytes, a->buffer); /* the I/O thread's read failed: once more here, as the call used to */
+    }
+    memset(a->buffer + a->bytes, 0, (size_t)(a->want - a->bytes));
+    memset(a, 0, sizeof *a);
+    return result;
+}
 
 static uint32_t adxf_read_complete(int32_t id, void *arg)
 {
@@ -91,19 +149,55 @@ static uint32_t adxf_read_complete(int32_t id, void *arg)
 
     (void)id;
     h->completion_alarm = 0;
-    h->stat = ADXF_STAT_READEND;
+    h->stat = adxf_async_finish(h) == 0 ? ADXF_STAT_READEND : ADXF_STAT_ERROR;
     return 0;
 }
 
 void p4pc_adxf_cancel(P4AdxfHandle *h)
 {
+    const int failed = adxf_async_finish(h) != 0;
+
     if (h->completion_alarm != 0) {
         p4pc_cancel_alarm(h->completion_alarm);
         h->completion_alarm = 0;
     }
     if (h->stat == ADXF_STAT_READING) {
-        h->stat = ADXF_STAT_READEND;
+        h->stat = failed ? ADXF_STAT_ERROR : ADXF_STAT_READEND;
     }
+}
+
+/* Queues the read of `bytes` bytes at the handle's position on the I/O thread. 0, or -1 when it cannot run there (a virtual file, no thread, no free
+ * entry, P4PC_IO_WORKER=0): the caller then reads synchronously. */
+static int adxf_async_start(P4AdxfHandle *h, int bytes, int want, unsigned char *buffer)
+{
+    AdxfAsync *a = NULL;
+    FILE *fp = NULL;
+    long long offset = 0, file_pos = 0;
+
+    for (size_t i = 0; i < sizeof sAsync / sizeof sAsync[0]; i++) {
+        if (sAsync[i].h == NULL) {
+            a = &sAsync[i];
+            break;
+        }
+    }
+    if (a == NULL || bytes <= 0) {
+        return -1;
+    }
+    vfs_seek(h->fd, h->base + h->pos, 0);
+    if (vfs_read_extent(h->fd, bytes, &fp, &offset, &file_pos) != 0) {
+        return -1;
+    }
+    if (!p4_io_available(fp) || (a->job = p4_io_submit(fp, offset, (size_t)bytes)) == NULL) {
+        vfs_seek(h->fd, file_pos, 0);
+        return -1;
+    }
+    a->h = h;
+    a->buffer = buffer;
+    a->bytes = bytes;
+    a->want = want;
+    a->file_pos = file_pos;
+    a->trace_start = p4pc_prof_span_begin();
+    return 0;
 }
 
 /* 0x0053B5D0: records one ADXF command in the history ring: {command, phase, call count, 3 words}. */
@@ -344,12 +438,13 @@ int p3dup_func_0053dbc8(void *handle)
 }
 
 /* Sequential read of `sectors` sectors from the handle's position into `buffer` (no alignment rule); the
- * short tail of a member is zero filled. Returns the sectors, or -1 on a read error (state 4). */
+ * short tail of a member is zero filled. Returns the sectors, or -1 on a read error (state 4). The bytes are read on the I/O thread when the
+ * file allows it and reach `buffer` at the read's completion (adxf_async_finish): every caller reads the buffer only once its poll says the read
+ * ended (ADXSTM's transfer step, nadx_stm.c, behind the ROFS read slot; the partition loader, func_0053c2f0). */
 int p4pc_adxf_read(P4AdxfHandle *h, int sectors, void *buffer)
 {
     long long want = (long long)sectors * ADXF_SECTOR;
     long long avail = h->size - h->pos;
-    long long got = 0;
 
     if (h->stat == ADXF_STAT_READING) {
         p4pc_poll_devices();
@@ -363,25 +458,19 @@ int p4pc_adxf_read(P4AdxfHandle *h, int sectors, void *buffer)
     if (want < avail) {
         avail = want;
     }
-    vfs_seek(h->fd, h->base + h->pos, 0);
-    while (got < avail) {
-        int n = vfs_read(h->fd, (unsigned char *)buffer + got, (int)(avail - got));
-
-        if (n <= 0) {
-            break;
+    if (adxf_async_start(h, (int)avail, (int)want, buffer) != 0) {
+        if (adxf_read_at(h->fd, h->base + h->pos, (int)avail, buffer) != 0) {
+            h->stat = ADXF_STAT_ERROR;
+            return ADXF_ERR_FATAL;
         }
-        got += n;
+        memset((unsigned char *)buffer + avail, 0, (size_t)(want - avail));
     }
-    if (got < avail) {
-        h->stat = ADXF_STAT_ERROR;
-        return ADXF_ERR_FATAL;
-    }
-    memset((unsigned char *)buffer + got, 0, (size_t)(want - got));
     h->pos += want;
     h->stat = ADXF_STAT_READING;
     h->completion_alarm = p4pc_set_next_frame_alarm(adxf_read_complete, h);
     if (h->completion_alarm < 0) {
         h->completion_alarm = 0;
+        (void)adxf_async_finish(h);
         h->stat = ADXF_STAT_ERROR;
         return ADXF_ERR_FATAL;
     }
