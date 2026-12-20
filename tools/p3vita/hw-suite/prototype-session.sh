@@ -11,15 +11,17 @@
 # first (P3VITA_HW_VPK=... P3VITA_HW_INSTALL_ONLY=1 tools/p3vita/run-vita-hw.sh OUT x). A crash or timeout is a row, not a stop.
 # The route reaches its scene under P4PC_TURBO=2 and, with P4PC_MEASURE_PACED=1, plays from its `measure` step at the game's own 30 Hz on the
 # Vita's clock, as a player sees it: the frame times then say whether the scene holds 30 fps. P3VITA_HW_UNPACED=1 measures unpaced instead.
-# Environment: as run-vita-hw.sh (VITA_AGENT_USE, ...); P3VITA_SAVES (default ~/.cache/p3vita/saves); P3VITA_HW_UNPACED.
+# Environment: as run-vita-hw.sh (VITA_AGENT_USE, ...); P3VITA_SAVES (default ~/.cache/p3vita/saves); P3VITA_HW_UNPACED; P3VITA_HW_ENV (more
+# env.txt lines, space-separated, written after the session's own: a later line of a name wins, so P4PC_TURBO=0 there plays in real time).
 set -euo pipefail
 
-[[ $# -ge 1 ]] || { sed -n '2,16p' "$0" >&2; exit 2; }
+[[ $# -ge 1 ]] || { sed -n '2,17p' "$0" >&2; exit 2; }
 out="$1"; shift
 runs=("$@")
 (( ${#runs[@]} )) || runs=(date94-stencil date94-native battle-stencil town-stencil)
 pacing=(P4PC_MEASURE_PACED=1)
 [[ "${P3VITA_HW_UNPACED:-}" != 1 ]] || pacing=()
+read -ra extra <<<"${P3VITA_HW_ENV:-}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 saves="${P3VITA_SAVES:-$HOME/.cache/p3vita/saves}"
 agent="${VITA_AGENT_USE:-$HOME/tools/vita-agent-use}/vita-agent"
@@ -73,7 +75,7 @@ for run in "${runs[@]}"; do
     upload_save "${save[$scene]}"
     "$here/run-vita-hw.sh" "$out/$run" "$here/../p3/routes/scenario-$scene.route" \
         P4PC_DIAG=1 P3VITA_DIAG=gpu,gpuslow,pmu,heartbeat,powertick P4PC_TURBO=2 ${pacing[@]+"${pacing[@]}"} "P4PC_SAVE_DIR=$data/save" P4PC_ASPECT=16:9 P4PC_RESOLUTION=960x544 \
-        "P4PC_GXM_DATE=$route" || echo "$run: run-vita-hw.sh failed (exit $?)"
+        "P4PC_GXM_DATE=$route" ${extra[@]+"${extra[@]}"} || echo "$run: run-vita-hw.sh failed (exit $?)"
     [[ -f "$out/$run/outcome" ]] || echo error >"$out/$run/outcome"
     dirs+=("$out/$run")
 done
