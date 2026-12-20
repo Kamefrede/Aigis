@@ -99,6 +99,7 @@ typedef struct MwPly {
     /* audio clock */
     int audio_clock;        /* the audio lane has reported played samples */
     uint64_t audio_played;
+    double audio_reported_at; /* monotonic seconds when audio_played last changed (P4PC_MOVIE_LOG) */
     int audio_done;         /* audio exhausted: the clock continues on the fallback */
     double audio_end_time, fb_at_done;
     uint8_t *buf;           /* the image buffer handed to the game: stamped, no pixels (see the stamp below) */
@@ -353,6 +354,7 @@ void p4pc_movie_start(void *h, const char *path, int32_t loop) {
     p->replay = p4pc_movie_replay ? p4pc_movie_replay->start(p->path) : 0;
     p->audio_clock = 0;
     p->audio_played = 0;
+    p->audio_reported_at = 0;
     p->audio_done = 0;
     if (g_tick_clock < 0) {
         const char *e = getenv("P4PC_MOVIE_CLOCK");
@@ -519,7 +521,6 @@ static inline __attribute__((always_inline)) void get_cur_frm(void *h, void *frm
         const int64_t target = (int64_t)(mt * p->fps);
         const int64_t last = p->delivered_idx;
         if (p->noskip) want_idx = last + 1;
-        else if (p->src == 1) want_idx = target > last ? target : -1;   /* audio clock: a frame is shown when its time has come */
         else if (target > last + 1) want_idx = target;       /* late: catch up */
         else if (target >= last) want_idx = last + 1;        /* on time, or less than a frame early */
         else want_idx = -1;                                  /* ahead of the clock */
@@ -632,7 +633,8 @@ static inline __attribute__((always_inline)) void get_cur_frm(void *h, void *frm
 
 /* mwPlyGetCurFrm. P4PC_MOVIE_LOG=<file>: one line per call with everything the game can see of the answer (the status, the frame handed
  * out, its number and size), to compare two runs: the frame, the status and the end of a movie must not depend on how the picture is made
- * or on whether it is drawn. */
+ * or on whether it is drawn. After the " | " the line has the clock the answer came from, which differs from run to run: the monotonic
+ * time of the call, the movie time, its source, the audio lane's played count and when that count last changed. */
 extern uint32_t p4pc_flip_count(void);
 
 void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
@@ -665,10 +667,14 @@ void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
         memcpy(w + 3, frm + 0x24, 4);
         memcpy(w + 4, frm + 0x00, 4);
         if (w[4] != 0)
-            fprintf(log, "flip %u calls %lld stat %d frame index %d size %dx%d number %d\n", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1,
+            fprintf(log, "flip %u calls %lld stat %d frame index %d size %dx%d number %d", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1,
                     p ? p->stat : -1, w[0], w[1], w[2], w[3]);
         else
-            fprintf(log, "flip %u calls %lld stat %d no frame\n", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1, p ? p->stat : -1);
+            fprintf(log, "flip %u calls %lld stat %d no frame", (unsigned)p4pc_flip_count(), p ? (long long)p->calls : -1, p ? p->stat : -1);
+        if (p)
+            fprintf(log, " | at %.6f mt %.6f src %d played %llu reported %.6f", now_s(), p->last_mt, p->src, (unsigned long long)p->audio_played,
+                    p->audio_reported_at);
+        fputc('\n', log);
         fflush(log);
     }
 }
@@ -774,6 +780,7 @@ void p4pc_movie_audio_played(void *h, uint64_t frames) {
     }
     MwPly *p = ply_from(h);
     if (!p) return;
+    if (frames != p->audio_played) p->audio_reported_at = now_s();
     p->audio_played = frames;
     p->audio_clock = 1;
 }

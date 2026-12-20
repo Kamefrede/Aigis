@@ -44,10 +44,16 @@ of a movie before the initial anchor with the live retail run's own (`docs/locks
 `src/movie/mwply.h`. The audio subsystem gets the movie's handle from `p4pc_movie_audio_current()`, the format from
 `p4pc_movie_audio_format`, PCM from `p4pc_movie_audio_pull` (thread-safe), and reports the sample frames the
 device has played with `p4pc_movie_audio_played(h, total)`. After the first report the movie clock is
-`played / rate`: frame k is shown when its time has come, so the video waits for the audio and never runs
-ahead; the player keeps one second of PCM queued ahead. When the audio ends the clock continues from there.
-Without a report the clock is one 1/29.97 s per update (`P4PC_MOVIE_CLOCK=tick`) or the monotonic clock. Tested
-in `mwply_test` (audio at half speed -> video at half speed; no audio played -> video waits on frame 0).
+`played / rate`; the player keeps one second of PCM queued ahead. When the audio ends the clock continues from there.
+Without a report the clock is one 1/29.97 s per update (`P4PC_MOVIE_CLOCK=tick`) or the monotonic clock.
+Every clock uses the same rule: the next frame while the clock's frame is on the last one shown or one past it, a skip
+to the clock's frame when it is further ahead, and no frame when it is behind. So the video follows the audio within a
+frame, and a game that keeps up gets +1 on every update, as on the PS2.
+The audio clock moves in device bursts: SDL 3.4's Vita output asks for 1024 frames (21.3 ms) a callback, and the mixer
+renders them at once. A rule that waited for `floor(played / rate * fps)` to pass the last frame repeated and then skipped
+pictures at most start phases, because the first frame sets movie time 0 right on an update boundary.
+`P4PC_MOVIE_LOG` lines carry the clock after a ` | `: the call's time, the movie time, its source, the played count and
+when that count last changed.
 
 ## 4. Licence check
 
