@@ -89,7 +89,8 @@ static inline int gxm_box_outside(const float lo[3], const float hi[3], const fl
 }
 
 /* Where a skinned bucket's vertices can go: per bone that moves one of them (weight other than 0), the sphere around their geometry-space
- * positions; and the range of their weight sums (weightMin -1: a negative weight, which no sphere bounds). */
+ * positions; the range of their weight sums (weightMin -1: a negative weight, which no sphere bounds); and the weight slots they use, at
+ * least 1: every slot past them holds weight 0 in every vertex. */
 typedef struct {
     float centre[3], radius;
     uint32_t bone;
@@ -98,6 +99,7 @@ typedef struct {
     GxmBoneSphere *sphere;
     uint32_t count;
     float weightMin, weightMax;
+    uint32_t weights;
 } GxmBucketBones;
 
 /* The bounds of the vertices `indices` name (repeats allowed), with four bone indices and weights per vertex; a bone index of `bones` or
@@ -106,7 +108,7 @@ typedef struct {
 static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint8_t *boneIndices, const float *boneWeights, uint32_t bones,
                                               const uint16_t *indices, uint32_t count)
 {
-    GxmBucketBones b = {NULL, 0, INFINITY, -INFINITY};
+    GxmBucketBones b = {NULL, 0, INFINITY, -INFINITY, 1};
     float(*lo)[3] = malloc(bones * sizeof *lo), (*hi)[3] = malloc(bones * sizeof *hi);
     for (uint32_t i = 0; i < bones; i++)
         for (int c = 0; c < 3; c++) lo[i][c] = INFINITY, hi[i][c] = -INFINITY;
@@ -119,6 +121,7 @@ static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint
             sum += w;
             if (w < 0.0f) b.weightMin = -1.0f;
             if (w == 0.0f) continue;
+            if ((uint32_t)k >= b.weights) b.weights = (uint32_t)k + 1u;
             for (int c = 0; c < 3; c++) {
                 lo[bone][c] = gxm_minf(lo[bone][c], positions[v * 3 + c]);
                 hi[bone][c] = gxm_maxf(hi[bone][c], positions[v * 3 + c]);

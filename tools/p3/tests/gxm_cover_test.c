@@ -89,6 +89,13 @@ int main(void)
     assert(both.count == 2);
     memcpy(palette, right, sizeof right);
     assert(!gxm_spheres_outside(&both, palette, clip));
+    /* The weight slots a bucket uses: the highest slot of any vertex with a weight other than 0, at least 1. The cube's slot 1 names bone 2,
+     * past the skin's bones, so weight 0; a weight in slot 2 makes 3 slots, and a carried bone of weight 0 in slot 3 adds none. */
+    assert(bones.weights == 1 && both.weights == 1);
+    boneWeight[8 * 4 + 2] = 0.25f, boneIndex[8 * 4 + 3] = 1;
+    GxmBucketBones three = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, withBone1, 9);
+    assert(three.weights == 3);
+    free(three.sphere);
 
     /* A weight sum below 1 pulls a vertex toward the world origin: through clip x = 2x - 10, w = z, the cube at (12, 0, 10) lies past +x at
      * weight 1 (x 12..16, w 9..11) and not at weight 0.5 (x 1..3, w 4.5..5.5). */

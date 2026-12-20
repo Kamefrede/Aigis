@@ -114,12 +114,16 @@ PARAMS = {
 VERTEX_CACHE = 16
 # Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a, whose
 # every mesh pass ran it, and at main, where the environment pass runs it; every other pass runs gxm.c mesh_program_source's program for
-# its switches (the second UV set costs nothing).
+# its switches (the second UV set costs nothing). A skinned program sums its bucket's weight slots, 1 to 4, kept as the slots - 1 from
+# MV_WEIGHTS_SHIFT (GxmBucketBones.weights).
 GENERIC_INSTRUCTIONS = {"c0f545a": 94, "main": 111}
-MV_SKINNED, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_UV2 = 1, 2, 4, 8, 16
-MESH_INSTRUCTIONS = {0: 11, MV_LIT: 25, MV_PRELIT_SCALE: 20, MV_FOG: 16, MV_LIT | MV_FOG: 30, MV_PRELIT_SCALE | MV_FOG: 25,
-                     MV_SKINNED: 41, MV_SKINNED | MV_LIT: 68, MV_SKINNED | MV_PRELIT_SCALE: 52, MV_SKINNED | MV_FOG: 46,
-                     MV_SKINNED | MV_LIT | MV_FOG: 71, MV_SKINNED | MV_PRELIT_SCALE | MV_FOG: 57}
+MV_SKINNED, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_UV2, MV_WEIGHTS_SHIFT = 1, 2, 4, 8, 16, 5
+MESH_INSTRUCTIONS = {0: 11, MV_LIT: 25, MV_PRELIT_SCALE: 20, MV_FOG: 16, MV_LIT | MV_FOG: 30, MV_PRELIT_SCALE | MV_FOG: 25}
+# per weight slots: unlit, lit, prelit scale, fog, lit and fog, prelit scale and fog
+MESH_INSTRUCTIONS.update({MV_SKINNED | (slots - 1) << MV_WEIGHTS_SHIFT | switches: count
+                          for slots, counts in {1: (18, 34, 29, 23, 39, 34), 2: (26, 45, 37, 31, 48, 42), 3: (34, 59, 45, 39, 62, 50),
+                                                4: (41, 68, 52, 46, 71, 57)}.items()
+                          for switches, count in zip((0, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_LIT | MV_FOG, MV_PRELIT_SCALE | MV_FOG), counts)})
 
 
 def program_instructions(d, as_of):
@@ -639,7 +643,8 @@ class Capture:
         self._state(d, s, slot_of, assets, vmin)
         d.skinned = g.boneCount > 0 and bone_count > 0
         prelit_unlit = g.prelitBytes != 0 and not g.lit
-        d.mesh_switches = ((0 if g.boneCount == 0 else MV_SKINNED) | (MV_LIT if g.lit and self.lights else 0) | (MV_FOG if s.fog else 0) |
+        skin = 0 if g.boneCount == 0 else MV_SKINNED | (bone_bounds(g, material_index)[3] - 1) << MV_WEIGHTS_SHIFT
+        d.mesh_switches = (skin | (MV_LIT if g.lit and self.lights else 0) | (MV_FOG if s.fog else 0) |
                            (MV_PRELIT_SCALE if prelit_unlit and s.texture != NONE else 0))
         key =(geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
         cached = palette_cache.get(key)
@@ -714,7 +719,8 @@ def palette(g, world, data, nodes_at, bone_count):
 
 def bone_bounds(g, material=None):
     """gxm.c bone_bounds (material None: every vertex) or cover.h gxm_bucket_bones (the bucket's vertices), over the vertices as gxm.c
-    mesh_vertices builds them: per bone (centre, radius) or None, and the weight sums' (min, max); min -1 for a negative weight."""
+    mesh_vertices builds them: per bone (centre, radius) or None, the weight sums' (min, max), min -1 for a negative weight, and the weight
+    slots the vertices use (GxmBucketBones.weights: past them every weight is 0; at least 1)."""
     if material in g.bone_bounds:
         return g.bone_bounds[material]
     n = g.boneCount if g.boneCount > 0 else 1
@@ -724,7 +730,7 @@ def bone_bounds(g, material=None):
     if g.boneCount > 0:
         bidx = g.data[g.boneIndices:g.boneIndices + 4 * g.vertexCount]
         bw = struct.unpack_from("<%df" % (4 * g.vertexCount), g.data, g.boneWeights)
-    wmin, wmax = math.inf, -math.inf
+    wmin, wmax, slots = math.inf, -math.inf, 1
     for v in range(g.vertexCount) if material is None else sorted({v for t in g.bucket(material) for v in t}):
         if g.boneCount > 0:
             ws = [(bidx[v * 4 + k], bw[v * 4 + k]) if bidx[v * 4 + k] < g.boneCount else (0, 0.0) for k in range(4)]
@@ -736,6 +742,7 @@ def bone_bounds(g, material=None):
         elif wmin >= 0.0:
             wmin = min(wmin, total)
         wmax = max(wmax, total)
+        slots = max([slots] + [k + 1 for k, (_, w) in enumerate(ws) if w != 0.0])
         for b, w in ws:
             if w != 0.0:
                 for c in range(3):
@@ -749,7 +756,7 @@ def bone_bounds(g, material=None):
         centre = [0.5 * (lo[b][c] + hi[b][c]) for c in range(3)]
         half = [0.5 * (hi[b][c] - lo[b][c]) for c in range(3)]
         spheres.append((centre, math.sqrt(sum(h * h for h in half)) + 1e-5 * sum(abs(centre[c]) + half[c] for c in range(3))))
-    g.bone_bounds[material] = (spheres, wmin, wmax)
+    g.bone_bounds[material] = (spheres, wmin, wmax, slots)
     return g.bone_bounds[material]
 
 
@@ -773,7 +780,7 @@ def clip_box(x, y, w, size):
 
 def mesh_box(g, bones, clip, size):
     """gxm.c mesh_box: a DATE mesh draw's box from its geometry's bone spheres, its palette and the clip rows."""
-    spheres, wmin, wmax = bone_bounds(g)
+    spheres, wmin, wmax, _ = bone_bounds(g)
     if wmin < 0.0:
         return full_box(size)
     rows = (clip[0], clip[1], clip[3])
@@ -822,7 +829,7 @@ def spheres_outside(bounds, bones, clip):
     """cover.h gxm_spheres_outside: every point a skinned bucket's vertices can reach (gxm.c mesh_box's bound: the weight sum s times a mix
     of its bones' placed spheres, plus 1 - s times the world origin) beyond one side plane of the view (clip x or y past w or -w) by more
     than 1e-5 of the magnitudes of the terms."""
-    spheres, wmin, wmax = bounds
+    spheres, wmin, wmax, _ = bounds
     if wmin < 0.0:
         return False
     for a in (0, 1):

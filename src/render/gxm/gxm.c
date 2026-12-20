@@ -597,10 +597,17 @@ static const char *mesh_source(unsigned v)
  * 11. Each program is the generic program's arithmetic in its order for the switches' values, so its outputs are the generic program's
  * for the draws it serves. A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
  * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
- * through each vertex's index. Lighting replaces the colour the prelit scale makes, so no program has both. The environment pass
- * (u[14].w) stays on the generic program: its own program moved one date94-1583 pixel by 1 (vertex-cost research, 04e3942). Every
- * program writes the generic program's outputs, so the fragment programs, patched against the generic program, serve them all. */
-enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MESH_PROGRAMS = 32 };
+ * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
+ * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). Lighting replaces the colour the prelit scale
+ * makes, so no program has both. The environment pass (u[14].w) stays on the generic program: its own program moved one date94-1583 pixel
+ * by 1 (vertex-cost research, 04e3942). Every program writes the generic program's outputs, so the fragment programs, patched against the
+ * generic program, serve them all. */
+enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MESH_PROGRAMS = 128 };
+/* A skinned program's weight slots, 1 to 4, held as the slots - 1 in the two bits from MV_WEIGHTS_SHIFT. */
+static unsigned mesh_weights(unsigned s)
+{
+    return (s >> MV_WEIGHTS_SHIFT) + 1u;
+}
 
 static char sMeshProgramText[2048];
 
@@ -611,13 +618,13 @@ static const char *mesh_program_source(unsigned s)
     if (s & MV_SKINNED)
         snprintf(skin, sizeof skin,
                  "    float3 sp = float3(0.0f, 0.0f, 0.0f), sn = float3(0.0f, 0.0f, 0.0f);\n"
-                 "    for (int k = 0; k < 4; k++) {\n"
+                 "    for (int k = 0; k < %u; k++) {\n"
                  "        int b = (int)boneIndex[k] * 3;\n"
                  "        float w = boneWeight[k];\n"
                  "        sp += w * float3(dot(palette.m[b], g), dot(palette.m[b + 1], g), dot(palette.m[b + 2], g));\n"
                  "%s"
                  "    }\n",
-                 s & MV_LIT ? "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n" : "");
+                 mesh_weights(s), s & MV_LIT ? "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n" : "");
     else
         snprintf(skin, sizeof skin,
                  "    float3 sp = float3(dot(palette.m[0], g), dot(palette.m[1], g), dot(palette.m[2], g));\n"
@@ -1036,7 +1043,8 @@ typedef struct {
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
     const SceGxmProgramParameter *uniforms; /* MESH: vp's u */
-    uint8_t rigid;       /* MESH: an unskinned geometry, every vertex bone 0 with weight 1 (mesh_vertices) */
+    uint8_t weights;     /* MESH: the weight slots its bucket's vertices use (GxmBucketBones.weights); 0: an unskinned geometry, every vertex
+                          * bone 0 with weight 1 (mesh_vertices) */
     void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
     uint16_t *indices;   /* MESH: GPU-visible unless heapIndices; IM: CPU, copied into the ring */
     uint8_t heapIndices; /* MESH: a CPU copy (its geometry has no index block), copied into the ring as an Im draw's */
@@ -1872,7 +1880,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     Draw *d = new_draw(&m->state, MESH, g->prelitAlphaMin < 0.0f ? -1.0f : g->prelitAlphaMin * materialAlpha);
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
-    d->rigid = h->boneCount == 0;
+    d->weights = h->boneCount == 0 ? 0u : (uint8_t)sMeshBucketBones[slot][m->materialIndex].weights;
     d->bones = bones;
     sPaletteSpare = 0;
     d->vertices = v;
@@ -3414,8 +3422,10 @@ static void build_mesh_programs(void)
 {
     for (unsigned s = 0; s < MESH_PROGRAMS; s++) {
         if ((s & MV_LIT) && (s & MV_PRELIT_SCALE)) continue;
-        char name[48];
-        snprintf(name, sizeof name, "mesh-%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
+        if (!(s & MV_SKINNED) && mesh_weights(s) != 1u) continue;
+        char name[48], weights[2] = {0};
+        if ((s & MV_SKINNED) && mesh_weights(s) < 4u) weights[0] = (char)('0' + mesh_weights(s));
+        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
                  s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "");
         if (!program(name, mesh_program_source(s), 0, &sMeshPrograms[s].program)) fail("mesh program", (int)s);
         sMeshPrograms[s].vp = mesh_vertex_program(&sMeshPrograms[s].program);
@@ -3480,7 +3490,8 @@ static void assign_mesh_program(Draw *d)
         return;
     }
     const unsigned lit = d->u[19] > 0.5f ? MV_LIT : 0u;
-    const unsigned s = (d->rigid ? 0u : MV_SKINNED) | lit | (!lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (d->u[42] > 0.5f ? MV_FOG : 0u) |
+    const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
+    const unsigned s = skin | lit | (!lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (d->u[42] > 0.5f ? MV_FOG : 0u) |
                        (d->u[58] > 0.5f ? MV_UV2 : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;
