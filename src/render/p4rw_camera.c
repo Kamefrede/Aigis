@@ -350,6 +350,23 @@ static void object_to_camera(const void *ltm, const void *camera, float m[4][4])
     m[3][3] = 1.0f;
 }
 
+/* A camera the projection cannot divide by. Only the first is logged: the 4/8 school event draws ~45 a flip through a 0 x 0 view window, and on
+ * the Vita each stderr line is an unbuffered write to orpheus.log on ux0 that held the game thread ~6 ms (the flips of that stretch took 300 ms). */
+static int camera_degenerate(float vwX, float vwY, float nearPlane, float farPlane)
+{
+    static int logged;
+
+    if (vwX > 0.0f && vwY > 0.0f && nearPlane > 0.0f && farPlane > nearPlane) {
+        return 0;
+    }
+    if (!logged) {
+        logged = 1;
+        fprintf(stderr, "p4gl_camera: degenerate camera (view window %g x %g, near %g, far %g); later ones are not logged\n", (double)vwX, (double)vwY,
+                (double)nearPlane, (double)farPlane);
+    }
+    return 1;
+}
+
 /* Object-to-camera matrix m (for normals and lighting) and the column-major clip matrix
  * mvpCol = P * M, with P the RenderWare perspective from viewWindow and the near/far planes
  * (camera +z is the view direction; GL clip depth). RenderWare maps a camera-space point to the
@@ -377,9 +394,7 @@ int p4gl_camera_object_matrix(const void *ltm, const void *camera, float m[4][4]
     camera_update_view(camera, view, offset);
     vwX = view[0];
     vwY = view[1];
-    if (!(vwX > 0.0f) || !(vwY > 0.0f) || !(nearPlane > 0.0f) || !(farPlane > nearPlane)) {
-        fprintf(stderr, "p4gl_camera: degenerate camera (view window %g x %g, near %g, far %g)\n",
-                (double)vwX, (double)vwY, (double)nearPlane, (double)farPlane);
+    if (camera_degenerate(vwX, vwY, nearPlane, farPlane)) {
         return 0;
     }
 
@@ -473,9 +488,7 @@ int p4gl_camera_projection(const void *camera, float out[8])
     vwX = view[0];
     vwY = view[1];
 
-    if (!(vwX > 0.0f) || !(vwY > 0.0f) || !(nearPlane > 0.0f) || !(farPlane > nearPlane)) {
-        fprintf(stderr, "p4gl_camera: degenerate camera (view window %g x %g, near %g, far %g)\n",
-                (double)vwX, (double)vwY, (double)nearPlane, (double)farPlane);
+    if (camera_degenerate(vwX, vwY, nearPlane, farPlane)) {
         return 0;
     }
     out[0] = -1.0f / vwX;
