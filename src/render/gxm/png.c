@@ -65,9 +65,15 @@ static void stored_write(Stored *s, const uint8_t *p, uint32_t n)
         }
         const uint32_t take = n < s->left ? n : s->left;
         chunk_write(s->c, p, take);
-        for (uint32_t i = 0; i < take; i++) {
-            s->a = (s->a + p[i]) % 65521;
-            s->b = (s->b + s->a) % 65521;
+        /* zlib's NMAX: the sums of 5552 bytes cannot overflow 32 bits before their remainders are taken, which were two a byte. */
+        for (uint32_t i = 0; i < take;) {
+            const uint32_t end = take - i < 5552 ? take : i + 5552;
+            for (; i < end; i++) {
+                s->a += p[i];
+                s->b += s->a;
+            }
+            s->a %= 65521;
+            s->b %= 65521;
         }
         s->at += take;
         s->left -= take;
@@ -88,13 +94,23 @@ int png_write_opaque(const char *path, const uint8_t *rgba, uint32_t width, uint
     FILE *f = fopen(path, "wb");
     uint8_t header[13];
     uint8_t *row = malloc(rowBytes);
+    /* The file is written in buffers of this size, not the Vita newlib's 1 KiB (its __swhatbuf_r takes BUFSIZ, not the file's block size): a
+     * shot was a write call to ux0 per kilobyte or so, and each scenario shot froze the game 3 to 5 s on hardware (the render thread writes
+     * it, and the game thread waits for the render thread's slot). Without the memory the shot is written as before, slowly. */
+    enum { WRITE_BUFFER = 256 * 1024 };
+    char *buffer = malloc(WRITE_BUFFER);
     Chunk c = {f, 0};
     Stored z = {&c, raw, 0, 0, 1, 0};
 
     if (f == NULL || row == NULL) {
         if (f != NULL) fclose(f);
         free(row);
+        free(buffer);
         return -1;
+    }
+    if (buffer != NULL && setvbuf(f, buffer, _IOFBF, WRITE_BUFFER) != 0) {
+        free(buffer);
+        buffer = NULL;
     }
     crc_init();
     fwrite(signature, 1, 8, f);
@@ -122,5 +138,7 @@ int png_write_opaque(const char *path, const uint8_t *rgba, uint32_t width, uint
     chunk_end(&c);
     chunk_begin(&c, "IEND", 0);
     chunk_end(&c);
-    return fclose(f);
+    const int closed = fclose(f);
+    free(buffer);
+    return closed;
 }
