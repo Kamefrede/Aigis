@@ -25,7 +25,6 @@
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
-#include "../../platform/vita/diag_vita.h"
 
 #include "png.h"
 #include "support.h"
@@ -5129,8 +5128,11 @@ static void live_surfaces(void)
     }
 }
 
-int p3gxm_live_open(int gpuTiming, int gpuSlow)
+static int sLiveWaits; /* P3VITA_DIAG=waits, as p3gxm_live_open was given it */
+
+int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits)
 {
+    sLiveWaits = waits;
     sLive = 1;
     gxm_init();
     sCtx = sContext;
@@ -5287,9 +5289,7 @@ static void context_acquire(unsigned serial)
 
 static int live_waits(void)
 {
-    static int on = -1;
-    if (on < 0) on = p3vita_diag("waits");
-    return on;
+    return sLiveWaits;
 }
 
 static void live_first_use(uint32_t flip, SceUInt64 start, SceUInt64 fenced, SceUInt64 end)

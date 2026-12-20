@@ -35,7 +35,7 @@ static int render_thread(SceSize args, void *argp)
     (void)args;
     (void)argp;
     unsigned read = 0;
-    p3gxm_live_open(p3vita_diag("gpu"), p3vita_diag("gpuslow"));
+    p3gxm_live_open(p3vita_diag("gpu"), p3vita_diag("gpuslow"), p3vita_diag("waits"));
     for (;;) {
         sceKernelWaitSema(sFull, 1, NULL);
         if (__atomic_load_n(&sQuit, __ATOMIC_ACQUIRE)) {

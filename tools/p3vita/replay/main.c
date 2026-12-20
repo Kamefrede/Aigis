@@ -110,7 +110,7 @@ static void fusion_probe(char *names)
 static void live_loop(const char *mode, const uint8_t *data, size_t size)
 {
     const int churn = strcmp(mode, "churn") == 0;
-    p3gxm_live_open(1, 0);
+    p3gxm_live_open(1, 0, 0);
     p3gxm_live_frame(data, size, 0);
     uint8_t *draws = malloc(size);
     const size_t drawBytes = churn ? size : strip_assets(data, size, draws);
