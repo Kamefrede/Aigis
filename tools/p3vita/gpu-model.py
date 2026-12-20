@@ -46,8 +46,8 @@ reach it, less each run inside the outline of a run drawn before it and farther 
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
 stencil cut when the pair is cut.
-`--haze-scale N` draws main as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE=N (4 by default, as main builds; 0: full size): the haze group (find_haze: a run of haze draws over
-HAZE_MIN_PIXELS whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a target 1/N the frame's
+`--haze-scale N` draws main as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE=N (4 by default, as main builds; 0: full size): the haze group (find_haze: a run of haze draws whose
+cut pixels save more than the quarter costs (HAZE_PIXEL_NS), whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a target 1/N the frame's
 width and height, untested, in its own scene (its clear, each run inside its cells, every
 fragment shaded); in the main scene the composite at the group's farthest depth, depth-tested, then the group's draws as main draws them
 where the composite was not drawn (Pass.under), and the group's alpha written again where read.
@@ -81,10 +81,12 @@ COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
-# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; the pixels a group's cut draws must cover inside their cells for
-# gxm.c find_haze to take it (HAZE_MIN_PIXELS); the stencil bit the composite marks, which a group's runs of cells stay under (HAZE_BEHIND)
+# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a group saves at a quarter per pixel its cut draws cover inside
+# their cells and what the quarter costs whatever the group, which gxm.c find_haze weighs (HAZE_PIXEL_NS); the stencil bit the composite
+# marks, which a group's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
-HAZE_MIN_PIXELS = 6.0e6
+HAZE_PIXEL_NS = 0.52
+HAZE_FIXED_NS = 2.43e6
 HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
@@ -1638,7 +1640,7 @@ def haze_area(d, scale):
 
 def find_haze(cap, scale):
     """gxm.c find_haze at a haze target 1/scale the frame's size: (first, end) in cap.draws of the first run of main-target haze_draw draws
-    whose cut draws cover HAZE_MIN_PIXELS inside their cells (cut_pixels), with at most HAZE_FINE_SHARE of its area finer than the target
+    whose cut draws' pixels inside their cells (cut_pixels) save more than the quarter costs (HAZE_PIXEL_NS), with at most HAZE_FINE_SHARE of its area finer than the target
     (haze_area) and fewer runs of cells than HAZE_BEHIND; draws of other targets leave the run whole. None when there is none."""
     first = end = count = runs = 0
     pixels = area = fine = 0.0
@@ -1655,7 +1657,7 @@ def find_haze(cap, scale):
             a, f = haze_area(d, scale)
             area, fine = area + a, fine + f
             continue
-        if count and pixels >= HAZE_MIN_PIXELS and fine <= area * HAZE_FINE_SHARE and runs < HAZE_BEHIND:
+        if count and pixels * HAZE_PIXEL_NS >= HAZE_FIXED_NS and fine <= area * HAZE_FINE_SHARE and runs < HAZE_BEHIND:
             return first, end
         count, runs, pixels, area, fine = 0, 0, 0.0, 0.0, 0.0
     return None

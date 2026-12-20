@@ -520,13 +520,19 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #endif
 #define HAZE_W (WIDTH / P3GXM_HAZE_SCALE)
 #define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)
-/* The haze scene, the composite and the full-size layers in front of it cost a few ms (gpu-model.py --haze-lowres), so only a group whose
- * cut draws cover this many pixels inside their cells (Draw.cutPixels, off-screen parts too) pays them back: the bossfine-2813 to -2828
- * groups, 6.6 M pixels and over, save 4.2 to 12.4 ms at a quarter. */
-#define HAZE_MIN_PIXELS 6.0e6f
+/* What drawing a group at a quarter saves and costs, as gpu-model.py prices the guardian's haze at boss-2901 to -2921 and bossfine-2813
+ * to -2837. It costs HAZE_FIXED_NS whatever the group: the quarter-size scene (its vertex phase, 0.62 ms, and its tile setup and store,
+ * 0.08), its clear (0.06), the full-screen composite (1.14 to 1.52) and the two stencil resets (0.14). It saves HAZE_PIXEL_NS per pixel
+ * its cut draws cover inside their cells (Draw.cutPixels, off-screen parts too): what the full-size layers shade, less the quarter-size
+ * layers and the full-size redraw outside HAZE_BEHIND. That saving is 0.52 ns at bossfine-2837 (4.5 M pixels), the least of any frame
+ * from 4 to 12 M pixels, so the gate takes a group from 4.67 M. Below that, boss-2901 (2.0 M, 0.42 ns) would cost 1.2 ms more. Above it
+ * the saving per pixel falls as more of them lie off screen (bossfine-2813, 91% off screen: 0.28 ns), yet those frames save 9 to 12 ms. */
+#define HAZE_PIXEL_NS 0.52f
+#define HAZE_FIXED_NS 2.43e6f
 /* Where a texel spans fewer than P3GXM_HAZE_SCALE pixels along some direction, the target samples the texture more coarsely than its
  * texels and loses their detail, so find_haze takes a group only when that is at most this share of its triangles' area (haze_area). The
- * guardian's haze, bossfine-2813 to -2829, keeps it at 0.5% or less at a quarter (its texels span 3.6 to 158 pixels). */
+ * guardian's haze, bossfine-2813 to -2829, keeps it at 0.5% or less at a quarter (its texels span 3.6 to 158 pixels). boss-2921 at 0.75%
+ * and bossfine-2831 and -2834 at 0.55 and 0.62% change no pixel by more than 6 levels; boss-2926 (1.7%) and -2931 (3.6%) stay at full size. */
 #define HAZE_FINE_SHARE (1.0f / 64.0f)
 /* The stencil bit the composite sets where it is drawn. The group's cells take the values below it (find_haze keeps their runs under it). */
 #define HAZE_BEHIND 0x80u
@@ -4118,7 +4124,8 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
     return all;
 }
 
-/* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws cover HAZE_MIN_PIXELS, with at
+/* P3GXM_HAZE_LOWRES: the haze group, the first run of haze_draw draws of the main target whose cut draws save more than the quarter costs
+ * (HAZE_PIXEL_NS), with at
  * most HAZE_FINE_SHARE of its area finer than the target and fewer runs of cells than HAZE_BEHIND (draw_haze gives each its own stencil
  * value below it); draws of other targets between them leave the run whole. 1 when there is one: [sHazeFirst, sHazeEnd). */
 /* P3GXM_HAZE_FUSED: stamp i and its layer i + 1, fused (fuse_pairs), uncut, the layer blending (Cs - Cd) * As + Cd. */
@@ -4187,10 +4194,16 @@ static int find_haze(void)
     return sHazeFused;
 }
 
+static struct {
+    unsigned first, count, runs;
+    float pixels, area, fine;
+} sIm3dBest; /* P3GXM_HAZE_LOWRES: the group's run, or when none is taken the frame's longest run of haze_draw draws: the replay's line */
+
 static int find_im3d_haze(void)
 {
     unsigned first = 0, count = 0, runs = 0;
     float pixels = 0.0f, area = 0.0f, fine = 0.0f;
+    sIm3dBest.count = 0;
     for (unsigned i = 0; i <= sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         if (i < sDrawCount && d->pass != 0) continue;
@@ -4202,7 +4215,11 @@ static int find_im3d_haze(void)
             area += haze_area(d, &fine, P3GXM_HAZE_SCALE);
             continue;
         }
-        if (count > 0 && pixels >= HAZE_MIN_PIXELS && fine <= area * HAZE_FINE_SHARE && runs < HAZE_BEHIND) {
+        const int taken = count > 0 && pixels * HAZE_PIXEL_NS >= HAZE_FIXED_NS && fine <= area * HAZE_FINE_SHARE && runs < HAZE_BEHIND;
+        if (taken || count > sIm3dBest.count)
+            sIm3dBest.first = first, sIm3dBest.count = count, sIm3dBest.runs = runs, sIm3dBest.pixels = pixels, sIm3dBest.area = area,
+            sIm3dBest.fine = fine;
+        if (taken) {
             sHazeFirst = first;
             return 1;
         }
@@ -4738,6 +4755,11 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     say("p3replay: %s: %u bytes, arena %u KB\n", source, (unsigned)size, (unsigned)(sArenaUsed / 1024));
     build_programs();
     assign_programs();
+    if (sHazeLowres) find_haze();
+    if (sHazeLowres && sIm3dBest.count > 0)
+        say("p3replay: im3d run from draw %u, %u draws: cut %.3fM pixels, saves %.2f ms, fine %.4f of %.4f, runs %u of %u\n", sIm3dBest.first,
+            sIm3dBest.count, (double)sIm3dBest.pixels / 1e6, (double)(sIm3dBest.pixels * HAZE_PIXEL_NS - HAZE_FIXED_NS) / 1e6,
+            sIm3dBest.area > 0.0f ? (double)(sIm3dBest.fine / sIm3dBest.area) : 0.0, (double)HAZE_FINE_SHARE, sIm3dBest.runs, HAZE_BEHIND);
     if (P3GXM_HAZE_FUSED && sHazeLowres && (!find_haze() || sHazeFused))
         say("p3replay: fused run from draw %u, %u pairs: layers %.3fM pixels, box %.3fM, saves %.2f ms, fine %.4f of %.4f\n", sFusedBest.first,
             sFusedBest.pairs, (double)sFusedBest.area / 1e6, (double)sFusedBest.boxPixels / 1e6,
@@ -4985,7 +5007,7 @@ static void live_timing_open(void)
 }
 
 /* P3VITA_DIAG=gpu: a line naming the haze group a live frame takes, or, when it takes none, its longest run of haze_draw draws and the
- * find_haze tests that run fails (HAZE_MIN_PIXELS, HAZE_FINE_SHARE, HAZE_BEHIND); at most one line every LIVE_HAZE_EVERY flips. */
+ * find_haze tests that run fails (HAZE_PIXEL_NS, HAZE_FINE_SHARE, HAZE_BEHIND); at most one line every LIVE_HAZE_EVERY flips. */
 #define LIVE_HAZE_EVERY 30u
 static void live_say_haze(int haze)
 {
@@ -5026,7 +5048,7 @@ static void live_say_haze(int haze)
     }
     if (bestCount < 8) return;
     say("p3gxm: haze none flip=%u: draws %u to %u, %u cut, %.2fM of %.1fM cut pixels, fine %.4f of %.4f, runs %u of %u\n", (unsigned)sLiveFlip,
-        bestFirst, bestFirst + bestCount - 1, bestCut, (double)bestPixels / 1e6, (double)HAZE_MIN_PIXELS / 1e6,
+        bestFirst, bestFirst + bestCount - 1, bestCut, (double)bestPixels / 1e6, (double)(HAZE_FIXED_NS / HAZE_PIXEL_NS) / 1e6,
         bestArea > 0.0f ? (double)(bestFine / bestArea) : 0.0, (double)HAZE_FINE_SHARE, bestRuns, HAZE_BEHIND);
     said = 1;
     lastFlip = sLiveFlip;
