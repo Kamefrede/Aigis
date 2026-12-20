@@ -1481,7 +1481,7 @@ class Pass:
     """One sceGxmDraw: a draw's first or second alpha-test half, a clear, a stencil seed. Program "none" is the fragment program disabled:
     the ISP writes depth, nothing is shaded, and the fragment deferred under it stays deferred (it writes no colour to hide it)."""
     __slots__ = ("draw", "program", "features", "blend", "depthTest", "depthWrite", "opaque", "second", "rasterised", "shaded", "instructions",
-                 "once", "under")
+                 "once", "under", "batch")
 
     def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None, once=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
@@ -1492,6 +1492,7 @@ class Pass:
         self.instructions = 0  # mesh: the primary instructions of its vertex program
         self.once = once  # gxm.c restore_alpha: a dict the passes of one restore share; a sample is shaded by the first of them to reach it
         self.under = None  # gxm.c draw_haze: the haze composite's depth; a sample whose depth is at or past it is left out (the stencil)
+        self.batch = None  # a fused haze group's pair's state (gxm.c same_fused_state); a pass with the state of the pass before joins its sceGxmDraw
 
 
 def joined_clear(before, clear):
@@ -1786,7 +1787,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
     def fused_haze_passes(first, end, box):
         """gxm.c fused_haze_scene and draw_haze for a fused group: on the half-size target a clear over the box grown by a target pixel, then
         each layer whole, untested; on the main target the stencil resets and the composite over the box, at the tested draws' farthest
-        depth (untested when none is); the pairs then follow as main draws them, left out where the composite was drawn (Pass.under)."""
+        depth (untested when none is); the pairs then follow whole, left out where the composite was drawn (Pass.under). On either target
+        a run of pairs sharing their state is one sceGxmDraw (Pass.batch)."""
         hz = passes[HAZE]
         grown = (max(0, box[0] - 4), max(0, box[1] - 4), min(WIDTH, box[2] + 4), min(HEIGHT, box[3] + 4))
         clear = Draw(CLEAR, HAZE)
@@ -1796,12 +1798,14 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         hz.append(Pass(clear, "colour", 0, 0, 0))
         tested = [t[k] for c in cap.draws[first:end] if c.depthTest for t in c.triangles for k in (2, 5, 8)]
         under = max(tested) if tested else None
-        for c in cap.draws[first:end]:
+        for n in range(first, end):
+            c = cap.draws[n]
             c.haze_under = under if under is not None else -1.0
             if not c.mask_all:
                 continue
             run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (fused haze)")
             hz.append(Pass(run, "fused-" + fuse, 1, 0, 0, features=(c.textured, False, c.fog, c.fix != 1.0)))
+            hz[-1].batch = (cap.draws[n - 1].texture, c.texture, hz[-1].features)
         composite = Draw(IM2D, 0)
         composite.triangles = box_triangles(box, under if under is not None else 0.5)
         composite.indices = composite.vertices = 4
@@ -1822,6 +1826,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
+        in_fused_group = fused_group is not None and group[0] <= n < group[1]
         if fused_group is not None and n == group[0]:
             fused_haze_passes(*fused_group)
         elif group is not None and n == group[0]:
@@ -1869,8 +1874,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             x0, y0, x1, y1 = x0 // 32 * 32, y0 // 32 * 32, min(w, -(-x1 // 32) * 32), min(h, -(-y1 // 32) * 32)
             d = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
         elif fusing and d.fused and d.mask_alpha:
-            # gxm.c draw_pass: a fused pair's stamp draws nothing of its own; a cut one marks its support polygon in the stencil first
-            if d.cut == "stamp":
+            # gxm.c draw_pass: a fused pair's stamp draws nothing of its own; a cut one marks its support polygon in the stencil first,
+            # except in a fused haze group, whose pairs draw_haze draws whole
+            if d.cut == "stamp" and not in_fused_group:
                 poly = [(x, y, 0.5) for x, y in d.cut_polygon]
                 stencil = with_triangles(d, [poly[0] + poly[k] + poly[k + 1] for k in range(1, len(poly) - 1)], "support stencil")
                 stencil.indices = stencil.vertices = len(poly)
@@ -1878,9 +1884,12 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             continue
         elif fusing and d.fused:
             # the layer's program with the stamp's texture read and alpha (FUSE_INSTRUCTIONS), blended by that alpha as the source's
-            if d.cut == "layer":
+            if d.cut == "layer" and not in_fused_group:
                 d = with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 1].cut_polygon)[0])
             out.append(Pass(d, "fused-" + fuse, blend, depth_test, dw, features=features))
+            if in_fused_group:
+                # gxm.c draw_haze: a pair joins the sceGxmDraw of the pair before it when they share its state (same_fused_state)
+                out[-1].batch = (cap.draws[n - 1].texture, d.texture, blend, depth_test, dw, features)
             continue
         elif cutting and d.cut == "stamp":
             # gxm.c stencil_support: the polygon into the stencil, the ISP alone; then the stamp and its layer inside it
@@ -2141,7 +2150,8 @@ def cost(cap, passes, params):
             d = p.draw
             ns = fragment_ns(p.program, p.blend, params, p.features)
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
-            v_ms = params["draw_us"] * 1e-3 + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
+            joined = p.batch is not None and rows and rows[-1][3].batch == p.batch
+            v_ms = (0.0 if joined else params["draw_us"] * 1e-3) + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
             if d.kind == MESH:
                 v_ms += (params["mesh_shade_ns"] + params["mesh_instruction_ns"] * p.instructions) * shades(d.walk) * 1e-6
             frag += f_ms

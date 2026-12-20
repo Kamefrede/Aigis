@@ -3528,11 +3528,17 @@ static void say_index_pool(const char *who)
 #define RING_SIZE (4 * 1024 * 1024)
 static uint8_t *sRing[CONTEXTS];
 
-static void *ring(SceSize *used, const void *src, SceSize size)
+static void *ring_reserve(SceSize *used, SceSize size)
 {
     void *p = sRing[sFrameContext] + *used;
     *used += (size + 15) & ~15u;
     if (*used > RING_SIZE) fail("ring", (int)*used);
+    return p;
+}
+
+static void *ring(SceSize *used, const void *src, SceSize size)
+{
+    void *p = ring_reserve(used, size);
     memcpy(p, src, size);
     return p;
 }
@@ -3643,14 +3649,14 @@ static void issue_part(const Draw *d, int half, const void *indices, unsigned co
 
 static void issue(const Draw *d, int half, const void *indices) { issue_part(d, half, indices, d->indexCount); }
 
-/* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1) through the same indices, the
- * layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
-static void issue_fused(const Draw *layer, const Draw *stamp, const SceGxmTexture *stampTexture, const void *indices, uint32_t count,
-                        SceGxmFragmentProgram *fp, SceSize *used)
+/* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1, in the ring) through the same
+ * indices, the layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
+static void issue_fused(const Draw *layer, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, uint32_t count,
+                        SceGxmFragmentProgram *fp)
 {
     const FragmentVariant *v = &sFused[sFuse][layer->variant[0]];
     sceGxmSetVertexProgram(sCtx, sFusedVp);
-    sceGxmSetVertexStream(sCtx, 1, ring(used, stamp->vertices, stamp->vertexBytes));
+    sceGxmSetVertexStream(sCtx, 1, stampStream);
     sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(v->stampTex), stampTexture);
     sceGxmSetFragmentProgram(sCtx, fp);
     variant_uniforms(v, layer, 0);
@@ -4111,6 +4117,72 @@ static void haze_box_clip(int grow, float out[4])
     out[1] = 1.0f - y1 / (float)HEIGHT * 2.0f, out[3] = 1.0f - y0 / (float)HEIGHT * 2.0f;
 }
 
+/* P3GXM_HAZE_FUSED: layers a and b of the haze group draw alike, so one draw may draw both: the same textures (each with its stamp's),
+ * program, uniforms, cull and primitive, and, when the draw is depth-tested, the same test; and each pair's stamp has as many vertices as
+ * its layer, so a pair's vertices start at the same place in both streams. */
+static int same_fused_state(const Draw *a, const Draw *b, int tested)
+{
+    const Draw *stampA = a - 1, *stampB = b - 1;
+    return memcmp(&a->texture, &b->texture, sizeof a->texture) == 0 && memcmp(&stampA->texture, &stampB->texture, sizeof a->texture) == 0 &&
+           a->variant[0] == b->variant[0] && a->blend == b->blend && a->mask == b->mask && a->cull == b->cull && a->fix == b->fix &&
+           memcmp(a->fogColour, b->fogColour, sizeof a->fogColour) == 0 && a->primitive == b->primitive &&
+           (a->primitive == SCE_GXM_PRIMITIVE_TRIANGLES || a->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP) &&
+           stampA->vertexBytes == a->vertexBytes && stampB->vertexBytes == b->vertexBytes && (!tested || a->depthTest == b->depthTest);
+}
+
+/* P3GXM_HAZE_FUSED: the layer after the run of the haze group's layers from layer i that one draw draws (same_fused_state), its indices
+ * within 16 bits. */
+static unsigned fused_run_end(unsigned i, int tested)
+{
+    uint32_t vertices = sDraws[i].vertexBytes / sizeof(ImVertex);
+    unsigned end = i + 2;
+    for (; end < sHazeEnd && same_fused_state(&sDraws[i], &sDraws[end], tested); end += 2) {
+        vertices += sDraws[end].vertexBytes / sizeof(ImVertex);
+        if (vertices > 65536u) break;
+    }
+    return end;
+}
+
+/* P3GXM_HAZE_FUSED: the layers i, i + 2, ... before end (fused_run_end) with their stamps as one draw, each pair whole (or only the
+ * triangles drop_unseen keeps), in order. Each stream holds the pairs' vertices end to end, a pair's indices offset by its first. Strips
+ * join into one strip through repeated indices, whose triangles have no area, each pair's starting on an even triangle so the GPU takes
+ * its triangles with their vertices in the order it takes them from the pair alone. The layer's texture is bound. */
+static void issue_fused_run(unsigned i, unsigned end, SceGxmFragmentProgram *fp, SceSize *used)
+{
+    const int strip = sDraws[i].primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP;
+    SceSize layerBytes = 0, stampBytes = 0;
+    uint32_t indexBound = 0;
+    for (unsigned k = i; k < end; k += 2) {
+        layerBytes += sDraws[k].vertexBytes;
+        stampBytes += sDraws[k - 1].vertexBytes;
+        indexBound += sDraws[k].indexCount + 3u;
+    }
+    uint8_t *layers = ring_reserve(used, layerBytes), *stamps = ring_reserve(used, stampBytes);
+    uint16_t *indices = ring_reserve(used, indexBound * sizeof *indices);
+    uint32_t count = 0, base = 0;
+    SceSize layerAt = 0, stampAt = 0;
+    for (unsigned k = i; k < end; k += 2) {
+        const Draw *layer = &sDraws[k], *stamp = &sDraws[k - 1];
+        const uint16_t *kept = layer->seen != NULL ? layer->seen : layer->indices;
+        const uint32_t keptCount = layer->seen != NULL ? layer->seenCount : layer->indexCount;
+        memcpy(layers + layerAt, layer->vertices, layer->vertexBytes);
+        memcpy(stamps + stampAt, stamp->vertices, stamp->vertexBytes);
+        if (strip && count != 0 && keptCount != 0) {
+            indices[count] = indices[count - 1];
+            count++;
+            do indices[count++] = (uint16_t)(kept[0] + base);
+            while (count & 1u);
+        }
+        for (uint32_t n = 0; n < keptCount; n++) indices[count++] = (uint16_t)(kept[n] + base);
+        layerAt += layer->vertexBytes;
+        stampAt += stamp->vertexBytes;
+        base += layer->vertexBytes / sizeof(ImVertex);
+    }
+    if (count == 0) return;
+    sceGxmSetVertexStream(sCtx, 0, layers);
+    issue_fused(&sDraws[i], stamps, &sDraws[i - 1].texture, indices, count, fp);
+}
+
 /* P3GXM_HAZE_FUSED: the fused group on the half-size target, untested, each pair whole (the stamp's alpha is 0 outside its support, which
  * changes nothing here). The target is cleared over the box grown by a target pixel, which the composite's filter reaches. */
 static void fused_haze_scene(SceSize *used)
@@ -4128,15 +4200,12 @@ static void fused_haze_scene(SceSize *used)
     sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
     sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
-    for (unsigned i = sHazeFirst + 1; i < sHazeEnd; i += 2) {
+    for (unsigned i = sHazeFirst + 1, end; i < sHazeEnd; i = end) {
         const Draw *d = &sDraws[i];
-        const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
-        const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
-        if (count == 0) continue;
+        end = fused_run_end(i, 0);
         sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-        sceGxmSetVertexStream(sCtx, 0, ring(used, d->vertices, d->vertexBytes));
         sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
-        issue_fused(d, &sDraws[i - 1], &sDraws[i - 1].texture, ring(used, kept, count * 2), count, fused_haze_fp(d->variant[0]), used);
+        issue_fused_run(i, end, fused_haze_fp(d->variant[0]), used);
     }
     const int err = sceGxmEndScene(sCtx, NULL, NULL);
     if (err < 0) fail("sceGxmEndScene (the fused haze)", err);
@@ -4172,18 +4241,15 @@ static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
         if (d->pass != 0) continue;
         if (sHazeFused) {
             if (d->fused != FUSED_LAYER || P3GXM_HAZE_FUSED == 2) continue;
-            const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
-            const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
-            if (count == 0) continue;
+            const unsigned end = fused_run_end(i, 1);
             set_depth(d->depthTest, 0);
             sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
             sceGxmSetFrontStencilRef(sCtx, 0);
             sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
                                       HAZE_BEHIND, 0xff);
-            sceGxmSetVertexStream(sCtx, 0, ring(used, d->vertices, d->vertexBytes));
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
-            issue_fused(d, &sDraws[i - 1], &sDraws[i - 1].texture, ring(used, kept, count * 2), count,
-                        fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), used);
+            issue_fused_run(i, end, fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), used);
+            i = end - 1;
             continue;
         }
         Draw seenOnly;
@@ -4378,8 +4444,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
             if (fusing && d->fused == FUSED_LAYER) {
-                issue_fused(d, &sDraws[i - 1], sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, d->indexCount,
-                            fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), &used);
+                issue_fused(d, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
+                            sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, d->indexCount,
+                            fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask));
                 continue;
             }
             issue(d, 0, idx);
