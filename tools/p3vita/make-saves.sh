@@ -28,6 +28,8 @@ chain=(
     "dorm-4-21-evening|tartarus-entrance-4-20-return|save-lounge-4-21.route|300"
     "dorm-4-25-evening|dorm-4-21-evening|save-lounge-4-25.route|300"
     "tartarus-entrance-4-30|dorm-4-25-evening|save-entrance-4-30.route|300"
+    "dorm-5-1-evening|dorm-4-25-evening|save-lounge-5-1.route|900"
+    "dorm-5-8-evening|dorm-5-1-evening|save-lounge-5-8.route|900"
 )
 
 row_of() {
