@@ -175,8 +175,8 @@ A hardware run of the Vita build can turn on development diagnostics with one li
 | `tty` | the game's own debug prints in `orpheus.log` (`extract data ID = …`, `… filter mode = …`, `procedure start <…>`): the retail `printf`, `scePrintf` and `vprintf`, which went nowhere a PS2 player saw. Off, a call returns before any formatting: on a boss floor load the lines cost the game thread 1.1-1.6 M instructions in one flip (`src/platform/ee_printf.c`). The PC builds always print them, for the oracle tools. An input script's `wait proc=` and `wait log=` see the lines either way |
 | `gpu` | `p3gxm: perf` lines in `orpheus.log`, one every 150 live frames: `gpu` (the main scene's GPU time: from the later of its end and the frame before's fragment done, to its fragment done), `span` (the same from the first scene's end), `gpuperiod` (fragment done to fragment done), vertex done, and the render thread's `wait` (blocked on the frame fence), `render` (work), `queue` (display-queue add, blocked while two swaps are pending) and `period`, each mean/p95/max in ms; `late` counts the flips that came more than two vblanks after the flip before. A watcher thread on core 2 polls the notifications every 100 us (`src/render/gxm/gxm.c`) |
 | `gpuslow` | the `gpu` timing and its `perf` lines, and a `p3gxm: gpuslow flip=2731 gpu=52.10ms vertex=3.20ms span=55.40ms draws=1432 targets=2 haze=0` line for every live frame whose `gpu` time is 33.3 ms or more: the game's flip number (the one Linux captures name), the GPU times as in `perf`, the frame's draws, its camera-texture target scenes and whether it drew the low-resolution haze scene. A window's lines are written with its `perf` line, so the render thread writes no file per frame. At exit, `p3gxm: gpuslow summary frames=N slow=K (>=33.3ms) max=X.XXms <16.7:a 16.7-33.3:b 33.3-40:c 40-50:d 50-66.7:e >=66.7:f` bins every stamped frame (`src/render/gxm/gpuslow.h`, tested by `tools/p3/tests/gxm_gpuslow_test.c`). `tools/p3vita/hw-suite/session-table.py` lists each run's slowest flips from these lines |
-| `waits` | after every `p4diag: hitch` line, a `p4diag: hitch waits flip=2421: render 309.9 ms, io-worker 0.0 ms, unexplained 0.0 ms; disc reads 0, 0 KiB` line: the flip's game-thread time blocked on the render thread (the Vita's packet slots, `src/render/gxm/live.c`; the GL render thread's chunks, calls and frames on a PC), blocked on the I/O worker (`io_worker.h`), what neither those nor its CPU time explain, and the disc reads and bytes of every thread (`iso_read_at`). On the Vita, every render-thread frame of 100 ms or more also gets a `p3gxm: slow frame flip=2418 render 316.7 ms (fence 307.3 ms): memblocks 0 0.0 ms, rasters 0 0.0 ms 0 KiB, geometry 0 0.0 ms 0 KiB, mesh index 0 0.0 ms, fragment programs 0 0.0 ms` line: the frame's wait for the GPU fence and its first-use work (memory blocks taken and freed, raster uploads, geometry copies, mesh index blocks, fragment programs made). The game-side variable is read by `src/platform/diag/p4diag.c`, so a Linux run's environment takes it too |
-| `pmu` | `p3vita: pmu` lines in `orpheus.log`: the Cortex-A9 counters (cycles, instructions, cache refills, stalls, mispredicts) of the game thread and the render thread, one line each after every `perf` line; needs `P4PC_DIAG=1` and the `p3pmu.skprx` plugin (#79, below) |
+| `waits` | lowers the `p4diag: hitch` floor from 200 ms to 34 ms and lifts its once-a-second limit, up to 2000 lines a run (`hitch lines stop here (2000)` says when that is hit). In a paced run an ordinary 33.4 ms flip can round over the floor, so count a missed tick from 42 ms. After every `p4diag: hitch` line, a `p4diag: hitch waits flip=2421: render 309.9 ms, io-worker 0.0 ms, unexplained 0.0 ms; disc reads 0, 0 KiB` line: the flip's game-thread time blocked on the render thread (the Vita's packet slots, `src/render/gxm/live.c`; the GL render thread's chunks, calls and frames on a PC), blocked on the I/O worker (`io_worker.h`), what neither those nor its CPU time explain, and the disc reads and bytes of every thread (`iso_read_at`). On the Vita, every render-thread frame of 34 ms or more (up to 2000 lines a run) also gets a `p3gxm: slow frame flip=2418 render 316.7 ms (fence 307.3 ms): memblocks 0 0.0 ms, rasters 0 0.0 ms 0 KiB, geometry 0 0.0 ms 0 KiB, mesh index 0 0.0 ms, fragment programs 0 0.0 ms` line: the frame's wait for the GPU fence and its first-use work (memory blocks taken and freed, raster uploads, geometry copies, mesh index blocks, fragment programs made). The game-side variable is read by `src/platform/diag/p4diag.c`, so a Linux run's environment takes it too |
+| `pmu` | `p3vita: pmu` lines in `orpheus.log`: the Cortex-A9 counters (cycles, instructions, cache refills, stalls, mispredicts) of the game thread and the render thread, one line each after every `perf` line; needs `P4PC_DIAG=1` and the `p3pmu.skprx` plugin (#79, below). With `waits` too, every hitch gets a `p3vita: pmu hitch flip=N thread=game ...` line: the same keys over that one flip |
 
 For example `P3VITA_DIAG=heartbeat,memory`. The code is `src/platform/vita/diag_vita.c` and the files it names. Two more `env.txt` lines go with them:
 
@@ -184,14 +184,21 @@ For example `P3VITA_DIAG=heartbeat,memory`. The code is `src/platform/vita/diag_
   logs what was asked, the results and the clocks before and after: `p3vita: clocks: asked arm=444 bus=0 gpu=0 xbar=0 (0 leaves one), results 0x0 0x0 0x0 0x0;
   before arm=333 ...; after arm=444 ...` (`src/platform/vita/power_vita.c`).
 
+- `P3VITA_AUDIO_CORE=0|1|2` pins the audio thread to that user core; unset, its affinity stays SDL's, every user core. Only a real-time run (`P4PC_TURBO=0`, with
+  `P4PC_PACING=carry` for a player's pacing) has the thread: under the virtual clock the game thread mixes. One line logs the call:
+  `p3vita: audio thread: pin to core 2: result 0x00000000, mask 0x... -> 0x00040000` (`src/platform/vita/audio_vita.c`).
+
+`tools/p3vita/hw-suite/finish-session.sh` runs `waits` and the audio thread in steps of their own (`loads-*`, `audio-*`), apart from the routes that judge 30 fps.
+
 None of them costs anything when it is not named: the hooks stay NULL.
 
 ### `heartbeat.log`
 
-`HH:MM:SS.mmm uptime_ms phase P (ms in it) | userRW … KiB | battery …% …mV temp … charging … ac … | "thread name" 12ms 1% st1 …`. Each thread is its name in
+`HH:MM:SS.mmm uptime_ms phase P (ms in it) | userRW … KiB | battery …% …mV temp … charging … ac … | "thread name" 12ms 1% st1 … | flip 2406 | audio cores 0/12/35/0`. Each thread is its name in
 quotes, the milliseconds of CPU it used since the last line, that as a share of the time since the last line, and its kernel status. The threads are the
 main thread (the game's) and every thread made since the start: the render thread, the movie decode thread and SDL's audio thread among them. A thread
 that ends leaves the line. The kernel's current-CPU field is not printed: for a waiting thread it reads `-1` or `32767`, not where the thread ran.
+`flip` is the game's flip number. `audio cores` counts the audio callbacks that began on cores 0/1/2/3 since the last line, which the audio thread samples itself.
 
 ### CPU counters (`pmu`)
 
@@ -237,7 +244,7 @@ p3vita: pmu t=40s area="..." thread=game spans=1210 clean=1100 moved=4 reset=0 c
 - **The events.** `ev68` counts instructions out of the rename stage, the A9's count of instructions. `ev03` and `ev01` count L1 data and instruction
   refills. `ev61` and `ev60` count data-side and instruction-side stall cycles. `ev10` counts mispredicted branches. CPI is `cycles / ev68`.
 - **Low cover.** When another thread shares the game thread's core during a wait that is not a host sleep, the span is `shared` and drops out. One case
-  is the wait for the render thread. The window's counts then rest on fewer spans.
+  is the wait for the render thread; with `waits`, that wait is a span of its own, so only it drops. The window's counts then rest on fewer spans.
 
 The plugin's `p3pmuConfigure` syscall picks other events. Vita3K loads the plugin, but it has no PMU, so the plugin reports none there. `tools/p3vita/pmu-test/run.sh`
 tests the span logic on the host. `tools/p3vita/scenario.sh` takes `P3VITA_SCENARIO_ENV="P3VITA_DIAG=pmu"` for a Vita3K run.
