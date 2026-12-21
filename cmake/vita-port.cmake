@@ -17,6 +17,6 @@ target_sources(p3port PRIVATE src/platform/vita/coro_vita.c)
 set_property(SOURCE src/movie/mpeg2_dec.c src/movie/adx_dec.c APPEND PROPERTY COMPILE_OPTIONS -fno-short-enums)
 # The development diagnostics for hardware runs (P3VITA_DIAG in env.txt): heartbeat.log (#43), the memory high-water marks (#55), the clock switch and the power
 # tick (#81), and the CPU counters (#79: pmu_vita.c reads them from the p3pmu.skprx plugin, cmake/vita-p3pmu.cmake).
-target_sources(p3port PRIVATE src/platform/vita/diag_vita.c src/platform/vita/heartbeat_vita.c src/platform/vita/memory_vita.c src/platform/vita/power_vita.c
+target_sources(p3port PRIVATE src/platform/vita/audio_vita.c src/platform/vita/diag_vita.c src/platform/vita/heartbeat_vita.c src/platform/vita/memory_vita.c src/platform/vita/power_vita.c
   src/platform/vita/pmu_vita.c src/platform/vita/pmu_span.c src/platform/vita/pmu_diag_vita.c)
 target_include_directories(p3port PRIVATE src/platform/vita)

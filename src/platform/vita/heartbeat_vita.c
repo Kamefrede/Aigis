@@ -1,7 +1,8 @@
 /* heartbeat.log (heartbeat_vita.h). One line a second:
  *
  *   rtc uptime_ms phase (ms in it) | user RW free KiB, newlib heap in use KiB | battery | each known thread: "name",
- *   ms of CPU since the last line, % of the time since the last line it ran, status
+ *   ms of CPU since the last line, % of the time since the last line it ran, status | flip number | audio callbacks begun on cores
+ *   0/1/2/3 since the last line (audio_vita.h)
  *
  * The known threads are the main thread (the game's) and every thread made since the start (memory_vita.c's create wrapper reports them: the render, movie
  * decode and audio threads among them); a deleted one leaves the line. The kernel's current-CPU field is not printed: for a thread that waits it reads -1 or
@@ -22,11 +23,14 @@
 #include <psp2/power.h>
 #include <psp2/rtc.h>
 
+#include "audio_vita.h"
 #include "diag_vita.h"
 #include "heartbeat_vita.h"
 
 #define PATH "ux0:data/Orpheus/Persona3FES/heartbeat.log"
 #define MAX_THREADS 24
+
+extern uint32_t p4pc_flip_count(void);
 
 typedef struct Known {
     SceUID id;
@@ -146,6 +150,13 @@ static int beat(void)
         n += snprintf(line + n, sizeof line - (size_t)n, " \"%s\" %llums %llu%% st%x", info.name, (unsigned long long)(ran / 1000u),
                       (unsigned long long)(ran * 100u / window), (unsigned)info.status);
         sThreads[i].lastClocks = info.runClocks;
+    }
+    if (n < (int)sizeof line) {
+        unsigned cores[4];
+
+        p3vita_audio_cores(cores);
+        n += snprintf(line + n, sizeof line - (size_t)n, " | flip %u | audio cores %u/%u/%u/%u", (unsigned)p4pc_flip_count(), cores[0], cores[1], cores[2],
+                      cores[3]);
     }
     lastBeat = now;
     if (n >= (int)sizeof line - 1) {

@@ -55,6 +55,9 @@ static void mixer_unlock(MixerMutex *lock) { SDL_UnlockMutex(lock); }
 #include "p4pc/hostpath.h"
 #include "p4pc/os.h"
 #include "p4pc/profile_trace.h"
+#ifdef __vita__
+#include "../vita/audio_vita.h"
+#endif
 
 /* Weak: a test target that links this file without content_digest.c has no P4PC_AUDIO_HASH (diag_hash_on says so), as with p4pc_flip_count below. */
 extern void p4_content_digest_begin(P4ContentDigest *state) __attribute__((weak));
@@ -1477,6 +1480,9 @@ static void SDLCALL audio_cb(void *userdata, SDL_AudioStream *stream, int additi
 
     (void)userdata;
     (void)total;
+#ifdef __vita__
+    p3vita_audio_callback();
+#endif
     if (atomic_load(&frame_driven)) {
         static const float silence[RENDER_CHUNK * 2];
 
