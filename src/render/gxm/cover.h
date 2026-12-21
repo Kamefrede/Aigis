@@ -7,6 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 /* newlib's fminf and fmaxf, NaN rules included, inline: newlib's are calls that classify both operands (two more calls), and they were a
  * sixth of the boss's render-thread instructions (Vita3K block counts, bossfine-2819: 1.13 of 7.22 M a flip). */
@@ -253,50 +256,106 @@ typedef struct {
     uint32_t weights;
 } GxmBucketBones;
 
-/* The bounds of the vertices `indices` name (repeats allowed), with four bone indices and weights per vertex; a bone index of `bones` or
- * past it has weight 0, as gxm.c mesh_vertices builds the vertices. The radius is the half diagonal of the bone's box, plus the rounding of
- * its centre and root. */
+/* A position as a vector, and the smallest or largest of two by coordinate. The fourth lane is whatever follows the position in memory and
+ * means nothing; a geometry's positions are never its last array, so that load stays inside it. */
+#ifdef __ARM_NEON
+typedef float32x4_t GxmPoint;
+static inline GxmPoint gxm_point(const float *p) { return vld1q_f32(p); }
+static inline GxmPoint gxm_point_all(float x) { return vdupq_n_f32(x); }
+static inline GxmPoint gxm_point_min(GxmPoint a, GxmPoint b) { return vminq_f32(a, b); }
+static inline GxmPoint gxm_point_max(GxmPoint a, GxmPoint b) { return vmaxq_f32(a, b); }
+static inline void gxm_point_store(float out[3], GxmPoint p)
+{
+    vst1_f32(out, vget_low_f32(p));
+    vst1q_lane_f32(out + 2, p, 2);
+}
+#else
+typedef struct { float at[3]; } GxmPoint;
+static inline GxmPoint gxm_point(const float *p) { return (GxmPoint){{p[0], p[1], p[2]}}; }
+static inline GxmPoint gxm_point_all(float x) { return (GxmPoint){{x, x, x}}; }
+static inline GxmPoint gxm_point_min(GxmPoint a, GxmPoint b)
+{
+    return (GxmPoint){{gxm_minf(a.at[0], b.at[0]), gxm_minf(a.at[1], b.at[1]), gxm_minf(a.at[2], b.at[2])}};
+}
+static inline GxmPoint gxm_point_max(GxmPoint a, GxmPoint b)
+{
+    return (GxmPoint){{gxm_maxf(a.at[0], b.at[0]), gxm_maxf(a.at[1], b.at[1]), gxm_maxf(a.at[2], b.at[2])}};
+}
+static inline void gxm_point_store(float out[3], GxmPoint p) { memcpy(out, p.at, sizeof p.at); }
+#endif
+
+/* The box (lo, hi) of count positions; lo past hi for none. */
+static inline void gxm_position_box(const float *positions, uint32_t count, float box[6])
+{
+    GxmPoint lo = gxm_point_all(INFINITY), hi = gxm_point_all(-INFINITY);
+    for (uint32_t i = 0; i < count; i++) {
+        const GxmPoint p = gxm_point(positions + i * 3u);
+        lo = gxm_point_min(lo, p);
+        hi = gxm_point_max(hi, p);
+    }
+    gxm_point_store(box, lo);
+    gxm_point_store(box + 3, hi);
+}
+
+/* The bounds of the vertices first to first + count, with four bone indices and weights per vertex; a bone index of `bones` or past it has
+ * weight 0, as gxm.c mesh_vertices builds the vertices. With no bones, every vertex is bone 0 with weight 1. The radius is the half diagonal
+ * of the bone's box, plus the rounding of its centre and root. */
 static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint8_t *boneIndices, const float *boneWeights, uint32_t bones,
-                                              const uint16_t *indices, uint32_t count)
+                                              uint32_t first, uint32_t count)
 {
     GxmBucketBones b = {NULL, 0, INFINITY, -INFINITY, 1};
-    float(*lo)[3] = malloc(bones * sizeof *lo), (*hi)[3] = malloc(bones * sizeof *hi);
-    for (uint32_t i = 0; i < bones; i++)
-        for (int c = 0; c < 3; c++) lo[i][c] = INFINITY, hi[i][c] = -INFINITY;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint32_t v = indices[i];
+    const uint32_t rows = bones > 0 ? bones : 1u;
+    GxmPoint (*box)[2] = malloc(rows * sizeof *box);
+    for (uint32_t i = 0; i < rows; i++) box[i][0] = gxm_point_all(INFINITY), box[i][1] = gxm_point_all(-INFINITY);
+    uint32_t slots = 1; /* bit k: a vertex uses weight slot k */
+    int negative = 0;
+    for (uint32_t v = first; v < first + count && bones > 0; v++) {
+        const GxmPoint p = gxm_point(positions + v * 3u);
+        const uint8_t *bone = boneIndices + v * 4u;
+        const float *weight = boneWeights + v * 4u;
         float sum = 0.0f;
-        for (int k = 0; k < 4; k++) {
-            const uint8_t bone = boneIndices[v * 4 + k];
-            const float w = bone < bones ? boneWeights[v * 4 + k] : 0.0f;
-            sum += w;
-            if (w < 0.0f) b.weightMin = -1.0f;
-            if (w == 0.0f) continue;
-            if ((uint32_t)k >= b.weights) b.weights = (uint32_t)k + 1u;
-            for (int c = 0; c < 3; c++) {
-                lo[bone][c] = gxm_minf(lo[bone][c], positions[v * 3 + c]);
-                hi[bone][c] = gxm_maxf(hi[bone][c], positions[v * 3 + c]);
-            }
+#pragma GCC unroll 4
+        for (uint32_t k = 0; k < 4u; k++) {
+            uint32_t bits; /* tested as an integer: a float comparison stalls the CPU for its flags */
+            memcpy(&bits, &weight[k], sizeof bits);
+            if (bits << 1 == 0u || bone[k] >= bones) continue;
+            sum += weight[k];
+            negative |= bits >> 31;
+            slots |= 1u << k;
+            GxmPoint *at = box[bone[k]];
+            at[0] = gxm_point_min(at[0], p);
+            at[1] = gxm_point_max(at[1], p);
         }
-        if (b.weightMin >= 0.0f) b.weightMin = gxm_minf(b.weightMin, sum);
+        b.weightMin = gxm_minf(b.weightMin, sum);
         b.weightMax = gxm_maxf(b.weightMax, sum);
     }
-    b.sphere = malloc(bones * sizeof *b.sphere);
-    for (uint32_t i = 0; i < bones; i++) {
-        if (lo[i][0] > hi[i][0]) continue;
+    if (negative) b.weightMin = -1.0f;
+    if (bones == 0 && count > 0) {
+        float all[6];
+        gxm_position_box(positions + first * 3u, count, all);
+        box[0][0] = gxm_point(all);
+        box[0][1] = gxm_point((const float[4]){all[3], all[4], all[5], 0.0f});
+        b.weightMin = b.weightMax = 1.0f;
+    }
+    while (slots >> b.weights != 0u) b.weights++;
+    b.sphere = malloc(rows * sizeof *b.sphere);
+    for (uint32_t i = 0; i < rows; i++) {
+        float lo[3], hi[3];
+        gxm_point_store(lo, box[i][0]);
+        gxm_point_store(hi, box[i][1]);
+        if (lo[0] > hi[0]) continue;
         GxmBoneSphere *s = &b.sphere[b.count++];
         float r2 = 0.0f, size = 0.0f;
         for (int c = 0; c < 3; c++) {
-            s->centre[c] = 0.5f * (lo[i][c] + hi[i][c]);
-            const float half = 0.5f * (hi[i][c] - lo[i][c]);
+            s->centre[c] = 0.5f * (lo[c] + hi[c]);
+            const float half = 0.5f * (hi[c] - lo[c]);
             r2 += half * half;
             size += fabsf(s->centre[c]) + half;
         }
         s->radius = sqrtf(r2) + 1e-5f * size;
         s->bone = i;
     }
-    free(lo);
-    free(hi);
+    free(box);
     return b;
 }
 

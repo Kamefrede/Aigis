@@ -1,0 +1,181 @@
+/* A geometry's index lists (gxm.c's index blocks), as pure functions so a host test reaches them (tools/p3/tests/gxm_indices_test.c). A
+ * geometry's triangles are RW's: four uint16_t each, the three vertices and the material. */
+#ifndef P3_GXM_INDICES_H
+#define P3_GXM_INDICES_H
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+/* The smallest and largest of count indices, count at least 1. */
+static inline void gxm_index_range(const uint16_t *index, uint32_t count, uint32_t *least, uint32_t *most)
+{
+    uint16_t lo = index[0], hi = index[0];
+    uint32_t i = 0;
+#ifdef __ARM_NEON
+    if (count >= 8u) {
+        uint16x8_t low = vld1q_u16(index), high = low;
+        for (i = 8; i + 8u <= count; i += 8u) {
+            const uint16x8_t at = vld1q_u16(index + i);
+            low = vminq_u16(low, at);
+            high = vmaxq_u16(high, at);
+        }
+        uint16x4_t l = vmin_u16(vget_low_u16(low), vget_high_u16(low)), h = vmax_u16(vget_low_u16(high), vget_high_u16(high));
+        l = vpmin_u16(l, l), h = vpmax_u16(h, h);
+        lo = vget_lane_u16(vpmin_u16(l, l), 0);
+        hi = vget_lane_u16(vpmax_u16(h, h), 0);
+    }
+#endif
+    for (; i < count; i++) {
+        if (index[i] < lo) lo = index[i];
+        if (index[i] > hi) hi = index[i];
+    }
+    *least = lo;
+    *most = hi;
+}
+
+/* out[i] = in[i] + add, modulo 2^16. */
+static inline void gxm_indices_add(const uint16_t *in, uint32_t count, uint16_t add, uint16_t *out)
+{
+    uint32_t i = 0;
+#ifdef __ARM_NEON
+    for (; i + 8u <= count; i += 8u) vst1q_u16(out + i, vaddq_u16(vld1q_u16(in + i), vdupq_n_u16(add)));
+#endif
+    for (; i < count; i++) out[i] = (uint16_t)(in[i] + add);
+}
+
+/* The vertices of count triangles, three a triangle, in order. */
+static inline void gxm_triangle_indices(const uint16_t *triangles, uint32_t count, uint16_t *out)
+{
+    uint32_t t = 0;
+#ifdef __ARM_NEON
+    for (; t + 8u <= count; t += 8u) {
+        const uint16x8x4_t in = vld4q_u16(triangles + t * 4u);
+        vst3q_u16(out + t * 3u, (uint16x8x3_t){{in.val[0], in.val[1], in.val[2]}});
+    }
+#endif
+    for (; t < count; t++) memcpy(out + t * 3u, triangles + t * 4u, 3 * sizeof *out);
+}
+
+/* 1 when the triangles already lie in their buckets' order (a material past the materials is in the last bucket, materialCount) and name
+ * only the geometry's vertices, with each bucket's end in end (materialCount + 1 entries, in indices): bucket b is then the triangles from
+ * end[b - 1] / 3 to end[b] / 3. Every geometry of the captures is. 0 leaves end undefined. */
+static inline int gxm_buckets_in_order(const uint16_t *triangles, uint32_t count, uint32_t materialCount, uint32_t vertexCount, uint32_t *end)
+{
+    uint32_t t = 0, most = 0, bucket = 0;
+#ifdef __ARM_NEON
+    uint16x8_t high = vdupq_n_u16(0);
+    for (; t + 8u <= count; t += 8u) {
+        const uint16x8x4_t in = vld4q_u16(triangles + t * 4u);
+        high = vmaxq_u16(high, vmaxq_u16(in.val[0], vmaxq_u16(in.val[1], in.val[2])));
+    }
+    uint16x4_t h = vmax_u16(vget_low_u16(high), vget_high_u16(high));
+    h = vpmax_u16(h, h);
+    most = vget_lane_u16(vpmax_u16(h, h), 0);
+#endif
+    for (; t < count; t++)
+        for (uint32_t k = 0; k < 3u; k++)
+            if (triangles[t * 4u + k] > most) most = triangles[t * 4u + k];
+    if (count > 0 && most >= vertexCount) return 0;
+    uint32_t material = ~0u;
+    for (t = 0; t < count; t++) {
+        const uint32_t m = triangles[t * 4u + 3u];
+        if (m == material) continue;
+        material = m;
+        const uint32_t next = m < 0x8000u && m < materialCount ? m : materialCount;
+        if (next < bucket) return 0;
+        while (bucket < next) end[bucket++] = t * 3u;
+    }
+    while (bucket <= materialCount) end[bucket++] = count * 3u;
+    return 1;
+}
+
+/* Tipsify (Sander, Nehab and Barczak, "Fast Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007): the same triangles in an
+ * order a FIFO post-transform cache of GXM_VERTEX_CACHE vertices reuses, in time linear in the triangles and the span of their indices. Over
+ * the captures' buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's, as the vertex-cost
+ * research prototype ran it, 1.26. gpu-model.py tipsify is the same walk. `out` may be uncached: it is written once, in order, never read. */
+#define GXM_VERTEX_CACHE 16u
+
+typedef struct {
+    uint32_t corner; /* its first corner, 4 * triangle + place in it, and through `next` the others, in triangle order */
+    uint32_t live;   /* its corners not yet emitted */
+    uint32_t stamp;  /* when it last entered the cache */
+    uint32_t unused; /* 16 bytes, so an index reaches it with one shift */
+} GxmTipsifyVertex;
+
+static inline void gxm_tipsify(const uint16_t *triangles, uint32_t count, uint16_t *out)
+{
+    if (count == 0) return;
+    const uint32_t corners = count * 3u;
+    uint32_t least, most;
+    gxm_index_range(triangles, corners, &least, &most);
+    const uint32_t span = most - least + 1u;
+    GxmTipsifyVertex *vertex = malloc(span * sizeof *vertex + count * 4u * sizeof(uint32_t) + 3u * corners * sizeof(uint16_t) + count);
+    uint32_t *next = (uint32_t *)(vertex + span);
+    uint16_t *tri = (uint16_t *)(next + count * 4u); /* the triangles, their vertices counted from the least */
+    uint16_t *order = tri + corners;
+    uint16_t *dead = order + corners; /* the vertices of the emitted triangles, latest on top */
+    uint8_t *emitted = (uint8_t *)(dead + corners);
+    memset(vertex, 0, span * sizeof *vertex);
+    memset(emitted, 0, count);
+    gxm_indices_add(triangles, corners, (uint16_t)(0u - least), tri);
+    for (uint32_t t = count; t-- > 0u;) {
+#pragma GCC unroll 3
+        for (uint32_t k = 0; k < 3u; k++) {
+            GxmTipsifyVertex *p = &vertex[tri[t * 3u + k]];
+            next[t * 4u + k] = p->corner;
+            p->corner = t * 4u + k;
+            p->live++;
+        }
+    }
+
+    uint16_t *write = order, *top = dead;
+    uint32_t cursor = 0, now = GXM_VERTEX_CACHE + 1u;
+    int32_t fan = tri[0];
+    while (fan >= 0) {
+        uint16_t *const first = top;
+        /* every triangle of the fan's vertex goes out here, so it is no later fan and stays off the stack */
+        for (uint32_t left = vertex[fan].live, at = vertex[fan].corner; left > 0u; at = next[at]) {
+            const uint32_t t = at / 4u;
+            if (emitted[t]) continue;
+            emitted[t] = 1;
+#pragma GCC unroll 3
+            for (uint32_t k = 0; k < 3u; k++) {
+                const uint16_t v = tri[t * 3u + k];
+                GxmTipsifyVertex *p = &vertex[v];
+                write[k] = v;
+                p->live--;
+                if (now - p->stamp > GXM_VERTEX_CACHE) p->stamp = now++;
+                if (v == fan) left--;
+                else *top++ = v;
+            }
+            write += 3;
+        }
+        /* The next fan: of the vertices just emitted with triangles left, the longest in the cache of those whose triangles would still
+         * fit in it (else the first); else the latest vertex emitted with triangles left; else the first triangle not yet emitted. */
+        fan = -1;
+        int32_t best = -1;
+        for (const uint16_t *d = first; d < top; d++) {
+            const GxmTipsifyVertex *p = &vertex[*d];
+            if (p->live == 0) continue;
+            const uint32_t age = now - p->stamp;
+            const int32_t priority = age + 2u * p->live <= GXM_VERTEX_CACHE ? (int32_t)age : 0;
+            if (priority > best) best = priority, fan = *d;
+        }
+        while (fan < 0 && top > dead) {
+            const uint16_t v = *--top;
+            if (vertex[v].live > 0) fan = v;
+        }
+        while (fan < 0 && cursor < count) {
+            if (!emitted[cursor]) fan = tri[cursor * 3u];
+            else cursor++;
+        }
+    }
+    gxm_indices_add(order, corners, (uint16_t)least, out);
+    free(vertex);
+}
+
+#endif

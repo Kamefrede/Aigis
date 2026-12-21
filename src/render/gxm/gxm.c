@@ -25,6 +25,7 @@
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
+#include "indices.h"
 
 #include "png.h"
 #include "support.h"
@@ -1196,7 +1197,9 @@ typedef struct {
 
 static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
 static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
-static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool; NULL when the pool had no room */
+static uint8_t sMeshInOrder[MAX_ASSETS];       /* per geometry: its triangles lie in bucket order (gxm_buckets_in_order) */
+static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool, each bucket written at its first draw
+                                                * (bucket_indices); NULL when the pool had no room */
 static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
 static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, per bucket: where its vertices can go */
 /* Per skinned geometry: the bones its vertices name in any of their four slots (as mesh_vertices keeps them: an index past the bones is
@@ -1507,7 +1510,14 @@ static void mesh_index_block(int slot, const Geometry *g)
     const uint32_t buckets = h->materialCount + 1;
     uint32_t *end = calloc(buckets, sizeof *end);
     uint16_t *all = malloc((size_t)h->triangleCount * 3 * sizeof *all);
-    mesh_buckets(g, end, all);
+    const uint16_t *triangles = (const uint16_t *)g->triangles;
+    sMeshInOrder[slot] = (uint8_t)gxm_buckets_in_order(triangles, h->triangleCount, h->materialCount, h->vertexCount, end);
+    if (sMeshInOrder[slot]) {
+        gxm_triangle_indices(triangles, h->triangleCount, all);
+    } else {
+        memset(end, 0, buckets * sizeof *end);
+        mesh_buckets(g, end, all);
+    }
     const uint32_t total = end[buckets - 1];
 #if P3GXM_AUDIT
     static int forced = -1;
@@ -1517,43 +1527,40 @@ static void mesh_index_block(int slot, const Geometry *g)
     uint16_t *block = pool_alloc(&sIndexPool, total * sizeof *block);
 #endif
     if (block != NULL) {
-        memcpy(block, all, total * sizeof *block);
         sMeshBuckets[slot] = calloc(buckets, sizeof *sMeshBuckets[slot]);
     } else {
         static int told;
         if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
                          (unsigned)(sAssetKey[slot] - 1u), (unsigned)(total * sizeof *block));
     }
-    /* Each bucket's bounds, over its vertices once each: a vertex is in about six of its bucket's triangles, and a bound is the same
-     * however often a vertex is seen. */
-    float (*box)[6] = malloc(buckets * sizeof *box);
     if (h->boneCount > 0) {
         sMeshBucketBones[slot] = malloc(buckets * sizeof *sMeshBucketBones[slot]);
-        uint8_t named[MAX_BONES] = {0};
-        for (uint32_t i = 0; i < h->vertexCount * 4u; i++) named[g->boneIndices[i] < h->boneCount ? g->boneIndices[i] : 0] = 1;
+        uint8_t named[256] = {0};
+        uint32_t last = 0;
+        named[0] = h->vertexCount == 0 ? 0 : g->boneIndices[0] == 0;
+        for (uint32_t i = 0; i < h->vertexCount; i++) {
+            uint32_t four;
+            memcpy(&four, g->boneIndices + i * 4u, sizeof four);
+            if (four == last) continue;
+            last = four;
+            named[four & 255u] = named[(four >> 8) & 255u] = named[(four >> 16) & 255u] = named[four >> 24] = 1;
+        }
+        for (uint32_t i = h->boneCount; i < 256u; i++) named[0] |= named[i];
         sNamedBones[slot] = malloc(h->boneCount);
         for (uint32_t i = 0; i < h->boneCount; i++)
             if (named[i]) sNamedBones[slot][sNamedBoneCount[slot]++] = (uint8_t)i;
     }
-    uint32_t *seenIn = calloc(h->vertexCount, sizeof *seenIn); /* the bucket + 1 that last listed the vertex */
-    uint16_t *vertices = malloc((size_t)total * sizeof *vertices);
+    /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
+     * its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull less. */
+    float (*box)[6] = malloc(buckets * sizeof *box);
     for (uint32_t b = 0, first = 0; b < buckets; first = end[b++]) {
-        uint32_t count = 0;
-        for (uint32_t i = first; i < end[b]; i++) {
-            if (seenIn[all[i]] == b + 1u) continue;
-            seenIn[all[i]] = b + 1u;
-            vertices[count++] = all[i];
-        }
-        for (int c = 0; c < 3; c++) box[b][c] = INFINITY, box[b][3 + c] = -INFINITY;
-        for (uint32_t i = 0; i < count; i++) {
-            const float *p = g->positions + vertices[i] * 3u;
-            for (int c = 0; c < 3; c++) box[b][c] = gxm_minf(box[b][c], p[c]), box[b][3 + c] = gxm_maxf(box[b][3 + c], p[c]);
-        }
-        if (h->boneCount > 0)
-            sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, vertices, count);
+        uint32_t least = 0, most = 0;
+        const uint32_t count = end[b] - first;
+        if (count > 0) gxm_index_range(all + first, count, &least, &most);
+        const uint32_t vertices = count > 0 ? most - least + 1u : 0u;
+        gxm_position_box(g->positions + least * 3u, vertices, box[b]);
+        if (h->boneCount > 0) sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, least, vertices);
     }
-    free(vertices);
-    free(seenIn);
     free(all);
     sMeshBucketEnd[slot] = end;
     sMeshBucketBox[slot] = box;
@@ -1561,8 +1568,13 @@ static void mesh_index_block(int slot, const Geometry *g)
 }
 
 /* The geometry's bucket as mesh_buckets lays it out: its triangles in RW's order. */
-static void as_recorded(const Geometry *g, uint32_t bucket, uint16_t *out)
+static void as_recorded(int slot, const Geometry *g, uint32_t bucket, uint16_t *out)
 {
+    if (sMeshInOrder[slot]) {
+        const uint32_t *end = sMeshBucketEnd[slot], first = bucket == 0 ? 0 : end[bucket - 1];
+        gxm_triangle_indices((const uint16_t *)g->triangles + first / 3u * 4u, (end[bucket] - first) / 3u, out);
+        return;
+    }
     for (uint32_t t = 0, n = 0; t < g->head->triangleCount; t++) {
         uint16_t v[3];
         if (triangle_bucket(g, t, v) != bucket) continue;
@@ -1593,72 +1605,8 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
     if (*count == 0) return NULL;
     if (sMeshIndices[slot] != NULL) return sMeshIndices[slot] + first;
     uint16_t *out = malloc(*count * 2);
-    as_recorded(g, d->materialIndex, out);
+    as_recorded(slot, g, d->materialIndex, out);
     return out;
-}
-
-/* Tipsify (Sander, Nehab and Barczak, "Fast Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007), in place: the same
- * triangles in an order a FIFO post-transform cache of VERTEX_CACHE vertices reuses, in time linear in the triangles. Over the captures'
- * buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's, as the vertex-cost research
- * prototype ran it, 1.26. gpu-model.py tipsify is the same walk. The index block is uncached: the walk reads a copy. */
-#define VERTEX_CACHE 16
-
-static void tipsify(uint16_t *block, uint32_t count, uint32_t vertexCount)
-{
-    const uint32_t corners = count * 3u;
-    uint16_t *tri = malloc(corners * sizeof *tri);
-    memcpy(tri, block, corners * sizeof *tri);
-    uint32_t *live = calloc(vertexCount, sizeof *live);  /* each vertex's corners not yet emitted */
-    uint32_t *start = malloc((vertexCount + 1u) * sizeof *start);
-    uint32_t *adjacent = malloc(corners * sizeof *adjacent); /* each vertex's triangles, from start[v], in triangle order */
-    uint32_t *stamp = calloc(vertexCount, sizeof *stamp);    /* when the vertex last entered the cache */
-    uint16_t *dead = malloc(corners * sizeof *dead);         /* the vertices of the emitted triangles, latest on top */
-    uint16_t *out = malloc(corners * sizeof *out);
-    uint8_t *emitted = calloc(count, 1);
-    for (uint32_t i = 0; i < corners; i++) live[tri[i]]++;
-    start[0] = 0;
-    for (uint32_t v = 0; v < vertexCount; v++) start[v + 1] = start[v] + live[v];
-    for (uint32_t i = 0; i < corners; i++) adjacent[start[tri[i]] + stamp[tri[i]]++] = i / 3u;
-    memset(stamp, 0, vertexCount * sizeof *stamp);
-
-    uint32_t written = 0, top = 0, cursor = 0, now = VERTEX_CACHE + 1u;
-    int32_t fan = tri[0];
-    while (fan >= 0) {
-        const uint32_t first = top;
-        for (uint32_t a = start[fan]; a < start[fan + 1]; a++) {
-            const uint32_t t = adjacent[a];
-            if (emitted[t]) continue;
-            emitted[t] = 1;
-            for (uint32_t k = 0; k < 3; k++) {
-                const uint16_t v = tri[t * 3u + k];
-                out[written++] = v;
-                dead[top++] = v;
-                live[v]--;
-                if (now - stamp[v] > VERTEX_CACHE) stamp[v] = now++;
-            }
-        }
-        /* The next fan: of the vertices just emitted with triangles left, the longest in the cache of those whose triangles would still
-         * fit in it (else the first); else the latest vertex emitted with triangles left; else the first triangle not yet emitted. */
-        fan = -1;
-        int64_t best = -1;
-        for (uint32_t i = first; i < top; i++) {
-            const uint16_t v = dead[i];
-            if (live[v] == 0) continue;
-            const uint32_t age = now - stamp[v];
-            const int64_t priority = age + 2u * live[v] <= VERTEX_CACHE ? age : 0;
-            if (priority > best) best = priority, fan = v;
-        }
-        while (fan < 0 && top > 0) {
-            const uint16_t v = dead[--top];
-            if (live[v] > 0) fan = v;
-        }
-        while (fan < 0 && cursor < count) {
-            if (!emitted[cursor]) fan = tri[cursor * 3u];
-            else cursor++;
-        }
-    }
-    memcpy(block, out, corners * sizeof *out);
-    free(tri), free(live), free(start), free(adjacent), free(stamp), free(dead), free(out), free(emitted);
 }
 
 /* Triangle order shows in a draw's pixels through blending, through a pass that writes no depth, and through fragments at equal depth.
@@ -1672,8 +1620,8 @@ static int order_free(const Draw *d)
     return opaque && d->depthTest && d->depthWrite && d->testMode != ALPHA_TEST_TWO_PASS && !d->date;
 }
 
-/* Points a draw with indices in its geometry's index block at its bucket reordered (tipsify) when its triangle order cannot show, else in
- * RW's order. The bucket's first draw fixes the order the block keeps, in place: no frame has drawn the bucket before. A later draw whose
+/* Points a draw with indices in its geometry's index block at its bucket reordered (gxm_tipsify) when its triangle order cannot show, else in
+ * RW's order. The bucket's first draw fixes the order the block keeps, and writes it there. A later draw whose
  * order shows, of a bucket kept reordered, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the
  * ring takes every frame, as a geometry with no index block does. Only the DATE draws of the captures need that span. */
 static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, int orderFree)
@@ -1681,19 +1629,26 @@ static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t materi
     Bucket *b = &sMeshBuckets[slot][material];
     if (b->order == BUCKET_UNDRAWN) {
         b->order = orderFree ? BUCKET_REORDERED : BUCKET_AS_RECORDED;
-        if (orderFree) tipsify(d->indices, d->indexCount / 3u, g->head->vertexCount);
+        if (orderFree) {
+            uint16_t *recorded = malloc(d->indexCount * sizeof *recorded);
+            as_recorded(slot, g, material, recorded);
+            gxm_tipsify(recorded, d->indexCount / 3u, d->indices);
+            free(recorded);
+        } else {
+            as_recorded(slot, g, material, d->indices);
+        }
     }
     if (b->order == BUCKET_AS_RECORDED || orderFree) return;
     if (b->asRecorded == NULL) {
         b->asRecorded = pool_alloc(&sIndexPool, d->indexCount * sizeof *d->indices);
-        if (b->asRecorded != NULL) as_recorded(g, material, b->asRecorded);
+        if (b->asRecorded != NULL) as_recorded(slot, g, material, b->asRecorded);
     }
     if (b->asRecorded != NULL) {
         d->indices = b->asRecorded;
         return;
     }
     d->indices = malloc(d->indexCount * sizeof *d->indices);
-    as_recorded(g, material, d->indices);
+    as_recorded(slot, g, material, d->indices);
     d->heapIndices = 1;
 }
 
@@ -1708,27 +1663,66 @@ static int geometry_lit(const P4PktGeometry *h)
 static MeshVertex *mesh_vertices(const Geometry *g)
 {
     const P4PktGeometry *h = g->head;
-    const int lit = geometry_lit(h), prelit = h->prelitBytes != 0;
-    MeshVertex *v = pool_alloc(&sVertexPool, h->vertexCount * sizeof *v);
+    const uint32_t count = h->vertexCount;
+    MeshVertex *v = pool_alloc(&sVertexPool, count * sizeof *v);
     if (v == NULL) fail("mesh vertex block", sVertexPool.count);
-    for (uint32_t i = 0; i < h->vertexCount; i++) {
-        memcpy(v[i].pos, g->positions + i * 3, 12);
-        if (h->normalBytes) memcpy(v[i].nrm, g->normals + i * 3, 12);
-        else v[i].nrm[0] = v[i].nrm[1] = v[i].nrm[2] = 0.0f;
-        if (h->uvBytes) memcpy(v[i].uv, g->uv + i * 2, 8);
-        else v[i].uv[0] = v[i].uv[1] = 0.0f;
-        /* A geometry with one UV set gives the dual pass its first set, as p4gl_atomic.c builds its vertices. */
-        if (h->uv2Bytes) memcpy(v[i].uv2, g->uv2 + i * 2, 8);
-        else if (sUv2Fallback) memcpy(v[i].uv2, v[i].uv, 8);
-        else v[i].uv2[0] = v[i].uv2[1] = 0.0f;
-        if (prelit) memcpy(v[i].col, g->prelit + i * 4, 4);
-        else v[i].col[0] = v[i].col[1] = v[i].col[2] = lit ? 0 : 255, v[i].col[3] = 255;
-        for (int k = 0; k < 4; k++) {
-            const int skinned = h->boneCount > 0 && g->boneIndices[i * 4 + k] < h->boneCount;
-            v[i].boneIndex[k] = skinned ? g->boneIndices[i * 4 + k] : 0;
-            v[i].boneWeight[k] = skinned ? g->boneWeights[i * 4 + k] : (h->boneCount == 0 && k == 0 ? 1.0f : 0.0f);
+    /* An array the geometry lacks is one value read again for every vertex (step 0). */
+    static const float zero[2] = {0.0f, 0.0f}, wholeWeight[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    static const uint8_t boneZero[4] = {0}, black[4] = {0, 0, 0, 255}, white[4] = {255, 255, 255, 255};
+    const float *position = g->positions, *uv = h->uvBytes ? g->uv : zero;
+    /* A geometry with one UV set gives the dual pass its first set, as p4gl_atomic.c builds its vertices. */
+    const float *uv2 = h->uv2Bytes ? g->uv2 : sUv2Fallback ? uv : zero;
+    const uint32_t uvStep = h->uvBytes ? 2u : 0u, uv2Step = h->uv2Bytes ? 2u : sUv2Fallback ? uvStep : 0u;
+    const uint8_t *colour = h->prelitBytes ? g->prelit : geometry_lit(h) ? black : white, *bone = boneZero;
+    const uint32_t colourStep = h->prelitBytes ? 4u : 0u;
+    const float *weight = wholeWeight;
+    uint32_t boneStep = 0;
+    uint8_t *ownBones = NULL; /* the skin again, with bone 0 and weight 0 for each index past the bones */
+    if (h->boneCount > 0) {
+        bone = g->boneIndices;
+        weight = g->boneWeights;
+        boneStep = 4u;
+        uint32_t past = 0;
+        for (uint32_t i = 0; i < count * 4u && !past; i++) past = bone[i] >= h->boneCount;
+        if (past) {
+            ownBones = malloc(count * 4u * (1u + sizeof(float)));
+            float *ownWeights = (float *)ownBones;
+            uint8_t *ownIndices = (uint8_t *)(ownWeights + count * 4u);
+            for (uint32_t i = 0; i < count * 4u; i++) {
+                ownIndices[i] = bone[i] < h->boneCount ? bone[i] : 0;
+                ownWeights[i] = bone[i] < h->boneCount ? weight[i] : 0.0f;
+            }
+            bone = ownIndices;
+            weight = ownWeights;
         }
     }
+    static const float noNormal[3] = {0.0f, 0.0f, 0.0f};
+    const float *normal = h->normalBytes ? g->normals : noNormal;
+    const uint32_t normalStep = h->normalBytes ? 3u : 0u;
+    /* Whole 16-byte stores in address order: the pool is uncached, where each store of its own is a memory access. A 32-byte half of every
+     * vertex, then the other: the arrays of one half fit the CPU's registers. */
+    _Static_assert(sizeof(MeshVertex) == 64 && offsetof(MeshVertex, uv) == 24 && offsetof(MeshVertex, col) == 32 &&
+                       offsetof(MeshVertex, boneIndex) == 36 && offsetof(MeshVertex, boneWeight) == 40 && offsetof(MeshVertex, uv2) == 56,
+                   "mesh_vertices writes this layout");
+    const float *const end = (const float *)(v + count);
+    for (float *out = (float *)v; out < end; out += 16) {
+        const float32x2_t zx = vld1_lane_f32(normal, vld1_dup_f32(position + 2), 1);
+        vst1q_f32(out, vcombine_f32(vld1_f32(position), zx));
+        vst1q_f32(out + 4, vcombine_f32(vld1_f32(normal + 1), vld1_f32(uv)));
+        position += 3;
+        normal += normalStep;
+        uv += uvStep;
+    }
+    for (float *out = (float *)v + 8; out < end; out += 16) {
+        const uint32x2_t bytes = vld1_lane_u32((const uint32_t *)bone, vld1_dup_u32((const uint32_t *)colour), 1);
+        vst1q_f32(out, vcombine_f32(vreinterpret_f32_u32(bytes), vld1_f32(weight)));
+        vst1q_f32(out + 4, vcombine_f32(vld1_f32(weight + 2), vld1_f32(uv2)));
+        colour += colourStep;
+        bone += boneStep;
+        weight += boneStep;
+        uv2 += uv2Step;
+    }
+    free(ownBones);
     return v;
 }
 
@@ -1813,57 +1807,9 @@ __attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, con
 
 /* ---- DATE boxes: where a DATE draw's fragments can land, so its stencil seed covers only that (draw_pass) ---- */
 
-/* A geometry's bounds for the box of a skinned draw without skinning its vertices: each bone's sphere around the geometry-space positions of
- * the vertices it moves (weight other than 0; radius -1 for none), and the range of the vertices' weight sums (weightMin -1: a negative
- * weight, which no box bounds). Built at the geometry's first DATE draw from its cached copy, read as mesh_vertices reads it for the GPU,
- * whose uncached vertices cost a memory access a load. */
-typedef struct {
-    float (*sphere)[4]; /* centre x, y, z, radius */
-    float weightMin, weightMax;
-} BoneBounds;
-static BoneBounds sBoneBounds[MAX_ASSETS];
-
-static BoneBounds bone_bounds(const Geometry *g, uint32_t bones)
-{
-    const P4PktGeometry *h = g->head;
-    BoneBounds b = {calloc(bones, sizeof *b.sphere), INFINITY, -INFINITY};
-    float(*lo)[3] = malloc(bones * sizeof *lo), (*hi)[3] = malloc(bones * sizeof *hi);
-    for (uint32_t i = 0; i < bones; i++)
-        for (int c = 0; c < 3; c++) lo[i][c] = INFINITY, hi[i][c] = -INFINITY;
-    for (uint32_t i = 0; i < h->vertexCount; i++) {
-        const float *pos = g->positions + i * 3;
-        float sum = 0.0f;
-        for (int k = 0; k < 4; k++) {
-            const int skinned = h->boneCount > 0 && g->boneIndices[i * 4 + k] < h->boneCount;
-            const float w = skinned ? g->boneWeights[i * 4 + k] : (h->boneCount == 0 && k == 0 ? 1.0f : 0.0f);
-            const uint8_t bone = skinned ? g->boneIndices[i * 4 + k] : 0;
-            sum += w;
-            if (w < 0.0f) b.weightMin = -1.0f;
-            if (w == 0.0f) continue;
-            for (int c = 0; c < 3; c++) {
-                lo[bone][c] = gxm_minf(lo[bone][c], pos[c]);
-                hi[bone][c] = gxm_maxf(hi[bone][c], pos[c]);
-            }
-        }
-        if (b.weightMin >= 0.0f) b.weightMin = gxm_minf(b.weightMin, sum);
-        b.weightMax = gxm_maxf(b.weightMax, sum);
-    }
-    for (uint32_t i = 0; i < bones; i++) {
-        b.sphere[i][3] = -1.0f;
-        if (lo[i][0] > hi[i][0]) continue;
-        float r2 = 0.0f, size = 0.0f;
-        for (int c = 0; c < 3; c++) {
-            b.sphere[i][c] = 0.5f * (lo[i][c] + hi[i][c]);
-            const float half = 0.5f * (hi[i][c] - lo[i][c]);
-            r2 += half * half;
-            size += fabsf(b.sphere[i][c]) + half;
-        }
-        b.sphere[i][3] = sqrtf(r2) + 1e-5f * size; /* the half diagonal, plus the rounding of the centre and the root */
-    }
-    free(lo);
-    free(hi);
-    return b;
-}
+/* Per geometry: the bounds of all its vertices for the box of a skinned draw without skinning them (gxm_bucket_bones), built at its first
+ * DATE draw from its cached copy; sphere NULL before. */
+static GxmBucketBones sBoneBounds[MAX_ASSETS];
 
 static void target_size(unsigned pass, unsigned *width, unsigned *height)
 {
@@ -1913,13 +1859,12 @@ static void clip_box(Draw *d, const float x[2], const float y[2], const float w[
  * row's constant. Bone k's g lie in its sphere, so x_k lies within the row through B_k of the sphere's centre, give or take the radius
  * times the length of the row's linear part through B_k; the mix lies within the bones' extremes, and the whole is bilinear in s and the
  * mix, so its extremes are at the corners of the weight sums' range. */
-static void mesh_box(Draw *d, const BoneBounds *b)
+static void mesh_box(Draw *d, const GxmBucketBones *b)
 {
     const float *row[3] = {d->u, d->u + 4, d->u + 12}; /* clip x, y, w */
     float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
-    for (uint32_t i = 0; i < d->boneCount && b->weightMin >= 0.0f; i++) {
-        const float *s = b->sphere[i], *m = d->bones + i * 12;
-        if (s[3] < 0.0f) continue;
+    for (uint32_t i = 0; i < b->count && b->weightMin >= 0.0f; i++) {
+        const float *s = b->sphere[i].centre, *m = d->bones + b->sphere[i].bone * 12u;
         float world[3];
         for (int r = 0; r < 3; r++) world[r] = m[r * 4] * s[0] + m[r * 4 + 1] * s[1] + m[r * 4 + 2] * s[2] + m[r * 4 + 3];
         for (int a = 0; a < 3; a++) {
@@ -1930,7 +1875,7 @@ static void mesh_box(Draw *d, const BoneBounds *b)
                 const float g = c[0] * m[col] + c[1] * m[4 + col] + c[2] * m[8 + col];
                 length2 += g * g;
             }
-            const float extent = s[3] * sqrtf(length2);
+            const float extent = b->sphere[i].radius * sqrtf(length2);
             lo[a] = gxm_minf(lo[a], centre - extent);
             hi[a] = gxm_maxf(hi[a], centre + extent);
         }
@@ -2056,7 +2001,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
     uv_transform(d, mat ? mat->uv : noTransform);
     if (d->date) {
-        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = bone_bounds(g, d->boneCount);
+        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, 0, h->vertexCount);
         if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
             memcpy(d->box, sBoxLast, sizeof d->box);
         } else {
@@ -3044,9 +2989,14 @@ static int read_capture(const uint8_t *data, size_t size)
             out->boneWeights = (const float *)array;
             out->prelitAlphaMin = g->prelitBytes == 0 ? 1.0f : -1.0f;
             if (g->prelitBytes != 0 && g->prelitBytes >= g->vertexCount * 4u) {
-                uint8_t least = 255;
-                for (uint32_t i = 0; i < g->vertexCount; i++)
-                    if (out->prelit[i * 4 + 3] < least) least = out->prelit[i * 4 + 3];
+                /* the alpha is a colour's top byte, so the least colour has the least alpha */
+                const uint32_t *colour = (const uint32_t *)out->prelit;
+                uint32x4_t low = vdupq_n_u32(~0u);
+                uint32_t i = 0;
+                for (; i + 4u <= g->vertexCount; i += 4u) low = vminq_u32(low, vld1q_u32(colour + i));
+                for (; i < g->vertexCount; i++) low = vminq_u32(low, vld1q_dup_u32(colour + i));
+                const uint32x2_t half = vmin_u32(vget_low_u32(low), vget_high_u32(low));
+                const uint8_t least = (uint8_t)(vget_lane_u32(vpmin_u32(half, half), 0) >> 24);
                 out->prelitAlphaMin = (float)least / 255.0f;
             }
             first_use(FIRST_GEOMETRY, start);

@@ -63,16 +63,20 @@ static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float 
  * rows of rowBytes, `stride` bytes apart). The scan stops at the palette's smallest alpha: no texel can go below it. */
 static inline uint8_t gxm_palette_alpha_min(const uint8_t *palette, const uint8_t *texels, uint32_t rowBytes, uint32_t rows, uint32_t stride, int depth)
 {
-    uint8_t bound = 255;
-    for (int i = 0; i < (depth == 8 ? 256 : 16); i++)
-        if (palette[i * 4 + 3] < bound) bound = palette[i * 4 + 3];
+    uint8_t alpha[256], bound = 255; /* the least alpha a byte of texels has: one P8 texel's, or the lower of two P4 texels' */
+    for (int i = 0; i < 256; i++) {
+        const uint8_t first = palette[(depth == 8 ? i : i & 15) * 4 + 3], second = depth == 8 ? first : palette[(i >> 4) * 4 + 3];
+        alpha[i] = first < second ? first : second;
+        if (first < bound) bound = first;
+    }
     uint8_t least = 255;
     for (uint32_t y = 0; y < rows && least > bound; y++) {
-        const uint8_t *row = texels + y * stride;
-        for (uint32_t i = 0; i < rowBytes && least > bound; i++) {
-            const uint8_t first = depth == 8 ? row[i] : row[i] & 15u, second = depth == 8 ? row[i] : row[i] >> 4;
-            if (palette[first * 4 + 3] < least) least = palette[first * 4 + 3];
-            if (palette[second * 4 + 3] < least) least = palette[second * 4 + 3];
+        const uint8_t *at = texels + y * stride, *const end = at + rowBytes;
+#pragma GCC unroll 4
+        for (; at < end; at++) {
+            if (alpha[*at] >= least) continue;
+            least = alpha[*at];
+            if (least == bound) break;
         }
     }
     return least;
