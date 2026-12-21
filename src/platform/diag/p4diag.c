@@ -45,6 +45,7 @@ struct SDL_Window *p4pc_pad_sdl_window(void); /* src/platform/pad/pad_sdl.c */
 extern void (*p4pc_frame_hook)(unsigned flip);
 void (*p4diag_pmu_flip_hook)(void);
 void (*p4diag_window_hook)(const char *keys);
+void (*p4diag_hitch_hook)(unsigned flip);
 
 /* ------------------------------------------------------------------ state */
 
@@ -58,6 +59,8 @@ enum {
     MAX_AUDIO_LINES = 60,
     MAX_HITCH_LINES = 100,
     HITCH_LOG_NS = 200000000,
+    MAX_WAITS_HITCH_LINES = 2000, /* P3VITA_DIAG=waits: every flip that missed its 30 Hz slot, loads and all, of a 270 s run */
+    WAITS_HITCH_LOG_NS = 34000000,
     PAUSE_NS = 5000000000ll     /* a flip that took this long was the app in the background, not a frame */
 };
 
@@ -128,6 +131,23 @@ static int waits_on(void)
         }
     }
     return D.waits;
+}
+
+/* Whether a flip of `dt` gets a hitch line; P3VITA_DIAG=waits takes every flip over the 30 Hz frame, up to its own cap. */
+static int hitch_logged(uint64_t dt, uint64_t now)
+{
+    if (!waits_on()) {
+        return dt >= (uint64_t)HITCH_LOG_NS && D.hitch_lines < MAX_HITCH_LINES && now - D.last_hitch_ns > 1000000000ull;
+    }
+    if (dt < (uint64_t)WAITS_HITCH_LOG_NS || D.hitch_lines > MAX_WAITS_HITCH_LINES) {
+        return 0;
+    }
+    if (D.hitch_lines == MAX_WAITS_HITCH_LINES) {
+        say("hitch lines stop here (%d): the summary at exit still counts every flip", MAX_WAITS_HITCH_LINES);
+        D.hitch_lines++;
+        return 0;
+    }
+    return 1;
 }
 
 int p4diag_active(void)
@@ -1140,7 +1160,7 @@ static void on_frame(unsigned flip)
             if (D.row != NULL) {
                 p4diag_stats_add(&D.row->stats, dt, busy);
             }
-            if (dt >= (uint64_t)HITCH_LOG_NS && D.hitch_lines < MAX_HITCH_LINES && now - D.last_hitch_ns > 1000000000ull) {
+            if (hitch_logged(dt, now)) {
                 char area[120];
 
                 p4diag_area_format(&D.area, area, sizeof area);
@@ -1152,6 +1172,9 @@ static void on_frame(unsigned flip)
 
                     say("hitch waits flip=%u: render %.1f ms, io-worker %.1f ms, unexplained %.1f ms; disc reads %llu, %llu KiB", flip, (double)render / 1e6,
                         (double)io / 1e6, dt > explained ? (double)(dt - explained) / 1e6 : 0.0, reads - D.last_reads, (read_bytes - D.last_read_bytes) / 1024);
+                    if (p4diag_hitch_hook != NULL) {
+                        p4diag_hitch_hook(flip);
+                    }
                 }
                 D.hitch_lines++;
                 D.last_hitch_ns = now;

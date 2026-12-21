@@ -23,6 +23,7 @@ typedef struct {
 static Slot sSlot[2];
 extern uint32_t p4pc_flip_count(void);
 static unsigned sWrite;
+static int sWaits; /* P3VITA_DIAG=waits */
 static int sHeld; /* the game thread records into slot sWrite */
 static SceUID sFree = -1, sFull = -1, sThread = -1;
 static volatile int sQuit;
@@ -78,6 +79,7 @@ static void stop_at_exit(void)
 
 static void start(void)
 {
+    sWaits = p3vita_diag("waits");
     sFree = sceKernelCreateSema("p3gxm-free", 0, 2, 2, NULL);
     sFull = sceKernelCreateSema("p3gxm-full", 0, 0, 2, NULL);
     const SceUID thread = sceKernelCreateThread("p3gxm-render", render_thread, 0x10000100, 256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
@@ -101,9 +103,13 @@ P4PktBuffer *p3gxm_stream_slot(void)
         start();
     }
     if (sFree >= 0 && !sHeld) {
+        /* The wait gets a pmu span of its own, so the thread waking on another core drops the wait and not the whole flip. Only with
+         * waits: the runs that judge a scene do not pay for the points. */
+        if (sWaits) p3vita_pmu_mark();
         const SceUInt64 start = sceKernelGetProcessTimeWide();
         sceKernelWaitSema(sFree, 1, NULL);
         p4diag_render_wait((sceKernelGetProcessTimeWide() - start) * 1000u);
+        if (sWaits) p3vita_pmu_mark();
         sHeld = 1;
     }
     return &sSlot[sWrite].stream;

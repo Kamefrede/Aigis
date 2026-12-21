@@ -32,6 +32,8 @@ void p4diag_restart_window(void);
  * its line's keys ("t=12s area=\"...\"", NULL for a window too short for a line). Both run on the game thread. */
 extern void (*p4diag_pmu_flip_hook)(void);
 extern void (*p4diag_window_hook)(const char *keys);
+/* After the `hitch waits` line of a flip (P3VITA_DIAG=waits): the pmu's counts of that flip. */
+extern void (*p4diag_hitch_hook)(unsigned flip);
 
 /* Time the game thread spent blocked on the render thread (the Vita's two-slot packet ring, live.c; the GL render thread's chunks, calls and frames, p4gl_rt.c).
  * With P3VITA_DIAG=waits in the environment each hitch line is followed by a `p4diag: hitch waits` line: that flip's render wait, its I/O worker wait (io_worker.h),

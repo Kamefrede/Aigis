@@ -18,12 +18,14 @@ typedef struct Counted {
     int haveLast;
     P3PmuPoint last;
     P3PmuTotals totals;
+    P3PmuTotals flip; /* since the game thread's last flip */
 } Counted;
 
 static const char GAME[] = "game";
 static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int sOn;
 static Counted sThreads[2];
+static P3PmuTotals sLastFlip; /* the game thread's flip that just ended; game thread only */
 
 static Counted *find(SceUID id)
 {
@@ -68,9 +70,14 @@ static void point(const char *name)
         }
         if (c->haveLast) {
             p3pmu_span_add(&c->totals, &c->last, &p);
+            p3pmu_span_add(&c->flip, &c->last, &p);
         }
         c->last = p;
         c->haveLast = 1;
+        if (name == GAME) {
+            sLastFlip = c->flip;
+            memset(&c->flip, 0, sizeof c->flip);
+        }
     }
     pthread_mutex_unlock(&sLock);
 }
@@ -88,6 +95,14 @@ void p3vita_pmu_mark_render(void)
 static void on_flip(void)
 {
     point(GAME);
+}
+
+static void on_hitch(unsigned flip)
+{
+    char counts[512];
+
+    p3pmu_format(counts, sizeof counts, &sLastFlip, p3vita_pmu_events());
+    fprintf(stderr, "p3vita: pmu hitch flip=%u thread=game %s\n", flip, counts);
 }
 
 static void on_window(const char *keys)
@@ -137,5 +152,6 @@ void p3vita_pmu_start(void)
     p3vita_pmu_self_test(say);
     p4diag_pmu_flip_hook = on_flip;
     p4diag_window_hook = on_window;
+    p4diag_hitch_hook = on_hitch;
     atomic_store(&sOn, 1);
 }

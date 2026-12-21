@@ -5359,8 +5359,10 @@ static void context_acquire(unsigned serial)
 #endif
 }
 
-/* P3VITA_DIAG=waits: a render-thread frame of this long or longer gets a `p3gxm: slow frame` line (the game thread waits for its slot behind it). */
-#define LIVE_SLOW_US 100000u
+/* P3VITA_DIAG=waits: a render-thread frame of this long or longer gets a `p3gxm: slow frame` line (the game thread waits for its slot behind it),
+ * up to LIVE_SLOW_LINES a run. */
+#define LIVE_SLOW_US 34000u
+#define LIVE_SLOW_LINES 2000u
 
 static int live_waits(void)
 {
@@ -5369,6 +5371,12 @@ static int live_waits(void)
 
 static void live_first_use(uint32_t flip, SceUInt64 start, SceUInt64 fenced, SceUInt64 end)
 {
+    static unsigned lines;
+    if (lines > LIVE_SLOW_LINES) return;
+    if (lines++ == LIVE_SLOW_LINES) {
+        say("p3gxm: slow frame lines stop here (%u)\n", LIVE_SLOW_LINES);
+        return;
+    }
     const double ms = 1.0 / 1000.0;
     say("p3gxm: slow frame flip=%u render %.1f ms (fence %.1f ms): memblocks %u %.1f ms, rasters %u %.1f ms %zu KiB, geometry %u %.1f ms %zu KiB, mesh index %u %.1f ms, "
         "fragment programs %u %.1f ms\n",
