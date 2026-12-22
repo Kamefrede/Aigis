@@ -71,6 +71,7 @@ int main(void)
 {
     parallel();
     perspective(0.0f, 0.0f);
+    perspective(0.5f, -0.25f);
     printf(failures ? "gxm_camera_test: %d failed\n" : "gxm_camera_test: ok\n", failures);
     return failures != 0;
 }

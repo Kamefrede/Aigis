@@ -7,6 +7,9 @@ variants=(
   "a parallel camera divides by depth@cam->projection == 2u@0"
   "depth not centred@-(f + n) / (f - n);@0.0f;"
   "w is the depth@rows[12 + col] = col == 3 ? 1.0f : 0.0f;@rows[12 + col] = view[2][col];"
+  "no view offset@if (cam->viewOffset[0] == 0.0f && cam->viewOffset[1] == 0.0f) return;@return;"
+  "the offset from the eye, not depth 1@(col == 3 ? 1.0f : 0.0f);@0.0f;"
+  "the offset's axes swapped@cam->viewOffset[0] / cam->viewWindow[0]@cam->viewOffset[1] / cam->viewWindow[0]"
 )
 check() {
     local dir="$work/$1" name from to

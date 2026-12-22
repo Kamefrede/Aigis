@@ -308,7 +308,9 @@ def camera_matrix(cam):
         return [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
                 [scale * view[2][c] + (shift if c == 3 else 0.0) for c in range(4)], [0.0, 0.0, 0.0, 1.0]]
     big_a, big_b = (f + n) / (f - n), -2.0 * f * n / (f - n)
-    return [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
+    kx, ky = cam["viewOffset"][0] / vw0, cam["viewOffset"][1] / vw1
+    past = [view[2][c] - (1.0 if c == 3 else 0.0) for c in range(4)]
+    return [[a * view[0][c] + kx * past[c] for c in range(4)], [b * view[1][c] + ky * past[c] for c in range(4)],
             [big_a * view[2][c] + (big_b if c == 3 else 0.0) for c in range(4)], [view[2][c] for c in range(4)]]
 
 
@@ -489,7 +491,7 @@ class Capture:
                     assets.pop(s, None)
             elif tag == 6:
                 v = struct.unpack_from("<2I16f2f2f3f", data, body)
-                cam = {"projection": v[1], "ltm": v[2:18], "viewWindow": v[18:20], "near": v[22], "far": v[23], "fogPlane": v[24]}
+                cam = {"projection": v[1], "ltm": v[2:18], "viewWindow": v[18:20], "viewOffset": v[20:22], "near": v[22], "far": v[23], "fogPlane": v[24]}
                 clip = camera_matrix(cam)
             elif tag == 3:
                 raster = struct.unpack_from("<I", data, body)[0]

@@ -39,6 +39,14 @@ static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
         rows[8 + col] = bigA * view[2][col] + (col == 3 ? bigB : 0.0f);
         rows[12 + col] = view[2][col];
     }
+    if (cam->viewOffset[0] == 0.0f && cam->viewOffset[1] == 0.0f) return;
+    /* The eye stands beside the window's middle by the offset at depth 1 (the Persona model beside the Compendium's text box). */
+    const float kx = cam->viewOffset[0] / cam->viewWindow[0], ky = cam->viewOffset[1] / cam->viewWindow[1];
+    for (int col = 0; col < 4; col++) {
+        const float past = view[2][col] - (col == 3 ? 1.0f : 0.0f);
+        rows[col] += kx * past;
+        rows[4 + col] += ky * past;
+    }
 }
 
 #endif
