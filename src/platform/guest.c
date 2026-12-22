@@ -278,7 +278,7 @@ static uint32_t next_handle = HANDLE_BASE;
  * only ever grows and never changes an answer), so a registration or alias empties the cache, and an address the tables do not know is never cached (it is the
  * tagged non-pointer). Single threaded like the tables themselves. P4PC_FN_CACHE=0 (src/crt.c) turns it off. */
 typedef struct { uint32_t addr, declared; void *fn; } FnCacheEnt;
-#define FN_CACHE_SLOTS 2048u
+#define FN_CACHE_SLOTS 2048u    /* 1 << 11: fn_cache_slot keeps the top 11 bits */
 static FnCacheEnt fn_cache[FN_CACHE_SLOTS];
 static int fn_cache_on = 1;
 
@@ -870,22 +870,34 @@ static void *fn_for_sig(void *fn, uint32_t target, uint32_t declared)
     return (void *)adapter_fns[n_adapters++];
 }
 
-void *p4_fn_g2h_sig(uint32_t a, uint32_t declared)
+static FnCacheEnt *fn_cache_slot(uint32_t a, uint32_t declared)
+{
+    return &fn_cache[((a ^ (declared << 13)) * 2654435761u) >> 21];
+}
+
+static __attribute__((noinline)) void *fn_cache_miss(uint32_t a, uint32_t declared)
 {
     void *fn;
     uint32_t target;
-    FnCacheEnt *c;
     if (!a) return NULL;
-    c = &fn_cache[(((a * 2654435761u) ^ (declared * 0x85EBCA6Bu)) >> 21) & (FN_CACHE_SLOTS - 1u)];
-    if (c->addr == a && c->declared == declared) return c->fn;      /* a != 0: an empty slot never matches */
     if (!fn_find(a, &fn, &target)) return (void *)(uintptr_t)(FN_TAG | a);
     fn = fn_for_sig(fn, target, declared);
     if (fn_cache_on) {
+        FnCacheEnt *c = fn_cache_slot(a, declared);
         c->addr = a;
         c->declared = declared;
         c->fn = fn;
     }
     return fn;
+}
+
+/* The hit is a leaf: a miss's calls would make every hit save registers. An empty slot is all zeros, so it only matches address 0 with no
+ * signature, whose answer is the slot's NULL. */
+void *p4_fn_g2h_sig(uint32_t a, uint32_t declared)
+{
+    const FnCacheEnt *c = fn_cache_slot(a, declared);
+    if (c->addr == a && c->declared == declared) return c->fn;
+    return fn_cache_miss(a, declared);
 }
 
 void *p4_fn_for_site(void *f, uint32_t declared)
