@@ -352,6 +352,7 @@ class Draw:
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
         self.joined = None    # cells as a batch draws them, bands and seams (support.h gxm_strip_open), per run
         self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
+        self.ray_source = self.ray_cut = None  # mesh: what cut_rays reads; its (screen triangles, index triples) when cut
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
         self.texel_spans = None  # textured Im2D draw or Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
@@ -709,6 +710,7 @@ class Capture:
         d.indices = len(idx)
         d.vertices = len(set(idx))
         d.tris = tris
+        d.ray_source = (g, projected, assets.get(slot_of(s.texture)) if d.textured else None, material)
         d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
         d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         if solid and others:
@@ -1572,6 +1574,127 @@ def depth_reads(cap):
             farthest[d.target] = far
 
 
+def ray_fewer(hull, most, box):
+    """raycut.h gxm_ray_fewer."""
+    p = list(hull)
+    while len(p) > most:
+        best = None
+        for k in range(len(p)):
+            a, b, c, d = p[k - 1], p[k], p[(k + 1) % len(p)], p[(k + 2) % len(p)]
+            ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], c[0] - d[0], c[1] - d[1]
+            det = ux * vy - uy * vx
+            if abs(det) < 1e-6:
+                continue
+            s, t = ((c[0] - b[0]) * vy - (c[1] - b[1]) * vx) / det, ((c[0] - b[0]) * uy - (c[1] - b[1]) * ux) / det
+            m = (b[0] + s * ux, b[1] + s * uy)
+            if abs(m[1] - box[3]) < 1 / 1024:
+                m = (m[0], box[3])
+            if s < 0 or t < 0 or not (box[0] <= m[0] <= box[2] and box[1] <= m[1] <= box[3]):
+                continue
+            added = triangle_area(b + (0,) + m + (0,) + c + (0,))
+            if best is None or added < best[0]:
+                best = added, k, m
+        if best is None:
+            break
+        p[best[1]] = best[2]
+        del p[(best[1] + 1) % len(p)]
+    return p
+
+
+def ray_shape(data, r, rect, fades):
+    """raycut.h gxm_ray_shape: (share of the rectangle, polygons in fractions of it), the second polygon the strip past the seam."""
+    w, h = r.width, r.height
+    depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+    alpha = []
+    for i in range(256 if depth == 8 else 16):
+        a = data[r.palette + (((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i) * 4 + 3]
+        alpha.append(255 if a >= 128 else 2 * a)
+    x0, y0, x1, y1 = rect[0] * w, int(rect[1] * h), rect[2] * w, int(rect[3] * h)
+    seam, spans = y1 - 1, []
+
+    def texel(x, y):
+        at = r.pixels + y % h * r.stride
+        return alpha[data[at + x % w] if depth == 8 else data[at + x % w // 2] >> 4 * (x % w % 2) & 15]
+    for cy in range(y0 - 1, y1):
+        dead = dead_alpha(min(cy - y0 + 1.5, y1 - y0) / (y1 - y0) if fades else 1.0)
+        live = [x for x in range(math.floor(x0 - 0.5), math.ceil(x1 - 0.5) + 1) if max(texel(x, cy), texel(x, cy + 1)) > dead]
+        if live:
+            spans.append((max(x0, live[0] - 1), max(y0, cy), min(x1, live[-1] + 2), min(y1, cy + 2)))
+
+    def outline(boxes, bottom):
+        hull = convex_hull([p for b in boxes for p in ((b[0], b[1]), (b[2], b[1]), (b[0], min(b[3], bottom)), (b[2], min(b[3], bottom)))])
+        return ray_fewer(hull, 6, (x0, y0, x1, bottom))
+
+    def area(p):
+        return sum(triangle_area(p[0] + (0,) + p[k] + (0,) + p[k + 1] + (0,)) for k in range(1, len(p) - 1))
+    if not spans:
+        return 0.0, []
+    shape = [outline(spans, y1)]
+    body, end = [b for b in spans if b[1] < seam], [b for b in spans if b[3] > seam]
+    if body and end:
+        hull = outline(body, seam)
+        on = sorted(p[0] for p in hull if p[1] == seam)
+        left, right = min([b[0] for b in end] + on), max([b[2] for b in end] + on)
+        if len(hull) <= 6 and area(hull) + right - left < 0.98 * area(shape[0]):
+            shape = [hull, [(left, y1), (right, y1)] + [(x, seam) for x in sorted({left, right, *on}, reverse=True)]]
+    share = sum(map(area, shape)) / ((x1 - x0) * (y1 - y0)) if len(shape[0]) <= 6 else 1.0
+    return share, [[((x - x0) / (x1 - x0), (y - y0) / (y1 - y0)) for x, y in p] for p in shape]
+
+
+def cut_rays(cap, d):
+    """gxm.c cut_rays: a mesh of light rays drawn through its texture's ray shapes (d.ray_cut). Its vertices, the Im program's in gxm.c, are
+    priced as the mesh program's, the dearer of the two."""
+    g, pos, r, material = d.ray_source or (None,) * 4
+    if d.blend not in (1, 2, 4) or d.depthWrite or d.date or d.fog or d.cull or d.extra or not isinstance(r, Raster) or d.texture_opaque or \
+            d.mesh_switches & ~MV_PRELIT_SCALE or not 2 <= len(d.tris) <= 128 or len(d.tris) % 2 or not g.prelitBytes or \
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] or alpha_bands(cap.data, r) is None or \
+            material is not None and struct.unpack_from("<6f", cap.data, material + 24) != (1, 0, 0, 1, 0, 0) or \
+            any(o.kind == MESH and o.ray_source and o.ray_source[0] is g and o.depthWrite for o in cap.draws):
+        return
+    head = struct.unpack_from("<15I", g.data, g.positions - 92)
+    if not head[7]:
+        return
+    uv = {v: struct.unpack_from("<2f", g.data, g.positions + head[5] + head[6] + 8 * v) for t in d.tris for v in t}
+    place = {v: struct.unpack_from("<3f", g.data, g.positions + 12 * v) for v in uv}
+    if not hasattr(r, "rays"):
+        r.rays = {}
+    out, walk, sides, fresh = [], [], set(), 0
+    for a, b in zip(d.tris[::2], d.tris[1::2]):
+        c = set(a) | set(b)
+        us, vs = sorted({uv[v][0] for v in c}), sorted({uv[v][1] for v in c})
+        at = {(us.index(uv[v][0]), vs.index(uv[v][1])): v for v in c}
+        if len(c) != 4 or len(us) != 2 or len(vs) != 2 or len(at) != 4 or us[0] < 0 or vs[0] < 0 or us[1] > 1 or vs[1] > 1 or \
+                any(v * r.height % 1 for v in vs) or any(uv[p][k] == uv[q][k] for p, q in [tuple(set(a) & set(b))] for k in (0, 1)):
+            return
+        o, u, v, f = (at[k] for k in ((0, 0), (1, 0), (0, 1), (1, 1)))
+        colour = {k: g.data[g.prelit + 4 * k:g.prelit + 4 * k + 4] for k in c}
+        off = sum(abs(place[o][k] - place[u][k] - place[v][k] + place[f][k]) for k in range(3))
+        ring = {frozenset((place[p], place[q])) for p, q in ((o, u), (u, f), (f, v), (v, o))}
+        if off > sum(abs(place[o][k] - place[f][k]) for k in range(3)) / 65536 or colour[o] != colour[u] or colour[v] != colour[f] or ring & sides:
+            return
+        sides |= ring
+        fades = colour[o][3] == 0
+        if fades and colour[v][3] == 0:
+            continue
+        key = (us[0], vs[0], us[1], vs[1]), fades
+        if key not in r.rays:
+            if len(r.rays) == 4:
+                return
+            r.rays[key] = ray_shape(cap.data, r, *key)
+        share, shape = r.rays[key]
+        if share > 0.9:
+            return
+        points = {}
+        for polygon in shape:
+            ids = [points.setdefault(p, len(points)) for p in polygon]
+            where = [tuple(pos[o][k] + s * (pos[u][k] - pos[o][k]) + t * (pos[v][k] - pos[o][k]) for k in range(4)) for s, t in polygon]
+            for k in range(1, len(polygon) - 1):
+                out += triangles_from(4, (0, k, k + 1), where, cap.targets[d.target], 0)
+                walk.append((fresh + ids[0], fresh + ids[k], fresh + ids[k + 1]))
+        fresh += len(points)
+    d.ray_cut = (out, walk)
+
+
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
@@ -1588,9 +1711,11 @@ def alpha_reads(cap):
         if d.after_stamp:
             d.alpha_rewritten = empty
         stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
-        d.seen = None
+        d.seen = d.ray_cut = None
         if empty:
             drop_unseen(d)
+            if d.kind == MESH and d.seen is None:
+                cut_rays(cap, d)
         d.cells = d.cut_cells
         d.joined = d.cut_joined
         d.cell_runs = d.cut_runs
@@ -2243,6 +2368,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             fill.mask_all = fill.mask_none = False
             out.append(Pass(fill, "fp", 0, depth_test, 0, features=(not d.texture_opaque, False, False, False)))
             continue
+        if cutting and d.ray_cut is not None:
+            walk = d.ray_cut[1]
+            d = with_triangles(d, d.ray_cut[0])
+            d.walk = walk
         if cutting and d.seen is not None:
             if d.seen_indices == 0:
                 continue
