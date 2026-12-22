@@ -26,6 +26,7 @@
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
+#include "hazedepth.h"
 #include "im2d.h"
 #include "indices.h"
 #include "join.h"
@@ -1343,6 +1344,7 @@ typedef struct {
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
     uint32_t cutTexture;    /* Im, MESH: its texture's asset index, for alpha_reads to cut it */
     int geometry;           /* MESH: its geometry's slot */
+    uint32_t bucket;        /* MESH: its bucket there */
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
     uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
                              * (alpha_reads): drawn only over mapBox */
@@ -2240,6 +2242,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     d->noAlpha = alpha->most == 0 || m->state.materialColour >> 24 == 0;
     d->geometry = slot;
+    d->bucket = m->materialIndex;
     d->cutTexture = m->state.texture;
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
@@ -4442,6 +4445,7 @@ typedef struct {
     unsigned first, solidEnd, end, count, runs;
     float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
+    int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
 } HazeSegment;
 static HazeSegment sSegments[HAZE_SEGMENTS];
 static unsigned sSegmentCount;
@@ -5179,6 +5183,75 @@ static int adds_only(const Draw *d)
     return d->kind == MESH && d->blend == 2 && !d->depthWrite && !d->date && d->testMode == ALPHA_TEST_OFF;
 }
 
+static void segment_box(const HazeSegment *s, uint16_t box[4]);
+static float haze_depth(unsigned segment, unsigned first, unsigned end);
+
+/* The first draw whose depth the segment's layers can meet: past the last clear of the depth before them. */
+static unsigned haze_solids_from(const HazeSegment *s)
+{
+    unsigned from = 0;
+    for (unsigned i = 0; i < s->first; i++) {
+        const Draw *d = &sDraws[i];
+        const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
+        if (gxm_haze_solid(&draw) == GXM_HAZE_EMPTIED) from = i + 1;
+    }
+    return from;
+}
+
+/* Draw d is a solid a layer inside the box can lie behind. An Im draw's place is not looked at. */
+static int haze_solid_in(const Draw *d, const uint16_t box[4])
+{
+    const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
+    if (gxm_haze_solid(&draw) != GXM_HAZE_SOLID) return 0;
+    if (d->kind != MESH || d->rays) return 1;
+    float view[16];
+    gxm_haze_view(d->u, box, (float)WIDTH, (float)HEIGHT, view);
+    if (d->weights != 0) return !gxm_spheres_outside(&sMeshBucketBones[d->geometry][d->bucket], d->bones, view);
+    const float *bounds = sMeshBucketBox[d->geometry][d->bucket];
+    return !gxm_box_outside(bounds, bounds + 3, d->bones, view);
+}
+
+/* The on-screen pixels of a segment's layers nearer than its farthest one: its pixels by their share of the triangles' area. */
+static float nearer_pixels(unsigned segment)
+{
+    const HazeSegment *s = &sSegments[segment - 1u];
+    const float far = haze_depth(segment, s->first, s->end);
+    float nearer = 0.0f, all = 0.0f;
+    for (unsigned i = s->first; i < s->end; i++) {
+        const Draw *d = &sDraws[i];
+        if (d->segment != segment) continue;
+        for (uint32_t k = 0; k + 2 < d->indexCount; k += 3) {
+            const ImVertex *v = d->vertices;
+            const float *a = v[d->indices[k]].pos, *b = v[d->indices[k + 1]].pos, *c = v[d->indices[k + 2]].pos;
+            const float area = fabsf((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (a[3] * a[3]);
+            all += area;
+            if (a[2] / a[3] < far) nearer += area;
+        }
+    }
+    return all > 0.0f ? s->pixels * nearer / all : 0.0f;
+}
+
+/* Settles whether a segment's layers are drawn against the solids' depth on the haze target (hazedepth.h): only where each adds, so that
+ * their order does not show and what one depth hides of them is left out of their sum. */
+static void segment_choose_depth(unsigned segment)
+{
+    HazeSegment *s = &sSegments[segment - 1u];
+    s->depth = 0;
+    for (unsigned i = s->first; i < s->end; i++)
+        if (sDraws[i].segment == segment && sDraws[i].blend != 2) return;
+    const float nearer = nearer_pixels(segment);
+    if (!gxm_haze_depth_pays(nearer, 0, 0)) return;
+    uint16_t box[4];
+    segment_box(s, box);
+    uint32_t solids = 0, indices = 0;
+    for (unsigned i = haze_solids_from(s); i < s->first; i++) {
+        if (!haze_solid_in(&sDraws[i], box)) continue;
+        solids++;
+        indices += sDraws[i].indexCount;
+    }
+    s->depth = gxm_haze_depth_pays(nearer, solids, indices);
+}
+
 /* P3GXM_HAZE_LOWRES: the main target's segments, runs of haze_draw draws that each save more than their composite costs (segment_saves), when
  * together they save more than the target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target and fewer runs
  * of cells than HAZE_BEHIND (draw_haze gives each its own stencil value below it). An additive layer joins the segment before it over draws
@@ -5226,6 +5299,7 @@ static int find_im3d_haze(void)
         sSegmentCount = 0;
         return 0;
     }
+    for (unsigned segment = 1; segment <= sSegmentCount; segment++) segment_choose_depth(segment);
     sHazeFirst = sSegments[0].first;
     sHazeEnd = sSegments[sSegmentCount - 1].end;
     return 1;
@@ -5403,9 +5477,46 @@ static void haze_scene(SceSize *used)
     if (err < 0) fail("sceGxmEndScene (the haze)", err);
 }
 
+/* The solids before a segment (haze_solid_in) into its slot's depth, no colour, in the order recorded: the smallest mesh program that places
+ * their vertices, the fragment program disabled. The vertex programs all pair with the generic one's fragment programs. */
+static void haze_solids(const HazeSegment *s, SceSize *used)
+{
+    uint16_t box[4];
+    segment_box(s, box);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    const float *paletteBones = NULL;
+    const void *palette = NULL;
+    for (unsigned i = haze_solids_from(s); i < s->first; i++) {
+        const Draw *d = &sDraws[i];
+        if (!haze_solid_in(d, box)) continue;
+        const int mesh = d->kind == MESH && !d->rays;
+        set_depth(d->depthTest, 1);
+        gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+        sState.want.stream[0] = mesh ? d->vertices : ring(used, d->vertices, d->vertexBytes);
+        sState.want.vp = sImVp;
+        sState.want.u = NULL;
+        if (mesh) {
+            const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
+            sState.want.vp = sMeshPrograms[skin].vp;
+            sState.vertexParameter = sMeshPrograms[skin].u;
+            sState.want.u = d->u;
+            if (d->bones != paletteBones) {
+                palette = ring(used, d->bones, d->boneCount * 12 * sizeof(float));
+                paletteBones = d->bones;
+            }
+            sState.want.palette = palette;
+        }
+        sState.want.fp = blended_with(0, mesh ? &sMeshProg : &sImProg, 0, SCE_GXM_COLOR_MASK_ALL);
+        gxm_draw(d->primitive, mesh && !d->heapIndices ? d->indices : ring(used, d->indices, d->indexCount * 2), d->indexCount);
+    }
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    sState.want.u = NULL;
+}
+
 /* A segment on its slot of the haze target. A batch (batch_haze) is one draw. Each run of any other cut draw is drawn inside its cells, as
  * draw_pass draws it, with the haze target's own stencil; an uncut one is drawn whole, or only its triangles drop_unseen keeps: the rest
- * have alpha 0, which changes nothing here. */
+ * have alpha 0, which changes nothing here. A segment that keeps the solids' depth (HazeSegment.depth) is tested against it. */
 static void haze_slot(unsigned segment, SceSize *used)
 {
     const HazeSegment *s = &sSegments[segment - 1u];
@@ -5414,13 +5525,14 @@ static void haze_slot(unsigned segment, SceSize *used)
     sGxmCount.calls++;
     gxm_want_clip(&sState, 0, top, HAZE_W - 1, top + HAZE_SLOT_H - 1);
     batch_haze(segment, used);
+    if (s->depth) haze_solids(s, used);
     unsigned ref = 0;
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
         SceGxmFragmentProgram *fp = d->blend == 4 ? sHazeSumFp : d->blend == 2 ? sHazeAddFp : sHazeFp;
         if (d->hazeBatch.end != 0) {
-            set_depth(0, 0);
+            set_depth(s->depth, 0);
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             issue_haze_batch(d, fp);
             i = d->hazeBatch.end - 1;
@@ -5432,7 +5544,7 @@ static void haze_slot(unsigned segment, SceSize *used)
             const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
             const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
             if (count == 0) continue;
-            set_depth(0, 0);
+            set_depth(s->depth, 0);
             gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
             sState.want.vp = sImVp;
             sState.want.stream[0] = stream;
@@ -5445,7 +5557,7 @@ static void haze_slot(unsigned segment, SceSize *used)
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
             if (d->cellMaps[g].bands == 0) continue;
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), 0, used);
-            set_depth(0, 0);
+            set_depth(s->depth, 0);
             sState.want.vp = sImVp;
             sState.want.stream[0] = stream;
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
@@ -5607,12 +5719,32 @@ static void segment_box(const HazeSegment *s, uint16_t box[4])
     box[1] = (uint16_t)(top * HAZE_ROW), box[3] = (uint16_t)(bottom * HAZE_ROW < HEIGHT ? bottom * HAZE_ROW : HEIGHT);
 }
 
+/* The composite of a segment whose layers met the solids' depth on the haze target: their sum added once, with no test and nothing redrawn.
+ * A solid's edge before the haze is then as soft as a pixel of the target; the edges of what lies behind the haze stay sharp. */
+static void draw_haze_sum(unsigned segment, SceSize *used)
+{
+    ImVertex composite[(HAZE_ROWS + 2) * 4];
+    const uint32_t corners = segment_composite(segment, 0.0f, composite);
+    set_depth(0, 0);
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = ring(used, composite, corners * sizeof *composite);
+    sState.want.fp = sHazeCompositeFp;
+    gxm_want_texture(&sState, sTexUnit, &sHazeTexture);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLES, sQuadIndices, corners / 4u * 6u);
+}
+
 /* P3GXM_HAZE_LOWRES: in the main scene, at a segment's first draw, or the fused group's (segment 0): the haze target blended on at the
  * farthest depth of its draws (haze_depth), depth-tested, marking HAZE_BEHIND where drawn, then its draws outside that mark: its batches
  * (batch_haze), and any other draw as draw_pass draws it, each cut run inside its cells, marked below HAZE_BEHIND and nowhere it is set. The
  * stencil starts and ends at 0, its values taken again from 1. Returns the first draw whose alpha restore_alpha writes again, ~0u for none. */
 static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
 {
+    if (segment != 0 && sSegments[segment - 1u].depth) {
+        draw_haze_sum(segment, used);
+        return ~0u;
+    }
     const unsigned first = segment != 0 ? sSegments[segment - 1u].first : sHazeFirst, last = segment != 0 ? sSegments[segment - 1u].end : sHazeEnd;
     uint16_t box[4];
     if (segment != 0) segment_box(&sSegments[segment - 1u], box);
@@ -6137,6 +6269,8 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
             sFusedBest.area > 0.0f ? (double)(sFusedBest.fine / sFusedBest.area) : 0.0, (double)FUSED_HAZE_FINE_SHARE);
     if (sHazeLowres && find_haze()) say("p3replay: haze group: draws %u to %u at %ux%u%s, %u segments\n", sHazeFirst, sHazeEnd - 1,
                                          sHazeFused ? FUSED_HAZE_W : HAZE_W, sHazeFused ? FUSED_HAZE_H : HAZE_H, sHazeFused ? " fused" : "", sSegmentCount);
+    for (unsigned k = 0; k < sSegmentCount; k++)
+        if (sSegments[k].depth) say("p3replay: haze segment %u: drawn against the solids' depth\n", k + 1u);
     say_programs("p3replay");
     say_mesh_programs("p3replay");
     say_index_pool("p3replay");

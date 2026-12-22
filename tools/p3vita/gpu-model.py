@@ -51,6 +51,8 @@ that each save more than their composite costs, whose texels span at least the t
 width and height, untested, in its own scene (its clear, each run inside its cells, every
 fragment shaded); in the main scene the composite at the group's farthest depth, depth-tested, then the group's draws as main draws them
 where the composite was not drawn (Pass.under), and the group's alpha written again where read.
+A segment that only adds and costs enough to redraw (Segment.choose_depth) is tested on the target against the depth of the solids before it,
+and the main scene gets its composite alone.
 
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
@@ -105,6 +107,12 @@ HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
+# hazedepth.h: what the redraw of an additive segment costs per on-screen pixel of its layers nearer than its farthest; what a solid's depth on
+# the haze target costs, a draw and an index; the least gain the route is taken for
+HAZE_REDRAW_NS = 1.7
+HAZE_SOLID_NS = 2.0e3
+HAZE_INDEX_NS = 25.0
+HAZE_DEPTH_LEAST_NS = 2.0e6
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -2176,6 +2184,14 @@ def haze_area(d, scale):
     return sum(a for _, a in d.texel_spans), sum(a for s, a in d.texel_spans if s < scale)
 
 
+def reaches(triangles, box):
+    """1 when the box around the screen triangles overlaps the box x0, y0, x1, y1."""
+    if not triangles:
+        return False
+    xs, ys = [t[k] for t in triangles for k in (0, 3, 6)], [t[k] for t in triangles for k in (1, 4, 7)]
+    return min(xs) < box[2] and max(xs) > box[0] and min(ys) < box[3] and max(ys) > box[1]
+
+
 class Segment:
     """gxm.c HazeSegment: the draws of one composite (indices into cap.draws), their farthest depth, and the composite's rectangles, one a
     row of HAZE_ROW pixels, each as wide as the segment's cells there."""
@@ -2185,6 +2201,36 @@ class Segment:
         self.pixels = self.area = self.fine = 0.0
         self.runs = 0
         self.rows = {}
+        self.solids = None  # gxm.c HazeSegment.depth: the solids whose depth its layers meet on the haze target; None: redrawn at full size
+
+    def choose_depth(self, cap):
+        """gxm.c segment_choose_depth: the solids, when the segment only adds and their depth costs less than its redraw (hazedepth.h
+        gxm_haze_depth_pays). A mesh is looked for in the box by its triangles', where gxm.c takes its bucket's bounds."""
+        layers = [cap.draws[n] for n in self.members]
+        if any(d.blend != 2 for d in layers):
+            return
+        far, nearer, area = haze_depth(layers), 0.0, 0.0
+        for d in layers:
+            idx, pos = d.im_list[0], d.im_list[1]
+            for i in range(0, len(idx) - 2, 3):
+                a, b, c = (pos[idx[i + k]] for k in range(3))
+                size = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (a[3] * a[3])
+                area += size
+                nearer += size if a[2] / a[3] * 0.5 + 0.5 < far else 0.0
+        rows = self.composite()
+        box = (min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3])
+        solids = []
+        for d in cap.draws[:self.members[0]]:
+            mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
+            if d.target != 0 or d.date or not d.depthWrite or no_depth_write:
+                continue
+            if d.kind == CLEAR:
+                solids = []
+            elif mode == 0 and (d.kind != MESH or reaches(d.triangles, box)):
+                solids.append(d)
+        gain = self.pixels * nearer / area * HAZE_REDRAW_NS if area else 0.0
+        if gain - len(solids) * HAZE_SOLID_NS - sum(d.indices for d in solids) * HAZE_INDEX_NS >= HAZE_DEPTH_LEAST_NS:
+            self.solids = solids
 
     def composite(self):
         return [(x0, y * HAZE_ROW, x1, min(HEIGHT, (y + 1) * HAZE_ROW)) for y, (x0, x1) in sorted(self.rows.items())]
@@ -2274,7 +2320,11 @@ def find_haze(cap, scale):
                 close()
                 now = None
     close()
-    return segments if sum(g.saves_ns() for g in segments) > HAZE_SCENE_NS else []
+    if sum(g.saves_ns() for g in segments) <= HAZE_SCENE_NS:
+        return []
+    for g in segments:
+        g.choose_depth(cap)
+    return segments
 
 
 # gxm.c P3GXM_HAZE_FUSED: the fused group's target scale; what half size saves per pixel of its layers, and costs per pixel of its box and
@@ -2458,7 +2508,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         """gxm.c draw_haze: on the haze target (a clear before the first segment), the batches (add_batched), any other draw's runs each inside
         its cells (the stencil marks first), untested; on the main target, the composite over the segment's rows at its farthest depth
         (haze_depth), depth-tested; the segment's draws then follow as main draws them, left out where the composite was drawn
-        (Pass.under). The model leaves a member after a gap where it was recorded; its cost is the same."""
+        (Pass.under). The model leaves a member after a gap where it was recorded; its cost is the same.
+        With solids (Segment.solids) their depth goes on the haze target first, the layers are tested against it, and the main target gets
+        the composite alone, untested."""
         hz = passes[HAZE]
         clear = Draw(CLEAR, HAZE)
         clear.triangles = quad_triangles(cap.targets[HAZE], 1.0)
@@ -2468,6 +2520,11 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             hz.append(Pass(clear, "colour", 0, 0, 0))
         tex = (True, False, False, False)
         under = haze_depth(cap.draws[n] for n in segment.members)
+        tested = 1 if segment.solids is not None else 0
+        for solid in segment.solids or []:
+            d = with_triangles(solid, [shrunk(t, haze) for t in solid.triangles], solid.label + " depth (haze)")
+            d.mesh_switches, d.dual = (solid.mesh_switches or 0) & (MV_SKINNED | 3 << MV_WEIGHTS_SHIFT), 0
+            hz.append(Pass(d, "none", 0, d.depthTest, 1))
         before = previous = None
         for n in segment.members:
             c = cap.draws[n]
@@ -2476,12 +2533,12 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             c.after_gap = previous is not None and any(e.target == 0 for e in cap.draws[previous + 1:n])
             previous = n
             if batches(c):
-                add_batched(hz, c, c.batch_after, haze, blend=1, depth_test=0, depth_write=0, features=tex)
+                add_batched(hz, c, c.batch_after, haze, blend=1, depth_test=tested, depth_write=0, features=tex)
                 continue
             if c.cells is None:
                 # uncut: whole, or only the triangles drop_unseen keeps (the rest have alpha 0)
                 run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (haze)")
-                hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
+                hz.append(Pass(run, "fp", 1, tested, 0, features=tex))
                 continue
             if not any(k[1] for k in c.cells):
                 continue
@@ -2494,7 +2551,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 hz.append(Pass(stencil, "none", 0, 0, 0))
                 run = with_triangles(c, [shrunk(t, haze) for q in disjoint for t in split_by_polygon(triangles, q)[0]], c.label + " (haze)")
                 run.indices = run.vertices = 0
-                hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
+                hz.append(Pass(run, "fp", 1, tested, 0, features=tex))
             hz[-1].draw.indices, hz[-1].draw.vertices = c.indices, c.vertices
         composite = Draw(IM2D, 0)
         rows = segment.composite()
@@ -2503,6 +2560,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         composite.textured = True
         composite.mask_all = False
         composite.label = "haze composite"
+        if tested:
+            passes[0].append(Pass(composite, "fp", 1, 0, 0, features=tex))
+            return
         # the stencil to 0 before the composite and again after the group (gxm.c stencil_quad), the ISP alone
         for label in ("haze stencil reset", "haze stencil reset after the group"):
             reset = Draw(SEED, 0)
@@ -2560,6 +2620,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             fused_haze_passes(*fused_group)
         elif segment is not None and n == segment.members[0]:
             haze_passes(segment)
+        if segment is not None and segment.solids is not None:
+            continue
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
         if d.kind == CLEAR and as_of == "main":

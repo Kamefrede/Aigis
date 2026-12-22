@@ -1,0 +1,55 @@
+/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_hazedepth_test.c -lm -o gxm_hazedepth_test && ./gxm_hazedepth_test
+ * hazedepth.h: a segment's solids, the view of its box and the gate. gxm_hazedepth_broken.sh breaks each. */
+#include <assert.h>
+#include <stdio.h>
+#include "../../../src/render/gxm/cover.h"
+#include "../../../src/render/gxm/hazedepth.h"
+
+/* The solids of a frame's draws before the segment, as gxm.c walks them: a bit a draw. */
+static unsigned solids(const GxmHazeDraw *d, unsigned count)
+{
+    unsigned found = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const int is = gxm_haze_solid(&d[i]);
+        if (is == GXM_HAZE_EMPTIED) found = 0;
+        if (is == GXM_HAZE_SOLID) found |= 1u << i;
+    }
+    return found;
+}
+
+/* A unit cube at x, y, depth 10 under a w = z camera: 1 when it lies outside the box of a 960 x 544 target. */
+static int outside(float x, float y, const uint16_t box[4])
+{
+    const float clip[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const float lo[3] = {-0.1f, -0.1f, -0.1f}, hi[3] = {0.1f, 0.1f, 0.1f}, rows[12] = {1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, 10};
+    float view[16];
+    gxm_haze_view(clip, box, 960.0f, 544.0f, view);
+    return gxm_box_outside(lo, hi, rows, view);
+}
+
+int main(void)
+{
+    const GxmHazeDraw clear = {1, 1, 1, 0}, colourClear = {1, 1, 0, 0}, rock = {1, 0, 1, 0}, water = {1, 0, 0, 0}, leaves = {1, 0, 1, 1}, shadow = {0, 0, 1, 0};
+    const GxmHazeDraw frame[] = {clear, rock, water, leaves, shadow, colourClear, rock};
+    assert(solids(frame, 7) == (1u << 1 | 1u << 6));
+    /* What a later clear of the depth wiped hides nothing; another target's clear wipes nothing. */
+    const GxmHazeDraw again[] = {rock, clear, rock}, other[] = {rock, {0, 1, 1, 0}, water};
+    assert(solids(again, 3) == 1u << 2);
+    assert(solids(other, 3) == 1u << 0);
+
+    /* The whole target is the camera's own view; a box in its top right quarter sees x 0 to 10 and y 0 to 10 (up) at depth 10. */
+    const uint16_t whole[4] = {0, 0, 960, 544}, quarter[4] = {480, 0, 960, 272};
+    assert(!outside(-9.0f, -9.0f, whole) && !outside(9.0f, 9.0f, whole) && outside(11.0f, 0.0f, whole) && outside(0.0f, -11.0f, whole));
+    assert(!outside(1.0f, 1.0f, quarter) && !outside(9.0f, 9.0f, quarter) && !outside(0.0f, 0.0f, quarter));
+    assert(outside(-1.0f, 5.0f, quarter) && outside(5.0f, -1.0f, quarter) && outside(11.0f, 5.0f, quarter) && outside(5.0f, 11.0f, quarter));
+
+    /* l-kyoto-1710: 16.7 M pixels nearer than the farthest layer, 116 solids of 62,000 indices. The largest other additive segment, date94-1546's,
+     * has 0.55 M pixels, fight4-5040's 0.73 M. Neither pays, even with no solid. */
+    assert(gxm_haze_depth_pays(16.7e6f, 116, 62000));
+    assert(!gxm_haze_depth_pays(0.74e6f, 0, 0) && !gxm_haze_depth_pays(0.0f, 0, 0));
+    /* The gain is held against 2 ms, the draws and their indices against the gain. */
+    assert(gxm_haze_depth_pays(1.2e6f, 0, 0) && !gxm_haze_depth_pays(1.1e6f, 0, 0));
+    assert(gxm_haze_depth_pays(2.0e6f, 100, 20000) && !gxm_haze_depth_pays(2.0e6f, 800, 0) && !gxm_haze_depth_pays(2.0e6f, 0, 60000));
+    printf("gxm_hazedepth_test: ok\n");
+    return 0;
+}
