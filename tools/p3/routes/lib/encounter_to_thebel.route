@@ -1,0 +1,11 @@
+# lib/encounter_to_thebel.route (encounter.route, FROM=thebel): from any save at the Tartarus Entrance (f032_002) by the big stairs to Thebel 2F, for a save whose highest Terminal Point has no Shadows.
+include load_slot1_any.route
+wait field=f032_002 control timeout=600
+hold up 6
+sleep 30
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=60 stable=1 else=^nofight
+press cross
+talk until choice_ready timeout=900 else=^nofight
+press cross
+talk idle=60 until control timeout=3000 else=^nofight
