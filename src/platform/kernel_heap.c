@@ -102,7 +102,7 @@ static void heap_pad_once(void) {
     }
 }
 
-static void *heap_raw_malloc(size_t size) {
+static inline __attribute__((always_inline)) void *heap_raw_malloc(size_t size) {
     heap_pad_once();
     return P4_G2H(p4pc_ee_heap_malloc(heap_reent(), (uint32_t)size));
 }

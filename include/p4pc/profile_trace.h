@@ -47,16 +47,18 @@ static inline uint64_t p4pc_prof_span_now(void)
 #endif
 }
 
-static inline uint64_t p4pc_prof_span_begin(void)
+/* 0 before the first span, -1 while it initializes, 1 with spans on, 2 with spans off. */
+static _Atomic int p4pc_prof_span_state;
+
+static __attribute__((noinline, unused)) uint64_t p4pc_prof_span_begin_on(void)
 {
     /* Each instrumented unit initializes once; release publication keeps an
      * audio callback from observing a partially initialized window. */
-    static _Atomic int state;
     static uint64_t from, until;
-    int value = atomic_load_explicit(&state, memory_order_acquire);
+    int value = atomic_load_explicit(&p4pc_prof_span_state, memory_order_acquire);
     if (value <= 0) {
         int expected = 0;
-        if (atomic_compare_exchange_strong_explicit(&state, &expected, -1, memory_order_acq_rel, memory_order_acquire)) {
+        if (atomic_compare_exchange_strong_explicit(&p4pc_prof_span_state, &expected, -1, memory_order_acq_rel, memory_order_acquire)) {
             const int saved_errno = errno;
 #ifdef _WIN32
             const DWORD saved_error = GetLastError();
@@ -78,13 +80,13 @@ static inline uint64_t p4pc_prof_span_begin(void)
                 p4pc_prof_span_slow_ns = us <= UINT64_MAX / 1000 ? us * 1000 : UINT64_MAX;
             }
             value = active ? 1 : 2;
-            atomic_store_explicit(&state, value, memory_order_release);
+            atomic_store_explicit(&p4pc_prof_span_state, value, memory_order_release);
             errno = saved_errno;
 #ifdef _WIN32
             SetLastError(saved_error);
 #endif
         } else {
-            do { value = atomic_load_explicit(&state, memory_order_acquire); } while (value < 0);
+            do { value = atomic_load_explicit(&p4pc_prof_span_state, memory_order_acquire); } while (value < 0);
         }
     }
     if (value != 1) return 0;
@@ -100,6 +102,12 @@ static inline uint64_t p4pc_prof_span_begin(void)
 #endif
         return now >= from && now <= until ? now : 0;
     }
+}
+
+/* Spans are off in play: every malloc asks, so that answer needs no call. */
+static inline uint64_t p4pc_prof_span_begin(void)
+{
+    return atomic_load_explicit(&p4pc_prof_span_state, memory_order_relaxed) == 2 ? 0 : p4pc_prof_span_begin_on();
 }
 
 static inline uint64_t p4pc_prof_span_stop(uint64_t start)

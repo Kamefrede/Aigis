@@ -60,7 +60,7 @@ static void restore(const State *state)
 int main(void)
 {
     static uint32_t blocks[BLOCKS];
-    uint32_t bin_hits = 0, splits = 0;
+    uint32_t bin_hits = 0, splits = 0, usable = 0;
 
     if (p4_guest_init() != 0) return 1;
     for (uint32_t bin = HEAP_BINS; bin < HEAP_BINS + 1024u; bin += 8u) {
@@ -84,7 +84,7 @@ int main(void)
         heap_store32(HEAP_LOCK_COUNT, rnd(8) == 0);
         heap_store32(HEAP_LOCK_STATE, rnd(2));
         save(&before, 0);
-        const uint32_t remainder = heap_load32(HEAP_LAST_REMAINDER + CHUNK_FORWARD), fast = heap_malloc_small(size);
+        const uint32_t remainder = heap_load32(HEAP_LAST_REMAINDER + CHUNK_FORWARD), fast = heap_malloc_small(size, &usable);
         save(&small, fast);
         if (fast == 0 && memcmp(&small, &before, sizeof small) != 0) {
             fprintf(stderr, "ee_heap_small_test: FAIL round %u size %u: it declined and wrote\n", (unsigned)round, (unsigned)size);
@@ -92,7 +92,7 @@ int main(void)
         }
         restore(&before);
         save(&retail, (uint32_t)heap_0043ef80(REENT, size, 0, 0));
-        if (fast != 0 && memcmp(&small, &retail, sizeof small) != 0) {
+        if (fast != 0 && (usable != heap_usable(fast) || memcmp(&small, &retail, sizeof small) != 0)) {
             fprintf(stderr, "ee_heap_small_test: FAIL round %u size %u: block %08x, not %08x, or other bytes\n", (unsigned)round, (unsigned)size, (unsigned)fast, (unsigned)retail.result);
             return 1;
         }
