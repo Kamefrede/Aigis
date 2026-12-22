@@ -206,9 +206,47 @@ static void random_fog(void)
     assert(gxm_before_fog(5.0f, 5.0f, 9.0f) && !gxm_before_fog(5.1f, 5.0f, 9.0f) && !gxm_before_fog(4.0f, 5.0f, 5.0f));
 }
 
+/* Random draws over an 8 x 8 target's alphas: a box said to hold alpha 1 does, at every pixel. Each draw is a full rectangle, or leaves
+ * pixels of its rectangle out. */
+static void random_full(void)
+{
+    enum { SIZE = 8, ROUNDS = 200000 };
+    uint8_t one[SIZE][SIZE] = {{0}};
+    uint16_t full[4] = {0, 0, 0, 0};
+    unsigned held = 0, bare = 0;
+    for (unsigned round = 0; round < ROUNDS; round++) {
+        uint16_t box[2][4];
+        for (int b = 0; b < 2; b++)
+            for (int k = 0; k < 2; k++) {
+                box[b][k] = (uint16_t)(rand() % SIZE);
+                box[b][k + 2] = (uint16_t)(box[b][k] + 1 + rand() % (SIZE - box[b][k]));
+            }
+        const int kind = rand() % 8, whole = kind != 1;
+        const float least = kind == 0 ? (rand() % 2 ? -1.0f : 254.0f / 255.0f) : 1.0f;
+        for (int y = box[0][1]; y < box[0][3]; y++)
+            for (int x = box[0][0]; x < box[0][2]; x++)
+                if (whole || rand() % 2) one[y][x] = least >= 1.0f;
+        gxm_full_after(full, least, whole ? box[0] : NULL);
+        if (!gxm_full_holds(full, box[1])) {
+            bare++;
+            continue;
+        }
+        held++;
+        for (int y = box[1][1]; y < box[1][3]; y++)
+            for (int x = box[1][0]; x < box[1][2]; x++) assert(one[y][x] && "random_full");
+    }
+    assert(held > ROUNDS / 50 && bare > ROUNDS / 50 && "random_full");
+    /* A smaller rectangle does not take a larger one's place. */
+    uint16_t kept[4] = {0, 0, 0, 0};
+    gxm_full_after(kept, 1.0f, (const uint16_t[4]){0, 0, 8, 8});
+    gxm_full_after(kept, 1.0f, (const uint16_t[4]){2, 2, 4, 4});
+    assert(gxm_full_holds(kept, (const uint16_t[4]){0, 0, 8, 8}) && "random_full");
+}
+
 int main(void)
 {
     random_fog();
+    random_full();
 
     /* Two halves of a full-target quad, in two draws: together they cover it, alone neither does. */
     GxmCornerTriangle upper, lower, other;

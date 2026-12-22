@@ -69,6 +69,25 @@ static inline int gxm_corner_triangles_cover(const GxmCornerTriangle *a, const G
     return same || swapped;
 }
 
+/* A box of a target whose every pixel holds alpha 1 (empty when x1 <= x0), after a draw that writes alpha: `least`, the smallest alpha a
+ * fragment of it can have (under 0 unknown), and `rect`, the box it fills whatever was there, NULL for a draw that may leave a pixel out. */
+static inline void gxm_full_after(uint16_t full[4], float least, const uint16_t *rect)
+{
+    if (!(least >= 1.0f)) {
+        full[2] = full[0];
+        return;
+    }
+    if (rect == NULL) return;
+    const uint32_t held = full[2] > full[0] && full[3] > full[1] ? (uint32_t)(full[2] - full[0]) * (uint32_t)(full[3] - full[1]) : 0u;
+    if ((uint32_t)(rect[2] - rect[0]) * (uint32_t)(rect[3] - rect[1]) >= held) memcpy(full, rect, 4 * sizeof *full);
+}
+
+/* 1 when every pixel of box holds alpha 1 (gxm_full_after). */
+static inline int gxm_full_holds(const uint16_t full[4], const uint16_t box[4])
+{
+    return full[2] > full[0] && full[3] > full[1] && box[0] >= full[0] && box[1] >= full[1] && box[2] <= full[2] && box[3] <= full[3];
+}
+
 /* The pixel box (x0, y0, x1, y1, x1 and y1 past the last) a rectangle with sides along the axes fills on a w x h target: two triangles,
  * vertices p (clip x, y, z, w at w 1; three a triangle, in order), that share its diagonal vertex for vertex, so the rasteriser's fill rule
  * gives each pixel on it to exactly one of them. The box holds the pixels whose centres lie inside it by 1/64 of a pixel or more, cut to

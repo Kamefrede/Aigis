@@ -2533,7 +2533,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             seeded[d.target] = False
         if d.date:
             if not seeded[d.target]:
-                out.append(Pass(seed_draw(cap, d.target, n if as_of == "main" else None), "seed", 0, 0, 0))
+                seed = seed_draw(cap, d.target, n if as_of == "main" else None)
+                whole = as_of == "main" and not bench and seed.triangles and full_holds(full_before(cap, n), seed.box)
+                out.append(Pass(seed, "none" if whole else "seed", 0, 0, 0))
                 seeded[d.target] = True
             out.append(Pass(d, program, d.blend, 1, 0, features=features))
             continue
@@ -2668,6 +2670,26 @@ def main_blend(d):
     if d.mask_alpha or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
         return 0
     return d.recorded_blend
+
+
+def full_before(cap, n):
+    """gxm.c full_before: the box of draw n's target whose alpha is 1 at every pixel before draw n, or None."""
+    target, full = cap.draws[n].target, None
+    for d in cap.draws[:n]:
+        if d.target != target or not (d.mask_all or d.mask_alpha):
+            continue
+        if d.kind == CLEAR or d.dual or d.extra is not None or not d.alpha_min >= 1.0:
+            full = None
+            continue
+        rect = rect_pixels(d, cap.targets[target])
+        if rect is not None and (full is None or (rect[2] - rect[0]) * (rect[3] - rect[1]) >= (full[2] - full[0]) * (full[3] - full[1])):
+            full = rect
+    return full
+
+
+def full_holds(full, box):
+    """cover.h gxm_full_holds."""
+    return full is not None and box[0] >= full[0] and box[1] >= full[1] and box[2] <= full[2] and box[3] <= full[3]
 
 
 def seed_draw(cap, target, first=None):

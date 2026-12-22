@@ -4594,10 +4594,25 @@ static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4
     }
 }
 
+/* The box of the pass's target whose alpha is 1 at every pixel before draw `end` (gxm_full_after), from what it was before draw `*from`. It
+ * walks every draw of the pass rather than those draw_pass issues one by one, so a draw joined to another or drawn with the haze counts. A
+ * two-texture draw writes its second texture's alpha, which its alphaMin does not bound. */
+static void full_before(unsigned end, unsigned pass, unsigned *from, uint16_t full[4])
+{
+    for (; *from < end; ++*from) {
+        const Draw *d = &sDraws[*from];
+        if (d->pass != pass || !(d->mask & SCE_GXM_COLOR_MASK_A)) continue;
+        const float least = d->kind == CLEAR || d->dual != DUAL_NONE ? -1.0f : d->alphaMin;
+        uint16_t rect[4];
+        gxm_full_after(full, least, least >= 1.0f && rect_pixels(d, rect) ? rect : NULL);
+    }
+}
+
 /* A stencil quad over a box of the pass's target, stencil always replaced by `ref`, which stays the reference: the DATE seed (ref > 0), where
- * the seed program keeps only fragments whose live alpha has GS bit 7, or a reset to 0 with the fragment program disabled. An empty box
- * draws nothing. */
-static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, SceSize *used)
+ * the seed program keeps only fragments whose live alpha has GS bit 7; or, with the fragment program disabled, so the ISP alone, a seed
+ * where every pixel's has (`whole`) or a reset to 0. A disabled draw binds a program that keeps every fragment: Vita3K runs the bound one with
+ * no colour behind FRAGCOLOR, so the seed's reads alpha 0 and discards the draw's stencil. An empty box draws nothing. */
+static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, int whole, SceSize *used)
 {
     gxm_want_raster(&sState, GXM_RASTER_REF, (ref) << 8);
     if (box[2] <= box[0] || box[3] <= box[1]) return;
@@ -4611,10 +4626,10 @@ static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, Sce
     sState.want.stream[0] = ring(used, quad, sizeof quad);
     sState.want.u = NULL; /* a DATE mesh's, wanted again after its seed */
     gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
-    sState.want.fp = sSeedFp;
-    if (ref == 0) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    sState.want.fp = whole ? blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL) : sSeedFp;
+    if (whole) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, quadIdx, sizeof quadIdx), 4);
-    if (ref == 0) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    if (whole) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
 
 /* A stencil value no earlier DATE run or clipped pair of the scene used, from *ref, the last one taken. Past 255 the whole target goes
@@ -4625,7 +4640,7 @@ static unsigned next_stencil_ref(unsigned pass, unsigned *ref, SceSize *used)
         unsigned width, height;
         target_size(pass, &width, &height);
         const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
-        stencil_quad(whole, pass, 0, used);
+        stencil_quad(whole, pass, 0, 1, used);
         *ref = 0;
     }
     return ++*ref;
@@ -5424,7 +5439,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
     if (segment != 0) segment_box(&sSegments[segment - 1u], box);
     else memcpy(box, sHazeBox, sizeof box);
     set_depth(0, 0);
-    stencil_quad(box, 0, 0, used);
+    stencil_quad(box, 0, 0, 1, used);
     const float z = haze_depth(segment, first, last);
     ImVertex composite[(HAZE_ROWS + 2) * 4];
     uint32_t corners = 4;
@@ -5500,7 +5515,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         }
     }
     set_depth(0, 0);
-    stencil_quad(box, 0, 0, used);
+    stencil_quad(box, 0, 0, 1, used);
     *stencilRef = 0;
     return restoreFrom;
 }
@@ -5618,6 +5633,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     unsigned restoreFrom = ~0u; /* the first of the run of cut draws whose alpha restore_alpha writes again after its last */
     int seeded = 0;
     unsigned stencilRef = 0; /* the stencil value the scene took last (next_stencil_ref) */
+    unsigned fullFrom = 0;     /* the draw full_before goes on from, and its box before it */
+    uint16_t full[4] = {0, 0, 0, 0};
     unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
     /* alpha_reads holds when every draw is drawn: a variant that leaves one out may leave out a draw that rewrites or reads alpha */
     const int everyDraw = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u;
@@ -5688,8 +5705,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                  * the box) holds no earlier value equal to it, so it fails as on the GS. The scene starts at the background stencil, 0. */
                 uint16_t box[4];
                 run_box(i, pass, skip, box);
+                full_before(i, pass, &fullFrom, full);
                 const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
-                stencil_quad(box, pass, ref, &used);
+                stencil_quad(box, pass, ref, everyDraw && !bench_draws_differ() && gxm_full_holds(full, box), &used);
                 sState.want.vp = d->vp;
                 if (d->kind == MESH) sState.want.u = sDraws[i].u;
                 sState.want.stream[0] = stream;
