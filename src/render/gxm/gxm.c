@@ -2588,43 +2588,73 @@ static void drop_unseen(Draw *d)
  * that need no depth write (alpha_reads) reach the draw. No depth outlives its scene, so each pass is walked back from the frame's end.
  * A draw that tests depth, writes it, and is flat at depth z has passed only where the depth before it was z or farther. A later test
  * of a fragment at z or nearer passes against either depth, and so does the draw's own failing half and its later triangles. So the
- * write is dead when no draw after it, up to the next depth clear, tests a fragment farther than z. Meshes and Im3D draws count as
- * testing at any depth. An Im2D draw that is not flat counts DEPTH_SLACK farther, above the interpolation's rounding and below the
+ * write is dead when no draw after it, up to the next depth clear, tests a fragment farther than z on its pixels. An Im2D draw's pixels are
+ * its vertices' box, two pixels of slack against another's. Meshes and Im3D draws count as testing everywhere at any depth, and so does,
+ * at its own depth, an Im2D draw past the DEPTH_READS a frame keeps: sheet-914 draws the menu's 93 sprites in front of 12 names beside them. An Im2D draw that is not flat counts DEPTH_SLACK farther, above the interpolation's rounding and below the
  * GS's Z step of 2 * 0.999 / 65535. */
 #define DEPTH_SLACK 1e-5f
+#define DEPTH_READS 32
+#define BOX_SLACK (4.0f / 448.0f)
+
+typedef struct {
+    float lo[2], hi[2]; /* clip space, w 1 */
+    float farthest;     /* the farthest depth it tests there */
+    uint8_t pass;
+} DepthRead;
 
 static void depth_reads(void)
 {
-    float farthestRead[MAX_PASSES];
+    static DepthRead reads[DEPTH_READS];
+    unsigned readCount = 0;
+    float farthestRead[MAX_PASSES]; /* by the draws testing everywhere */
     for (unsigned p = 0; p < MAX_PASSES; p++) farthestRead[p] = -INFINITY;
     for (unsigned i = sDrawCount; i-- > 0;) {
         Draw *d = &sDraws[i];
         if (d->pass >= MAX_PASSES) continue;
         float *read = &farthestRead[d->pass];
         if (d->kind == CLEAR) {
-            if (d->depthWrite) *read = -INFINITY;
+            if (!d->depthWrite) continue;
+            *read = -INFINITY;
+            unsigned kept = 0;
+            for (unsigned k = 0; k < readCount; k++)
+                if (reads[k].pass != d->pass) reads[kept++] = reads[k];
+            readCount = kept;
             continue;
         }
         if (!d->depthTest && !d->date) continue;
-        float nearZ = -INFINITY, farZ = INFINITY;
-        if (d->kind == IM2D) { /* clip z, w 1 */
-            const ImVertex *v = d->vertices;
-            nearZ = farZ = v[0].pos[2];
-            for (uint32_t k = 1; k < d->vertexBytes / sizeof *v; k++) {
-                const float z = v[k].pos[2];
-                if (z < nearZ) nearZ = z;
-                if (z > farZ) farZ = z;
-            }
+        if (d->kind != IM2D) {
+            *read = INFINITY;
+            continue;
         }
-        const int flat = nearZ == farZ;
-        if (d->depthTest && d->depthWrite && !d->date && flat && *read <= nearZ) {
+        const ImVertex *v = d->vertices;
+        DepthRead own = {{v[0].pos[0], v[0].pos[1]}, {v[0].pos[0], v[0].pos[1]}, v[0].pos[2], d->pass};
+        float nearZ = own.farthest;
+        for (uint32_t k = 1; k < d->vertexBytes / sizeof *v; k++) {
+            for (int a = 0; a < 2; a++) {
+                own.lo[a] = gxm_minf(own.lo[a], v[k].pos[a]);
+                own.hi[a] = gxm_maxf(own.hi[a], v[k].pos[a]);
+            }
+            nearZ = gxm_minf(nearZ, v[k].pos[2]);
+            own.farthest = gxm_maxf(own.farthest, v[k].pos[2]);
+        }
+        const int flat = nearZ == own.farthest;
+        int dead = d->depthTest && d->depthWrite && !d->date && flat && *read <= nearZ;
+        for (unsigned k = 0; k < readCount && dead; k++) {
+            const DepthRead *r = &reads[k];
+            dead = r->farthest <= nearZ || r->pass != d->pass || own.hi[0] + BOX_SLACK <= r->lo[0] || r->hi[0] + BOX_SLACK <= own.lo[0] ||
+                   own.hi[1] + BOX_SLACK <= r->lo[1] || r->hi[1] + BOX_SLACK <= own.lo[1];
+        }
+        if (dead) {
             d->depthWrite = 0;
             if (d->testMode == ALPHA_TEST_TWO_PASS && !d->failRgbOnly) {
                 d->testMode = ALPHA_TEST_OFF;
                 d->onePass = ONE_PASS_CANNOT_MATTER;
             }
         }
-        *read = gxm_maxf(*read, flat ? farZ : farZ + DEPTH_SLACK);
+        if (!flat) own.farthest += DEPTH_SLACK;
+        if (own.farthest <= *read) continue;
+        if (readCount < DEPTH_READS) reads[readCount++] = own;
+        else *read = own.farthest;
     }
 }
 

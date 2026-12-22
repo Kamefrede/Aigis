@@ -1490,25 +1490,46 @@ def drop_unseen(d):
 
 
 DEPTH_SLACK = 1e-5 / 2  # gxm.c DEPTH_SLACK, in clip z; the triangles hold window depth, half of it
+DEPTH_READS = 32
 
 
 def depth_reads(cap):
     """gxm.c depth_reads: walking each target backwards, a draw that tests and writes depth at one depth z (an Im2D draw whose triangles
-    are flat) drops its write when no later draw up to a depth clear tests a fragment farther than z; a mesh or Im3D draw tests at any
-    depth, an Im2D draw that is not flat DEPTH_SLACK past its farthest vertex. A two-pass FB_ONLY test then cannot matter (alpha_test_main)."""
+    are flat) drops its write when no later draw up to a depth clear tests a fragment farther than z on its pixels; a mesh or Im3D draw
+    tests everywhere at any depth, an Im2D draw over its vertices' box, DEPTH_SLACK past its farthest vertex when it is not flat, and
+    everywhere when DEPTH_READS boxes are kept already. A two-pass FB_ONLY test then cannot matter (alpha_test_main)."""
     farthest = {t: -math.inf for t in cap.targets}
+    reads = []
     for d in reversed(cap.draws):
         if d.kind == CLEAR:
             if d.depthWrite:
                 farthest[d.target] = -math.inf
+                reads = [r for r in reads if r[0] != d.target]
             continue
-        zs = [t[k] for t in d.triangles for k in (2, 5, 8)] if d.kind == IM2D else []
-        near, far = (min(zs), max(zs)) if zs else (-math.inf, math.inf)
+        if not (d.depthTest or d.date):
+            continue
+        if d.kind != IM2D:
+            farthest[d.target] = math.inf
+            continue
+        zs = [t[k] for t in d.triangles for k in (2, 5, 8)]
+        if not zs:
+            continue
+        xs, ys = ([t[k + a] for t in d.triangles for k in (0, 3, 6)] for a in (0, 1))
+        near, far, box = min(zs), max(zs), (min(xs), min(ys), max(xs), max(ys))
         flat = near == far
-        if d.depthTest and d.depthWrite and not d.date and flat and farthest[d.target] <= near:
+        slack = [2.0 / 448.0 * n for n in cap.targets[d.target]]
+        if d.depthTest and d.depthWrite and not d.date and flat and farthest[d.target] <= near and \
+           all(f <= near or t != d.target or box[2] + slack[0] <= b[0] or b[2] + slack[0] <= box[0] or
+               box[3] + slack[1] <= b[1] or b[3] + slack[1] <= box[1] for t, f, b in reads):
             d.depthWrite = 0
-        if d.depthTest or d.date:
-            farthest[d.target] = max(farthest[d.target], far if flat else far + DEPTH_SLACK)
+        if not flat:
+            far += DEPTH_SLACK
+        if far <= farthest[d.target]:
+            continue
+        if len(reads) < DEPTH_READS:
+            reads.append((d.target, far, box))
+        else:
+            farthest[d.target] = far
 
 
 def alpha_reads(cap):
