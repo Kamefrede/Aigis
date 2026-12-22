@@ -167,7 +167,18 @@ static int band_misses(const GxmSupportBand *band, int count, float margin, int 
         const uint16_t corner[2][3] = {{0, 2, 1}, {0, 3, 2}};
         float map[6], ga, gb;
         assert(gxm_support_map(W, H, (const float (*)[2])screen, (const float (*)[2])uv, corner, 2, margin, map, &ga, &gb));
-        for (int k = 0; k < count; k++) gxm_band_clip(&band[k], map, ga, gb, 480.0f, 272.0f, &corners[k * 4]);
+        for (int k = 0; k < count; k++) {
+            const float u0 = band[k].u0 - ga, u1 = band[k].u1 + ga, v0 = band[k].v0 - gb, v1 = band[k].v1 + gb;
+            const GxmFour u = {{u0, u1, u1, u0}}, v = {{v0, v0, v1, v1}};
+            const GxmCellClip clip = gxm_cell_clip(map, 480.0f, 272.0f);
+            const GxmFour x = gxm_cell_x(&clip, u, v), y = gxm_cell_y(&clip, u, v);
+            for (int i = 0; i < 4; i++) {
+                assert(x.at[i] == (map[0] + map[1] * u.at[i] + map[2] * v.at[i]) / 480.0f - 1.0f);
+                assert(y.at[i] == 1.0f - (map[3] + map[4] * u.at[i] + map[5] * v.at[i]) / 272.0f);
+                corners[k * 4 + i][0] = x.at[i];
+                corners[k * 4 + i][1] = y.at[i];
+            }
+        }
         for (int t = 0; t < 2; t++) {
             const float *p0 = screen[corner[t][0]], *p1 = screen[corner[t][1]], *p2 = screen[corner[t][2]];
             const float det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
@@ -198,8 +209,26 @@ static void blob(void)
         for (int x = 0; x < W; x++) sAlpha[y][x] = ((float)x - 31.5f) * ((float)x - 31.5f) + ((float)y - 34.5f) * ((float)y - 34.5f) < 26.0f * 26.0f;
 }
 
+/* gxm_over_half_width and _height against the division, for every significand (the exponent and the sign only scale both sides) and half
+ * the size of several targets. */
+static void divides_exactly(void)
+{
+    static const float halves[][2] = {{480.0f, 272.0f}, {240.0f, 136.0f}, {320.0f, 224.0f}, {341.5f, 1023.5f}};
+    for (unsigned h = 0; h < sizeof halves / sizeof *halves; h++) {
+        const float *by = halves[h];
+        const GxmFour half = gxm_four(by[0], by[1], 1.0f / by[0], 1.0f / by[1]);
+        for (uint32_t bits = 0x44000000u; bits < 0x44800000u; bits += 4u) {
+            GxmFour p;
+            for (uint32_t k = 0; k < 4; k++) memcpy(&p.at[k], &(uint32_t){bits + k}, sizeof *p.at);
+            const GxmFour x = gxm_over_half_width(p, half), y = gxm_over_half_height(p, half);
+            for (int k = 0; k < 4; k++) assert(x.at[k] == p.at[k] / by[0] && y.at[k] == p.at[k] / by[1]);
+        }
+    }
+}
+
 int main(void)
 {
+    divides_exactly();
     int shapes = 0;
     for (int shape = 0; shape < 7; shape++) {
         memset(sAlpha, 0, sizeof sAlpha);

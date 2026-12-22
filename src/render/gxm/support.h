@@ -22,6 +22,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "alphatest.h"
 
@@ -277,22 +278,86 @@ static inline int gxm_alpha_bands(const uint8_t *palette, const uint8_t *texels,
     return count;
 }
 
-/* A band grown by a in u and b in v (gxm_support_map), its four corners (u0, v0), (u1, v0), (u1, v1), (u0, v1) mapped to the target as
- * map[0] + map[1] u + map[2] v, into out in the clip space of a target 2 halfW by 2 halfH pixels: x / w * 2 - 1 to the bit, as doubling
- * commutes with rounding. Each sum and product once: the cut maps every band of every run each frame. */
-static inline void gxm_band_clip(const GxmSupportBand *band, const float map[6], float a, float b, float halfW, float halfH, float out[4][2])
+/* Four floats, a lane for each corner of a cell. */
+#ifdef __ARM_NEON
+typedef float32x4_t GxmFour;
+static inline GxmFour gxm_four(float a, float b, float c, float d) { return (float32x4_t){a, b, c, d}; }
+static inline GxmFour gxm_four_add(GxmFour a, GxmFour b) { return vaddq_f32(a, b); }
+static inline GxmFour gxm_four_sub(GxmFour a, GxmFour b) { return vsubq_f32(a, b); }
+/* The top 12 of each significand's 24 bits. */
+static inline GxmFour gxm_four_top(GxmFour a) { return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(a), vdupq_n_u32(0xfffff000u))); }
+/* a times lane k of by, and sum plus or minus that: ARMv7's VMLA and VMLS round the product, as the two operations do. */
+#define GXM_LANE(op, by, k, ...) ((k) < 2 ? op(__VA_ARGS__, vget_low_f32(by), (k) & 1) : op(__VA_ARGS__, vget_high_f32(by), (k) & 1))
+#define gxm_four_times(a, by, k) GXM_LANE(vmulq_lane_f32, by, k, a)
+#define gxm_four_plus(sum, a, by, k) GXM_LANE(vmlaq_lane_f32, by, k, sum, a)
+#define gxm_four_minus(sum, a, by, k) GXM_LANE(vmlsq_lane_f32, by, k, sum, a)
+#else
+typedef struct { float at[4]; } GxmFour;
+static inline GxmFour gxm_four(float a, float b, float c, float d) { return (GxmFour){{a, b, c, d}}; }
+static inline GxmFour gxm_four_add(GxmFour a, GxmFour b)
 {
-    const float u0 = band->u0 - a, u1 = band->u1 + a, v0 = band->v0 - b, v1 = band->v1 + b;
-    const float xu0 = map[0] + map[1] * u0, xu1 = map[0] + map[1] * u1, xv0 = map[2] * v0, xv1 = map[2] * v1;
-    const float yu0 = map[3] + map[4] * u0, yu1 = map[3] + map[4] * u1, yv0 = map[5] * v0, yv1 = map[5] * v1;
-    out[0][0] = (xu0 + xv0) / halfW - 1.0f;
-    out[0][1] = 1.0f - (yu0 + yv0) / halfH;
-    out[1][0] = (xu1 + xv0) / halfW - 1.0f;
-    out[1][1] = 1.0f - (yu1 + yv0) / halfH;
-    out[2][0] = (xu1 + xv1) / halfW - 1.0f;
-    out[2][1] = 1.0f - (yu1 + yv1) / halfH;
-    out[3][0] = (xu0 + xv1) / halfW - 1.0f;
-    out[3][1] = 1.0f - (yu0 + yv1) / halfH;
+    for (int k = 0; k < 4; k++) a.at[k] += b.at[k];
+    return a;
+}
+static inline GxmFour gxm_four_sub(GxmFour a, GxmFour b)
+{
+    for (int k = 0; k < 4; k++) a.at[k] -= b.at[k];
+    return a;
+}
+static inline GxmFour gxm_four_top(GxmFour a)
+{
+    uint32_t bits[4];
+    memcpy(bits, a.at, sizeof bits);
+    for (int k = 0; k < 4; k++) bits[k] &= 0xfffff000u;
+    memcpy(a.at, bits, sizeof bits);
+    return a;
+}
+static inline GxmFour gxm_four_times(GxmFour a, GxmFour by, int lane)
+{
+    for (int k = 0; k < 4; k++) a.at[k] *= by.at[lane];
+    return a;
+}
+static inline GxmFour gxm_four_plus(GxmFour sum, GxmFour a, GxmFour by, int lane) { return gxm_four_add(sum, gxm_four_times(a, by, lane)); }
+static inline GxmFour gxm_four_minus(GxmFour sum, GxmFour a, GxmFour by, int lane) { return gxm_four_sub(sum, gxm_four_times(a, by, lane)); }
+#endif
+
+/* Where a run's cells go: x and y at UV (0, 0) in pixels, their slopes (x by u, x by v, y by u, y by v), and half the target's width and
+ * height with one over each. In vectors, so a loop over the cells holds them in registers. */
+typedef struct {
+    GxmFour x0, y0, slope, half;
+} GxmCellClip;
+
+/* map: gxm_support_map's. */
+static inline GxmCellClip gxm_cell_clip(const float map[6], float halfW, float halfH)
+{
+    return (GxmCellClip){gxm_four(map[0], map[0], map[0], map[0]), gxm_four(map[3], map[3], map[3], map[3]), gxm_four(map[1], map[2], map[4], map[5]),
+                         gxm_four(halfW, halfH, 1.0f / halfW, 1.0f / halfH)};
+}
+
+/* p over lane `by` of half, to the bit, for a divisor of at most 12 significant bits (half a target's size): NEON has no division, and the
+ * VFP's takes 15 cycles a lane. p times the inverse is within two units of the last place of the quotient. What that leaves of p is exact in
+ * floats, as each half of its significand times the divisor fits 24 bits, and the part of a unit it adds is never near enough to a half
+ * to round the other way: a quotient by such a number is at least one over twice the divisor's significand from one. */
+#define GXM_OVER_HALF(name, by)                                                                                                                      \
+    static inline GxmFour name(GxmFour p, GxmFour half)                                                                                              \
+    {                                                                                                                                                \
+        const GxmFour near = gxm_four_times(p, half, (by) + 2), top = gxm_four_top(near);                                                            \
+        return gxm_four_plus(near, gxm_four_minus(gxm_four_minus(p, top, half, by), gxm_four_sub(near, top), half, by), half, (by) + 2);              \
+    }
+GXM_OVER_HALF(gxm_over_half_width, 0)
+GXM_OVER_HALF(gxm_over_half_height, 1)
+#undef GXM_OVER_HALF
+
+/* The clip-space x and y of a cell's corners at (u, v): pixels / size * 2 - 1 to the bit, as doubling commutes with rounding. */
+static inline GxmFour gxm_cell_x(const GxmCellClip *c, GxmFour u, GxmFour v)
+{
+    const GxmFour pixels = gxm_four_plus(gxm_four_plus(c->x0, u, c->slope, 0), v, c->slope, 1);
+    return gxm_four_sub(gxm_over_half_width(pixels, c->half), gxm_four(1.0f, 1.0f, 1.0f, 1.0f));
+}
+static inline GxmFour gxm_cell_y(const GxmCellClip *c, GxmFour u, GxmFour v)
+{
+    const GxmFour pixels = gxm_four_plus(gxm_four_plus(c->y0, u, c->slope, 2), v, c->slope, 3);
+    return gxm_four_sub(gxm_four(1.0f, 1.0f, 1.0f, 1.0f), gxm_over_half_height(pixels, c->half));
 }
 
 #endif
