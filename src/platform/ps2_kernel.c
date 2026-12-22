@@ -56,7 +56,7 @@ void func_005033e0(int arg0) {
  * the call, else 0. DI clears the bit and EI sets it. The port runs one host thread with
  * no interrupt dispatch, so only this flag is modelled. It starts enabled, as the kernel
  * leaves it after boot [INFERENCE: the boot path sets no state, so enabled is the default]. */
-static uint32_t ps2_intr_enabled = 1;
+uint32_t ps2_intr_enabled = 1;   /* H_ChkMem_* switch it in line (config/mirror_fixes.txt) */
 
 int32_t func_0050d3a0(void) {
     int32_t was = ps2_intr_enabled != 0;
