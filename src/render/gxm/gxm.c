@@ -5708,23 +5708,36 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
     }
 }
 
+/* The vertices of triangle i of a draw's indices. */
+static void triangle_at(SceGxmPrimitiveType primitive, const uint16_t *order, uint32_t i, uint32_t corner[3])
+{
+    const uint32_t first = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? i * 3 : i;
+    corner[0] = order[primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? 0 : first];
+    corner[1] = order[first + 1];
+    corner[2] = order[first + 2];
+}
+
 /* P3GXM_HAZE_LOWRES: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, its program the
  * texture alone, with one w > 0 at the three vertices of each triangle (haze_area), as a cut draw (cut_to_cells) has; or one blended
- * Cs * As + Cd, or Cd - Cs * As. The composite writes no alpha, so only a cut over-blended or subtracted draw, which restore_alpha follows, may
+ * Cs * As + Cd, which may be an Im2D draw (Armageddon's 21 glows), or Cd - Cs * As. The composite writes no alpha, so only a cut over-blended or subtracted draw, which restore_alpha follows, may
  * write one a later draw reads. */
 static int haze_draw(const Draw *d)
 {
     const unsigned variant = d->blend == 4 ? FP_TEXTURE | FP_SUBTRACT : FP_TEXTURE;
-    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) || !d->depthTest || d->depthWrite ||
+    const int particles = d->kind == IM3D && d->primitive == SCE_GXM_PRIMITIVE_TRIANGLES && (d->blend == 1 || d->blend == 2 || d->blend == 4);
+    const int glow = d->kind == IM2D && d->primitive != SCE_GXM_PRIMITIVE_LINES && d->blend == 2;
+    if ((!particles && !glow) || !d->depthTest || d->depthWrite ||
         d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || d->variant[0] != variant)
         return 0;
     if (d->cellRuns != 0) return d->blend != 2 || !d->restoreAlpha;
     if (!d->alphaUnread) return 0;
     const ImVertex *v = d->vertices;
-    for (uint32_t i = 0; i + 2 < d->indexCount; i += 3)
-        if (!(v[d->indices[i]].pos[3] > 0.0f) || v[d->indices[i + 1]].pos[3] != v[d->indices[i]].pos[3] ||
-            v[d->indices[i + 2]].pos[3] != v[d->indices[i]].pos[3])
-            return 0;
+    for (uint32_t i = 0; i < triangle_count(d->primitive, d->indexCount); i++) {
+        uint32_t corner[3];
+        triangle_at(d->primitive, d->indices, i, corner);
+        const float w = v[corner[0]].pos[3];
+        if (!(w > 0.0f) || v[corner[1]].pos[3] != w || v[corner[2]].pos[3] != w) return 0;
+    }
     return 1;
 }
 
@@ -5735,14 +5748,11 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
 {
     const ImVertex *v = d->vertices;
     const float texW = (float)sceGxmTextureGetWidth(&d->texture), texH = (float)sceGxmTextureGetHeight(&d->texture);
-    const uint16_t *order = d->indices;
-    const SceGxmPrimitiveType primitive = d->primitive;
-    const uint32_t triangles = triangle_count(primitive, d->indexCount);
+    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     float all = 0.0f;
     for (uint32_t i = 0; i < triangles; i++) {
-        const uint32_t corner[3] = {primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[i],
-                                    primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3 + 1] : order[i + 1],
-                                    primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[i * 3 + 2] : order[i + 2]};
+        uint32_t corner[3];
+        triangle_at(d->primitive, d->indices, i, corner);
         float x[3], y[3], u[3], t[3];
         for (int k = 0; k < 3; k++) {
             const ImVertex *p = &v[corner[k]];
@@ -5868,11 +5878,13 @@ static void segment_add_whole(HazeSegment *s, const Draw *d)
 {
     const ImVertex *v = d->vertices;
     const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
-    const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
-    for (uint32_t i = 0; i + 2 < count; i += 3) {
+    const uint32_t triangles = triangle_count(d->primitive, d->seen != NULL ? d->seenCount : d->indexCount);
+    for (uint32_t i = 0; i < triangles; i++) {
+        uint32_t corner[3];
+        triangle_at(d->primitive, kept, i, corner);
         float x[3], y[3];
         for (int k = 0; k < 3; k++) {
-            const float *p = v[kept[i + (uint32_t)k]].pos;
+            const float *p = v[corner[k]].pos;
             x[k] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH;
             y[k] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
         }
@@ -5976,9 +5988,12 @@ static float nearer_pixels(unsigned segment)
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
-        for (uint32_t k = 0; k + 2 < d->indexCount; k += 3) {
+        const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
+        for (uint32_t k = 0; k < triangles; k++) {
+            uint32_t corner[3];
+            triangle_at(d->primitive, d->indices, k, corner);
             const ImVertex *v = d->vertices;
-            const float *a = v[d->indices[k]].pos, *b = v[d->indices[k + 1]].pos, *c = v[d->indices[k + 2]].pos;
+            const float *a = v[corner[0]].pos, *b = v[corner[1]].pos, *c = v[corner[2]].pos;
             const float area = fabsf((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (a[3] * a[3]);
             all += area;
             if (a[2] / a[3] < far) nearer += area;
@@ -6051,11 +6066,14 @@ static float haze_redrawn(unsigned segment)
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
         float redrawn = 0.0f, all = 0.0f;
-        for (uint32_t k = 0; k + 2 < d->indexCount; k += 3) {
+        const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
+        for (uint32_t k = 0; k < triangles; k++) {
+            uint32_t corner[3];
+            triangle_at(d->primitive, d->indices, k, corner);
             const ImVertex *v = d->vertices;
             float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, x[3], y[3], z = INFINITY;
             for (int c = 0; c < 3; c++) {
-                const float *p = v[d->indices[k + (uint32_t)c]].pos;
+                const float *p = v[corner[c]].pos;
                 x[c] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH;
                 y[c] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
                 z = gxm_minf(z, p[2] / p[3]);
@@ -6125,14 +6143,12 @@ static float haze_frame_ns(void)
     return gxm_haze_frame_ns(&f);
 }
 
-/* What drawing a segment's layers against the solids' depth on the haze target can save (hazedepth.h), 0 unless each adds or each subtracts, so that
- * their order does not show and what one depth hides of them is left out of their sum. */
+/* What drawing a segment's layers against the solids' depth on the haze target can save (hazedepth.h). The layers keep the order recorded there, so
+ * one blended over the others covers what it covers at full size, and what a solid hides of any is left out before the next. */
 static float segment_depth_gain(unsigned segment)
 {
     HazeSegment *s = &sSegments[segment - 1u];
     if (BENCH_ASKS(hazeNoDepth)) return 0.0f;
-    for (unsigned i = s->first; i < s->end; i++)
-        if (sDraws[i].segment == segment && sDraws[i].blend == 1) return 0.0f;
     const float nearer = nearer_pixels(segment) * haze_weight(s);
     if (gxm_haze_depth_gain(nearer, 0, 0) < GXM_HAZE_DEPTH_KEEP_NS) return 0.0f;
     uint16_t box[4];

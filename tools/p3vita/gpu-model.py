@@ -133,7 +133,7 @@ HAZE_REDRAW_NS = 1.0
 HAZE_SOLID_NS = 2.0e3
 HAZE_INDEX_NS = 25.0
 HAZE_DEPTH_LEAST_NS = 1.0e6
-HAZE_HEAVY_NS = 26.0e6
+HAZE_HEAVY_NS = 21.0e6
 HAZE_TILE = 32
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
@@ -2641,19 +2641,25 @@ def pair_passes(cap, d, groups, kinds, program, blend, features):
     return out
 
 
+def haze_list(d):
+    """An Im draw's triangles as a list: (indices, clip-space positions)."""
+    prim, idx, pos = d.im_order
+    return [k for t in triangle_corners(prim, list(idx)) for k in t], pos
+
+
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
-    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd. No
-    later draw reads its alpha, but a cut over-blended or subtracted one's."""
+    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd, which may
+    be an Im2D draw. No later draw reads its alpha, but a cut over-blended or subtracted one's."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
-    if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2, 4) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
+    if not (d.kind == IM3D and d.im_list is not None and d.blend in (1, 2, 4) or d.kind == IM2D and d.im_order[0] != 1 and d.blend == 2) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
     if d.cells is not None:
         return d.blend != 2 or not d.restore
     if not d.alpha_unread:
         return False
-    idx, pos = d.im_list[0], d.im_list[1]
+    idx, pos = haze_list(d)
     return all(pos[idx[i]][3] > 0.0 and pos[idx[i + 1]][3] == pos[idx[i]][3] == pos[idx[i + 2]][3] for i in range(0, len(idx) - 2, 3))
 
 
@@ -2691,13 +2697,11 @@ class Segment:
         return solids
 
     def depth_gain(self, cap):
-        """gxm.c segment_depth_gain: what the solids' depth can save of the segment, 0 unless it only adds or only subtracts; and the solids."""
+        """gxm.c segment_depth_gain: what the solids' depth can save of the segment; and the solids."""
         layers = [cap.draws[n] for n in self.members]
-        if any(d.blend == 1 for d in layers):
-            return 0.0, []
         far, nearer, area = haze_depth(layers), 0.0, 0.0
         for d in layers:
-            idx, pos = d.im_list[0], d.im_list[1]
+            idx, pos = haze_list(d)
             for i in range(0, len(idx) - 2, 3):
                 a, b, c = (pos[idx[i + k]] for k in range(3))
                 size = abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (a[3] * a[3])
@@ -2714,7 +2718,7 @@ class Segment:
         farthest layer, a subtracted one's by its weight."""
         layers = [cap.draws[n] for n in self.members]
         far = 2.0 * haze_depth(layers) - 1.0
-        far_w = max(d.im_list[1][k][3] for d in layers for k in d.im_list[0])
+        far_w = max(pos[k][3] for idx, pos in map(haze_list, layers) for k in idx)
         tiles = {}
         for solid in self.find_solids(cap):
             boxes, share = nearer_boxes(solid, far, far_w)
@@ -2995,8 +2999,10 @@ def box_triangles(box, depth):
 
 def batches(d):
     """gxm.c batches: a cut draw whose every run is a flat rectangle of UV in one colour, not culled."""
+    if d.cells is None:
+        return False
     idx, _, _, col = d.im_list
-    return d.cells is not None and d.flat_runs and all(len({tuple(col[k]) for k in idx[a * 3:b * 3]}) == 1 for a, b in d.cell_runs)
+    return d.flat_runs and all(len({tuple(col[k]) for k in idx[a * 3:b * 3]}) == 1 for a, b in d.cell_runs)
 
 
 def add_batched(out, d, before, scale, **state):
@@ -3033,7 +3039,7 @@ def strips(d):
 
 def haze_depth(group):
     """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of a segment's draws, which no fragment of theirs passes."""
-    return max(p[2] / p[3] * 0.5 + 0.5 for d in group for p in (d.im_list[1][k] for k in d.im_list[0])
+    return max(p[2] / p[3] * 0.5 + 0.5 for idx, pos in map(haze_list, group) for p in (pos[k] for k in idx)
                if p[3] > 0.0)
 
 

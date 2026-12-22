@@ -192,9 +192,11 @@ static inline float gxm_haze_frame_ns(const GxmHazeFrame *f)
 }
 
 /* A quarter-size depth test leaves steps of 4 pixels on the outlines of solids, so it is taken when the frame is heavy without it: from
- * GXM_HAZE_HEAVY_NS on (every capture gpu-model.py puts under 24 ms so is under it), until GXM_HAZE_CALM_FRAMES frames in a row are GXM_HAZE_CALM_NS or less. A replayed frame starts from {0}. */
-#define GXM_HAZE_HEAVY_NS 26.0e6f
-#define GXM_HAZE_CALM_NS 23.0e6f
+ * GXM_HAZE_HEAVY_NS on, until GXM_HAZE_CALM_FRAMES frames in a row are GXM_HAZE_CALM_NS or less.
+ * The estimate reads up to 5.5 ms low (Dreamfest: 22.7 for 28.2), so the line is under the 24 ms a frame may cost: of the 75 captures with such smoke,
+ * the 35 at or over it cost 24.1 ms or more in gpu-model.py, but one at 23.2. A replayed frame starts from {0}. */
+#define GXM_HAZE_HEAVY_NS 21.0e6f
+#define GXM_HAZE_CALM_NS 19.0e6f
 #define GXM_HAZE_CALM_FRAMES 30u
 typedef struct { uint8_t soft, calm; } GxmHazeHold;
 static inline int gxm_haze_soft(GxmHazeHold *h, float frameNs)

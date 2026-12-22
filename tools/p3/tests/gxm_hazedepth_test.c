@@ -83,15 +83,17 @@ int main(void)
 
     /* gxm.c's own counts: l-kyoto-1710 is heavy with its smoke redrawn, e-yukari-3659 is not. */
     const GxmHazeFrame kyoto = {188, 1.52e6f, 5.94e6f, 0.52e6f, 17.09e6f, 16.99e6f}, yukari = {70, 2.08e6f, 6.37e6f, 1.04e6f, 4.57e6f, 0.85e6f};
-    GxmHazeHold one = {0}, two = {0};
+    const GxmHazeFrame dreamfest = {165, 3.03e6f, 5.2e6f, 0.52e6f, 3.39e6f, 2.5e6f}; /* gpu-model.py's: 28.2 ms, estimated at 22.7 */
+    GxmHazeHold one = {0}, two = {0}, three = {0};
+    assert(gxm_haze_soft(&three, gxm_haze_frame_ns(&dreamfest)));
     assert(gxm_haze_soft(&one, gxm_haze_frame_ns(&kyoto)) && !gxm_haze_soft(&two, gxm_haze_frame_ns(&yukari)));
 
     /* Once soft, a frame just under the line stays soft; so does one far under it, until enough have come in a row. */
-    for (int i = 0; i < 100; i++) assert(gxm_haze_soft(&one, 25.0e6f));
-    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 20.0e6f));
-    assert(gxm_haze_soft(&one, 25.0e6f));
-    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 20.0e6f));
-    assert(!gxm_haze_soft(&one, 20.0e6f) && !gxm_haze_soft(&one, 25.0e6f));
+    for (int i = 0; i < 100; i++) assert(gxm_haze_soft(&one, 20.0e6f));
+    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 18.0e6f));
+    assert(gxm_haze_soft(&one, 20.0e6f));
+    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 18.0e6f));
+    assert(!gxm_haze_soft(&one, 18.0e6f) && !gxm_haze_soft(&one, 20.0e6f));
     printf("gxm_hazedepth_test: ok\n");
     return 0;
 }
