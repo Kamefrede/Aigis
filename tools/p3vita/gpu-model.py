@@ -2100,6 +2100,33 @@ def map_box(triangles, size):
     return tuple(box)
 
 
+def quad_rewrites(d, size, box):
+    """gxm.c quad_rewrites and cover.h gxm_quad_holds: a quad turned any way, a layer cut to its stamp's support too, writes alpha at every
+    pixel of the box, which lies a pixel or more inside its four edges."""
+    if d.kind != IM2D or box[2] <= box[0] or box[3] <= box[1] or d.date or d.feedback or d.cut == "stamp" or d.depthTest or not (d.mask_all or d.mask_alpha) or \
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0:
+        return False
+    prim, idx, pos = d.im_order
+    corners = triangle_corners(prim, idx) if prim != 1 else []
+    if len(corners) != 2 or any(not pos[k][3] > 0.0 for t in corners for k in t):
+        return False
+    first, second = ([pos[k] for k in t] for t in corners)
+    alone, other = [p for p in first if p not in second], [p for p in second if p not in first]
+    if len(alone) != 1 or len(other) != 1:
+        return False
+    at = first.index(alone[0])
+    quad = [((p[0] / p[3] + 1.0) * 0.5 * size[0], (1.0 - p[1] / p[3]) * 0.5 * size[1])
+            for p in (alone[0], first[(at + 1) % 3], other[0], first[(at + 2) % 3])]
+    turn = (quad[1][0] - quad[0][0]) * (quad[3][1] - quad[0][1]) - (quad[3][0] - quad[0][0]) * (quad[1][1] - quad[0][1])
+    side = 1.0 if turn > 0.0 else -1.0
+    for e in range(4):
+        (ax, ay), (bx, by) = quad[e], quad[(e + 1) % 4]
+        margin = abs(bx - ax) + abs(by - ay)
+        if margin == 0.0 or any(side * ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) < margin for x in (box[0], box[2]) for y in (box[1], box[3])):
+            return False
+    return True
+
+
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
@@ -2148,6 +2175,7 @@ def alpha_reads(cap):
                 break
             rewrites = a[1].get(missing ^ 3) == ends
             a[1][missing] = ends
+        rewrites = rewrites or quad_rewrites(d, (w, h), a[0])
         rect = None if rewrites else rect_pixels(d, (w, h))
         if rect is not None and len(a[2]) < RECTS:
             a[2].append(rect)

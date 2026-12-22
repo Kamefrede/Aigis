@@ -2891,6 +2891,24 @@ static int rect_pixels(const Draw *d, uint16_t box[4])
     return quad_pixels(d, box);
 }
 
+/* 1 when draw d writes alpha at every pixel of the box, as a quad turned any way (gxm_quad_holds). A layer cut to its stamp's support does too: it is
+ * drawn again outside it for its alpha, unless a later draw rewrites that. Nyx' spell ends its frame with such a layer, larger than the
+ * screen: the alpha of all the smoke before it, some 160 draws written again (restore_alpha), was never read. */
+static int quad_rewrites(const Draw *d, const uint16_t box[4])
+{
+    if (box[2] <= box[0] || box[3] <= box[1] || d->kind != IM2D || d->date || d->feedback || d->clip == CLIP_STAMP || d->testMode != ALPHA_TEST_OFF || d->depthTest ||
+        (d->mask != SCE_GXM_COLOR_MASK_ALL && d->mask != SCE_GXM_COLOR_MASK_A) || triangle_count(d->primitive, d->indexCount) != 2)
+        return 0;
+    uint16_t corner[2][3];
+    triangle_corners(d->primitive, d->indices, d->indexCount, corner);
+    const ImVertex *v = d->vertices;
+    const float *const p[6] = {v[corner[0][0]].pos, v[corner[0][1]].pos, v[corner[0][2]].pos,
+                               v[corner[1][0]].pos, v[corner[1][1]].pos, v[corner[1][2]].pos};
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    return gxm_quad_holds(p, (float)width, (float)height, box);
+}
+
 /* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
  * empty when x1 <= x0, and the same as boxes of tiles, which leave out what lies between two shadows); the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover together
  * rewrites them all at the earlier one); and the rectangles drawn since the last read (rect_pixels: a set of them that holds the box
@@ -2932,6 +2950,7 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->corners |= (uint8_t)(1u << corner[t].missing);
     }
     uint16_t rect[4];
+    rewrites = rewrites || quad_rewrites(d, a->read);
     if (!rewrites && a->rects.count < GXM_BOXES && rect_pixels(d, rect)) rewrites = gxm_boxes_add(&a->rects, rect, a->read);
     if (rewrites) {
         memset(a->read, 0, sizeof a->read);

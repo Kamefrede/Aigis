@@ -155,6 +155,42 @@ static inline int gxm_rect_pixels(const float *const p[6], float w, float h, uin
     return box[2] > box[0] && box[3] > box[1];
 }
 
+/* 1 when two screen triangles that share an edge, their other corners on either side of it, hold every pixel of the box (x0, y0, x1, y1, ends
+ * exclusive), whatever way their quad is turned: the box lies a pixel or more inside each of the quad's four edges, and what is inside all
+ * four is inside the quad, bent inward or not. The GPU gives each pixel centre on the shared edge to one of the two. */
+static inline int gxm_quad_holds(const float *const p[6], float w, float h, const uint16_t box[4])
+{
+    float at[6][2];
+    for (int k = 0; k < 6; k++) {
+        if (!(p[k][3] > 0.0f)) return 0;
+        at[k][0] = (p[k][0] / p[k][3] + 1.0f) * 0.5f * w;
+        at[k][1] = (1.0f - p[k][1] / p[k][3]) * 0.5f * h;
+    }
+    int alone[2] = {-1, -1}, shared = 0;
+    for (int t = 0; t < 2; t++) {
+        for (int k = 0; k < 3; k++) {
+            int met = 0;
+            for (int j = 0; j < 3; j++) met |= memcmp(p[t * 3 + k], p[(1 - t) * 3 + j], 4 * sizeof(float)) == 0;
+            if (met) shared++;
+            else alone[t] = t * 3 + k;
+        }
+    }
+    if (shared != 4 || alone[0] < 0 || alone[1] < 0) return 0;
+    const int first = alone[0], next = (first + 1) % 3, last = (first + 2) % 3;
+    const float *quad[4] = {at[first], at[next], at[alone[1]], at[last]};
+    const float turn = (quad[1][0] - quad[0][0]) * (quad[3][1] - quad[0][1]) - (quad[3][0] - quad[0][0]) * (quad[1][1] - quad[0][1]);
+    const float side = turn > 0.0f ? 1.0f : -1.0f;
+    for (int e = 0; e < 4; e++) {
+        const float *a = quad[e], *b = quad[(e + 1) & 3];
+        const float dx = b[0] - a[0], dy = b[1] - a[1], margin = fabsf(dx) + fabsf(dy);
+        for (int c = 0; c < 4; c++) {
+            const float x = (float)box[(c & 1) * 2], y = (float)box[(c >> 1) * 2 + 1];
+            if (!(side * (dx * (y - a[1]) - dy * (x - a[0])) >= margin)) return 0;
+        }
+    }
+    return 1;
+}
+
 /* 1 when a triangle draw reaches no pixel: its count vertices, clip x, y, z, w at the start of every stride bytes, all lie at or beyond one
  * same side of the view. x + w and its like are linear, so every point between them does too, whatever the sign of w. */
 static inline int gxm_clip_outside(const void *vertices, size_t stride, uint32_t count)
