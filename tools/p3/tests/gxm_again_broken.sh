@@ -20,7 +20,7 @@ variants=(
   "a fogged layer@ | d->depthWrite | d->fog) &&@ | d->depthWrite) &&"
   "a layer with a factor@d->fix == 1.0f && d->seen == NULL && textured@d->seen == NULL && textured"
   "a layer writing alpha alone@ && d->mask == SCE_GXM_COLOR_MASK_ALL && d->clip == CLIP_NONE &&@ && d->clip == CLIP_NONE &&"
-  "a layer fused already@d->feedback | d->fused | d->alphaAlone | d->cellRuns@d->feedback | d->alphaAlone | d->cellRuns"
+  "a layer fused already@d->fused | d->alphaAlone | d->cellRuns@d->alphaAlone | d->cellRuns"
   "halves that overlap@if (!gxm_rect_pixels(p, (float)width, (float)height, box)) continue;@(void)box;"
   "halves not taken@sDraws[i].indexCount) == 1u ? 2u : 1u@sDraws[i].indexCount) == 1u ? 1u : 1u"
   "the second half's pass left@sDraws[k + count].fused = FUSED_AGAIN@sDraws[i + count].fused = FUSED_AGAIN"

@@ -939,27 +939,6 @@ static const char kDateSource[] =
     "    col = (unsigned char4)float4(rgb + 0.5f, f * 255.0f + 0.5f);\n"
     "}\n";
 
-/* An Im2D draw whose texture is the frame raster sampled 1:1 (each fragment reads the pixel it covers), by the native colour read: the frame
- * so far with no scene split or copy. GS ALPHA 0x58 Cs * Ad + Cd with Cs = Cd * vertex colour (MODULATE), blending off; the GS writes As. */
-static const char kFeedbackSource[] =
-    "varying in __regformat unsigned char4 dst : FRAGCOLOR;\n"
-    "varying out __regformat unsigned char4 col : COLOR;\n"
-    "void __nativecolor main(float4 vcol : TEXCOORD2)\n"
-    "{\n"
-    "    float4 d = float4(dst);\n"
-    "    float4 s = d * saturate(vcol);\n"
-    "    float3 rgb = min(d.rgb + s.rgb * (d.a / 255.0f), 255.0f);\n"
-    "    col = (unsigned char4)float4(rgb + 0.5f, s.a + 0.5f);\n"
-    "}\n";
-
-/* A feedback draw with the draw before it that wrote the alpha it reads (fuse_pairs), as one draw: Cd * Cv * Ad + Cd is this source times the
- * destination plus the destination (kBrighten), and its alpha the feedback's As. No fragment reads the frame, and the frame is shaded once. */
-static const char kBrightenSource[] =
-    "float4 main(float4 col : TEXCOORD2, float4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3, uniform sampler2D stampTex) : COLOR\n"
-    "{\n"
-    "    return saturate(col) * (tex2D(stampTex, stampUv).a * stampCol.a);\n"
-    "}\n";
-
 /* A cut fused pair adding Cs * Ad with the one-colour flash that adds over the whole screen after it (fold_flashes), as one draw inside the
  * stamp's support: Cs * Ad + flash, blended ONE, ONE (Draw.blend 3), and the flash's alpha, which it wrote last. flash holds the flash's
  * colour times its alpha, and its alpha. The sum rounds to a byte once instead of twice: a pixel may differ by one level. */
@@ -1131,6 +1110,9 @@ static void index_remove(uint32_t index)
 /* PSMT8 and PSMT4 rasters become GXM P8 and P4 with their palettes: an 8-bit texel reads CLUT entry csm1(index) (bits 3 and 4 swapped), so the
  * palette is reordered once here, and its alpha doubled, as p4gl_raster.c paletteEntry does. Other formats are not in date94 and are reported. */
 static int sFrameAsset[MAX_ASSETS];
+/* The game's one frame raster is the display raster, the frame presented last (RpSkyGetDisplayBufferRaster). RenderWare makes its TEX0 with
+ * TCC 0 (rwcore.c FUN_004e3320), so the GS reads its colour alone and its As is the vertex's: the alpha in the surface is never read. */
+#define FRAME_FORMAT SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR
 /* The replay's stand-in for a frame raster: a copy of the main surface (white until a variant fills it), and the first draw sampling it. */
 static uint32_t *sFrameCopy;
 static unsigned sFrameDraw = ~0u;
@@ -1366,7 +1348,7 @@ enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
 /* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
 enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
 /* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
-enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK, FUSED_FLASH, FUSED_TWICE, FUSED_AGAIN };
+enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_FLASH, FUSED_TWICE, FUSED_AGAIN };
 
 typedef GxmImVertex ImVertex;
 
@@ -1395,7 +1377,6 @@ typedef struct {
     uint8_t failRgbOnly;
     uint8_t onePass; /* alphatest.h ONE_PASS_*: why TEST_1's test is not drawn */
     uint8_t pass; /* 0 the main target; n: sPass[n], a camera-texture target's scene */
-    uint8_t feedback; /* an Im2D draw sampling the frame raster 1:1, drawn by the native colour read (kFeedbackSource) */
     float alphaThreshold; /* a fragment passes the alpha test when its alpha >= this */
     SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
     uint8_t dual;        /* MESH: how dualTexture is blended on texture in the one draw (DUAL_OVER, DUAL_ADD: kDualSource), or DUAL_NONE */
@@ -1680,10 +1661,12 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
             told[asset % MAX_ASSETS] = 1;
             say("p3replay: raster asset %u samples the frame presented last\n", (unsigned)asset);
         }
-        if (sceGxmTextureInitLinearStrided(&t, sLiveMem[sLiveBuffer], SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+        if (sceGxmTextureInitLinearStrided(&t, sLiveMem[sLiveBuffer], FRAME_FORMAT, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+        *alphaMin = 1.0f;
     } else if (slot >= 0 && sFrameAsset[slot] && !sLive && sFrameCopy != NULL) {
         if (sFrameDraw == ~0u) sFrameDraw = sDrawCount - 1;
-        if (sceGxmTextureInitLinearStrided(&t, sFrameCopy, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+        if (sceGxmTextureInitLinearStrided(&t, sFrameCopy, FRAME_FORMAT, WIDTH, HEIGHT, WIDTH * 4) < 0) return sWhite;
+        *alphaMin = 1.0f;
     } else if (slot < 0 || !sHasTexture[slot]) {
         static uint8_t told[MAX_ASSETS];
         if (asset != P4PKT_NONE && !told[asset % MAX_ASSETS]) {
@@ -2553,29 +2536,6 @@ static int gxm_primitive(uint32_t gl, SceGxmPrimitiveType *out)
     }
 }
 
-/* 1 when an Im2D draw samples a frame raster at the pixel each fragment covers: every vertex's UV is its canvas position over the canvas, to a
- * GS subpixel (1/16). Only GS ALPHA 0x58 with every fragment and channel written is drawn this way; another frame-raster draw is reported
- * and still samples the frame presented last on the live path. */
-static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvasH)
-{
-    const int slot = asset_slot(im->state.texture);
-    if (slot < 0 || !sFrameAsset[slot]) return 0;
-    int oneToOne = 1;
-    for (uint32_t i = 0; i < im->vertexCount; i++) {
-        const float *f = (const float *)((const uint8_t *)(im + 1) + i * im->vertexSize);
-        if (fabsf(f[4] * canvasW - f[0]) > 1.0f / 16.0f || fabsf(f[5] * canvasH - f[1]) > 1.0f / 16.0f) oneToOne = 0;
-    }
-    /* TEST_1 off, or ATST NEVER with AFAIL FB_ONLY (date94's 0x1001): every fragment writes colour, none writes Z (new_draw clears depthWrite) */
-    const uint32_t test = im->state.test1;
-    const int colourEveryFragment = (test & 1u) == 0u || (((test >> 1) & 7u) == 0u && ((test >> 12) & 3u) == 1u);
-    const int drawable = oneToOne && (im->state.alpha1 & 0xffu) == 0x58u && colourEveryFragment && im->state.frameMask == 0u;
-    static int told;
-    if (!drawable && !told++)
-        say("p3replay: a frame-raster draw (ALPHA 0x%x, TEST 0x%x, FBMSK 0x%x, %s) samples the frame presented last\n", (unsigned)im->state.alpha1,
-            (unsigned)im->state.test1, (unsigned)im->state.frameMask, oneToOne ? "1:1" : "not 1:1");
-    return drawable;
-}
-
 /* Alpha-support clipping. date94's DistortParticle effect (mdlEffect.c) draws each particle as a pair of Im2D quads over the same pixels:
  * a stamp that writes destination alpha alone (FBMSK 0x00FFFFFF), Ad = As, from a soft blob whose texels are zero over a third of the quad,
  * then a layer blended by that alpha: GS ALPHA 0x54 (Cs - Cd) * Ad + Cd, 0x58 Cs * Ad + Cd or 0x52 Cd - Cs * Ad. Where all four bilinear
@@ -2639,24 +2599,24 @@ static int same_triangles(const Draw *a, const Draw *b)
     return 1;
 }
 
-/* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before) or a feedback draw. */
+/* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before). */
 static int reads_dest_alpha(const Draw *d)
 {
-    return (d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp && !d->feedback;
+    return (d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp;
 }
 
 /* The pair's layer when d follows a stamp with a support polygon; then d's own polygon when d is a stamp candidate. */
 /* An Im2D draw that writes alpha alone, at every pixel it covers. */
 static int writes_alpha_alone(const Draw *d)
 {
-    return d->kind == IM2D && d->mask == SCE_GXM_COLOR_MASK_A && d->testMode == ALPHA_TEST_OFF && !d->depthWrite && !d->date && !d->feedback;
+    return d->kind == IM2D && d->mask == SCE_GXM_COLOR_MASK_A && d->testMode == ALPHA_TEST_OFF && !d->depthWrite && !d->date;
 }
 
 static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
 {
     Draw *stamp = sDrawCount >= 2 ? &sDraws[sDrawCount - 2] : NULL;
     if (stamp != NULL && writes_alpha_alone(stamp) && stamp->pass == d->pass && (d->blend == 5 || d->blend == 6 || d->blend == 7) &&
-        d->kind == IM2D && d->testMode == ALPHA_TEST_OFF && !d->depthWrite && !d->date && !d->feedback && d->depthTest == stamp->depthTest &&
+        d->kind == IM2D && d->testMode == ALPHA_TEST_OFF && !d->depthWrite && !d->date && d->depthTest == stamp->depthTest &&
         same_triangles(stamp, d)) {
         d->afterStamp = 1;
         if (stamp->supportPolygon != NULL && stamp->clip == CLIP_NONE) {
@@ -2757,7 +2717,7 @@ static const GxmSupportBand *dead_bands(int slot, int dead, int texW, int texH, 
 static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, int anyAlpha)
 {
     const int slot = asset_slot(texture);
-    if (d->kind == MESH || d->feedback || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
+    if (d->kind == MESH || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
         d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 ||
         sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
         return;
@@ -2856,7 +2816,7 @@ static void keep_seen_runs(Draw *d)
  * two triangles with no depth test, no alpha test and no stencil cut. Returns how many; 0 for any other draw. */
 static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
 {
-    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
+    if (d->kind != IM2D || d->date || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
     const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     if (triangles == 0 || triangles > 2) return 0;
     uint16_t corner[2][3];
@@ -2887,7 +2847,7 @@ static int quad_pixels(const Draw *d, uint16_t box[4])
  * would take, of two triangles making a rectangle. boss-2916 darkens the whole screen after the guardian's haze with 56 such tiles. */
 static int rect_pixels(const Draw *d, uint16_t box[4])
 {
-    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
+    if (d->kind != IM2D || d->date || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
     return quad_pixels(d, box);
 }
 
@@ -2896,7 +2856,7 @@ static int rect_pixels(const Draw *d, uint16_t box[4])
  * screen: the alpha of all the smoke before it, some 160 draws written again (restore_alpha), was never read. */
 static int quad_rewrites(const Draw *d, const uint16_t box[4])
 {
-    if (box[2] <= box[0] || box[3] <= box[1] || d->kind != IM2D || d->date || d->feedback || d->clip == CLIP_STAMP || d->testMode != ALPHA_TEST_OFF || d->depthTest ||
+    if (box[2] <= box[0] || box[3] <= box[1] || d->kind != IM2D || d->date || d->clip == CLIP_STAMP || d->testMode != ALPHA_TEST_OFF || d->depthTest ||
         (d->mask != SCE_GXM_COLOR_MASK_ALL && d->mask != SCE_GXM_COLOR_MASK_A) || triangle_count(d->primitive, d->indexCount) != 2)
         return 0;
     uint16_t corner[2][3];
@@ -2959,9 +2919,9 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->rects.count = 0;
     }
     /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments), and so does an Im draw
-     * blended by Ad, other than a stamp's layer (im_box); a feedback draw and a mesh draw blended by Ad wherever they land. */
+     * blended by Ad, other than a stamp's layer (im_box); a mesh draw blended by Ad wherever it lands. */
     const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
-    if (!readsBox && !d->feedback && !reads_dest_alpha(d)) return;
+    if (!readsBox && !reads_dest_alpha(d)) return;
     const uint16_t *read = readsBox ? d->box : whole;
     box_union(a->read, read);
     gxm_reads_add(&a->reads, read);
@@ -2977,7 +2937,7 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
  * triangles, 30 of them black. So is a mesh, by its alpha: a late fight's spell keeps a faded-out mesh of 56 triangles over the screen. */
 static void drop_unseen(Draw *d)
 {
-    if (d->kind == CLEAR || d->depthWrite || d->date || d->feedback || d->clip != CLIP_NONE) return;
+    if (d->kind == CLEAR || d->depthWrite || d->date || d->clip != CLIP_NONE) return;
     const int byAlpha = d->blend == 1 || d->blend == 2 || d->blend == 4;
     if (d->kind == MESH) {
         if (byAlpha && d->noAlpha) {
@@ -3365,8 +3325,8 @@ static void map_box(Draw *d)
     }
 }
 
-/* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
- * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
+/* Walking each pass backwards from its end, where a camera-texture target's alpha is still to be read whole and the frame's is not (the next
+ * frame reads its colour alone: FRAME_FORMAT): each draw writing alpha alone that no stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
  * the pair may be fused (fuse_pairs); an Im draw
  * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); such a mesh of light rays is cut to what shows of them (cut_rays); and each Im3D draw is cut to its texture's alpha
@@ -3378,9 +3338,12 @@ static void alpha_reads(void)
         unsigned width, height;
         target_size(p, &width, &height);
         const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
-        memcpy(ahead[p].read, whole, sizeof whole);
+        memset(ahead[p].read, 0, sizeof ahead[p].read);
         ahead[p].reads.count = 0;
-        gxm_reads_add(&ahead[p].reads, whole);
+        if (p > 0) {
+            memcpy(ahead[p].read, whole, sizeof whole);
+            gxm_reads_add(&ahead[p].reads, whole);
+        }
         ahead[p].corners = 0;
         ahead[p].rects.count = 0;
     }
@@ -3421,27 +3384,17 @@ static void alpha_reads(void)
     }
 }
 
-/* A draw writing alpha alone and the feedback draw after it, whose fragments read that alpha and the frame under them: kBrightenSource's pair
- * when both draw the same triangles. */
-static int brightens(const Draw *mask, const Draw *feedback)
-{
-    return feedback->feedback && feedback->mask == SCE_GXM_COLOR_MASK_ALL && !feedback->depthTest && !feedback->depthWrite && !feedback->date &&
-           writes_alpha_alone(mask) && !mask->depthTest && mask->clip == CLIP_NONE && mask->pass == feedback->pass;
-}
-
 /* Marks the stamp and layer pairs that can be drawn as one draw (P3GXM_FUSE): the layer writes every channel and no later draw reads its
  * alpha before a rewrite, so what the pair leaves in the alpha is never seen; the stamp's alpha is read by its layer alone; and both draws
  * have the same primitive, the same indices and, at each index, the same position, so each fragment of the fused draw is a fragment of
  * both, interpolated over the same triangle with its vertices in the same order. The stamp writes alpha alone, with no test and no depth
  * write, and the layer has no test, no depth write and the stamp's depth test (clip_to_support), so the fused draw covers the same pixels,
- * cut by the same stencil when the pair is cut. A feedback draw and the stamp before it are such a pair too (kBrightenSource), whoever reads
- * the alpha after them: the pair writes the feedback's. */
+ * cut by the same stencil when the pair is cut. */
 static void fuse_pairs(void)
 {
     for (unsigned i = 1; i < sDrawCount; i++) {
         Draw *layer = &sDraws[i], *stamp = &sDraws[i - 1];
-        const int brighten = brightens(stamp, layer);
-        if ((!brighten && (!layer->afterStamp || !layer->alphaRewritten || layer->mask != SCE_GXM_COLOR_MASK_ALL)) || stamp->primitive != layer->primitive ||
+        if (!layer->afterStamp || !layer->alphaRewritten || layer->mask != SCE_GXM_COLOR_MASK_ALL || stamp->primitive != layer->primitive ||
             stamp->indexCount != layer->indexCount || memcmp(stamp->indices, layer->indices, layer->indexCount * sizeof *layer->indices) != 0)
             continue;
         const ImVertex *a = stamp->vertices, *b = layer->vertices;
@@ -3449,8 +3402,8 @@ static void fuse_pairs(void)
         for (uint32_t k = 0; k < layer->indexCount && samePositions; k++)
             samePositions = memcmp(a[layer->indices[k]].pos, b[layer->indices[k]].pos, sizeof a->pos) == 0;
         if (!samePositions) continue;
-        stamp->fused = brighten ? FUSED_MASK : FUSED_STAMP;
-        layer->fused = brighten ? FUSED_FEEDBACK : FUSED_LAYER;
+        stamp->fused = FUSED_STAMP;
+        layer->fused = FUSED_LAYER;
     }
 }
 
@@ -3505,7 +3458,7 @@ static void edge_after(const Draw *d, uint32_t test1)
 static int whole_layer(const Draw *d, uint8_t blend)
 {
     return d->kind == IM2D && d->blend == blend && d->testMode == ALPHA_TEST_OFF && d->mask == SCE_GXM_COLOR_MASK_ALL && d->clip == CLIP_NONE &&
-           !(d->date | d->feedback | d->fused | d->alphaAlone | d->cellRuns | d->restoreAlpha | d->segment | d->depthWrite | d->fog) &&
+           !(d->date | d->fused | d->alphaAlone | d->cellRuns | d->restoreAlpha | d->segment | d->depthWrite | d->fog) &&
            d->fix == 1.0f && d->seen == NULL && textured(&d->texture);
 }
 
@@ -3639,7 +3592,6 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
     if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;
-    if (tag == P4PKT_DRAW_IM2D) d->feedback = samples_frame_1to1(im, canvasW, canvasH);
     d->indices = order;
     d->vertices = out;
     d->vertexBytes = im->vertexCount * sizeof *out;
@@ -4513,10 +4465,10 @@ static unsigned probe(const char *label)
 /* ---- Programs ---- */
 
 static SceGxmVertexProgram *sImVp, *sImSubtractVp, *sProjectedVp;
-static Program sMeshProg, sImProg, sImSubtractProg, sProjectedProg, sSeedProg, sDateProg, sFeedbackProg;
+static Program sMeshProg, sImProg, sImSubtractProg, sProjectedProg, sSeedProg, sDateProg;
 static const SceGxmProgramParameter *sTex;
 static unsigned sTexUnit; /* sTex's */
-static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
+static SceGxmFragmentProgram *sSeedFp, *sDateFp;
 /* P3GXM_HAZE_LOWRES (haze_scene, draw_haze): the group's program on the haze target and the composite's. */
 static SceGxmFragmentProgram *sHazeFp, *sHazeAddFp, *sHazeCompositeFp;
 /* The same for a segment of layers blended Cd - Cs * As: their sum on the target, and the sum taken off the frame. */
@@ -4539,12 +4491,9 @@ static FragmentVariant sFragment[FRAGMENT_VARIANTS];
 static FragmentVariant sFused[FUSE_MODES][FUSED_VARIANTS];
 static Program sFusedVertexProg;
 static SceGxmVertexProgram *sFusedVp;
-static Program sBrightenProg;
 /* kDualSource's programs; stampTex is the dual texture. */
 static FragmentVariant sDual[DUAL_KINDS][2];
 static SceGxmFragmentProgram *sDualFp[DUAL_KINDS][2];
-static SceGxmFragmentProgram *sBrightenFp;
-static const SceGxmProgramParameter *sBrightenTex;
 /* kFlashSource's program, whose flash takes the fog colour's place in the uniforms. */
 static FragmentVariant sFlash;
 static SceGxmFragmentProgram *sFlashFp;
@@ -4671,14 +4620,6 @@ static void build_fused(unsigned mode)
         const SceGxmVertexStream streams[2] = {{sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}};
         const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sFusedVertexProg.id, a, 6, streams, 2, &sFusedVp);
         if (err < 0) fail("fused vertex program", err);
-    }
-    if (sBrightenFp == NULL) {
-        if (!program("brighten", kBrightenSource, 1, &sBrightenProg)) fail("brighten shader", 0);
-        const SceGxmBlendInfo info = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_DST_COLOR,
-                                      SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
-        sBrightenFp = fragment_program(&sBrightenProg, &sFusedVertexProg, &info);
-        sBrightenTex = param(sBrightenProg.gxp, "stampTex");
-        if (sBrightenTex == NULL) fail("brighten's texture unit", 0);
     }
     if (sFlashFp == NULL) {
         if (!program("flash", kFlashSource, 1, &sFlash.program)) fail("flash shader", 0);
@@ -4821,8 +4762,7 @@ static void build_programs(void)
     sProjectedVp = im_vertex_program(&sProjectedProg);
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
-    if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
-    sFeedbackFp = fragment_program(&sFeedbackProg, &sImProg, NULL);
+
     if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
     if (sHazeLowres) build_haze();
 }
@@ -5002,7 +4942,6 @@ static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
 {
     return i == sOv.only ? sOv.fp[d->kind == MESH] : NULL;
 }
-
 
 
 /* The uniforms of draw d's fragment program, of the draw (half 0) or of a two-pass test's failing half (1). The passing half keeps alpha >=
@@ -6632,7 +6571,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
 /* An Im draw that is its vertices, its indices and its state alone, so that its neighbours of the same state can join it. */
 static int plain(const Draw *d)
 {
-    return (d->kind == IM2D || d->kind == IM3D) && d->indexCount >= 3 && !(d->date | d->feedback | d->alphaAlone | d->clip | d->fused | d->cellRuns | d->restoreAlpha | d->segment | d->map) &&
+    return (d->kind == IM2D || d->kind == IM3D) && d->indexCount >= 3 && !(d->date | d->alphaAlone | d->clip | d->fused | d->cellRuns | d->restoreAlpha | d->segment | d->map) &&
            d->seen == NULL && (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLES || (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && d->indexCount % 2 == 0));
 }
 
@@ -6850,23 +6789,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
-            if (fusing && (d->fused == FUSED_MASK || d->fused == FUSED_AGAIN)) continue;
+            if (fusing && d->fused == FUSED_AGAIN) continue;
             if (fusing && d->fused == FUSED_TWICE) {
                 sState.want.fp = sTwiceFp;
-                gxm_draw(d->primitive, idx, d->indexCount);
-                continue;
-            }
-            if (fusing && d->fused == FUSED_FEEDBACK) {
-                const Draw *mask = &sDraws[i - 1];
-                sState.want.vp = sFusedVp;
-                sState.want.stream[1] = ring(&used, mask->vertices, mask->vertexBytes);
-                gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sBrightenTex), sBench.texture != NULL ? &sBench.texture[i - 1] : &mask->texture);
-                sState.want.fp = sBrightenFp;
-                gxm_draw(d->primitive, idx, d->indexCount);
-                continue;
-            }
-            if (d->feedback) {
-                sState.want.fp = sFeedbackFp;
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
@@ -6987,7 +6912,6 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     if (restoreFrom != ~0u) restore_alpha(restoreFrom, drawn_end(), pass, skip, &stencilRef, &used);
     *ringUsed = used;
 }
-
 
 /* The bisect mode: when VARIANT_FILE names a mesh variant (one line), compile it fresh, print one result line and exit, with no frame. */
 

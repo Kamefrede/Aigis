@@ -16,8 +16,8 @@ def main(path):
     asset_no, geoms, mesh_draws = 0, {}, collections.Counter()
     rasters, mesh_tex, im3d, im2d = {}, collections.Counter(), [], collections.Counter()
     canvas = struct.unpack_from("<II", data, 8 + 12)
-    # the GXM renderer's full-target passes (gxm.c draw_pass): per target, the stencil route's seed quad before each run of DATE draws,
-    # a quad per clear (the frame's own start clear too), and the feedback draws (samples_frame_1to1)
+    # the GXM renderer's full-target passes (gxm.c draw_pass): per target, the stencil route's seed quad before each run of DATE draws and
+    # a quad per clear (the frame's own start clear too)
     full = collections.defaultdict(collections.Counter)
     seeded = {}
     while off + 8 <= len(data):
@@ -39,8 +39,6 @@ def main(path):
             if dt and not seeded.get(stack[-1]):
                 full[stack[-1]]["seeds"] += 1
             seeded[stack[-1]] = bool(dt)
-            if tag == 9 and feedback(body, rasters, canvas_of(stack[-1], rasters, canvas)):
-                full[stack[-1]]["feedback"] += 1
             keys.add((tag, tex != 0xffffffff, a1, t1, fm, fog))
             # a DATE group: an alpha-only write (frame mask keeps RGB), then the draws that test destination alpha (TEST_1.DATE, bit 14)
             if fm == 0x00ffffff:
@@ -111,7 +109,7 @@ def main(path):
     print("light sets (ambient, directional count):", lights)
     print("materials by RpMatFX effect (with a dual or env texture):", dict(effects))
     print("render targets (canvas %dx%d):" % canvas, ", ".join("%s %dx%d" % ((t,) + canvas_of(t, rasters, canvas)) for t in per_target))
-    print("GXM full-target passes per target (stencil DATE seeds, feedback draws, clears):",
+    print("GXM full-target passes per target (stencil DATE seeds, clears):",
           {t: dict(c) for t, c in full.items()}, "total", dict(sum(full.values(), collections.Counter())))
     tested = [g[0] for g in groups if g[0]]
     print("DATE groups (alpha-only write, then draws testing it): %d, tested draws %s; alpha-only writes with no test after: %d"
@@ -128,20 +126,6 @@ def canvas_of(target, rasters, canvas):
     if target == "main":
         return canvas
     return tuple(rasters.get(int(target[6:]), (0, 0))[:2])
-
-def feedback(body, rasters, canvas):
-    """gxm.c samples_frame_1to1: an Im2D draw sampling a frame raster (32-bit, no pixels, not a camera texture) at the pixel it covers."""
-    alpha1, test1, fm, tex = struct.unpack_from("<4I", body, 8)
-    w, h, depth, _, kind, pixel_bytes = rasters.get(tex, (0, 0, 0, 0, 0, 1))
-    if pixel_bytes != 0 or depth != 32 or (kind & 7) == 5 and 0 < w <= 960 and 0 < h <= 544:
-        return False
-    vertex_count, vertex_size = struct.unpack_from("<2I", body, 72)
-    for i in range(vertex_count):
-        x, y, _, _, u, v = struct.unpack_from("<6f", body, 88 + i * vertex_size)
-        if abs(u * canvas[0] - x) > 1 / 16 or abs(v * canvas[1] - y) > 1 / 16:
-            return False
-    every_fragment = (test1 & 1) == 0 or (((test1 >> 1) & 7) == 0 and ((test1 >> 12) & 3) == 1)
-    return (alpha1 & 0xff) == 0x58 and every_fragment and fm == 0
 
 if __name__ == "__main__":
     main(sys.argv[1])

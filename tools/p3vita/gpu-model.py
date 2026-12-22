@@ -9,8 +9,8 @@
 The calibration reads ~/.cache/p3vita/evidence: hw-bench-20261217/bench.log, hw-session-20261217/*/orpheus.log (perf windows),
 menu-capture/menu-520.p3f, gxm-dead-alpha-test/*.p3f and gpu-model/*.p3f (captured from the Linux base build of acd5d8b).
 
-The draws are built as src/render/gxm/gxm.c read_capture builds them (asset slots, targets, clears, RpMatFX passes, the DATE stencil route,
-feedback draws), and each pass's triangles are clipped and rasterised on a grid of one sample per S x S pixels (default 2) with a depth
+The draws are built as src/render/gxm/gxm.c read_capture builds them (asset slots, targets, clears, RpMatFX passes, the DATE stencil route),
+and each pass's triangles are clipped and rasterised on a grid of one sample per S x S pixels (default 2) with a depth
 buffer, so a fragment is counted shaded only when the GPU would shade it:
 - a draw whose program can discard, or that blends or masks colour, shades every fragment that passes the depth (and stencil) test;
 - an opaque draw with no discard is deferred, as the SGX's hidden-surface removal does: a later opaque fragment in front removes it, a
@@ -86,8 +86,6 @@ INSTRUCTION_NS = 0.56
 FLASH_INSTRUCTIONS = 1
 # gxm.c kTwiceSource over the textured program in floats: 5 instructions in halves for 3 (the GXPs)
 TWICE_INSTRUCTIONS = 2
-# gxm.c kBrightenSource over the same: 4 for 3 (the GXPs)
-BRIGHTEN_INSTRUCTIONS = 1
 # gxm.c FP_SUBTRACT over the variant in floats: the GS's whole alpha under Cd - Cs * As, 6 instructions for 3 (the GXPs), and
 # FP_SUBTRACT_SCALED's, the texture alone, in halves: 4
 SUBTRACT_INSTRUCTIONS = 3
@@ -446,7 +444,6 @@ class Draw:
         self.mask_none = False
         self.mask_alpha = False  # gxm.c SCE_GXM_COLOR_MASK_A: GS FBMSK 0x00ffffff, alpha written alone
         self.date = False
-        self.feedback = False
         self.textured = False
         self.fog = False
         self.fog_added = False  # gxm.c fog_added
@@ -709,7 +706,7 @@ class Capture:
         s = slot_of(texture) if texture != NONE else -1
         r = assets.get(s) if s >= 0 else None
         if isinstance(r, Raster) and r.frame:
-            return -1.0, True, texture
+            return 1.0, True, texture # FRAME_FORMAT: colour alone
         if r is None or not isinstance(r, Raster) or not r.has_texture:
             return 1.0, False, NONE
         if r in self.map_rows:
@@ -748,7 +745,6 @@ class Capture:
         self._state(d, s, slot_of, assets, alpha_min)
         if tag == 9:
             d.cull = 0
-            d.feedback = self._feedback(s, data, verts, vc, vsize, canvas, slot_of, assets)
         idx_at = verts + vc * vsize
         if ic > 0:
             fmt = "<%dH" % ic if isize == 2 else "<%dI" % ic
@@ -800,10 +796,9 @@ class Capture:
             d.support = alpha_support(data, r) if d.textured and isinstance(r, Raster) else None
             if d.textured and isinstance(r, Raster):
                 d.texel_spans = texel_spans(d.corners, pos, uv, r.width, r.height, tsize)
-            if not d.feedback:
-                # gxm.c add_im: an Im2D draw cut at level 0, its float alpha 0 outside its cells
-                raster = r if d.textured and isinstance(r, Raster) else None
-                d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, [0.0] * vc, raster, data, tsize, any_alpha=True)
+            # gxm.c add_im: an Im2D draw cut at level 0, its float alpha 0 outside its cells
+            raster = r if d.textured and isinstance(r, Raster) else None
+            d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, [0.0] * vc, raster, data, tsize, any_alpha=True)
         if tag == 10:
             sl = slot_of(s.texture) if s.texture != NONE else -1
             r = assets.get(sl) if sl >= 0 else None
@@ -823,20 +818,6 @@ class Capture:
         d.reach = lambda size, pos=pos: clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], size)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         self.draws.append(d)
-
-    def _feedback(self, s, data, verts, vc, vsize, canvas, slot_of, assets):
-        """gxm.c samples_frame_1to1."""
-        sl = slot_of(s.texture) if s.texture != NONE else -1
-        r = assets.get(sl) if sl >= 0 else None
-        if not isinstance(r, Raster) or not r.frame:
-            return False
-        for i in range(vc):
-            x, y, _, _, u, v = struct.unpack_from("<6f", data, verts + i * vsize)
-            if abs(u * canvas[0] - x) > 1 / 16 or abs(v * canvas[1] - y) > 1 / 16:
-                return False
-        t = s.test1
-        every = (t & 1) == 0 or (((t >> 1) & 7) == 0 and ((t >> 12) & 3) == 1)
-        return (s.alpha1 & 0xFF) == 0x58 and every and s.frameMask == 0
 
     def _split_solid(self, d, material_alpha, others_most, projected):
         """gxm.c split_solid: the draw as its solid triangles, then its others, when their bucket has both; None when main draws it whole."""
@@ -1665,7 +1646,7 @@ def cut_pairs(cap):
     """gxm.c clip_to_support: marks each stamp (alpha written alone, no test, no depth write, an estimated CLIP_MIN_PIXELS spared) and the
     layer after it (GS ALPHA 0x52, 0x54 or 0x58, the same triangles and depth test)."""
     def plain(d):
-        if d.kind != IM2D or d.date or d.feedback or d.screen_uv is None or not 0 < len(d.corners) <= CLIP_TRIANGLES:
+        if d.kind != IM2D or d.date or d.screen_uv is None or not 0 < len(d.corners) <= CLIP_TRIANGLES:
             return False
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
         return mode == 0 and (no_depth_write or not d.depthWrite)
@@ -1689,17 +1670,10 @@ def cut_pairs(cap):
 
 def fuse_pairs(cap):
     """gxm.c fuse_pairs: a stamp and its layer drawn as one draw, the layer's program reading the stamp's alpha, when the layer writes every
-    channel, no later draw reads its alpha before a rewrite, and both draws have the same primitive, indices and vertex positions. A
-    feedback draw and the stamp before it too (brightened, gxm.c kBrightenSource): one blended draw of the stamp's texture."""
+    channel, no later draw reads its alpha before a rewrite, and both draws have the same primitive, indices and vertex positions."""
     for a, b in zip(cap.draws, cap.draws[1:]):
         a.fused = b.fused = False
-        a.brightened = b.brightened = False
     for a, b in zip(cap.draws, cap.draws[1:]):
-        mode, _, no_depth_write = alpha_test_main(a.test1, a.depthWrite, a.alpha_min) if a.kind == IM2D else (1, 0, 0)
-        brightens = b.feedback and b.mask_all and not b.depthTest and not b.depthWrite and mode == 0 and a.mask_alpha and not a.depthTest \
-            and (no_depth_write or not a.depthWrite) and not a.date and a.cut is None and a.target == b.target
-        if brightens and a.im_order == b.im_order:
-            a.brightened = b.brightened = True
         if b.after_stamp and b.alpha_rewritten and b.mask_all and a.im_order is not None and a.im_order[0] == b.im_order[0] \
                 and a.im_order[1] == b.im_order[1] and all(a.im_order[2][k] == b.im_order[2][k] for k in a.im_order[1]):
             a.fused = b.fused = True
@@ -1733,7 +1707,7 @@ def fold_again(cap):
         d.twice = d.again = False
 
     def layer(d, blend):
-        return d.kind == IM2D and d.blend == blend and d.mask_all and not (d.date or d.feedback or d.fused or d.folded or d.cut or d.fog) and \
+        return d.kind == IM2D and d.blend == blend and d.mask_all and not (d.date or d.fused or d.folded or d.cut or d.fog) and \
             alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] == 0 and d.fix == 1.0 and d.seen is None and d.cells is None and \
             d.textured and (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2]) and d.im_order is not None
 
@@ -1766,7 +1740,7 @@ def corner_triangles(d, size):
     """gxm.c corner_triangles (cover.h gxm_corner_triangle): for an untested Im2D draw of one or two triangles with no depth test and no
     stencil cut, each triangle's (missing corner, its diagonal's ends) when every one has its vertices at or beyond three target corners;
     [] for any other draw."""
-    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or not 0 < len(d.triangles) <= 2 or \
+    if d.kind != IM2D or d.date or d.cut or d.depthTest or not 0 < len(d.triangles) <= 2 or \
             alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0:
         return []
     w, h = size
@@ -1786,7 +1760,7 @@ def corner_triangles(d, size):
 
 def rect_pixels(d, size):
     """gxm.c rect_pixels: quad_pixels of a draw corner_triangles would take; None for any other draw."""
-    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0 \
+    if d.kind != IM2D or d.date or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0 \
             or d.im_order is None:
         return None
     return quad_pixels(d, size)
@@ -1855,7 +1829,7 @@ def drop_unseen(d):
     2, 3, 4 and 9."""
     d.seen = None
     no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2] if not d.date else 0
-    if (d.depthWrite and not no_depth_write) or d.date or d.feedback or d.cut:
+    if (d.depthWrite and not no_depth_write) or d.date or d.cut:
         return
     by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
     if not by_alpha and not by_colour:
@@ -2103,7 +2077,7 @@ def map_box(triangles, size):
 def quad_rewrites(d, size, box):
     """gxm.c quad_rewrites and cover.h gxm_quad_holds: a quad turned any way, a layer cut to its stamp's support too, writes alpha at every
     pixel of the box, which lies a pixel or more inside its four edges."""
-    if d.kind != IM2D or box[2] <= box[0] or box[3] <= box[1] or d.date or d.feedback or d.cut == "stamp" or d.depthTest or not (d.mask_all or d.mask_alpha) or \
+    if d.kind != IM2D or box[2] <= box[0] or box[3] <= box[1] or d.date or d.cut == "stamp" or d.depthTest or not (d.mask_all or d.mask_alpha) or \
             alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0:
         return False
     prim, idx, pos = d.im_order
@@ -2128,13 +2102,13 @@ def quad_rewrites(d, size, box):
 
 
 def alpha_reads(cap):
-    """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
+    """gxm.c alpha_reads: walking each target backwards from its end (a camera-texture target's alpha still to be read whole, the frame's not), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
     rectangles drawn since the last read that together hold the box (rect_pixels, boxes_cover), rewrite it all; a DATE draw, or an Im draw
-    blended by Ad other than a stamp's layer, reads its box; a feedback draw or a mesh draw blended by Ad the whole target. A draw
+    blended by Ad other than a stamp's layer, reads its box; a mesh draw blended by Ad the whole target. A draw
     writing alpha alone that no stamp's layer reads gets it as tile boxes (alpha_read, reads_add); a stamp's layer learns whether it is empty (alpha_rewritten):
     a cut layer then leaves out its alpha redraw."""
-    ahead = {t: [(0, 0) + size, {}, [], reads_add([], (0, 0) + size)] for t, size in cap.targets.items()}
+    ahead = {t: [(0, 0) + size, {}, [], reads_add([], (0, 0) + size)] if t != 0 else [(0, 0, 0, 0), {}, [], []] for t, size in cap.targets.items()}
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
         a = ahead[d.target]
@@ -2166,7 +2140,7 @@ def alpha_reads(cap):
         d.map_box = map_box(d.map, (w, h)) if d.map and empty else None
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
-        if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
+        if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date \
                 and not d.cut and not stamp:
             d.alpha_read = a[3]
         rewrites = d.kind == CLEAR and d.mask_all
@@ -2182,9 +2156,9 @@ def alpha_reads(cap):
             rewrites = boxes_cover(a[2], a[0])
         if rewrites:
             a[0], a[1], a[2], a[3] = (0, 0, 0, 0), {}, [], []
-        if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp and not d.feedback):
+        if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp):
             a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
-        elif d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
+        elif d.blend in (5, 6, 7) and not d.after_stamp:
             a[0], a[3] = (0, 0, w, h), reads_add(a[3], (0, 0, w, h))
         else:
             continue
@@ -2246,7 +2220,7 @@ class Pass:
     def __init__(self, draw, program, blend, depth_test, depth_write, second=False, features=None, once=None):
         self.draw, self.program, self.blend, self.depthTest, self.depthWrite, self.second = draw, program, blend, depth_test, depth_write, second
         self.features = features  # program "fp": gxm.c fragment_source's variant, (textured, discard, fog, fix)
-        discards_or_reads = program in ("uber", "seed", "feedback") or (features is not None and features[1])
+        discards_or_reads = program in ("uber", "seed") or (features is not None and features[1])
         self.opaque = not discards_or_reads and blend == 0 and (draw.mask_all or draw.mask_none)
         self.rasterised = self.shaded = 0.0
         self.instructions = 0  # mesh: the primary instructions of its vertex program
@@ -3212,13 +3186,6 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             continue
         if as_of == "main" and not bench and d.extra == "dual" and d.base.dual:
             continue
-        if fusing and d.brightened:
-            if d.feedback:
-                out.append(Pass(d, "brighten", 1, 0, 0, features=(True, False, False, False)))
-            continue
-        if d.feedback:
-            out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))
-            continue
         if fusing and d.again:
             continue
         if fusing and d.twice:
@@ -3557,8 +3524,6 @@ def float_ns(program, blend, params, features=None):
         return float_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:]), bool(features[2])] * INSTRUCTION_NS
     if program == "twice":
         return float_ns("fp", blend, params, features) + TWICE_INSTRUCTIONS * INSTRUCTION_NS
-    if program == "brighten":
-        return float_ns("fp", blend, params, features) + BRIGHTEN_INSTRUCTIONS * INSTRUCTION_NS
     if program == "flash":
         return fragment_ns("fused-raw", blend, params, features) + FLASH_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):
@@ -3567,7 +3532,7 @@ def float_ns(program, blend, params, features=None):
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
-    if program in ("seed", "feedback"):
+    if program == "seed":
         # native colour read, a compare or a few ops and a discard: costed as the colour-only program plus a discard (UNVERIFIED)
         return col + DISCARD_NS_GUESS + 2 * INSTRUCTION_NS
     raise ValueError(program)
@@ -3675,7 +3640,7 @@ def cost(cap, passes, params):
 
 def klass(p, d):
     kind = (d.kind if d.kind != MESH else "skinned" if d.skinned else "rigid") + ("+" + d.extra if d.extra else "")
-    if p.program in ("seed", "feedback"):
+    if p.program == "seed":
         return p.program
     program = p.program
     if p.features is not None:
