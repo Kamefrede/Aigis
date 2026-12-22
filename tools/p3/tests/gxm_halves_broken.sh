@@ -9,6 +9,8 @@ variants=(
   "the programs in fixed10@half(half(texel) * half(vertex))@floor(floor(texel * 256.0) / 256.0 * floor(vertex * 256.0) / 256.0 * 256.0) / 256.0"
   "the clamp left out@const double doubled = half(clamp(product) @const double doubled = half(product "
   "the byte cut, not rounded@* 255.0 + 0.5@* 255.0"
+  "the fog factor in fixed10@half(factor), half)@floor(factor * 256.0) / 256.0, half)"
+  "the fog and the colour swapped@lerp(half(fog), half(lit), half(factor)@lerp(half(lit), half(fog), half(factor)"
 )
 check() {
     local dir="$work/$1" name from to

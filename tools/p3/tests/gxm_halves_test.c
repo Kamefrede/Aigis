@@ -21,6 +21,31 @@ static int stored(double x) { return (int)floor(clamp(x) * 255.0 + 0.5); }
 /* The colours a vertex holds: a byte of 255, or the GS's byte of 128, which goes up to 1.99. */
 static double colour(int byte, int gs) { return byte / (gs ? 128.0 : 255.0); }
 
+static double lerp(double from, double to, double by, double (*rounds)(double)) { return rounds(from + rounds(by * rounds(to - from))); }
+static double exact(double x) { return x; }
+
+/* The most the fog's stored byte moves by, over every colour, fog colour and factor of a fogged program, its factor in halves too; and how far
+ * its value does before the store, in levels. */
+static double sFogFar;
+static int fog_most(long *moved, long *of)
+{
+    int most = 0;
+    for (int c = 0; c < 512; c++)
+        for (int f = 0; f < 256; f += 5)
+            for (int k = 0; k <= 1021; k++) {
+                const double lit = c / 256.0, fog = f / 255.0, factor = k / 1021.0; /* no factor but 0 and 1 is a half's value */
+                const double inHalves = lerp(half(fog), half(lit), half(factor), half), inFloats = lerp(fog, lit, factor, exact);
+                const double far = fabs(inHalves - inFloats) * 255.0;
+                if (far > sFogFar) sFogFar = far;
+                const int off = abs(stored(inHalves) - stored(inFloats));
+                if (off > most) most = off;
+                *moved += off != 0, ++*of;
+                if (k == 0) assert(stored(inHalves) == f);                      /* all fog: the fog colour's byte */
+                if (k == 1021) assert(off == 0);                                /* none: the colour's */
+            }
+    return most;
+}
+
 static int sMoved[2], sMost;
 static void compare(int kind, int halves, int floats)
 {
@@ -52,6 +77,16 @@ int main(void)
                 if (texel * vertex >= 1.0) assert(clamp(product) == 1.0); /* what the clamp cut in floats it cuts in halves */
             }
     assert(sMost == 1);
+
+    /* The factor alone: 11 bits of 0..1, under a sixteenth of a level over a step of 1 in colour. */
+    double factorFar = 0.0;
+    for (int k = 0; k <= 100000; k++) factorFar = fmax(factorFar, fabs(half(k / 100000.0) - k / 100000.0) * 255.0);
+    assert(factorFar < 0.0625);
+    long fogged = 0, fogs = 0;
+    assert(fog_most(&fogged, &fogs) == 1);
+    assert(sFogFar < 0.5);
     printf("gxm_halves_test: of 131072 products each, %d textured and %d doubled bytes move, all by one level\n", sMoved[0], sMoved[1]);
+    printf("gxm_halves_test: of %ld fogged bytes %ld move, all by one level; the value by %.3f of a level at most, the factor alone %.3f\n", fogs, fogged,
+           sFogFar, factorFar);
     return 0;
 }

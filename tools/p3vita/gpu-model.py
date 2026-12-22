@@ -95,13 +95,14 @@ SUBTRACT_INSTRUCTIONS = 3
 # "fp": the variant's (textured, discard, fog, fix). A variant not named here runs in floats.
 HALF_INSTRUCTIONS = {
     "fp": {(False, False, False, False): (0, 1), (True, False, False, False): (1, 3), (False, False, False, True): (1, 3),
-           (True, False, False, True): (2, 4), (False, False, True, True): (5, 7), (True, False, True, True): (6, 8),
+           (True, False, False, True): (2, 4), (False, False, True, False): (3, 5), (True, False, True, False): (4, 6),
+           (False, False, True, True): (4, 7), (True, False, True, True): (5, 8),
            (False, True, False, True): (4, 5), (False, True, True, True): (8, 9)},
-    "fused-raw": {(False, False, False, False): (1, 2), (True, False, False, False): (3, 5), (False, False, True, False): (5, 6),
-                  (True, False, True, False): (6, 7), (False, False, False, True): (3, 5), (True, False, False, True): (3, 6),
-                  (True, False, True, True): (7, 9)},
-    "dual-1": {(True, False, False, False): (4, 6)},
-    "dual-2": {(True, False, False, False): (3, 5)},
+    "fused-raw": {(False, False, False, False): (1, 2), (True, False, False, False): (3, 5), (False, False, True, False): (3, 6),
+                  (True, False, True, False): (4, 7), (False, False, False, True): (3, 5), (True, False, False, True): (3, 6),
+                  (False, False, True, True): (5, 7), (True, False, True, True): (6, 9)},
+    "dual-1": {(True, False, False, False): (4, 6), (True, False, True, False): (7, 9)},
+    "dual-2": {(True, False, False, False): (3, 5), (True, False, True, False): (6, 7)},
 }
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # What the fused pass costs beyond its texture read and instructions: fusing saved 1.81 ms on hardware over date94-1370's 2.14 M fused

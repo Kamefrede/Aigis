@@ -470,9 +470,10 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * The colours are half floats where SceShaccCg makes fewer instructions of them: the plain texture times colour is 1 for 3, the fog added 2
  * for 5. A half moves the stored byte by one level at most (gxm_halves_test.c). An alpha test compares in floats, as a half's rounding is as
  * large as the margin of its threshold (alphatest.h) and moved town-1300 by 11 levels. Reading the colour as float4 and again as half4 from
- * the one TEXCOORD2 is an instruction fewer there, but Vita3K drew it wrong, by up to 194 levels. The fog factor and FP_SUBTRACT's whole
- * alpha are floats too. The variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only
- * an untextured FP_SUBTRACT with fog would take one fewer. */
+ * the one TEXCOORD2 is an instruction fewer there, but Vita3K drew it wrong, by up to 194 levels. The fog factor is a half too, which makes
+ * the fog 4 for 6: it is within 0..1, so 11 bits move the colour by an eighth of a level at most. With a test it stays a float, and so does
+ * FP_SUBTRACT's whole alpha. The variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
+ * untextured FP_SUBTRACT with fog would take one fewer. */
 enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_TEST_SHIFT = 5 };
 static int fragment_variant_built(unsigned v)
 {
@@ -488,8 +489,11 @@ static char sFragmentText[FRAGMENT_VARIANTS][640];
 static int shaded_in_halves(unsigned v)
 {
     if (v >> FP_TEST_SHIFT != TEST_NONE) return (v & FP_FOG_ADDED) || (v & (FP_TEXTURE | FP_FIX)) == FP_FIX;
-    return !(v & FP_SUBTRACT) && (!(v & FP_FOG) || (v & FP_FIX));
+    return !(v & FP_SUBTRACT);
 }
+
+/* The type of the fog factor and the fog colour of a variant whose colours are half floats or not. */
+static const char *fog_type(unsigned v, int halves) { return halves && v >> FP_TEST_SHIFT == TEST_NONE ? "half" : "float"; }
 
 static const char *shade_source(unsigned v, int halves)
 {
@@ -499,8 +503,10 @@ static const char *shade_source(unsigned v, int halves)
                : (v & FP_FOG)               ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n"
                : (v & FP_FIX)               ? "    c.rgb = c.rgb * fix;\n"
                                             : "";
-    return (v & FP_FOG) && (v & FP_FIX) ? "    c.rgb = half3(lerp(fogColour.rgb, float3(c.rgb), fog));\n    c.rgb = c.rgb * fix;\n"
-           : (v & FP_FOG)               ? "    c.rgb = half3(lerp(fogColour.rgb, float3(c.rgb), fog));\n"
+    if ((v & FP_FOG) && v >> FP_TEST_SHIFT != TEST_NONE) /* with FP_FIX: shaded_in_halves */
+        return "    c.rgb = half3(lerp(fogColour.rgb, float3(c.rgb), fog));\n    c.rgb = c.rgb * fix;\n";
+    return (v & FP_FOG) && (v & FP_FIX) ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n    c.rgb = c.rgb * fix;\n"
+           : (v & FP_FOG)               ? "    c.rgb = lerp(fogColour.rgb, c.rgb, fog);\n"
            : (v & FP_FIX)               ? "    c.rgb = c.rgb * fix;\n"
                                         : "";
 }
@@ -511,8 +517,10 @@ static const char *fragment_source(unsigned v)
     const int textured = v & FP_TEXTURE, halves = shaded_in_halves(v), floatAlpha = halves && test != TEST_NONE;
     const char *type = halves ? "half" : "float", *shade = shade_source(v, halves);
     const char *discard = test == TEST_KEEP_PASSING ? "    if (%s < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (%s > test) discard;\n" : "";
-    char fix[24], tested[40], body[320];
+    char fix[24], fog[32], fogColour[32], tested[40], body[320];
     snprintf(fix, sizeof fix, ", uniform %s fix", type);
+    snprintf(fog, sizeof fog, ", %s fog : TEXCOORD1", fog_type(v, halves));
+    snprintf(fogColour, sizeof fogColour, ", uniform %s4 fogColour", fog_type(v, halves));
     snprintf(tested, sizeof tested, discard, floatAlpha ? "alpha" : "c.a");
     if (floatAlpha)
         snprintf(body, sizeof body, "%s    float alpha = %scol.a;\n%s    half4 c;\n    c.rgb = %shalf3(col.rgb);\n%s    c.a = half(alpha);\n",
@@ -521,8 +529,8 @@ static const char *fragment_source(unsigned v)
         snprintf(body, sizeof body, "    %s4 c = %s;\n%s%s%s", type, textured ? "tex2D(tex, uv) * col" : "col", tested, shade,
                  v & FP_SUBTRACT ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
     snprintf(sFragmentText[v], sizeof sFragmentText[v], "%s4 main(%s4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n{\n%s    return c;\n}\n", type, floatAlpha ? "float" : type,
-             textured ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? ", float fog : TEXCOORD1" : "",
-             textured ? ", uniform sampler2D tex" : "", v & FP_FOG ? ", uniform float4 fogColour" : "", test != TEST_NONE ? ", uniform float test" : "",
+             textured ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
+             textured ? ", uniform sampler2D tex" : "", v & FP_FOG ? fogColour : "", test != TEST_NONE ? ", uniform float test" : "",
              v & FP_FIX ? fix : "", body);
     return sFragmentText[v];
 }
@@ -642,8 +650,10 @@ static const char *fused_source(unsigned mode, unsigned v)
     const char *alpha = mode == FUSE_ROUND ? "    float4 s = tex2D(stampTex, stampUv) * stampCol;\n    c.a = floor(s.a * 255.0f + 0.5f) / 255.0f;\n"
                         : mode == FUSE_FLOOR ? "    float4 s = tex2D(stampTex, stampUv) * stampCol;\n    c.a = floor(s.a * 255.0f) / 255.0f;\n"
                                              : "    c.a = half(tex2D(stampTex, stampUv).a) * stampCol.a;\n";
-    char fix[24];
+    char fix[24], fog[32], fogColour[32];
     snprintf(fix, sizeof fix, ", uniform %s fix", type);
+    snprintf(fog, sizeof fog, ", %s fog : TEXCOORD1", fog_type(v, halves));
+    snprintf(fogColour, sizeof fogColour, ", uniform %s4 fogColour", fog_type(v, halves));
     snprintf(sFusedText[mode][v], sizeof sFusedText[mode][v],
              "%s4 main(%s4 col : TEXCOORD2, %s4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3%s%s%s, uniform sampler2D stampTex%s%s) : COLOR\n"
              "{\n"
@@ -651,8 +661,8 @@ static const char *fused_source(unsigned mode, unsigned v)
              "%s%s"
              "    return c;\n"
              "}\n",
-             type, type, type, v & FP_TEXTURE ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG ? ", float fog : TEXCOORD1" : "",
-             v & FP_TEXTURE ? ", uniform sampler2D tex" : "", v & FP_FOG ? ", uniform float4 fogColour" : "", v & FP_FIX ? fix : "", type,
+             type, type, type, v & FP_TEXTURE ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG ? fog : "",
+             v & FP_TEXTURE ? ", uniform sampler2D tex" : "", v & FP_FOG ? fogColour : "", v & FP_FIX ? fix : "", type,
              v & FP_TEXTURE ? "tex2D(tex, uv) * col" : "col", shade_source(v, halves), alpha);
     return sFusedText[mode][v];
 }
@@ -662,24 +672,24 @@ static const char *fused_source(unsigned mode, unsigned v)
  * alpha: lerp(Tb, Td, As) * V. Fog moves both colours toward one fog colour by one factor, so it can follow. The one draw rounds to a byte
  * once where the two do twice: a pixel may differ by one level. A dual pass that adds leaves lerp(F, Tb * V, f) + lerp(F, Td * V, f) * As,
  * for fog colour F and factor f, which is lerp(F + F * As, (Tb + Td * As) * V, f). Each has a program with fog and one without. Every such
- * mesh of the captures is lit or has a scaled prelit colour, so those are the vertex programs built (MV_DUAL). Without fog they run in halves,
- * 4 instructions for 6 blended over and 3 for 5 added; with a fog factor in floats halves save nothing. */
+ * mesh of the captures is lit or has a scaled prelit colour, so those are the vertex programs built (MV_DUAL). They run in halves, the
+ * fog factor too: 4 instructions for 6 blended over and 3 for 5 added, with fog 7 for 9 and 6 for 7. */
 enum { DUAL_NONE, DUAL_OVER, DUAL_ADD, DUAL_KINDS };
-#define DUAL_SOURCE(type, fogInput, fogUniform, colour)                                                                                    \
-    type "4 main(" type "4 col : TEXCOORD2, float2 uv : TEXCOORD0, float2 dualUv : TEXCOORD3" fogInput ", uniform sampler2D tex,\n"        \
+#define DUAL_SOURCE(fogInput, fogUniform, colour)                                                                                          \
+    "half4 main(half4 col : TEXCOORD2, float2 uv : TEXCOORD0, float2 dualUv : TEXCOORD3" fogInput ", uniform sampler2D tex,\n"             \
     "            uniform sampler2D dualTex" fogUniform ") : COLOR\n"                                                                       \
     "{\n"                                                                                                                                  \
-    "    " type "4 d = tex2D(dualTex, dualUv);\n"                                                                                          \
-    "    " type "4 c;\n"                                                                                                                   \
+    "    half4 d = tex2D(dualTex, dualUv);\n"                                                                                              \
+    "    half4 c;\n"                                                                                                                       \
     "    c.a = d.a * col.a;\n"                                                                                                             \
-    "    " type "3 b = tex2D(tex, uv).rgb;\n"                                                                                              \
+    "    half3 b = tex2D(tex, uv).rgb;\n"                                                                                                  \
     "    c.rgb = " colour ";\n"                                                                                                            \
     "    return c;\n"                                                                                                                      \
     "}\n"
-#define DUAL_FOG_SOURCE(colour) DUAL_SOURCE("float", ", float fog : TEXCOORD1", ", uniform float4 fogColour", colour)
+#define DUAL_FOG_SOURCE(colour) DUAL_SOURCE(", half fog : TEXCOORD1", ", uniform half4 fogColour", colour)
 static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it */
-    [DUAL_OVER] = {DUAL_SOURCE("half", "", "", "lerp(b, d.rgb, c.a) * col.rgb"), DUAL_FOG_SOURCE("lerp(fogColour.rgb, lerp(b, d.rgb, c.a) * col.rgb, fog)")},
-    [DUAL_ADD] = {DUAL_SOURCE("half", "", "", "(b + d.rgb * c.a) * col.rgb"),
+    [DUAL_OVER] = {DUAL_SOURCE("", "", "lerp(b, d.rgb, c.a) * col.rgb"), DUAL_FOG_SOURCE("lerp(fogColour.rgb, lerp(b, d.rgb, c.a) * col.rgb, fog)")},
+    [DUAL_ADD] = {DUAL_SOURCE("", "", "(b + d.rgb * c.a) * col.rgb"),
                   DUAL_FOG_SOURCE("lerp(fogColour.rgb + fogColour.rgb * c.a, (b + d.rgb * c.a) * col.rgb, fog)")},
 };
 
