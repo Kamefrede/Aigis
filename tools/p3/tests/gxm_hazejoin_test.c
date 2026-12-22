@@ -60,7 +60,7 @@ static int count_of(const uint8_t kinds[DRAWS][3])
 {
     Drawn d[DRAWS];
     int of[DRAWS];
-    for (int i = 0; i < DRAWS; i++) d[i] = (Drawn){{kinds[i][0], kinds[i][1], kinds[i][2]}, 0};
+    for (int i = 0; i < DRAWS; i++) d[i] = (Drawn){{kinds[i][0], kinds[i][1], kinds[i][2], 0}, 0};
     return segments(d, of);
 }
 
@@ -77,7 +77,7 @@ int main(void)
             const uint8_t blend = blends[(seed >> 28) % 3u];
             const int kind = (int)((seed >> 24) % 4u); /* a layer, a layer finer than the target, a mesh, neither */
             const uint8_t fullSize = blend != GXM_HAZE_OVER && (kind == 1 || kind == 2);
-            d[i] = (Drawn){{blend, kind < 2, fullSize}, (int)((seed >> 12) & 0xffu)};
+            d[i] = (Drawn){{blend, kind < 2, fullSize, (uint8_t)((seed >> 22) & 1u)}, (int)((seed >> 12) & 0xffu)};
         }
         segments(d, of);
         for (int cd = 0; cd < 256; cd += 51) assert(summed(d, of, cd) == recorded(d, cd));
@@ -93,6 +93,18 @@ int main(void)
     assert(count_of((const uint8_t[DRAWS][3]){{o, 1, 0}, {a, 0, 1}, {o, 1, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}}) == 2);
     /* An over-blended layer past an added one: the frame clamps the sum before it is covered (e-hanged-1919). */
     assert(count_of((const uint8_t[DRAWS][3]){{o, 1, 0}, {a, 1, 0}, {o, 1, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}}) == 2);
+    /* Strega's smoke: small sharp sprites, then large soft ones. Two segments, the second with none of the first's fine area. */
+    const GxmHazeStep small = {o, 1, 0, 0}, large = {o, 1, 0, 1}, sum = {a, 1, 0, 1};
+    GxmHazeRun run = {0};
+    assert(gxm_haze_step(&run, &small) == GXM_HAZE_JOINS && gxm_haze_step(&run, &small) == GXM_HAZE_JOINS);
+    assert(gxm_haze_step(&run, &large) == (GXM_HAZE_JOINS | GXM_HAZE_ENDS) && run.open);
+    assert(gxm_haze_step(&run, &sum) == (GXM_HAZE_JOINS | GXM_HAZE_ENDS) && run.added);
+    const float share = 1.0f / 64.0f;
+    assert(gxm_haze_apart(100.0f, 100.0f, 50.0f, 0.0f, share));
+    assert(!gxm_haze_apart(100.0f, 100.0f, 50.0f, 50.0f, share)); /* the next small one stays with the small ones */
+    assert(!gxm_haze_apart(100.0f, 1.0f, 50.0f, 0.0f, share));    /* boss-2921: a little fine area hides under coarse layers */
+    assert(!gxm_haze_apart(100.0f, 40.0f, 50.0f, 0.0f, share));   /* bossfine-2837: one fine layer among coarse ones splits no segment */
+    assert(!gxm_haze_apart(0.0f, 0.0f, 50.0f, 0.0f, share));
     puts("gxm_hazejoin_test: ok");
     return 0;
 }

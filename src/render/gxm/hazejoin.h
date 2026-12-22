@@ -14,6 +14,7 @@ typedef struct {
     uint8_t blend;
     uint8_t layer;    /* the haze target can draw it */
     uint8_t fullSize; /* it writes colour alone and stays at full size: a mesh, or a layer finer than the target */
+    uint8_t apart;    /* gxm_haze_apart of the open segment and it */
 } GxmHazeStep;
 
 typedef struct {
@@ -22,6 +23,14 @@ typedef struct {
     uint8_t gap; /* a draw at full size lies between its layers */
     uint8_t added; /* its last layer only adds: the frame clamps that sum before a layer drawn over it covers it, which the target does not */
 } GxmHazeRun;
+
+/* A segment stays at full size whole when more than `share` of its triangles' area is finer than the target, and an over-blended layer finer than
+ * the target counts there, as it cannot be passed over. So one coarse enough starts a segment of its own after layers mostly too fine: Strega's fight
+ * draws 20 small sprites and then 22 large ones of smoke, and the small ones kept all at full size. */
+static inline int gxm_haze_apart(float segmentArea, float segmentFine, float area, float fine, float share)
+{
+    return segmentFine * 2.0f > segmentArea && fine <= area * share;
+}
 
 /* What a draw does to the segment before it: ends it (GXM_HAZE_ENDS), and is itself a layer of the one now open (GXM_HAZE_JOINS) or not. */
 enum { GXM_HAZE_ENDS = 1, GXM_HAZE_JOINS = 2 };
@@ -41,7 +50,7 @@ static inline int gxm_haze_step(GxmHazeRun *run, const GxmHazeStep *d)
     const int subtracts = d->blend == GXM_HAZE_SUBTRACT;
     const int covers = run->added && d->blend == GXM_HAZE_OVER;
     run->added = d->blend == GXM_HAZE_ADD;
-    if (wasOpen && subtracts == run->subtracts && (!run->gap || commutes) && !covers) return GXM_HAZE_JOINS;
+    if (wasOpen && !d->apart && subtracts == run->subtracts && (!run->gap || commutes) && !covers) return GXM_HAZE_JOINS;
     *run = (GxmHazeRun){1, (uint8_t)subtracts, 0, run->added};
     return GXM_HAZE_JOINS | (wasOpen ? GXM_HAZE_ENDS : 0);
 }

@@ -125,7 +125,7 @@ HAZE_BEHIND = 0x80
 HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_ADD_FINE_SCALE, HAZE_ADD_FINE_SHARE = 3, 1.0 / 8.0  # an additive layer's own, for texels that span fewer than SCALE pixels
 SEED_PART_PIXELS = 16384
-HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
+HAZE_SUBTRACT_FINE_SHARE = 1.0 / 8.0  # the same for layers blended Cd - Cs * As
 # hazedepth.h: what the solids' depth can save of a segment (a pixel of the layers nearer than its farthest, less a solid's draw and index) and the
 # least it is taken for; the frame's cost with the smoke redrawn, fitted on this model (gxm_haze_frame_ns), and the line from which a frame is
 # heavy. A capture is one frame: the hold over live frames (gxm_haze_soft) is not modelled.
@@ -2900,7 +2900,7 @@ def find_haze(cap, scale):
     save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area), its
     additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An added or subtracted
     layer joins the run before it over draws that do the same (hazejoin.h, one_way_mesh); one finer than the target stays at full size, such a
-    draw itself. A blended layer after an added one starts a run. Draws of other targets leave a run whole. [] when there is none."""
+    draw itself. A blended layer after an added one starts a run, and so does a coarse one after a run mostly finer than the target. Draws of other targets leave a run whole. [] when there is none."""
     segments, now = [], None
 
     def close():
@@ -2927,6 +2927,9 @@ def find_haze(cap, scale):
             now = None
         if not layer:
             continue
+        if now is not None and d.blend == 1 and now.fine * 2.0 > now.area and f <= a * HAZE_FINE_SHARE:  # hazejoin.h gxm_haze_apart
+            close()
+            now = None
         if now is None:
             now = Segment()
         now.add(cap, n)

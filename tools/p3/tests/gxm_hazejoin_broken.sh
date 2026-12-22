@@ -13,6 +13,10 @@ variants=(
   "a segment not ended by another draw@run->open = 0;@"
   "subtracted layers never joined past a mesh@run->subtracts ? GXM_HAZE_SUBTRACT : GXM_HAZE_ADD@GXM_HAZE_ADD"
   "a layer over an added one in its sum@ && !covers@"
+  "a coarse layer kept with fine ones@ && !d->apart@"
+  "a fine layer apart from fine ones@ && fine <= area * share@"
+  "coarse layers split at any fine area@segmentFine * 2.0f > segmentArea@segmentFine > 0.0f"
+  "coarse layers split at every one@segmentFine * 2.0f > segmentArea && @"
   "a segment started that ends none@ | (wasOpen ? GXM_HAZE_ENDS : 0);@;"
 )
 check() {

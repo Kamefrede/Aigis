@@ -621,8 +621,9 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define HAZE_ADD_FINE_SCALE 3
 #define HAZE_ADD_FINE_SHARE (1.0f / 8.0f)
 /* The same for layers blended Cd - Cs * As. june-28884 to -28908's smoke has 0.4 to 4.6 % of its area finer, and its sum at a quarter is
- * within 12 levels of full size, 0.5 on average. */
-#define HAZE_SUBTRACT_FINE_SHARE (1.0f / 16.0f)
+ * within 12 levels of full size, 0.5 on average. Jin's fight, jin-4643, has a layer with 7 % finer under the summon's flash: at a quarter 428 pixels of
+ * the frame move by more than 10 levels, at figures' outlines, and none of june-28864's by more than 6. */
+#define HAZE_SUBTRACT_FINE_SHARE (1.0f / 8.0f)
 /* The stencil bit the composite sets where it is drawn. A segment's cells take the values below it, over and over (draw_haze). */
 #define HAZE_BEHIND 0x80u
 /* P3GXM_HAZE_FUSED (1 on, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
@@ -6232,7 +6233,8 @@ static void segments_choose_depth(void)
  * left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. Layers blended Cd - Cs * As make segments of their
  * own: the frame less each in turn, clamped at 0, is the frame less their sum, whole levels both (GXM_GS_SUBTRACT_ALPHA), so the target
  * sums them and the composite takes the sum off. An added or subtracted layer joins the segment before it over draws that do the same
- * (hazejoin.h); one finer than the target is itself such a draw, and stays at full size. 1 when there is one. */
+ * (hazejoin.h); one finer than the target is itself such a draw, and stays at full size. A coarse over-blended layer after a
+ * segment mostly too fine starts its own (gxm_haze_apart). 1 when there is one. */
 static int find_im3d_haze(void)
 {
     float saves = 0.0f;
@@ -6247,7 +6249,9 @@ static int find_im3d_haze(void)
         const int layer = haze_draw(d);
         const float area = layer ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
         const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_ADD_FINE_SHARE);
-        const GxmHazeStep step = {d->blend, (uint8_t)layer, (uint8_t)(tooFine || one_way_mesh(d))};
+        const HazeSegment *open = &sSegments[sSegmentCount];
+        const int apart = layer && d->blend == 1 && run.open && gxm_haze_apart(open->area, open->fine, area, fine, HAZE_FINE_SHARE);
+        const GxmHazeStep step = {d->blend, (uint8_t)layer, (uint8_t)(tooFine || one_way_mesh(d)), (uint8_t)apart};
         const int wasOpen = run.open, does = gxm_haze_step(&run, &step);
         if (does & GXM_HAZE_ENDS) saves += close_segment();
         if (!(does & GXM_HAZE_JOINS) || sSegmentCount == HAZE_SEGMENTS) continue;
