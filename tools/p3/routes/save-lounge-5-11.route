@@ -1,7 +1,7 @@
-# The 5/9 operation to the end and the next sign-in sheet: dorm-5-8-evening (lib/monorail.route: the Monorail's fights with the healing of lib/field_heal.route / lib/field_soul.route, the High Priestess;
+# The 5/9 operation to the end and the next sign-in sheet: dorm-5-8-evening (lib/monorail_bt.route: the Monorail's fights by the state-keyed policy with the healing of lib/field_heal.route / lib/field_soul.route, the High Priestess;
 # the game puts the team in the protagonist's room on 5/10 (Su) Daytime), then the days off to the next Evening in the lounge (lib/to_evening.route) and the sign-in sheet: Save -> slot 1 (overwrite Yes).
 include lib/load_slot1.route
-include lib/monorail.route
+include lib/monorail_bt.route
 include lib/to_evening.route
 assert field=f007_002 control
 log sheet-date
