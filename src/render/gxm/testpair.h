@@ -258,7 +258,8 @@ static inline float gxm_pair_pixels(const float32x4_t column[4], const float *co
     const float32x4_t x = vmulq_n_f32(vaddq_f32(vmulq_f32(xy.val[0], over), one), 0.5f * width);
     const float32x4_t y = vmulq_n_f32(vsubq_f32(one, vmulq_f32(xy.val[1], over)), 0.5f * height);
     const float32x2_t x01 = vget_low_f32(x), x22 = vget_high_f32(x), y01 = vget_low_f32(y), y22 = vget_high_f32(y);
-    const float32x2_t size = vld1_f32((const float[2]){width, height}), none = vdup_n_f32(0.0f);
+    const float target[2] = {width, height};
+    const float32x2_t size = vld1_f32(target), none = vdup_n_f32(0.0f);
     const float32x2_t low = vpmin_f32(vmin_f32(x01, x22), vmin_f32(y01, y22)), high = vpmax_f32(vmax_f32(x01, x22), vmax_f32(y01, y22));
     const float32x2_t side = vmax_f32(vsub_f32(vmin_f32(high, size), vmax_f32(low, none)), none);
     const float32x2_t dx = vsub_f32(x01, x22), dy = vsub_f32(y01, y22); /* corners 0 and 1 from corner 2 */
@@ -304,7 +305,10 @@ static inline int gxm_pair_worth(const GxmPairGroup *group, uint32_t groups, con
     float area = 0.0f;
 #ifdef __ARM_NEON
     float32x4_t seen[4];
-    for (int c = 0; c < 4; c++) seen[c] = vld1q_f32((const float[4]){clip[0][c], clip[1][c], clip[2][c], clip[3][c]});
+    for (int c = 0; c < 4; c++) {
+        const float column[4] = {clip[0][c], clip[1][c], clip[2][c], clip[3][c]};
+        seen[c] = vld1q_f32(column);
+    }
 #else
     const float (*seen)[4] = clip;
 #endif
