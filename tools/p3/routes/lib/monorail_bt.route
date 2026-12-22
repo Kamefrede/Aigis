@@ -71,7 +71,8 @@ goto walk5
 label boss
 log priestess-start
 sleep $W
-include bt_boss_variants.route
+default BOSS bt_boss_variants
+include $BOSS.route                                            # BOSS=fullmoon_measure: the measured fight of scenario-fullmoon.route
 label afterboss
 talk idle=60 until control or field=f007_002 control timeout=20000                       # won: control in the carriage (f031_007); lost: Game Over -> the lounge
 goto lost if field=f007_002

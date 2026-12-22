@@ -46,7 +46,7 @@ scenarios=(
     "town|dorm-4-21-evening|Paulownia Mall, 4/21 Evening, through the dorm's door and the Town Map (town)"
     "date94|entrance-1-31|the late-game Adamah fight: the wheel and a Morning Star cast (the destination-alpha study, #94)"
     "boss|tartarus-entrance-4-30|the Thebel 5F guardian (3 Venus Eagles), 4/30 Dark Hour, its first 900 flips (boss battle)"
-    "fullmoon|dorm-5-8-evening|the High Priestess on the monorail, 5/9 Dark Hour, her first 900 flips (the first full-moon boss)"
+    "fullmoon|dorm-5-8-evening|the High Priestess on the monorail, 5/9 Dark Hour, her whole fight (the first full-moon boss)"
     "movie|-|the opening movie, from boot: a picture 300 and 900 flips in, then skipped (movies)"
 )
 

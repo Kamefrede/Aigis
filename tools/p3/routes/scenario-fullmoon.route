@@ -1,6 +1,6 @@
-# Scenario `fullmoon` (tools/p3vita/scenario.sh, save dorm-5-8-evening): the 5/9 operation (lib/monorail.route: the monorail's carriages and their fights) to its boss,
-# the High Priestess (f231_002), measured for 900 flips from her fight's first commands.
+# Scenario `fullmoon` (tools/p3vita/scenario.sh, save dorm-5-8-evening): the 5/9 operation (lib/monorail_bt.route: the monorail's carriages and their fights, by the
+# state-keyed policy) to its boss, the High Priestess (f231_002), whose whole fight is measured.
 default BOSS fullmoon_measure
 include lib/load_slot1.route
-include lib/monorail.route
+include lib/monorail_bt.route
 exit 7

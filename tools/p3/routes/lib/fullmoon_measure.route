@@ -1,11 +1,7 @@
-# The High Priestess as scenario-fullmoon.route measures her: the first 900 flips from her first command on, with the hero attacking (lib/fight_boss.route's
-# opening), then the end of the run.
+# The High Priestess as scenario-fullmoon.route measures her: her whole fight by the state-keyed policy, from its first command on, then the end of the run, won or lost.
 measure
+sleep 5                                                       # the first drawn flip after the turbo is still black
 shot wheel
-talk idle=40 until nobattle timeout=900 else=held
-log the fight ended before 900 flips
-exit 6
-label held
-shot fight
-assert battle
+include bt_policy.route HEALHP=0 ALLYHP=0 FOCUS=256
+log fight-over
 exit 0

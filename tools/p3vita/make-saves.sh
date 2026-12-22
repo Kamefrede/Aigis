@@ -19,7 +19,8 @@ saves="${P3VITA_SAVES:-$cache/saves}"
 runs="${P3VITA_SCENARIO_RUNS:-$cache/work/scenarios}/saves"
 build="${P3VITA_LINUX_BUILD:-$cache/build-linux}"
 
-# NAME|PARENT (- for New Game)|ROUTE of tools/p3/routes|the game's limit in seconds
+# NAME|PARENT (- for New Game)|ROUTE of tools/p3/routes|the game's limit in seconds|ROUTE_PARAMS of the route (optional)
+# W=240: the wait before the 4/30 guardian's first command that wins the fight on 24931f4 (0 and 140 lose it; lib/forced_night.route).
 chain=(
     "dorm-4-7-evening|-|save-lounge-4-7.route|300"
     "dorm-4-18-evening|-|save-lounge-4-18.route|300"
@@ -28,7 +29,7 @@ chain=(
     "dorm-4-21-evening|tartarus-entrance-4-20-return|save-lounge-4-21.route|300"
     "dorm-4-25-evening|dorm-4-21-evening|save-lounge-4-25.route|300"
     "tartarus-entrance-4-30|dorm-4-25-evening|save-entrance-4-30.route|300"
-    "dorm-5-1-evening|dorm-4-25-evening|save-lounge-5-1.route|900"
+    "dorm-5-1-evening|dorm-4-25-evening|save-lounge-5-1.route|300|W=240"
     "dorm-5-8-evening|dorm-5-1-evening|save-lounge-5-8.route|900"
 )
 
@@ -42,15 +43,15 @@ row_of() {
 }
 
 make_save() {
-    local name="$1" row parent route limit started out
+    local name="$1" row parent route limit params started out
     row="$(row_of "$name")"
-    IFS='|' read -r _ parent route limit <<<"$row"
+    IFS='|' read -r _ parent route limit params <<<"$row"
     if [[ "$parent" != - && ! -d "$saves/$parent/mc0" ]]; then
         make_save "$parent"
     fi
     out="$runs/$name"
     started=$SECONDS
-    if ! "$here/run-linux.sh" -b "$build/p3pc" -o "$out" -r "$routes/$route" ${parent:+$([[ "$parent" == - ]] || echo "-s $saves/$parent")} \
+    if ! ROUTE_PARAMS="$params" "$here/run-linux.sh" -b "$build/p3pc" -o "$out" -r "$routes/$route" ${parent:+$([[ "$parent" == - ]] || echo "-s $saves/$parent")} \
         -t "$limit" P4PC_TURBO=2; then
         echo "$name: FAILED (exit $(<"$out/rc")), see $out/orpheus.log" >&2
         grep -a -m1 'INPUT_SCRIPT FAIL' "$out/orpheus.log" >&2 || true
