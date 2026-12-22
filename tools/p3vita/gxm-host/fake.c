@@ -137,9 +137,10 @@ static void report(void)
         {"resource index", {"sceGxmProgramParameterGetResourceIndex"}},
     };
     unsigned context = 0, all = 0;
-    for (unsigned k = 0; k < sKinds; k++) all += sFrameCounts[k].calls;
-    printf("%-18s %6s %8s\n", "kind", "calls", "repeats");
-    for (unsigned g = 0; g < sizeof kinds / sizeof *kinds; g++) {
+    const unsigned counted = sFrames != 0 ? sKinds : 0; /* the replay flips no frame: no table */
+    for (unsigned k = 0; k < counted; k++) all += sFrameCounts[k].calls;
+    if (counted != 0) printf("%-18s %6s %8s\n", "kind", "calls", "repeats");
+    for (unsigned g = 0; counted != 0 && g < sizeof kinds / sizeof *kinds; g++) {
         unsigned calls = 0, repeats = 0;
         for (unsigned n = 0; n < 8 && kinds[g].names[n] != NULL; n++)
             for (unsigned k = 0; k < sKinds; k++)
@@ -147,9 +148,9 @@ static void report(void)
         printf("%-18s %6u %8u\n", kinds[g].kind, calls, repeats);
         context += calls;
     }
-    printf("%-18s %6u\n%-18s %6u\n%-18s %6u\n", "sum", context, "texture words", all - context, "all sceGxm", all);
+    if (counted != 0) printf("%-18s %6u\n%-18s %6u\n%-18s %6u\n", "sum", context, "texture words", all - context, "all sceGxm", all);
     if (getenv("GXM_HOST_CALLS") != NULL)
-        for (unsigned k = 0; k < sKinds; k++) printf("  %s %u (%u repeats)\n", sFrameCounts[k].name, sFrameCounts[k].calls, sFrameCounts[k].repeats);
+        for (unsigned k = 0; k < counted; k++) printf("  %s %u (%u repeats)\n", sFrameCounts[k].name, sFrameCounts[k].calls, sFrameCounts[k].repeats);
     printf("trace %016llx over %u triangles, %u errors\n", (unsigned long long)sTrace, sTriangles, sErrors);
 }
 
@@ -427,6 +428,7 @@ int sceGxmSetFragmentTexture(SceGxmContext *c, unsigned int unit, const SceGxmTe
 static int reserve(int stage, void **out)
 {
     if (stage == 0 ? sGxm.vp == NULL : sGxm.fp == NULL) broken("a uniform buffer reserved with no program set");
+    else if (stage == 0 ? !sGxm.vp->uniforms : !sGxm.fp->uniforms) broken("a uniform buffer reserved for a program with no uniforms");
     memset(sGxm.uniforms[stage], 0, sizeof sGxm.uniforms[stage]);
     sGxm.reserved[stage] = 1;
     *out = sGxm.uniforms[stage];
@@ -437,6 +439,10 @@ int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext *c, void **out) { CA
 int sceGxmSetUniformDataF(void *buffer, const SceGxmProgramParameter *p, unsigned int offset, unsigned int count, const float *data)
 {
     CALL();
+    if (p == NULL) {
+        broken("a uniform set with no parameter");
+        return -1;
+    }
     memcpy((float *)buffer + p->index + offset, data, count * sizeof *data);
     return 0;
 }

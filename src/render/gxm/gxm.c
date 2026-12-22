@@ -5106,7 +5106,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
                 stencil_quad(box, pass, ref, &used);
                 sState.want.vp = d->vp;
-                sState.want.u = sDraws[i].u;
+                if (d->kind == MESH) sState.want.u = sDraws[i].u;
                 sState.want.stream[0] = stream;
                 gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
                 seeded = 1;
