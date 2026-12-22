@@ -2269,12 +2269,19 @@ static void clip_box(Draw *d, const float x[2], const float y[2], const float w[
     }
     unsigned width, height;
     target_size(d->pass, &width, &height);
-    const float nx0 = gxm_minf(x[0] / w[0], x[0] / w[1]), nx1 = gxm_maxf(x[1] / w[0], x[1] / w[1]);
-    const float ny0 = gxm_minf(y[0] / w[0], y[0] / w[1]), ny1 = gxm_maxf(y[1] / w[0], y[1] / w[1]);
-    d->box[0] = box_edge(nx0, (float)width, -1.0f);
-    d->box[2] = box_edge(nx1, (float)width, 1.0f);
-    d->box[1] = box_edge(-ny1, (float)height, -1.0f); /* the viewport flips y */
-    d->box[3] = box_edge(-ny0, (float)height, 1.0f);
+    const float32x2_t inverse = {1.0f / w[0], 1.0f / w[1]};
+    const float32x4_t ends = {x[0], -y[1], -x[1], y[0]}; /* the least x and y down, and the most of both, negated: each edge rounds down (the viewport flips y) */
+    const float32x4_t ndc = vminq_f32(vmulq_lane_f32(ends, inverse, 0), vmulq_lane_f32(ends, inverse, 1));
+    const float32x4_t half = {(float)width * 0.5f, (float)height * 0.5f, (float)width * 0.5f, (float)height * 0.5f}, centre = {half[0], half[1], -half[0], -half[1]};
+    const float32x4_t pixel = vaddq_f32(centre, vmulq_f32(half, vmaxq_f32(vminq_f32(ndc, vdupq_n_f32(2.0f)), vdupq_n_f32(-2.0f))));
+    const float32x4_t whole = vcvtq_f32_s32(vcvtq_s32_f32(pixel)), one = vdupq_n_f32(1.0f);
+    const float32x4_t down = vsubq_f32(vsubq_f32(whole, gxm_four_less(pixel, whole)), one);
+    const float32x4_t least = {0.0f, 0.0f, -(float)width, -(float)height}, most = {(float)width, (float)height, 0.0f, 0.0f};
+    const int32x4_t edge = vcvtq_s32_f32(vminq_f32(vmaxq_f32(down, least), most));
+    d->box[0] = (uint16_t)vgetq_lane_s32(edge, 0);
+    d->box[1] = (uint16_t)vgetq_lane_s32(edge, 1);
+    d->box[2] = (uint16_t)-vgetq_lane_s32(edge, 2);
+    d->box[3] = (uint16_t)-vgetq_lane_s32(edge, 3);
 }
 
 /* A mesh draw's box. The vertex program puts a vertex at clip row . (sum of w_k B_k g, 1) for its bones' palette rows B_k and geometry-space
@@ -2284,49 +2291,17 @@ static void clip_box(Draw *d, const float x[2], const float y[2], const float w[
  * mix, so its extremes are at the corners of the weight sums' range. */
 static void mesh_box(Draw *d, const GxmBucketBones *b)
 {
-    const float *row[3] = {d->u, d->u + 4, d->u + 12}; /* clip x, y, w */
-    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
-    for (uint32_t i = 0; i < b->count && b->weightMin >= 0.0f; i++) {
-        const float *s = b->sphere[i].centre, *m = d->bones + b->sphere[i].bone * 12u;
-        float world[3];
-        for (int r = 0; r < 3; r++) world[r] = m[r * 4] * s[0] + m[r * 4 + 1] * s[1] + m[r * 4 + 2] * s[2] + m[r * 4 + 3];
-        for (int a = 0; a < 3; a++) {
-            const float *c = row[a];
-            const float centre = c[0] * world[0] + c[1] * world[1] + c[2] * world[2] + c[3];
-            float length2 = 0.0f;
-            for (int col = 0; col < 3; col++) {
-                const float g = c[0] * m[col] + c[1] * m[4 + col] + c[2] * m[8 + col];
-                length2 += g * g;
-            }
-            const float extent = b->sphere[i].radius * sqrtf(length2);
-            lo[a] = gxm_minf(lo[a], centre - extent);
-            hi[a] = gxm_maxf(hi[a], centre + extent);
-        }
-    }
+    float least[4], most[4];
     if (b->weightMin < 0.0f) {
         full_box(d);
         return;
     }
-    if (lo[0] > hi[0]) {
+    if (b->count == 0) {
         memset(d->box, 0, sizeof d->box);
         return;
     }
-    float x[3][2];
-    for (int a = 0; a < 3; a++) {
-        const float t = row[a][3], sums[2] = {b->weightMin, b->weightMax}, ends[2] = {lo[a], hi[a]};
-        x[a][0] = INFINITY;
-        x[a][1] = -INFINITY;
-        for (int i = 0; i < 2; i++)
-            for (int j = 0; j < 2; j++) {
-                const float v = sums[i] * ends[j] + (1.0f - sums[i]) * t;
-                x[a][0] = gxm_minf(x[a][0], v);
-                x[a][1] = gxm_maxf(x[a][1], v);
-            }
-        const float slack = 1e-5f * (fabsf(x[a][0]) + fabsf(x[a][1])); /* this arithmetic's rounding against the vertex program's */
-        x[a][0] -= slack;
-        x[a][1] += slack;
-    }
-    clip_box(d, x[0], x[1], x[2]);
+    gxm_spheres_ends(b, d->bones, d->u, least, most);
+    clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
 }
 
 /* Cuts a rigid mesh draw's box to its bucket's own: its geometry's one sphere reaches far past a long flat mesh (the October arena's
@@ -5084,8 +5059,10 @@ typedef struct {
     unsigned first, solidEnd, end, count, runs;
     float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
+    float redrawnMost;        /* no more of its pixels are drawn again than these (haze_redrawn) */
     int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
-    float far;                /* depth: its farthest layer's (haze_depth) */
+    float far;                /* its farthest layer's depth (haze_depth) */
+    unsigned solidsFrom;      /* the first draw whose depth its layers can meet (haze_solids_from) */
 } HazeSegment;
 static HazeSegment sSegments[HAZE_SEGMENTS];
 static unsigned sSegmentCount;
@@ -5493,18 +5470,9 @@ static void reach_box(Draw *d)
         mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
     } else {
         const float *b = sMeshBucketBox[d->geometry][d->bucket];
-        const float *row[3] = {d->u, d->u + 4, d->u + 12}; /* clip x, y, w */
-        float end[3][2] = {{INFINITY, -INFINITY}, {INFINITY, -INFINITY}, {INFINITY, -INFINITY}};
-        for (int corner = 0; corner < 8; corner++) {
-            const float p[3] = {b[corner & 1 ? 3 : 0], b[corner & 2 ? 4 : 1], b[corner & 4 ? 5 : 2]};
-            float world[3];
-            for (int r = 0; r < 3; r++) world[r] = d->bones[r * 4] * p[0] + d->bones[r * 4 + 1] * p[1] + d->bones[r * 4 + 2] * p[2] + d->bones[r * 4 + 3];
-            for (int a = 0; a < 3; a++) {
-                const float v = row[a][0] * world[0] + row[a][1] * world[1] + row[a][2] * world[2] + row[a][3];
-                end[a][0] = gxm_minf(end[a][0], v), end[a][1] = gxm_maxf(end[a][1], v);
-            }
-        }
-        clip_box(d, end[0], end[1], end[2]);
+        float least[4], most[4];
+        gxm_box_ends(b, b + 3, d->bones, d->u, least, most);
+        clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
     }
 }
 
@@ -5901,6 +5869,7 @@ static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
     s->count++;
     s->area += area;
     s->fine += fine;
+    s->redrawnMost += d->cellRuns != 0 ? d->cutPixels : area;
     if (d->cellRuns == 0) {
         segment_add_whole(s, d);
         return;
@@ -5951,40 +5920,63 @@ static int one_way_mesh(const Draw *d)
 static void segment_box(const HazeSegment *s, uint16_t box[4]);
 static float haze_depth(unsigned segment, unsigned first, unsigned end);
 
+static int haze_solid_kind(const Draw *d)
+{
+    const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
+    return gxm_haze_solid(&draw);
+}
+
 /* The first draw whose depth the segment's layers can meet: past the last clear of the depth before them. */
 static unsigned haze_solids_from(const HazeSegment *s)
 {
-    unsigned from = 0;
-    for (unsigned i = 0; i < s->first; i++) {
-        const Draw *d = &sDraws[i];
-        const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
-        if (gxm_haze_solid(&draw) == GXM_HAZE_EMPTIED) from = i + 1;
-    }
+    const HazeSegment *before = s == sSegments ? NULL : s - 1;
+    unsigned from = before == NULL ? 0u : before->solidsFrom;
+    for (unsigned i = before == NULL ? 0u : before->first; i < s->first; i++)
+        if (haze_solid_kind(&sDraws[i]) == GXM_HAZE_EMPTIED) from = i + 1;
     return from;
 }
 
-/* Draw d is a solid a layer inside the box, no farther than far, can lie behind. An Im draw's place is not looked at. */
-static int haze_solid_in(const Draw *d, const uint16_t box[4], float far)
+/* The draw's bucket lies wholly outside one side of the view (cover.h). */
+static int mesh_outside(const Draw *d, const float view[16])
 {
-    const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
-    if (gxm_haze_solid(&draw) != GXM_HAZE_SOLID) return 0;
+    if (d->weights != 0) return gxm_spheres_outside(&sMeshBucketBones[d->geometry][d->bucket], d->bones, view);
+    const float *box = sMeshBucketBox[d->geometry][d->bucket];
+    return gxm_box_outside(box, box + 3, d->bones, view);
+}
+
+/* Per segment, the views its solids are looked for in, under the camera of the last one looked for: a scene's draws share theirs. */
+static struct { float clip[16], box[16], behind[16]; int made; } sHazeViews[HAZE_SEGMENTS];
+/* Per draw, a bit each segment: it was looked for there (from bit 0), and it is a solid of it (from bit HAZE_SEGMENTS). */
+static uint8_t sHazeSolid[MAX_DRAWS];
+_Static_assert(HAZE_SEGMENTS * 2u <= 8u, "sHazeSolid's bits");
+
+/* Draw i is a solid that a layer of the segment can lie behind. An Im draw's place is not looked at. Each is worked out once a frame. */
+static int haze_solid_in(unsigned i, unsigned segment)
+{
+    const Draw *d = &sDraws[i];
+    if (haze_solid_kind(d) != GXM_HAZE_SOLID) return 0;
     if (d->kind != MESH || d->rays) return 1;
-    float view[2][16];
-    gxm_haze_view(d->u, box, (float)WIDTH, (float)HEIGHT, view[0]);
-    gxm_haze_behind_view(d->u, far, view[1]);
-    const float *bounds = d->weights != 0 ? NULL : sMeshBucketBox[d->geometry][d->bucket];
-    for (int k = 0; k < 2; k++)
-        if (bounds == NULL ? gxm_spheres_outside(&sMeshBucketBones[d->geometry][d->bucket], d->bones, view[k]) : gxm_box_outside(bounds, bounds + 3, d->bones, view[k]))
-            return 0;
-    return 1;
+    const unsigned k = segment - 1u, asked = 1u << k, solid = asked << HAZE_SEGMENTS;
+    if (sHazeSolid[i] & asked) return (sHazeSolid[i] & solid) != 0;
+    if (!sHazeViews[k].made || !gxm_same_clip(sHazeViews[k].clip, d->u)) {
+        uint16_t box[4];
+        segment_box(&sSegments[k], box);
+        memcpy(sHazeViews[k].clip, d->u, sizeof sHazeViews[k].clip);
+        gxm_haze_view(d->u, box, (float)WIDTH, (float)HEIGHT, sHazeViews[k].box);
+        gxm_haze_behind_view(d->u, sSegments[k].far, sHazeViews[k].behind);
+        sHazeViews[k].made = 1;
+    }
+    const int found = !mesh_outside(d, sHazeViews[k].box) && !mesh_outside(d, sHazeViews[k].behind);
+    sHazeSolid[i] |= (uint8_t)(asked | (found ? solid : 0u));
+    return found;
 }
 
 /* The on-screen pixels of a segment's layers nearer than its farthest one: its pixels by their share of the triangles' area. */
 static float nearer_pixels(unsigned segment)
 {
     const HazeSegment *s = &sSegments[segment - 1u];
-    const float far = haze_depth(segment, s->first, s->end);
-    float nearer = 0.0f, all = 0.0f;
+    float nearer = 0.0f, all = 0.0f, z = 0.0f, w = 0.0f, scale = 0.0f; /* a sprite's triangles, and mostly the next one's, share z and w */
+    int isNearer = 0;
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
@@ -5994,9 +5986,14 @@ static float nearer_pixels(unsigned segment)
             triangle_at(d->primitive, d->indices, k, corner);
             const ImVertex *v = d->vertices;
             const float *a = v[corner[0]].pos, *b = v[corner[1]].pos, *c = v[corner[2]].pos;
-            const float area = fabsf((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / (a[3] * a[3]);
+            if (a[2] != z || a[3] != w) {
+                z = a[2], w = a[3];
+                scale = 1.0f / (w * w);
+                isNearer = z / w < s->far;
+            }
+            const float area = fabsf((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) * scale;
             all += area;
-            if (a[2] / a[3] < far) nearer += area;
+            if (isNearer) nearer += area;
         }
     }
     return all > 0.0f ? s->pixels * nearer / all : 0.0f;
@@ -6032,7 +6029,13 @@ static void haze_tiles_solid(GxmHazeTiles *tiles, Draw *d, float far, float farW
         return;
     }
     const uint16_t whole[4] = {0, 0, WIDTH, HEIGHT};
-    if (!haze_solid_in(d, whole, far)) return;
+    float view[16];
+    if (d->kind == MESH && !d->rays) {
+        gxm_haze_view(d->u, whole, (float)WIDTH, (float)HEIGHT, view);
+        if (mesh_outside(d, view)) return;
+        gxm_haze_behind_view(d->u, far, view);
+        if (mesh_outside(d, view)) return;
+    }
     float share = 1.0f;
     uint16_t kept[4];
     memcpy(kept, d->box, sizeof kept);
@@ -6054,13 +6057,10 @@ static float haze_redrawn(unsigned segment)
 {
     static GxmHazeTiles tiles;
     const HazeSegment *s = &sSegments[segment - 1u];
-    const float far = haze_depth(segment, s->first, s->end), farW = haze_farthest(segment);
+    const float far = s->far, farW = haze_farthest(segment);
     memset(&tiles, 0, sizeof tiles);
-    for (unsigned i = haze_solids_from(s); i < s->first; i++) {
-        const Draw *d = &sDraws[i];
-        const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
-        if (gxm_haze_solid(&draw) == GXM_HAZE_SOLID) haze_tiles_solid(&tiles, &sDraws[i], far, farW);
-    }
+    for (unsigned i = s->solidsFrom; i < s->first; i++)
+        if (haze_solid_kind(&sDraws[i]) == GXM_HAZE_SOLID) haze_tiles_solid(&tiles, &sDraws[i], far, farW);
     float again = 0.0f;
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
@@ -6114,53 +6114,71 @@ static float drawn_pixels(const Draw *d)
     return d->cellRuns != 0 && whole > 0.0f ? d->cutPixels * pixels / whole : pixels;
 }
 
-/* The frame's GPU cost with every segment's layers redrawn where its composite's one depth fails (hazedepth.h). */
-static float haze_frame_ns(void)
+/* A draw of the main target outside the segments whose pixels the frame's cost counts. */
+static int haze_frame_blended(const Draw *d)
+{
+    return d->pass == 0 && d->blend != 0 && d->kind != CLEAR && d->segment == 0 && d->fused != FUSED_AGAIN;
+}
+
+/* The frame's GPU cost with every segment's layers redrawn where its composite's one depth fails (hazedepth.h), as far as its side of `line` tells
+ * gxm_haze_soft: no part is below 0, so the parts are added from the cheapest to know to the dearest, only until the sum is past the line, or
+ * could not pass it with every layer drawn again. */
+static float haze_frame_ns(float line)
 {
     GxmHazeFrame f = {0};
+    float redrawnMost = 0.0f;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        f.meshes += (float)(d->kind == MESH && d->segment == 0 && d->fused != FUSED_AGAIN);
+    }
+    for (const HazeSegment *s = sSegments; s < sSegments + sSegmentCount; s++) {
+        for (int r = 0; r < HAZE_ROWS; r++) f.composites += (s->row[r][1] - s->row[r][0]) * (float)HAZE_ROW;
+        f.layers += s->pixels;
+        redrawnMost += s->redrawnMost * haze_weight(s);
+    }
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        if (!haze_frame_blended(d) || (d->kind == MESH && !d->rays)) continue;
+        if (gxm_haze_frame_ns(&f) > line) return gxm_haze_frame_ns(&f);
+        f.imPixels += drawn_pixels(d);
+    }
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
-        const int mesh = d->kind == MESH;
-        if (d->kind == CLEAR || d->segment != 0 || d->fused == FUSED_AGAIN) continue;
-        f.meshes += (float)mesh;
-        if (d->pass != 0 || d->blend == 0) continue;
-        if (!mesh || d->rays) {
-            f.imPixels += drawn_pixels(d);
-            continue;
-        }
+        if (!haze_frame_blended(d) || d->kind != MESH || d->rays) continue;
+        if (gxm_haze_frame_ns(&f) > line) return gxm_haze_frame_ns(&f);
         uint16_t kept[4];
         memcpy(kept, d->box, sizeof kept);
         reach_box(d);
         if (d->box[2] > d->box[0] && d->box[3] > d->box[1]) f.meshPixels += (float)(d->box[2] - d->box[0]) * (float)(d->box[3] - d->box[1]);
         memcpy(d->box, kept, sizeof kept);
     }
-    for (unsigned segment = 1; segment <= sSegmentCount; segment++) {
-        const HazeSegment *s = &sSegments[segment - 1u];
-        for (int r = 0; r < HAZE_ROWS; r++) f.composites += (s->row[r][1] - s->row[r][0]) * (float)HAZE_ROW;
-        f.layers += s->pixels;
-        f.redrawn += haze_redrawn(segment);
-    }
+    GxmHazeFrame most = f;
+    most.redrawn = redrawnMost * 1.001f; /* the sums' rounding */
+    if (gxm_haze_frame_ns(&most) < line) return gxm_haze_frame_ns(&most);
+    for (unsigned segment = 1; segment <= sSegmentCount && gxm_haze_frame_ns(&f) <= line; segment++) f.redrawn += haze_redrawn(segment);
     return gxm_haze_frame_ns(&f);
 }
 
-/* What drawing a segment's layers against the solids' depth on the haze target can save (hazedepth.h). The layers keep the order recorded there, so
- * one blended over the others covers what it covers at full size, and what a solid hides of any is left out before the next. */
-static float segment_depth_gain(unsigned segment)
+/* Drawing a segment's layers against the solids' depth on the haze target saves `least` at least (hazedepth.h), `nearer` being nearer_pixels by the
+ * segment's weight. The layers keep the order recorded there, so one blended over the others covers what it covers at full size, and what a solid
+ * hides of any is left out before the next. When it pays with every solid before the segment drawn, none is looked for here. */
+static int segment_depth_pays(unsigned segment, float nearer, float least)
 {
-    HazeSegment *s = &sSegments[segment - 1u];
-    if (BENCH_ASKS(hazeNoDepth)) return 0.0f;
-    const float nearer = nearer_pixels(segment) * haze_weight(s);
-    if (gxm_haze_depth_gain(nearer, 0, 0) < GXM_HAZE_DEPTH_KEEP_NS) return 0.0f;
-    uint16_t box[4];
-    segment_box(s, box);
-    s->far = haze_depth(segment, s->first, s->end);
+    const HazeSegment *s = &sSegments[segment - 1u];
     uint32_t solids = 0, indices = 0;
-    for (unsigned i = haze_solids_from(s); i < s->first; i++) {
-        if (!haze_solid_in(&sDraws[i], box, s->far)) continue;
+    for (unsigned i = s->solidsFrom; i < s->first; i++) {
+        if (haze_solid_kind(&sDraws[i]) != GXM_HAZE_SOLID) continue;
         solids++;
         indices += sDraws[i].indexCount;
     }
-    return gxm_haze_depth_gain(nearer, solids, indices);
+    if (gxm_haze_depth_gain(nearer, solids, indices) >= least) return 1;
+    solids = indices = 0;
+    for (unsigned i = s->solidsFrom; i < s->first && gxm_haze_depth_gain(nearer, solids, indices) >= least; i++) {
+        if (!haze_solid_in(i, segment)) continue;
+        solids++;
+        indices += sDraws[i].indexCount;
+    }
+    return gxm_haze_depth_gain(nearer, solids, indices) >= least;
 }
 
 /* Which segments' layers are drawn against the solids' depth: those it pays for, in a frame that needs the time (gxm_haze_soft). Its outlines are coarser,
@@ -6169,11 +6187,29 @@ static void segments_choose_depth(void)
 {
     static GxmHazeHold live;
     GxmHazeHold alone = {0}, *hold = sLive ? &live : &alone;
-    const float least = hold->soft ? GXM_HAZE_DEPTH_KEEP_NS : GXM_HAZE_DEPTH_LEAST_NS;
-    float gain[HAZE_SEGMENTS], most = 0.0f;
-    for (unsigned k = 0; k < sSegmentCount; k++) most = gxm_maxf(most, gain[k] = segment_depth_gain(k + 1u));
-    const int soft = gxm_haze_soft(hold, most >= least ? haze_frame_ns() : 0.0f);
-    for (unsigned k = 0; k < sSegmentCount; k++) sSegments[k].depth = soft && gain[k] >= least;
+    const float least = hold->soft ? GXM_HAZE_DEPTH_KEEP_NS : GXM_HAZE_DEPTH_LEAST_NS, line = hold->soft ? GXM_HAZE_CALM_NS : GXM_HAZE_HEAVY_NS;
+    float nearer[HAZE_SEGMENTS];
+    int may = 0, pays = 0;
+    for (unsigned k = 0; k < sSegmentCount; k++) {
+        HazeSegment *s = &sSegments[k];
+        s->far = haze_depth(k + 1u, s->first, s->end);
+        s->solidsFrom = haze_solids_from(s);
+        s->depth = 0;
+        nearer[k] = s->pixels * haze_weight(s);
+        if (!BENCH_ASKS(hazeNoDepth) && nearer[k] * 1.001f >= least) nearer[k] = nearer_pixels(k + 1u) * haze_weight(s);
+        else nearer[k] = 0.0f;
+        may |= nearer[k] >= least;
+    }
+    const float frame = may ? haze_frame_ns(line) : 0.0f;
+    if (may && (hold->soft || frame >= line)) {
+        memset(sHazeSolid, 0, sDrawCount * sizeof *sHazeSolid);
+        for (unsigned k = 0; k < sSegmentCount; k++) {
+            sHazeViews[k].made = 0;
+            if (nearer[k] >= least) pays |= sSegments[k].depth = segment_depth_pays(k + 1u, nearer[k], least);
+        }
+    }
+    const int soft = gxm_haze_soft(hold, pays ? frame : 0.0f);
+    for (unsigned k = 0; k < sSegmentCount; k++) sSegments[k].depth &= soft;
 }
 
 /* P3GXM_HAZE_LOWRES: the main target's segments, runs of haze_draw draws that each save more than their composite costs (segment_saves), when
@@ -6225,14 +6261,16 @@ static int find_im3d_haze(void)
  * where it reaches past that depth it is redrawn at full size outside HAZE_BEHIND. */
 static float haze_depth(unsigned segment, unsigned first, unsigned end)
 {
-    float far = -2.0f;
+    float far = -2.0f, z = 0.0f, w = 0.0f; /* the last vertex's: a sprite has one of each */
     for (unsigned i = first; i < end; i++) {
         const Draw *d = &sDraws[i];
         if (d->pass != 0 || d->segment != segment || !d->depthTest) continue;
         const ImVertex *v = d->vertices;
         for (uint32_t k = 0; k < d->indexCount; k++) {
             const float *p = v[d->indices[k]].pos;
-            if (p[3] > 0.0f && p[2] / p[3] > far) far = p[2] / p[3];
+            if (p[2] == z && p[3] == w) continue;
+            z = p[2], w = p[3];
+            if (w > 0.0f) far = gxm_maxf(far, z / w);
         }
     }
     return far;
@@ -6396,15 +6434,14 @@ static void haze_scene(SceSize *used)
  * their vertices, the fragment program disabled. The vertex programs all pair with the generic one's fragment programs. */
 static void haze_solids(const HazeSegment *s, SceSize *used)
 {
-    uint16_t box[4];
-    segment_box(s, box);
+    const unsigned segment = (unsigned)(s - sSegments) + 1u;
     gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
     gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     const float *paletteBones = NULL;
     const void *palette = NULL;
-    for (unsigned i = haze_solids_from(s); i < s->first; i++) {
+    for (unsigned i = s->solidsFrom; i < s->first; i++) {
         const Draw *d = &sDraws[i];
-        if (!haze_solid_in(d, box, s->far)) continue;
+        if (!haze_solid_in(i, segment)) continue;
         const int mesh = d->kind == MESH && !d->rays;
         set_depth(d->depthTest, 1);
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
@@ -6669,7 +6706,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
     else memcpy(box, sHazeBox, sizeof box);
     set_depth(0, 0);
     stencil_quad(box, 0, 0, 1, used);
-    const float z = haze_depth(segment, first, last);
+    const float z = segment != 0 ? sSegments[segment - 1u].far : haze_depth(segment, first, last);
     ImVertex composite[(HAZE_ROWS + 2) * 4];
     uint32_t corners = 4;
     if (segment != 0) corners = segment_composite(segment, z, composite);

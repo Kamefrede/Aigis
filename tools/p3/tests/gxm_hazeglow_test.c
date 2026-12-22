@@ -58,7 +58,7 @@ int main(void)
         CHECK(find_im3d_haze() && sSegmentCount == 1 && glow->segment == 1 && sSegments[0].count == 5, "a glow stays out");
         CHECK(fabsf(sSegments[0].pixels - 5.0f * screen) < 8.0f, "a glow's pixels");
         CHECK(fabsf(nearer_pixels(1) - 4.0f * screen) < 8.0f, "the pixels nearer than the farthest layer");
-        CHECK(segment_depth_gain(1) > GXM_HAZE_DEPTH_LEAST_NS, "smoke blended over smoke is drawn again");
+        CHECK(segment_depth_pays(1, nearer_pixels(1), GXM_HAZE_DEPTH_LEAST_NS), "smoke blended over smoke is drawn again");
     }
     Draw *d = frame(IM2D, GXM_HAZE_OVER, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP);
     stays_out(d, "a veil of the 2D layer joins");

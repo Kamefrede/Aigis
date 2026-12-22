@@ -18,7 +18,7 @@ variants=(
   "a strip walked as a list@primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? i * 3 : i;@i * 3;"
   "a fan walked as a strip@order[primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? 0 : first]@order[first]"
   "fine texels taken@layer && d->blend != 1 && fine > area@layer && d->blend == 4 && fine > area"
-  "smoke over smoke redrawn@    const float nearer = nearer_pixels(segment)@    if (sDraws[s->first].blend == 1) return 0.0f; const float nearer = nearer_pixels(segment)"
+  "smoke over smoke redrawn@    if (gxm_haze_depth_gain(nearer, solids, indices) >= least) return 1;@    if (sDraws[s->first].blend == 1) return 0;"
 )
 check() {
     local dir="$work/$1" name from to passed=0
