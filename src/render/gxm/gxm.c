@@ -877,6 +877,7 @@ typedef struct {
 static Geometry sGeometry[MAX_ASSETS];
 static SceGxmTexture sTexture[MAX_ASSETS];
 static int sHasTexture[MAX_ASSETS];
+static uint8_t sTextureSampler[MAX_ASSETS]; /* the filter and address modes sTexture has now (sampler_key); 0: none set since its upload */
 static SceGxmTexture sWhite;
 static uint32_t sAssetKey[MAX_ASSETS];  /* index + 1; 0: empty */
 static void *sAssetBody[MAX_ASSETS];    /* a geometry's packet, copied into a geometry block (the stream buffer is reused) */
@@ -1022,6 +1023,7 @@ static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pi
 
 static void upload_raster(uint32_t asset, const P4PktRaster *r)
 {
+    sTextureSampler[asset] = 0;
     sAssetGuest[asset] = r->guest;
     const uint8_t *pixels = (const uint8_t *)(r + 1), *palette = pixels + r->pixelBytes;
     /* A frame raster (p4rw_raster.c: 640x448, 32-bit, no pixels): an effect samples the presented frame. The design's display raster is
@@ -1378,12 +1380,30 @@ void p3gxm_movie_use(int picture, uint32_t flip)
     if (movie_trace() && picture >= 0) p3gxm_say("p3gxm: movie flip %u samples the picture copied on flip %u\n", (unsigned)flip, (unsigned)sPicture[picture].flip);
 }
 
+/* rwFILTERNEAREST 1, else linear; rwTEXTUREADDRESSWRAP 1, MIRROR 2, CLAMP 3; never 0. */
+static uint8_t sampler_key(uint32_t filterMode, uint32_t addressU, uint32_t addressV)
+{
+    return (uint8_t)(0x80u | (filterMode == 1u) << 4 | (addressU & 3u) << 2 | (addressV & 3u));
+}
+
+static void set_sampler(SceGxmTexture *t, uint8_t key)
+{
+    static const SceGxmTextureAddrMode modes[4] = {SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_MIRROR, SCE_GXM_TEXTURE_ADDR_CLAMP};
+    const SceGxmTextureFilter filter = key & 0x10u ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
+    sceGxmTextureSetMinFilter(t, filter);
+    sceGxmTextureSetMagFilter(t, filter);
+    sceGxmTextureSetUAddrMode(t, modes[key >> 2 & 3u]);
+    sceGxmTextureSetVAddrMode(t, modes[key & 3u]);
+}
+
 /* A raster asset with a draw's filter and address modes; the 1x1 white texture when there is none. alphaMin: the smallest alpha the texture can give a fragment (doubled, over 255), -1 unknown. Bilinear filtering cannot go below the
  * smallest texel: its weights are a lerp's f and 1 - f, so each result lies between the texels it mixes; there are no other levels. */
 static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addressU, uint32_t addressV, float *alphaMin)
 {
     const int slot = asset_slot(asset);
+    const uint8_t sampler = sampler_key(filterMode, addressU, addressV);
     SceGxmTexture t;
+    int uploaded = 0;
     *alphaMin = -1.0f;
     const Picture *picture = sPictureUsed >= 0 ? &sPicture[sPictureUsed] : NULL;
     if (slot >= 0 && picture != NULL && sAssetGuest[slot] == picture->guest) {
@@ -1408,13 +1428,13 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
         *alphaMin = 1.0f;
         return sWhite;
     } else {
+        /* most draws of a raster sample it as the draw before did, so it keeps the modes it was given last */
+        if (sTextureSampler[slot] != sampler) set_sampler(&sTexture[slot], sampler), sTextureSampler[slot] = sampler;
         t = sTexture[slot];
+        uploaded = 1;
         asset_used(slot);
         if (sAlphaMin[slot] >= 0) *alphaMin = (float)sAlphaMin[slot] / 255.0f;
     }
-    /* rwFILTERNEAREST 1, else linear; rwTEXTUREADDRESSWRAP 1, MIRROR 2, CLAMP 3 */
-    const SceGxmTextureFilter filter = filterMode == 1 ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
-    const SceGxmTextureAddrMode modes[4] = {SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_REPEAT, SCE_GXM_TEXTURE_ADDR_MIRROR, SCE_GXM_TEXTURE_ADDR_CLAMP};
     if (addressU > 3u || addressV > 3u) {
         static uint8_t toldBorder[MAX_ASSETS];
         if (!toldBorder[asset % MAX_ASSETS]) {
@@ -1422,10 +1442,7 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
             say("p3replay: raster asset %u addressing %u,%u (border) drawn as repeat\n", (unsigned)asset, (unsigned)addressU, (unsigned)addressV);
         }
     }
-    sceGxmTextureSetMinFilter(&t, filter);
-    sceGxmTextureSetMagFilter(&t, filter);
-    sceGxmTextureSetUAddrMode(&t, modes[addressU & 3u]);
-    sceGxmTextureSetVAddrMode(&t, modes[addressV & 3u]);
+    if (!uploaded) set_sampler(&t, sampler);
     return t;
 }
 
