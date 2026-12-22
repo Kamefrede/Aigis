@@ -617,19 +617,25 @@ static const char *fused_source(unsigned mode, unsigned v)
 /* A mesh with an RpMatFX dual texture blended over its own (add_mesh, Draw.dual) as one draw. As two, the base leaves Cb = Tb * V, and the
  * dual pass, over the same triangles and vertex colour V, leaves (Cs - Cb) * As + Cb with Cs = Td * V and As = Td.a * V.a, and As in the
  * alpha: lerp(Tb, Td, As) * V. Fog moves both colours toward one fog colour by one factor, so it can follow. The one draw rounds to a byte
- * once where the two do twice: a pixel may differ by one level. Every such mesh of the captures has fog and is lit or has a scaled prelit
- * colour, so those are the programs built: this one and two vertex programs (MV_DUAL). */
-static const char kDualSource[] =
-    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float2 dualUv : TEXCOORD3, float fog : TEXCOORD1, uniform sampler2D tex,\n"
-    "            uniform sampler2D dualTex, uniform float4 fogColour) : COLOR\n"
-    "{\n"
-    "    float4 d = tex2D(dualTex, dualUv);\n"
-    "    float4 c;\n"
-    "    c.a = d.a * col.a;\n"
-    "    float3 b = tex2D(tex, uv).rgb;\n"
-    "    c.rgb = lerp(fogColour.rgb, lerp(b, d.rgb, c.a) * col.rgb, fog);\n"
-    "    return c;\n"
-    "}\n";
+ * once where the two do twice: a pixel may differ by one level. A dual pass that adds leaves lerp(F, Tb * V, f) + lerp(F, Td * V, f) * As,
+ * for fog colour F and factor f, which is lerp(F + F * As, (Tb + Td * As) * V, f). Every such mesh of the captures has fog and is lit or has
+ * a scaled prelit colour, so those are the programs built: these two and two vertex programs (MV_DUAL). */
+enum { DUAL_NONE, DUAL_OVER, DUAL_ADD, DUAL_KINDS };
+#define DUAL_SOURCE(colour)                                                                                                                \
+    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float2 dualUv : TEXCOORD3, float fog : TEXCOORD1, uniform sampler2D tex,\n" \
+    "            uniform sampler2D dualTex, uniform float4 fogColour) : COLOR\n"                                                            \
+    "{\n"                                                                                                                                \
+    "    float4 d = tex2D(dualTex, dualUv);\n"                                                                                           \
+    "    float4 c;\n"                                                                                                                    \
+    "    c.a = d.a * col.a;\n"                                                                                                           \
+    "    float3 b = tex2D(tex, uv).rgb;\n"                                                                                               \
+    "    c.rgb = " colour ";\n"                                                                                                          \
+    "    return c;\n"                                                                                                                    \
+    "}\n"
+static const char *const kDualSource[DUAL_KINDS] = {
+    [DUAL_OVER] = DUAL_SOURCE("lerp(fogColour.rgb, lerp(b, d.rgb, c.a) * col.rgb, fog)"),
+    [DUAL_ADD] = DUAL_SOURCE("lerp(fogColour.rgb + fogColour.rgb * c.a, (b + d.rgb * c.a) * col.rgb, fog)"),
+};
 
 /* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
@@ -1223,7 +1229,7 @@ typedef struct {
     uint8_t feedback; /* an Im2D draw sampling the frame raster 1:1, drawn by the native colour read (kFeedbackSource) */
     float alphaThreshold; /* a fragment passes the alpha test when its alpha >= this */
     SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
-    uint8_t dual;        /* MESH: dualTexture blended over texture in the one draw (kDualSource) */
+    uint8_t dual;        /* MESH: how dualTexture is blended on texture in the one draw (DUAL_OVER, DUAL_ADD: kDualSource), or DUAL_NONE */
     SceGxmTexture dualTexture;
     uint8_t fog;         /* rwRENDERSTATEFOGENABLE: fog factors below 1, or a fog colour; off: factor 1, colour 0 */
     uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
@@ -2227,8 +2233,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         const SceGxmTexture texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
         /* One draw: both passes shade the base's nearest fragment alone, with the same vertex colour. */
         const int programBuilt = d->weights == 0 && d->fog && (d->u[19] > 0.5f || d->u[43] > 0.5f);
-        if (over && passesOrderFree && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
-            d->dual = 1;
+        if (passesOrderFree && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
+            d->dual = over ? DUAL_OVER : DUAL_ADD;
             d->dualTexture = texture;
             memcpy(&d->u[44], mat->dualUv, 6 * sizeof(float));
             return 1;
@@ -3771,9 +3777,9 @@ static FragmentVariant sFused[FUSE_MODES][FUSED_VARIANTS];
 static Program sFusedVertexProg;
 static SceGxmVertexProgram *sFusedVp;
 static Program sBrightenProg;
-/* kDualSource's program; stampTex is the dual texture. */
-static FragmentVariant sDual;
-static SceGxmFragmentProgram *sDualFp;
+/* kDualSource's programs; stampTex is the dual texture. */
+static FragmentVariant sDual[DUAL_KINDS];
+static SceGxmFragmentProgram *sDualFp[DUAL_KINDS];
 static SceGxmFragmentProgram *sBrightenFp;
 static const SceGxmProgramParameter *sBrightenTex;
 
@@ -3846,17 +3852,18 @@ static void build_fragment_variants(void)
     }
 }
 
-static void build_dual(void)
+static void build_dual(int kind)
 {
-    if (!program("dual", kDualSource, 1, &sDual.program)) fail("dual shader", 0);
-    sDual.uniforms.fogColour = param(sDual.program.gxp, "fogColour");
-    sDual.stampTex = param(sDual.program.gxp, "dualTex");
-    const SceGxmProgramParameter *tex = param(sDual.program.gxp, "tex");
-    if (sDual.stampTex == NULL || tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sTexUnit ||
-        sceGxmProgramParameterGetResourceIndex(sDual.stampTex) == sTexUnit)
-        fail("dual program's texture units", 0);
+    FragmentVariant *f = &sDual[kind];
+    if (!program(kind == DUAL_OVER ? "dual-over" : "dual-add", kDualSource[kind], 1, &f->program)) fail("dual shader", kind);
+    f->uniforms.fogColour = param(f->program.gxp, "fogColour");
+    f->stampTex = param(f->program.gxp, "dualTex");
+    const SceGxmProgramParameter *tex = param(f->program.gxp, "tex");
+    if (f->stampTex == NULL || tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sTexUnit ||
+        sceGxmProgramParameterGetResourceIndex(f->stampTex) == sTexUnit)
+        fail("dual program's texture units", kind);
     const SceGxmBlendInfo opaque = blend_info(0, SCE_GXM_COLOR_MASK_ALL);
-    sDualFp = fragment_program(&sDual.program, &sMeshPrograms[MV_DUAL | MV_LIT | MV_FOG].program, &opaque);
+    sDualFp[kind] = fragment_program(&f->program, &sMeshPrograms[MV_DUAL | MV_LIT | MV_FOG].program, &opaque);
 }
 
 /* fused_source's programs for one P3GXM_FUSE mode, every layer variant (a layer has no test), and once their vertex program. The stamp's
@@ -3980,7 +3987,8 @@ static void build_programs(void)
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg)) fail("shaders", 0);
     build_mesh_programs();
     build_fragment_variants();
-    build_dual();
+    build_dual(DUAL_OVER);
+    build_dual(DUAL_ADD);
     SceGxmVertexAttribute im[4];
     attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
@@ -4224,9 +4232,9 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
 /* A mesh with its dual texture (Draw.dual), whose vertex program assign_mesh_program chose. */
 static void issue_dual(const Draw *d, const void *indices)
 {
-    gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sDual.stampTex), &d->dualTexture);
-    sState.want.fp = sDualFp;
-    variant_uniforms(&sDual, d, 0);
+    gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sDual[d->dual].stampTex), &d->dualTexture);
+    sState.want.fp = sDualFp[d->dual];
+    variant_uniforms(&sDual[d->dual], d, 0);
     gxm_draw(d->primitive, indices, d->indexCount);
 }
 

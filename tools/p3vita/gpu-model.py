@@ -136,8 +136,9 @@ MESH_INSTRUCTIONS.update({MV_SKINNED | (slots - 1) << MV_WEIGHTS_SHIFT | switche
 
 # gxm.c MV_DUAL's second UV transform, over the program's without it (UNVERIFIED)
 DUAL_VERTEX_INSTRUCTIONS = 4
-# gxm.c kDualSource over the base's variant and the second texture read: the lerp's two vector instructions and the alpha's product (UNVERIFIED)
-DUAL_INSTRUCTIONS = 3
+# gxm.c kDualSource over the base's variant and the second texture read: blended over, the lerp's two vector instructions and the alpha's
+# product; added, one for the sum, one for the fog colour's and the alpha's product (UNVERIFIED)
+DUAL_INSTRUCTIONS = {1: 3, 2: 3}
 
 
 def program_instructions(d, as_of):
@@ -336,7 +337,7 @@ class Draw:
         self.tris = None      # mesh: the bucket's triangles (vertex index triples) in RW's order
         self.walk = None      # mesh: the same in the order the GPU walks them (walk_buckets)
         self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
-        self.dual = False     # gxm.c Draw.dual: main draws its dual pass with it (dual_joins)
+        self.dual = 0         # gxm.c Draw.dual: the blend (1 over, 2 add) of the dual pass main draws with it (dual_joins), 0: none
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
@@ -1880,9 +1881,9 @@ def order_free(d):
 
 
 def dual_joins(base, p):
-    """gxm.c add_mesh: the dual pass blended over (SRCALPHA, INVSRCALPHA) a rigid, opaque, untested base is drawn by the base's program, where
+    """gxm.c add_mesh: the dual pass blended (SRCALPHA over INVSRCALPHA or ONE) on a rigid, opaque, untested base is drawn by the base's program, where
     it has fog and is lit or has a scaled prelit colour."""
-    return (p.extra == "dual" and p.recorded_blend == 1 and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
+    return (p.extra == "dual" and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
             base.fog and bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
 
 
@@ -2186,7 +2187,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
     seeded = {t: False for t in cap.targets}
     for d in cap.draws:
         if d.extra == "dual":
-            d.base.dual = as_of == "main" and dual_joins(d.base, d)
+            d.base.dual = d.recorded_blend if as_of == "main" and dual_joins(d.base, d) else 0
     walk_buckets(cap, as_of, entry)
     cutting = as_of == "main" and not bench
     if cutting:
@@ -2444,7 +2445,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             out[-1].draw.indices, out[-1].draw.vertices = d.indices, d.vertices
             continue
         if d.dual and program == "fp" and not bench and d.extra is None:
-            program = "dual"
+            program = f"dual-{d.dual}"
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
@@ -2615,8 +2616,8 @@ def fragment_ns(program, blend, params, features=None):
         if fix:
             ns += fogfix * 0.25
         return ns
-    if program == "dual":
-        return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS * INSTRUCTION_NS
+    if program.startswith("dual-"):
+        return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:])] * INSTRUCTION_NS
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
         return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
