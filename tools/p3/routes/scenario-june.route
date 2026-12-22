@@ -1,0 +1,21 @@
+# Scenario `june` (tools/p3vita/scenario.sh, save dorm-6-6-evening): the 6/8 full moon: the day, the school at night, the Arqa floors, and the Emperor and the Empress, measured from the first
+# wheel for $ROUNDS turns. Debug-assisted (lib/debug_rounds.route): the save's party loses this fight.
+include lib/load_slot1.route
+wait field=f007_002 control timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until control timeout=12000
+include lib/free_day.route
+include lib/school_to_lounge.route
+include lib/school_night.route
+include lib/arqa.route
+log june-boss
+measure
+sleep 5
+shot wheel
+include lib/debug_rounds.route
+log fight-measured
+exit 0

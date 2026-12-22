@@ -1,0 +1,4 @@
+# DEBUG-ASSISTED (`foehp`, docs/p3/INPUT-SCRIPTS.md): the boss gets 1 HP at the first wheel and falls to the party's next hit, for a save past a fight the route's party loses. A save made
+# with it is for reaching and measuring later scenes, not a played one.
+foehp 1
+include bt_policy.route HEALHP=0 ALLYHP=0 FOCUS=0
