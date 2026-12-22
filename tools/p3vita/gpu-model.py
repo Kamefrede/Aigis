@@ -1152,6 +1152,16 @@ def alpha_bands(data, r, dead=0):
     return r.bands[dead]
 
 
+def uv_rectangle(corners, uv):
+    """gxm.c flat_rectangle: the two triangles are the halves of a rectangle of UV, each without one of two opposite corners."""
+    if len(corners) != 2:
+        return False
+    at = {tuple(uv[k]) for t in corners for k in t}
+    left = [at - {tuple(uv[k]) for k in t} for t in corners]
+    return len(at) == 4 and len({u for u, _ in at}) == 2 and len({v for _, v in at}) == 2 and [len(c) for c in left] == [1, 1] and \
+        all(a != b for a, b in zip(*(next(iter(c)) for c in left)))
+
+
 def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     """gxm.c cut_to_cells: an Im3D triangle list blended by As with no test and no depth write, colour written, drawn run by run, each only
     over its texture's alpha cells (alpha_bands) grown and mapped through the run's own map from UV; a run is the triangles each sharing a
@@ -1185,6 +1195,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     d.cut_pixels = covered * area
     runs, first = [], 0
     d.cut_runs = []
+    d.flat_runs = not d.cull and all(tuple(pos[k][2:]) == tuple(pos[t[0]][2:]) for t in corners for k in t)
 
     def shares(a, b):
         """a vertex in common; in an Im2D list, which repeats a quad's shared vertices, a position and texture coordinates"""
@@ -1203,6 +1214,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
         drawn = [quad(u0 - a, v0 - b, u1 + a, v1 + b) for u0, v0, u1, v1 in bands]
         disjoint = [quad(u0 - a, v0 - (0 if k and bands[k - 1][3] == v0 else b), u1 + a, v1 + (0 if k + 1 < len(bands) and bands[k + 1][1] == v1 else b))
                     for k, (u0, v0, u1, v1) in enumerate(bands)]
+        d.flat_runs = d.flat_runs and uv_rectangle(corners[first:end], uv)
         runs.append((triangles_from(4, idx[first * 3:end * 3], pos, size, d.cull), drawn, disjoint))
         d.cut_runs.append((first, end))
         first = end
@@ -1777,6 +1789,26 @@ def box_triangles(box, depth):
     return [(x0, y0, depth, x1, y0, depth, x0, y1, depth), (x1, y0, depth, x0, y1, depth, x1, y1, depth)]
 
 
+def batches(d):
+    """gxm.c batches: a cut draw whose every run is a flat rectangle of UV in one colour, not culled."""
+    idx, _, _, col = d.im_list
+    return d.cells is not None and d.flat_runs and all(len({tuple(col[k]) for k in idx[a * 3:b * 3]}) == 1 for a, b in d.cell_runs)
+
+
+def add_batched(out, d, before, scale, **state):
+    """gxm.c batch_haze: d's cells, as triangles with their own UVs, into the sceGxmDraw of `before` (the group's draw before it on this target)
+    when that batches too and has d's texture, else into a new one in `out` (Pass's arguments in state); on a target 1/scale the frame's."""
+    cells = [q for _, _, disjoint in d.cells for q in disjoint]
+    triangles = [shrunk(t, scale) for run, _, disjoint in d.cells for q in disjoint for t in split_by_polygon(run, q)[0]]
+    if before is None or not batches(before) or before.texture != d.texture:
+        out.append(Pass(with_triangles(d, [], d.label + " (haze batch)"), "fp", **state))
+        out[-1].draw.indices = out[-1].draw.vertices = 0
+    batch = out[-1].draw
+    batch.triangles = batch.triangles + triangles
+    batch.indices += 6 * len(cells)
+    batch.vertices += 4 * len(cells)
+
+
 def haze_depth(group):
     """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of the group's haze draws, which no fragment of theirs passes."""
     return max(p[2] / p[3] * 0.5 + 0.5 for d in group if d.target == 0 and haze_draw(d) for p in (d.im_list[1][k] for k in d.im_list[0])
@@ -1848,7 +1880,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         restoring[t] = []
 
     def haze_passes(group):
-        """gxm.c draw_haze: on the haze target, a clear, then each run inside its cells (the stencil marks first), untested; on the main
+        """gxm.c draw_haze: on the haze target, a clear, then the batches (add_batched), any other draw's runs each inside its cells (the
+        stencil marks first), untested; on the main
         target, the composite at the group's farthest depth (haze_depth), depth-tested; the group's draws then follow as main draws them,
         left out where the composite was drawn (Pass.under)."""
         hz = passes[HAZE]
@@ -1859,10 +1892,15 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         hz.append(Pass(clear, "colour", 0, 0, 0))
         tex = (True, False, False, False)
         under = haze_depth(cap.draws[group[0]:group[1]])
+        before = None
         for c in cap.draws[group[0]:group[1]]:
             if c.target != 0:
                 continue
             c.haze_under = under
+            c.batch_after, before = before, c
+            if batches(c):
+                add_batched(hz, c, c.batch_after, haze, blend=1, depth_test=0, depth_write=0, features=tex)
+                continue
             if c.cells is None:
                 # uncut: whole, or only the triangles drop_unseen keeps (the rest have alpha 0)
                 run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (haze)")
@@ -2030,6 +2068,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             # gxm.c draw_pass: per run, its cells into the stencil, the ISP alone; then the run's triangles inside them; nothing when no
             # texel is above the draw's dead level
             if not d.cells[0][1]:
+                continue
+            if group is not None and fused_group is None and group[0] <= n < group[1] and batches(cap.draws[n]):
+                add_batched(out, d, d.batch_after, 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
                 continue
             for triangles, drawn, disjoint in d.cells:
                 stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],

@@ -1126,6 +1126,19 @@ typedef struct {
     float pos[4], col[4], uv[2], fog;
 } ImVertex;
 
+/* A run of a cut draw's triangles (cut_to_cells): its map from UV to its target's pixels and the growth of its cells (gxm_support_map). */
+typedef struct {
+    float map[6], growU, growV;
+} CellMap;
+
+/* Draws of the haze group as one draw (batch_haze): those before `end`, their triangles in the ring. end 0: none, the draw on its own. */
+typedef struct {
+    const ImVertex *vertices;
+    const uint16_t *indices;
+    uint32_t indexCount;
+    unsigned end;
+} HazeBatch;
+
 typedef struct {
     SceGxmPrimitiveType primitive;
     uint8_t kind, group, date, blend; /* an index into blended_with()'s table: 0 opaque (clears), 1 (Cs - Cd) * As + Cd, 2 Cs * As + Cd, 3 Cs + Cd,
@@ -1171,8 +1184,8 @@ typedef struct {
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support; restoreAlpha: its alpha */
-    ImVertex *cells;        /* Im blended by As: its texture's alpha cells on its target (cut_to_cells), four corners a band, cellBands
-                             * bands a run of triangles */
+    GxmSupportBand *cells;  /* Im blended by As: its texture's alpha cells (cut_to_cells), cellBands of them */
+    CellMap *cellMaps;      /* where each run of its triangles puts them on its target */
     uint16_t *cellOrder;    /* the triangles of one run's bands, two a band */
     uint16_t cellBands;     /* 0: no texel gives a fragment alpha, nothing drawn */
     uint8_t cellRuns;       /* 0: not cut */
@@ -1181,6 +1194,7 @@ typedef struct {
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
     uint32_t cutTexture;    /* Im: its texture's asset index, for alpha_reads to cut it */
+    HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
 typedef struct {
@@ -2272,14 +2286,6 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * draw (the guardian's haze: 62 sprites, 124 triangles); the GL recorder of the captures records the layers its exact blend splits it into. */
 #define CUT_TRIANGLES 255
 
-static inline void cell_corner(ImVertex *corner, const float clip[2])
-{
-    corner->pos[0] = clip[0];
-    corner->pos[1] = clip[1];
-    corner->pos[3] = 1.0f;
-    corner->fog = 1.0f;
-}
-
 /* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
  * alphatest.h gxm_gs_alpha, as p4gl_im3d.c floors it): 0 wherever the texture's sample alpha times the vertex alpha is under one step, so
@@ -2355,9 +2361,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     }
     if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
     d->cutPixels = covered * area;
-    ImVertex *cells = frame_calloc((size_t)triangles * bands * 4u, sizeof *cells);
+    CellMap *maps = frame_alloc(triangles * sizeof *maps);
     uint8_t *runEnd = frame_alloc(triangles);
-    const float halfW = (float)pixelsW * 0.5f, halfH = (float)pixelsH * 0.5f;
     uint32_t runs = 0;
     for (uint32_t first = 0, end; first < triangles; first = end) {
         for (end = first + 1; end < triangles; end++) {
@@ -2369,20 +2374,10 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
                                                memcmp(v[a[i]].uv, v[b[j]].uv, sizeof v->uv) == 0);
             if (!shared || v[b[0]].pos[3] != v[a[0]].pos[3]) break;
         }
-        float map[6], ga, gb;
+        CellMap *m = &maps[runs];
         if (!gxm_support_map(texW, texH, (const float (*)[2])screen, (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first),
-                             0.5f, map, &ga, &gb))
+                             0.5f, m->map, &m->growU, &m->growV))
             return;
-        ImVertex *corner = cells + runs * bands * 4u;
-        for (uint32_t q = 0; q < bands; q++, corner += 4) {
-            float clip[4][2];
-            gxm_band_clip(&band[q], map, ga, gb, halfW, halfH, clip);
-            /* one by one: a loop over the four sends clip through the stack */
-            cell_corner(&corner[0], clip[0]);
-            cell_corner(&corner[1], clip[1]);
-            cell_corner(&corner[2], clip[2]);
-            cell_corner(&corner[3], clip[3]);
-        }
         runEnd[runs++] = (uint8_t)end;
     }
     uint16_t *order = frame_alloc(bands * 6u * sizeof *order);
@@ -2390,7 +2385,10 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         const uint16_t c = (uint16_t)(q * 4u), quad[6] = {c, (uint16_t)(c + 1u), (uint16_t)(c + 2u), c, (uint16_t)(c + 2u), (uint16_t)(c + 3u)};
         memcpy(order + q * 6u, quad, sizeof quad);
     }
+    GxmSupportBand *cells = frame_alloc(bands * sizeof *cells);
+    if (bands != 0) memcpy(cells, band, bands * sizeof *cells);
     d->cells = cells;
+    d->cellMaps = maps;
     d->cellOrder = order;
     d->cellBands = (uint16_t)bands;
     d->cellRuns = (uint8_t)runs;
@@ -2405,11 +2403,10 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
  * (rect_pixels) let drop_unseen thin the boss's haze, a thinned Im3D draw was cut at level 0, as its uncut float alpha had drawn it; the dead
  * level is the GS's own (a fragment under its first step changes nothing) and the level every other Im3D draw is cut at. */
 
-/* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their cells moved
+/* The indices of d's runs that keep a triangle of d->seen, in order (seen keeps the triangles it keeps in d's order), their maps moved
  * down to match; seen goes. */
 static void keep_seen_runs(Draw *d)
 {
-    const uint32_t corners = d->cellBands * 4u;
     uint16_t *kept = frame_alloc(d->indexCount * sizeof *kept);
     uint32_t count = 0, seenAt = 0, runs = 0;
     for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
@@ -2423,7 +2420,7 @@ static void keep_seen_runs(Draw *d)
         if (!seen) continue;
         memcpy(kept + count, d->indices + first * 3u, (end - first) * 3u * sizeof *kept);
         count += (end - first) * 3u;
-        memmove(d->cells + runs * corners, d->cells + g * corners, corners * sizeof *d->cells);
+        d->cellMaps[runs] = d->cellMaps[g];
         d->cellRunEnd[runs++] = (uint8_t)(count / 3u);
     }
     d->indices = kept;
@@ -4033,10 +4030,10 @@ static unsigned next_stencil_ref(unsigned pass, unsigned *ref, SceSize *used)
 }
 
 /* Triangles of draw d's target into the stencil as ref, the ISP alone, whatever the depth and the draw's culling, except over pixels whose
- * stencil holds any of the bits `keep` (ref holds none). The draw still pairs the vertex program with the bound fragment program: d's own,
- * made for it, as a fused draw's before it is not (Vita3K drops the draw). */
-static void stencil_mark(const Draw *d, unsigned ref, uint8_t keep, SceGxmPrimitiveType primitive, const ImVertex *vertices, uint32_t vertexCount,
-                         const uint16_t *order, uint32_t count, SceSize *used)
+ * stencil holds any of the bits `keep` (ref holds none); vertices and order are in the ring. The draw still pairs the vertex program with
+ * the bound fragment program: d's own, made for it, as a fused draw's before it is not (Vita3K drops the draw). */
+static void stencil_mark(const Draw *d, unsigned ref, uint8_t keep, SceGxmPrimitiveType primitive, const ImVertex *vertices, const uint16_t *order,
+                         uint32_t count)
 {
     set_depth(0, 0);
     sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
@@ -4044,10 +4041,10 @@ static void stencil_mark(const Draw *d, unsigned ref, uint8_t keep, SceGxmPrimit
     sceGxmSetFrontStencilFunc(sCtx, keep ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
                               SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, keep ? keep : 0xff, 0xff);
     sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, vertices, vertexCount * sizeof *vertices));
+    sceGxmSetVertexStream(sCtx, 0, vertices);
     sceGxmSetFragmentProgram(sCtx, d->fp[0]);
     sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
-    gxm_draw(primitive, ring(used, order, count * sizeof *order), count);
+    gxm_draw(primitive, order, count);
     sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
     sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
 }
@@ -4057,7 +4054,23 @@ static void stencil_support(const Draw *d, unsigned ref, SceSize *used)
 {
     uint16_t fan[GXM_SUPPORT_MAX];
     for (uint16_t k = 0; k < d->supportCount; k++) fan[k] = k;
-    stencil_mark(d, ref, 0, SCE_GXM_PRIMITIVE_TRIANGLE_FAN, d->supportPolygon, d->supportCount, fan, d->supportCount, used);
+    stencil_mark(d, ref, 0, SCE_GXM_PRIMITIVE_TRIANGLE_FAN, ring(used, d->supportPolygon, d->supportCount * sizeof *d->supportPolygon),
+                 ring(used, fan, d->supportCount * sizeof *fan), d->supportCount);
+}
+
+/* The cells of run g of cut draw d into the stencil as ref (stencil_mark), order d's cellOrder in the ring. */
+static void stencil_cells(const Draw *d, uint32_t g, unsigned ref, uint8_t keep, const uint16_t *order, SceSize *used)
+{
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    const CellMap *m = &d->cellMaps[g];
+    ImVertex *cells = ring_reserve(used, d->cellBands * 4u * sizeof *cells), *corner = cells;
+    for (uint32_t q = 0; q < d->cellBands; q++) {
+        float clip[4][2];
+        gxm_band_clip(&d->cells[q], m->map, m->growU, m->growV, (float)width * 0.5f, (float)height * 0.5f, clip);
+        for (int k = 0; k < 4; k++) *corner++ = (ImVertex){{clip[k][0], clip[k][1], 0.0f, 1.0f}, {0}, {0}, 1.0f};
+    }
+    stencil_mark(d, ref, keep, SCE_GXM_PRIMITIVE_TRIANGLES, cells, order, d->cellBands * 6u);
 }
 
 /* The alpha a run of cut draws (first to end, exclusive, of the pass) left wrong, written again: outside its cells a cut draw wrote no
@@ -4289,8 +4302,122 @@ static float haze_depth(void)
     return far;
 }
 
-/* P3GXM_HAZE_LOWRES: the haze group on the haze target, untested (the comment at the switch), its own scene before the main scene. Each
- * run of a cut draw is drawn inside its cells, as draw_pass draws it, with the haze target's own stencil; an uncut one is drawn whole, or
+/* Run g of cut draw d is a rectangle of UV drawn as two triangles, facing the camera at one depth, in one colour: the rectangle, or 0. */
+static int flat_rectangle(const Draw *d, uint32_t g, GxmSupportBand *rectangle)
+{
+    const uint32_t first = g == 0 ? 0u : d->cellRunEnd[g - 1];
+    if (d->cellRunEnd[g] - first != 2u) return 0;
+    const uint16_t *corner = d->indices + first * 3u;
+    const ImVertex *v = d->vertices, *a = &v[corner[0]];
+    GxmSupportBand r = {a->uv[0], a->uv[1], a->uv[0], a->uv[1]};
+    for (int k = 1; k < 6; k++) {
+        const ImVertex *p = &v[corner[k]];
+        if (p->pos[2] != a->pos[2] || p->pos[3] != a->pos[3] || memcmp(p->col, a->col, sizeof a->col) != 0) return 0;
+        r.u0 = gxm_minf(r.u0, p->uv[0]), r.u1 = gxm_maxf(r.u1, p->uv[0]);
+        r.v0 = gxm_minf(r.v0, p->uv[1]), r.v1 = gxm_maxf(r.v1, p->uv[1]);
+    }
+    /* The corners each triangle has, a bit each: three of the four, and the two triangles leave out opposite ones. */
+    unsigned has[2] = {0, 0};
+    for (int k = 0; k < 6; k++) {
+        const float *uv = v[corner[k]].uv;
+        if ((uv[0] != r.u0 && uv[0] != r.u1) || (uv[1] != r.v0 && uv[1] != r.v1)) return 0;
+        has[k / 3] |= 1u << ((uv[0] == r.u1) + 2 * (uv[1] == r.v1));
+    }
+    const unsigned leftOut = has[0] ^ has[1];
+    if ((has[0] | has[1]) != 15u || (leftOut != 9u && leftOut != 6u)) return 0;
+    *rectangle = r;
+    return 1;
+}
+
+/* A cut draw of the haze group that batch_haze can draw: every run a flat_rectangle, no culling. */
+static int batches(const Draw *d)
+{
+    if (d->cellRuns == 0 || d->cull != SCE_GXM_CULL_NONE) return 0;
+    GxmSupportBand rectangle;
+    for (uint32_t g = 0; g < d->cellRuns; g++)
+        if (!flat_rectangle(d, g, &rectangle)) return 0;
+    return 1;
+}
+
+/* The cells of cut draw d's runs at corner, four vertices a cell, with the run's texture coordinates, colour and depth: each run's cells grown as
+ * stencil_cells grows them, but never into the next cell (a pixel of two cells would blend twice) nor out of the run's rectangle. Returns the
+ * vertices written. */
+static uint32_t haze_cells(const Draw *d, ImVertex *corner)
+{
+    const ImVertex *v = d->vertices;
+    uint32_t count = 0;
+    for (uint32_t g = 0; g < d->cellRuns; g++) {
+        GxmSupportBand r;
+        flat_rectangle(d, g, &r);
+        const ImVertex *a = &v[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]];
+        const CellMap *m = &d->cellMaps[g];
+        const float z = a->pos[2] / a->pos[3];
+        float top = r.v0;
+        for (uint32_t q = 0; q < d->cellBands; q++) {
+            const GxmSupportBand *band = &d->cells[q];
+            const float below = q + 1u < d->cellBands ? band[1].v0 : r.v1;
+            const GxmSupportBand cell = {gxm_maxf(band->u0 - m->growU, r.u0), gxm_maxf(band->v0 - m->growV, top),
+                                         gxm_minf(band->u1 + m->growU, r.u1), gxm_minf(gxm_minf(band->v1 + m->growV, below), r.v1)};
+            if (cell.u0 >= cell.u1 || cell.v0 >= cell.v1) continue;
+            top = cell.v1;
+            float clip[4][2];
+            gxm_band_clip(&cell, m->map, 0.0f, 0.0f, (float)WIDTH * 0.5f, (float)HEIGHT * 0.5f, clip);
+            const float uv[4][2] = {{cell.u0, cell.v0}, {cell.u1, cell.v0}, {cell.u1, cell.v1}, {cell.u0, cell.v1}};
+            for (int k = 0; k < 4; k++)
+                corner[count++] = (ImVertex){{clip[k][0], clip[k][1], z, 1.0f}, {a->col[0], a->col[1], a->col[2], a->col[3]}, {uv[k][0], uv[k][1]}, 1.0f};
+        }
+    }
+    return count;
+}
+
+/* P3GXM_HAZE_LOWRES: the haze group's runs of draws that one draw draws, on the haze target and again at full size: draws that batch, one after
+ * another, of one texture, their cells as triangles in the draws' order, which is the order they blend in. A run of cells needs no stencil
+ * mark, and the group no state between its runs: bossfine-2819's 88 runs were a mark and a draw each on both targets. A draw that does not
+ * batch is drawn on its own between the batches before and after it. */
+static void batch_haze(SceSize *used)
+{
+    for (unsigned i = sHazeFirst; i < sHazeEnd; i++) sDraws[i].hazeBatch = (HazeBatch){NULL, NULL, 0, 0};
+    for (unsigned i = sHazeFirst, end; i < sHazeEnd; i = end) {
+        end = i + 1;
+        Draw *first = &sDraws[i];
+        if (first->pass != 0 || !batches(first)) continue;
+        uint32_t bound = (uint32_t)first->cellBands * first->cellRuns * 4u;
+        for (; end < sHazeEnd; end++) {
+            const Draw *d = &sDraws[end];
+            if (d->pass != 0) continue;
+            const uint32_t corners = (uint32_t)d->cellBands * d->cellRuns * 4u;
+            if (!batches(d) || memcmp(&d->texture, &first->texture, sizeof d->texture) != 0 || bound + corners > 65536u) break;
+            bound += corners;
+        }
+        ImVertex *vertices = ring_reserve(used, bound * sizeof *vertices);
+        uint32_t count = 0;
+        for (unsigned k = i; k < end; k++)
+            if (sDraws[k].pass == 0) count += haze_cells(&sDraws[k], vertices + count);
+        uint16_t *indices = ring_reserve(used, count / 4u * 6u * sizeof *indices), *at = indices;
+        for (uint32_t c = 0; c < count; c += 4u, at += 6) {
+            at[0] = at[3] = (uint16_t)c;
+            at[1] = (uint16_t)(c + 1u);
+            at[2] = at[4] = (uint16_t)(c + 2u);
+            at[5] = (uint16_t)(c + 3u);
+        }
+        first->hazeBatch = (HazeBatch){vertices, indices, count / 4u * 6u, end};
+    }
+}
+
+static void issue_haze_batch(const Draw *d, SceGxmFragmentProgram *fp)
+{
+    if (d->hazeBatch.indexCount == 0) return;
+    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
+    sceGxmSetVertexProgram(sCtx, sImVp);
+    sceGxmSetVertexStream(sCtx, 0, d->hazeBatch.vertices);
+    sceGxmSetFragmentProgram(sCtx, fp);
+    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLES, d->hazeBatch.indices, d->hazeBatch.indexCount);
+}
+
+/* P3GXM_HAZE_LOWRES: the haze group on the haze target, untested (the comment at the switch), its own scene before the main scene. A
+ * batch (batch_haze) is one draw. Each run of any other cut draw is drawn inside its cells, as draw_pass draws it, with the haze target's
+ * own stencil; an uncut one is drawn whole, or
  * only its triangles drop_unseen keeps: the rest have alpha 0, which changes nothing here. */
 static void fused_haze_scene(SceSize *used);
 
@@ -4309,10 +4436,18 @@ static void haze_scene(SceSize *used)
     sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
     sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
+    batch_haze(used);
     unsigned ref = 0;
     for (unsigned i = sHazeFirst; i < sHazeEnd; i++) {
         const Draw *d = &sDraws[i];
         if (d->pass != 0) continue;
+        if (d->hazeBatch.end != 0) {
+            set_depth(0, 0);
+            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            issue_haze_batch(d, sHazeFp);
+            i = d->hazeBatch.end - 1;
+            continue;
+        }
         const void *stream = ring(used, d->vertices, d->vertexBytes);
         sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
         if (d->cellRuns == 0) {
@@ -4329,11 +4464,9 @@ static void haze_scene(SceSize *used)
             continue;
         }
         if (d->cellBands == 0) continue;
-        const uint32_t corners = d->cellBands * 4u;
-        const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
+        const uint16_t *idx = ring(used, d->indices, d->indexCount * 2), *order = ring(used, d->cellOrder, d->cellBands * 6u * sizeof *order);
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
-            stencil_mark(d, next_stencil_ref(0, &ref, used), 0, SCE_GXM_PRIMITIVE_TRIANGLES, d->cells + g * corners, corners, d->cellOrder,
-                         d->cellBands * 6u, used);
+            stencil_cells(d, g, next_stencil_ref(0, &ref, used), 0, order, used);
             set_depth(0, 0);
             sceGxmSetVertexProgram(sCtx, sImVp);
             sceGxmSetVertexStream(sCtx, 0, stream);
@@ -4451,9 +4584,9 @@ static void fused_haze_scene(SceSize *used)
 }
 
 /* P3GXM_HAZE_LOWRES: in the main scene, at the haze group: the haze target blended on at the group's farthest depth (haze_depth),
- * depth-tested, marking HAZE_BEHIND where drawn, then the group's draws as draw_pass draws them, outside that mark: each cut run inside
- * its cells, marked below HAZE_BEHIND and nowhere it is set. The stencil starts and ends at 0, its values taken again from 1. Returns the
- * group's first draw whose alpha restore_alpha writes again, ~0u for none. */
+ * depth-tested, marking HAZE_BEHIND where drawn, then the group's draws outside that mark: its batches (batch_haze), and any other draw as
+ * draw_pass draws it, each cut run inside its cells, marked below HAZE_BEHIND and nowhere it is set. The stencil starts and ends at 0, its
+ * values taken again from 1. Returns the group's first draw whose alpha restore_alpha writes again, ~0u for none. */
 static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
 {
     static const uint16_t strip[4] = {0, 1, 2, 3};
@@ -4474,7 +4607,7 @@ static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
     sceGxmSetFragmentProgram(sCtx, sHazeCompositeFp);
     sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), sHazeFused ? &sFusedHazeTexture : &sHazeTexture);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
-    unsigned ref = 0, restoreFrom = ~0u;
+    unsigned ref = 0, restoreFrom = ~0u, batchEnd = 0;
     for (unsigned i = sHazeFirst; i < sHazeEnd; i++) {
         const Draw *d = &sDraws[i];
         if (d->pass != 0) continue;
@@ -4489,6 +4622,17 @@ static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
             sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
             issue_fused_run(i, end, fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), used);
             i = end - 1;
+            continue;
+        }
+        if (d->cellRuns != 0 && d->restoreAlpha && restoreFrom == ~0u) restoreFrom = i;
+        if (i < batchEnd) continue;
+        if (d->hazeBatch.end != 0) {
+            batchEnd = d->hazeBatch.end;
+            set_depth(d->depthTest, d->depthWrite);
+            sceGxmSetFrontStencilRef(sCtx, 0);
+            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                      HAZE_BEHIND, 0xff);
+            issue_haze_batch(d, d->fp[0]);
             continue;
         }
         Draw seenOnly;
@@ -4513,12 +4657,10 @@ static unsigned draw_haze(unsigned *stencilRef, SceSize *used)
             issue(d, 0, idx);
             continue;
         }
-        if (d->restoreAlpha && restoreFrom == ~0u) restoreFrom = i;
         if (d->cellBands == 0) continue;
-        const uint32_t corners = d->cellBands * 4u;
+        const uint16_t *order = ring(used, d->cellOrder, d->cellBands * 6u * sizeof *order);
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
-            stencil_mark(d, next_stencil_ref(0, &ref, used), HAZE_BEHIND, SCE_GXM_PRIMITIVE_TRIANGLES, d->cells + g * corners, corners,
-                         d->cellOrder, d->cellBands * 6u, used);
+            stencil_cells(d, g, next_stencil_ref(0, &ref, used), HAZE_BEHIND, order, used);
             set_depth(d->depthTest, d->depthWrite);
             sceGxmSetVertexProgram(sCtx, d->vp);
             sceGxmSetVertexStream(sCtx, 0, stream);
@@ -4662,12 +4804,11 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             }
             /* Each run only over its texture's alpha cells, when no later draw reads the alpha it writes elsewhere (cut_to_cells, alpha_reads). */
             if (d->cellRuns != 0 && everyDraw) {
-                const uint32_t corners = d->cellBands * 4u;
                 if (d->restoreAlpha && restoreFrom == ~0u) restoreFrom = i;
-                if (corners == 0) continue;
+                if (d->cellBands == 0) continue;
+                const uint16_t *order = ring(&used, d->cellOrder, d->cellBands * 6u * sizeof *order);
                 for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
-                    stencil_mark(d, next_stencil_ref(pass, &stencilRef, &used), 0, SCE_GXM_PRIMITIVE_TRIANGLES, d->cells + g * corners, corners,
-                                 d->cellOrder, d->cellBands * 6u, &used);
+                    stencil_cells(d, g, next_stencil_ref(pass, &stencilRef, &used), 0, order, &used);
                     set_depth(d->depthTest, d->depthWrite);
                     sceGxmSetVertexProgram(sCtx, d->vp);
                     sceGxmSetVertexStream(sCtx, 0, stream);
