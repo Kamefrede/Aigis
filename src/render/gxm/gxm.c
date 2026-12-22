@@ -853,7 +853,7 @@ static const char kBrightenSource[] =
  * colour times its alpha, and its alpha. The sum rounds to a byte once instead of twice: a pixel may differ by one level. */
 static const char kFlashSource[] =
     "float4 main(float4 col : TEXCOORD2, float4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3, float2 uv : TEXCOORD0,\n"
-    "            uniform sampler2D stampTex, uniform sampler2D tex, uniform float4 flash) : COLOR\n"
+    "            uniform sampler2D tex, uniform sampler2D stampTex, uniform float4 flash) : COLOR\n"
     "{\n"
     "    float4 layer = tex2D(tex, uv) * col;\n"
     "    float alpha = tex2D(stampTex, stampUv).a * stampCol.a;\n"
