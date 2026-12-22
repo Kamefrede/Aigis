@@ -101,7 +101,10 @@ int main(void)
             prelit[i * 4 + 3] = 255;
             fog[i] = vertex(&v, at + i * 3, normal + i * 3, prelit + i * 4, colour[i]);
         }
-        const GxmFogBend b = gxm_fog_bend(kIndices, TRIANGLES, at, v.lit ? normal : NULL, own ? prelit : NULL);
+        GxmFogBend b;
+        memset(&b, 0, sizeof b);
+        gxm_fog_bend_more(&b, kIndices, TRIANGLES / 2, at, v.lit ? normal : NULL, own ? prelit : NULL);
+        gxm_fog_bend_more(&b, kIndices, TRIANGLES, at, v.lit ? normal : NULL, own ? prelit : NULL);
         const float most = gxm_fog_bend_levels(&b, v.rows, v.clip, v.start, v.end, v.lit ? v.light : NULL, v.material);
         const float fogColour = in(0.0f, 1.0f);
         for (int t = 0; t < TRIANGLES; t++)

@@ -4,13 +4,13 @@ set -euo pipefail
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # name @ the text @ what replaces its first match
 variants=(
-  "two corners alone@return fmaxf(a, fmaxf(b, c)) - fminf(a, fminf(b, c));@return fabsf(a - b);"
-  "the last triangle's extent alone@b.extent[a] = fmaxf(b.extent[a], extent[a]);@b.extent[a] = extent[a];"
-  "the last triangle's colour alone@b.colour[a] = fmaxf(b.colour[a], colour * extent[a]);@b.colour[a] = colour * extent[a];"
+  "two corners alone@return gxm_fog_most(a, gxm_fog_most(b, c)) - gxm_fog_least(a, gxm_fog_least(b, c));@return fabsf(a - b);"
+  "the last triangle's extent alone@b->extent[a] = gxm_fog_most(b->extent[a], extent[a]);@b->extent[a] = extent[a];"
+  "the last triangle's colour alone@b->colour[a] = gxm_fog_most(b->colour[a], colour * extent[a]);@b->colour[a] = colour * extent[a];"
   "the red channel alone@prelit != NULL && c < 3@prelit != NULL && c < 1"
   "normals as recorded@length2 > 0.0f ? 1.0f / sqrtf(length2) : 0.0f@0.5f"
-  "the normals left out@b.normal[i][a] = fmaxf(b.normal[i][a], @b.normal[i][a] = 0.0f * fmaxf(b.normal[i][a], "
-  "the most prelit colour for the least@b.least[c] = fminf(b.least[c], fminf(p[0], fminf(p[1], p[2])));@b.least[c] = fmaxf(p[0], fmaxf(p[1], p[2]));"
+  "the normals left out@b->normal[i][a] = gxm_fog_most(b->normal[i][a], @b->normal[i][a] = 0.0f * gxm_fog_most(b->normal[i][a], "
+  "the most prelit colour for the least@b->least[c] = gxm_fog_least(b->least[c], gxm_fog_least(p[0], gxm_fog_least(p[1], p[2])));@b->least[c] = gxm_fog_most(p[0], gxm_fog_most(p[1], p[2]));"
   "no colour taken as white@prelit != NULL ? 1.0f : 0.0f@1.0f"
   "the depth of one row@clip[12] * rows[a] + clip[13] * rows[4 + a] + clip[14] * rows[8 + a]@clip[12] * rows[a]"
   "depths that cancel between axes@through[a] = fabsf(@through[a] = ("

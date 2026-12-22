@@ -1509,7 +1509,8 @@ static void test_pair_free(TestPair *p)
 typedef struct {
     GxmBucketOrder order;
     GxmBucketAlpha alpha;
-    GxmFogBend fogBend; /* a rigid geometry's */
+    GxmFogBend fogBend; /* a rigid geometry's, as far as fog_bend has read it */
+    const uint16_t *fogIndices; /* the order it reads them in */
     float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1 */
     uint16_t *asRecorded;
     TestPair *pair;     /* a two-pass test's (test_pairs), made at its first draw */
@@ -1890,7 +1891,6 @@ static void mesh_index_block(int slot, const Geometry *g)
         const uint8_t *prelit = h->prelitBytes ? g->prelit : NULL;
         sMeshBuckets[slot][b].alpha = gxm_bucket_alpha(all + first, triangleCount, prelit);
         sMeshBuckets[slot][b].colourRange = gxm_gouraud_range(all + first, triangleCount, prelit);
-        if (h->boneCount == 0) sMeshBuckets[slot][b].fogBend = gxm_fog_bend(all + first, triangleCount, g->positions, geometry_lit(h) ? g->normals : NULL, prelit);
     }
     /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
      * its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull less. */
@@ -2352,6 +2352,27 @@ static void im_box(Draw *d)
     clip_box(d, x, y, w);
 }
 
+/* What a frame of the game may read of fogged meshes' triangles: an area entry's would cost it 9 M instructions at once. */
+#define FOG_TRIANGLES 1024u
+static uint32_t sFogTriangles; /* left to this frame */
+
+/* What the bucket's triangles let the vertex program's fog move (fog.h), read a share a frame from its first fogged draw on; NULL until
+ * then, and the draw works its fog out per pixel. */
+static const GxmFogBend *fog_bend(const Draw *d, const Geometry *g, Bucket *b)
+{
+    const uint32_t triangles = d->indexCount / 3u;
+    if (b->fogBend.read == triangles) return &b->fogBend;
+    if (sFogTriangles == 0) return NULL;
+    if (b->fogIndices != d->indices) { /* reordered since */
+        memset(&b->fogBend, 0, sizeof b->fogBend);
+        b->fogIndices = d->indices;
+    }
+    const uint32_t left = triangles - b->fogBend.read, now = left < sFogTriangles ? left : sFogTriangles;
+    sFogTriangles -= now;
+    gxm_fog_bend_more(&b->fogBend, d->indices, b->fogBend.read + now, g->positions, geometry_lit(g->head) ? g->normals : NULL, g->head->prelitBytes ? g->prelit : NULL);
+    return b->fogBend.read == triangles ? &b->fogBend : NULL;
+}
+
 /* 1 when the draw (and its RpMatFX passes) is added, -1 when it has no pixel to draw, 0 when it cannot be drawn. */
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
@@ -2444,8 +2465,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     d->fogAdded = 0;
     if (d->fog && h->boneCount == 0 && (d->u[19] > 0.5f || d->u[43] > 0.5f) && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
-        const float bend = gxm_fog_bend_levels(&sMeshBuckets[slot][m->materialIndex].fogBend, bones, clip, cam->fogPlane, cam->farPlane,
-                                               d->u[19] > 0.5f ? &d->u[16] : NULL, &d->u[36]);
+        const GxmFogBend *known = fog_bend(d, g, &sMeshBuckets[slot][m->materialIndex]);
+        const float bend = known == NULL ? INFINITY : gxm_fog_bend_levels(known, bones, clip, cam->fogPlane, cam->farPlane, d->u[19] > 0.5f ? &d->u[16] : NULL, &d->u[36]);
         for (int c = 0; c < 3; c++) d->u[23 + c * 4] = d->fogColour[c];
         d->fogAdded = bend <= GXM_FOG_BEND_MOST;
     }
@@ -3141,9 +3162,16 @@ static uint32_t bent_corners(const Draw *d, ImVertex **corners)
     ImVertex *out = frame_alloc(triangles * GXM_GOURAUD_CORNERS * sizeof *out);
     uint32_t count = 0;
     float bend = 0.0f;
+    ImVertex known[16]; /* a quad's triangles share corners */
+    uint32_t held[16];
+    memset(held, 0xff, sizeof held);
     for (uint32_t t = 0; t < triangles; t++) {
         ImVertex v[3];
-        for (int k = 0; k < 3; k++) v[k] = mesh_corner(d, g, clip, index[t * 3u + (uint32_t)k]);
+        for (int k = 0; k < 3; k++) {
+            const uint32_t at = index[t * 3u + (uint32_t)k], place = at & 15u;
+            if (held[place] != at) known[place] = mesh_corner(d, g, clip, at), held[place] = at;
+            v[k] = known[place];
+        }
         const int made = gxm_gouraud_near(&v[0], &v[1], &v[2], out + count);
         for (int k = 0; k < made; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
         count += (uint32_t)made;
@@ -3946,6 +3974,7 @@ static int read_capture(const uint8_t *data, size_t size)
     sPaletteSpare = 0;
     sBoxBones = NULL;
     sPassCount = 1;
+    sFogTriangles = sLive ? FOG_TRIANGLES : UINT32_MAX; /* a capture's one reading takes them all */
     sPass = 0;
     for (size_t at = 0; at + sizeof(P4PktChunk) <= size;) {
         const P4PktChunk *chunk = (const P4PktChunk *)(data + at);

@@ -19,27 +19,32 @@
 typedef struct {
     float extent[3], colour[3], normal[3][3];
     float least[3];
+    uint32_t read; /* the triangles it holds for (gxm_fog_bend_more) */
 } GxmFogBend;
 
-static inline float gxm_fog_range(float a, float b, float c) { return gxm_maxf(a, gxm_maxf(b, c)) - gxm_minf(a, gxm_minf(b, c)); }
+/* Finite numbers alone, so without gxm_maxf's care for a NaN: the loop below runs over every triangle of a fogged mesh. */
+static inline float gxm_fog_most(float a, float b) { return a > b ? a : b; }
+static inline float gxm_fog_least(float a, float b) { return a < b ? a : b; }
+static inline float gxm_fog_range(float a, float b, float c) { return gxm_fog_most(a, gxm_fog_most(b, c)) - gxm_fog_least(a, gxm_fog_least(b, c)); }
 
-/* normals and prelit may be NULL: the geometry is not lit, or has no colour of its own. */
-static inline GxmFogBend gxm_fog_bend(const uint16_t *indices, uint32_t triangles, const float *positions, const float *normals, const uint8_t *prelit)
+/* Takes in the triangles from b->read up to `to`; b is all 0 before the first. normals and prelit may be NULL: the geometry is not lit, or
+ * has no colour of its own. */
+static inline void gxm_fog_bend_more(GxmFogBend *b, const uint16_t *indices, uint32_t to, const float *positions, const float *normals, const uint8_t *prelit)
 {
-    GxmFogBend b;
-    memset(&b, 0, sizeof b);
-    for (int c = 0; c < 3; c++) b.least[c] = prelit != NULL ? 1.0f : 0.0f;
-    for (uint32_t t = 0; t < triangles; t++) {
+    if (b->read == 0)
+        for (int c = 0; c < 3; c++) b->least[c] = prelit != NULL ? 1.0f : 0.0f;
+    for (; b->read < to; b->read++) {
+        const uint32_t t = b->read;
         const uint16_t *v = indices + t * 3u;
         float extent[3], unit[3][3] = {{0}}, colour = 0.0f;
         for (int a = 0; a < 3; a++) {
             extent[a] = gxm_fog_range(positions[v[0] * 3u + a], positions[v[1] * 3u + a], positions[v[2] * 3u + a]);
-            b.extent[a] = gxm_maxf(b.extent[a], extent[a]);
+            b->extent[a] = gxm_fog_most(b->extent[a], extent[a]);
         }
         for (int c = 0; prelit != NULL && c < 3; c++) {
             const float p[3] = {prelit[v[0] * 4u + c] / 255.0f, prelit[v[1] * 4u + c] / 255.0f, prelit[v[2] * 4u + c] / 255.0f};
-            colour = gxm_maxf(colour, gxm_fog_range(p[0], p[1], p[2]));
-            b.least[c] = gxm_minf(b.least[c], gxm_minf(p[0], gxm_minf(p[1], p[2])));
+            colour = gxm_fog_most(colour, gxm_fog_range(p[0], p[1], p[2]));
+            b->least[c] = gxm_fog_least(b->least[c], gxm_fog_least(p[0], gxm_fog_least(p[1], p[2])));
         }
         for (int k = 0; normals != NULL && k < 3; k++) {
             const float *n = normals + v[k] * 3u;
@@ -48,11 +53,10 @@ static inline GxmFogBend gxm_fog_bend(const uint16_t *indices, uint32_t triangle
             for (int i = 0; i < 3; i++) unit[k][i] = n[i] * scale;
         }
         for (int a = 0; a < 3; a++) {
-            b.colour[a] = gxm_maxf(b.colour[a], colour * extent[a]);
-            for (int i = 0; i < 3; i++) b.normal[i][a] = gxm_maxf(b.normal[i][a], gxm_fog_range(unit[0][i], unit[1][i], unit[2][i]) * extent[a]);
+            b->colour[a] = gxm_fog_most(b->colour[a], colour * extent[a]);
+            for (int i = 0; normals != NULL && i < 3; i++) b->normal[i][a] = gxm_fog_most(b->normal[i][a], gxm_fog_range(unit[0][i], unit[1][i], unit[2][i]) * extent[a]);
         }
     }
-    return b;
 }
 
 /* The most levels a pixel of a rigid mesh moves, placed by rows and seen through clip, fogged from clip w start to end, its vertex colour

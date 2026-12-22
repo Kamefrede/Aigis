@@ -64,10 +64,11 @@ static inline uint32_t gxm_pair_texels(const uint8_t *alpha, int w, int h, const
     range[1] = 0;
     for (int y = 0; y < count[1]; y++) {
         const uint8_t *row = alpha + (from[1] + y) % h * w;
-        for (int x = 0; x < count[0]; x++) {
-            const uint8_t texel = row[(from[0] + x) % w];
+        for (int x = 0, at = from[0]; x < count[0]; x++) {
+            const uint8_t texel = row[at];
             if (texel < range[0]) range[0] = texel;
             if (texel > range[1]) range[1] = texel;
+            if (++at == w) at = 0;
         }
         if (range[0] == 0 && range[1] == 255) return (uint32_t)((y + 1) * count[0]);
     }
