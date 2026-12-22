@@ -60,8 +60,7 @@
 
 /* Retail PTank rotation: jal 003abdac -> sinf, 003abdb8 -> cosf, both
  * taking the same float angle in f12. Host double trig changes quad corners. */
-extern float func_0052e878(float angle);
-extern float func_0052e6d8(float angle);
+extern void p4_sincosf(float angle, float *sine, float *cosine);
 
 /* RpPTank plugin offset in RpAtomic (retail gp-global, config/symbol_data_addrs.txt). */
 #define iGpffffba80 P4_GPDATA(int32_t, 0xba80)
@@ -127,6 +126,7 @@ typedef struct Cluster {
 static P4ClipVertex *sVerts;
 static uint32_t *sIndices;
 static uint32_t sCapacity;   /* particles the buffers hold */
+static uint32_t sIndexed[2]; /* particles sIndices is written for, as sprites or (1) as matrix quads: one of the two is 0 */
 static uint32_t sWarnedPlat = 0xffffffffu;
 
 /* A pointer field of a retail struct is a 4-byte guest address (read through memcpy: the offsets are not all aligned). */
@@ -179,12 +179,26 @@ static const uint8_t *element(const Cluster *c, int32_t i)
     return c->data + (ptrdiff_t)i * c->stride;
 }
 
+static float sUnit[256]; /* n / 255 */
+
+static void fill_unit_table(void)
+{
+    int n;
+
+    if (sUnit[255] != 0.0f) {
+        return;
+    }
+    for (n = 0; n < 256; n++) {
+        sUnit[n] = (float)n / 255.0f;
+    }
+}
+
 static void rgba_to_float(const uint8_t *rgba, float out[4])
 {
-    out[0] = rgba[0] / 255.0f;
-    out[1] = rgba[1] / 255.0f;
-    out[2] = rgba[2] / 255.0f;
-    out[3] = rgba[3] / 255.0f;
+    out[0] = sUnit[rgba[0]];
+    out[1] = sUnit[rgba[1]];
+    out[2] = sUnit[rgba[2]];
+    out[3] = sUnit[rgba[3]];
 }
 
 static int ensure_capacity(uint32_t particles)
@@ -205,6 +219,7 @@ static int ensure_capacity(uint32_t particles)
         return 0;
     }
     sIndices = indices;
+    sIndexed[0] = sIndexed[1] = 0;
     sCapacity = particles;
     return 1;
 }
@@ -229,6 +244,25 @@ static void dir_to_camera(float m[4][4], const float v[3], float out[3])
     }
 }
 
+/* The quads' indices. Every tank of one kind has the same ones, so they are written once and kept. */
+static void write_indices(uint32_t count, int matrixQuads)
+{
+    /* Counter-clockwise on the screen for the sprite's corner order; a matrix quad keeps its own order. */
+    static const uint32_t order[2][6] = {{0, 2, 1, 0, 3, 2}, {0, 1, 2, 0, 2, 3}};
+    uint32_t i;
+    int k;
+
+    for (i = sIndexed[matrixQuads]; i < count; i++) {
+        for (k = 0; k < 6; k++) {
+            sIndices[(size_t)i * 6u + (size_t)k] = i * 4u + order[matrixQuads][k];
+        }
+    }
+    if (sIndexed[matrixQuads] < count) {
+        sIndexed[matrixQuads] = count;
+        sIndexed[!matrixQuads] = 0;
+    }
+}
+
 static void to_clip(const float proj[8], const float cam[3], float out[4])
 {
     out[0] = cam[0] * proj[0] + cam[2] * proj[4] + proj[6];
@@ -241,9 +275,6 @@ int p4gl_ptank_draw(void *atomic)
 {
     /* Top-left, top-right, bottom-right, bottom-left. */
     static const float corner[4][2] = {{-1.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, -1.0f}, {-1.0f, -1.0f}};
-    /* Counter-clockwise on the screen for the sprite's corner order (a matrix quad keeps its own order, below). */
-    static const uint32_t quad[6] = {0, 2, 1, 0, 3, 2};
-    static const uint32_t matrixQuad[6] = {0, 1, 2, 0, 2, 3};
     const uint8_t *record;
     const uint8_t *pd;
     const uint8_t *userData;
@@ -331,6 +362,8 @@ int p4gl_ptank_draw(void *atomic)
         return 0;
     }
 
+    fill_unit_table();
+    write_indices((uint32_t)count, matrix.data != NULL || (flags & DF_CNSMATRIX) != 0u);
     memset(&params, 0, sizeof params);
     params.color[0] = params.color[1] = params.color[2] = params.color[3] = 1.0f;
     geometry = ptr_at(atomic, P4_ATOMIC_GEOMETRY);
@@ -393,8 +426,7 @@ int p4gl_ptank_draw(void *atomic)
                 rot = f32_at(element(&rotate, i), 0);
             }
             if (rot != 0.0f) {
-                sinR = func_0052e878(rot);
-                cosR = func_0052e6d8(rot);
+                p4_sincosf(rot, &sinR, &cosR);
             }
             /* The screen's right and up, rotated clockwise by rot, scaled to half the size, in camera space (+x is the screen's left, +y its up). */
             rightCam[0] = -cosR * sx * 0.5f;
@@ -438,6 +470,29 @@ int p4gl_ptank_draw(void *atomic)
             uv[3][0] = u0; uv[3][1] = v1;
         }
 
+        if (mat == NULL && vtxColors == NULL) {
+            /* A sprite faces the camera: its corners share their depth, w and colour. */
+            const float left = centerCam[0] - rightCam[0];
+            const float right = centerCam[0] + rightCam[0];
+            const float leftY = centerCam[1] - rightCam[1];
+            const float rightY = centerCam[1] + rightCam[1];
+            const float x[4] = {left + upCam[0], right + upCam[0], right - upCam[0], left - upCam[0]};
+            const float y[4] = {leftY + upCam[1], rightY + upCam[1], rightY - upCam[1], leftY - upCam[1]};
+            const float shiftX = centerCam[2] * proj[4];
+            const float shiftY = centerCam[2] * proj[5];
+            const float depth = centerCam[2] * proj[2] + proj[3];
+
+            for (k = 0; k < 4; k++) {
+                vq[k].pos[0] = x[k] * proj[0] + shiftX + proj[6];
+                vq[k].pos[1] = y[k] * proj[1] + shiftY + proj[7];
+                vq[k].pos[2] = depth;
+                vq[k].pos[3] = centerCam[2];
+                memcpy(vq[k].col, colorF, sizeof vq[k].col);
+                vq[k].uv[0] = uv[k][0];
+                vq[k].uv[1] = uv[k][1];
+            }
+            continue;
+        }
         for (k = 0; k < 4; k++) {
             float cam[3];
             P4ClipVertex *v = &vq[k];
@@ -453,9 +508,6 @@ int p4gl_ptank_draw(void *atomic)
             }
             v->uv[0] = uv[k][0];
             v->uv[1] = uv[k][1];
-        }
-        for (k = 0; k < 6; k++) {
-            sIndices[(size_t)i * 6u + (size_t)k] = (uint32_t)i * 4u + (mat != NULL ? matrixQuad[k] : quad[k]);
         }
     }
 
