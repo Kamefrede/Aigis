@@ -1740,12 +1740,14 @@ def cut_rays(cap, d):
         colour = {k: g.data[g.prelit + 4 * k:g.prelit + 4 * k + 4] for k in c}
         off = sum(abs(place[o][k] - place[u][k] - place[v][k] + place[f][k]) for k in range(3))
         ring = {frozenset((place[p], place[q])) for p, q in ((o, u), (u, f), (f, v), (v, o))}
-        if off > sum(abs(place[o][k] - place[f][k]) for k in range(3)) / 65536 or colour[o] != colour[u] or colour[v] != colour[f] or ring & sides:
+        if off > sum(abs(place[o][k] - place[f][k]) for k in range(3)) / 65536 or colour[o] != colour[u] or colour[v] != colour[f]:
             return
-        sides |= ring
         fades = colour[o][3] == 0
         if fades and colour[v][3] == 0:
             continue
+        if ring & sides:
+            return
+        sides |= ring
         key = (us[0], vs[0], us[1], vs[1]), fades
         if key not in r.rays:
             if len(r.rays) == 4:
@@ -2179,17 +2181,35 @@ def batches(d):
 
 
 def add_batched(out, d, before, scale, **state):
-    """gxm.c batch_haze: d's cells, as triangles with their own UVs, into the sceGxmDraw of `before` (the group's draw before it on this target)
+    """gxm.c batch_haze and draw_strips: d's cells, as triangles with their own UVs, into the sceGxmDraw of `before` (the draw before it on this target)
     when that batches too and has d's texture, else into a new one in `out` (Pass's arguments in state); on a target 1/scale the frame's."""
     triangles = [shrunk(t, scale) for (run, _, _), joined in zip(d.cells, d.joined) for q in joined for t in split_by_polygon(run, q)[0]]
     if before is None or not batches(before) or before.texture != d.texture or before.blend != d.blend:
-        out.append(Pass(with_triangles(d, [], d.label + " (haze batch)"), "fp", **state))
+        out.append(Pass(with_triangles(d, [], d.label + " (cell strips)"), "fp", **state))
         out[-1].draw.indices = out[-1].draw.vertices = 0
     batch = out[-1].draw
     batch.triangles = batch.triangles + triangles
     corners = sum(2 * (len(joined) + 1) + 2 for joined in d.joined if joined)
     batch.indices += corners
     batch.vertices += corners
+
+
+def strip_before(cap, n):
+    """gxm.c draw_strips: the draw whose strips draw n's cells join: the one before it when it is cut too and shares its state, over those that
+    have no cell to draw; or None."""
+    d = cap.draws[n]
+    for e in reversed(cap.draws[:n]):
+        if e.kind == CLEAR or e.target != d.target or not strips(e) or e.restore != d.restore or e.haze_under is not None or \
+                (e.texture, e.blend, e.depthTest, e.fix, e.kind) != (d.texture, d.blend, d.depthTest, d.fix, d.kind):
+            return None
+        if e.cells[0][1]:
+            return e
+    return None
+
+
+def strips(d):
+    """gxm.c strips."""
+    return d.cells is not None and d.seen is None and not d.fog and batches(d)
 
 
 def haze_depth(group):
@@ -2484,6 +2504,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 continue
             if segment is not None and batches(cap.draws[n]):
                 add_batched(out, d, None if d.after_gap else d.batch_after, 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
+                continue
+            if segment is None and strips(cap.draws[n]):
+                add_batched(out, d, strip_before(cap, n), 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
                 continue
             for triangles, drawn, disjoint in d.cells:
                 stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],

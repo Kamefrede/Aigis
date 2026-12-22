@@ -2820,7 +2820,7 @@ static const GxmRayShape *ray_shape(int slot, const GxmSupportBand *uv, int fade
 /* Cuts a mesh of light rays to what shows of them (raycut.h): where the GS's fragment alpha is 0 a draw blended by As changes nothing (see
  * cut_to_cells). The late fights' spells are fans of rays, quads up to four deep whose texture is half empty: 5.8 of blocks-5080's 30.7 ms
  * by gpu-model.py. Only an unlit, unfogged, unculled, rigid mesh with no test and no depth write, its UV as recorded and its alpha read by no
- * later draw, all of it quads gxm_ray_quad takes with no side in common, each with a shape worth its corners; any other stays whole. The rays
+ * later draw, all of it quads gxm_ray_quad takes, those that show with no side in common, each with a shape worth its corners; any other stays whole. The rays
  * move every frame, so their vertices are made anew, seen through the camera here, for the Im program. */
 static void cut_rays(Draw *d)
 {
@@ -2851,9 +2851,9 @@ static void cut_rays(Draw *d)
         uint16_t corner[4];
         GxmSupportBand rect;
         if (!gxm_ray_quad(a, a + 3, position, uv, colour, textureHeight, corner, &rect)) return;
-        if (gxm_ray_joined(&sides, position[corner[0]], position[corner[1]], position[corner[3]], position[corner[2]])) return;
         const int fades = colour[corner[0]][3] == 0;
-        if (fades && colour[corner[2]][3] == 0) continue;
+        if (fades && colour[corner[2]][3] == 0) continue; /* draws nothing, so no crack opens beside it: a spell's unlit rays all lie on one point */
+        if (gxm_ray_joined(&sides, position[corner[0]], position[corner[1]], position[corner[3]], position[corner[2]])) return;
         const GxmRayShape *shape = ray_shape(slot, &rect, fades);
         if (shape == NULL || shape->share > GXM_RAY_MAX_SHARE) return;
         ray[rays].shape = shape;
@@ -5005,7 +5005,7 @@ static int flat_sprite(const Draw *d, uint32_t g)
     return (one | other) == 15u && (leftOut == 9u || leftOut == 6u);
 }
 
-/* A cut draw of the haze group that batch_haze can draw: every run a flat_sprite, no culling. */
+/* A cut draw that haze_cells can write: every run a flat_sprite, no culling. */
 static int batches(const Draw *d)
 {
     if (d->cellRuns == 0 || d->cull != SCE_GXM_CULL_NONE) return 0;
@@ -5023,13 +5023,15 @@ static uint32_t haze_corners(const Draw *d) { return d->cellBands == 0 ? 0u : (d
 static void haze_cells(const Draw *d, ImVertex *corner)
 {
     if (d->cellBands == 0) return;
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
     const int texH = (int)sceGxmTextureGetHeight(&d->texture);
     const ImVertex *vertices = d->vertices;
     const GxmSupportBand *end = d->cells + d->cellBands;
     for (uint32_t g = 0; g < d->cellRuns; g++) {
         const ImVertex *a = &vertices[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]];
         const CellMap *m = &d->cellMaps[g];
-        const GxmCellClip clip = gxm_cell_clip(m->map, (float)WIDTH * 0.5f, (float)HEIGHT * 0.5f);
+        const GxmCellClip clip = gxm_cell_clip(m->map, (float)width * 0.5f, (float)height * 0.5f);
         const float32x2_t zw = vld1_f32(a->pos + 2);
         const float32x4_t colour = vld1q_f32(a->col);
         float32x4_t u, v;
@@ -5476,6 +5478,47 @@ static unsigned draw_plain(unsigned first, unsigned end, unsigned pass, SceSize 
     return i - 1u;
 }
 
+/* The end of the draws after i that may join it: a haze group drawn between them comes first. */
+static unsigned before_haze(unsigned i, unsigned pass)
+{
+    return pass == 0 && sHazeEnd > sHazeFirst && i < sHazeFirst && sHazeFirst < drawn_end() ? sHazeFirst : drawn_end();
+}
+
+/* A cut draw that needs no stencil mark of its own: its cells drawn as they are (haze_cells), which write fog 1. */
+static int strips(const Draw *d) { return !d->fog && d->seen == NULL && haze_corners(d) <= QUAD_CORNERS && batches(d); }
+
+/* Draws cut draw `first`, which strips, and those after it, before `end`, that strip and share its state, as one strip of their cells in the
+ * draws' order. A mark and a draw for each sprite were 600 of blocks-5080's 900 draws. The last one taken. */
+static unsigned draw_strips(unsigned first, unsigned end, unsigned pass, SceSize *used)
+{
+    _Static_assert(sizeof(ImVertex) * 4u % 16u == 0, "one draw's cells follow the last's in the ring");
+    const Draw *d = &sDraws[first];
+    const ImVertex *vertices = ring_reserve(used, 0);
+    uint32_t corners = 0;
+    unsigned i = first;
+    sBench.area = 0.0f;
+    for (; i < end; i++) {
+        const Draw *e = &sDraws[i];
+        if (i != first && (e->pass != pass || e->segment != 0 || e->restoreAlpha != d->restoreAlpha || !same_state(first, i) || !strips(e))) break;
+        const uint32_t own = haze_corners(e);
+        if (corners + own > QUAD_CORNERS) break;
+        haze_cells(e, ring_reserve(used, own * sizeof *vertices));
+        corners += own;
+        sBench.area += sDrawArea[i];
+    }
+    if (corners == 0) return i - 1u;
+    set_depth(d->depthTest, d->depthWrite);
+    sState.want.vp = d->vp;
+    sState.want.stream[0] = vertices;
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    gxm_want_texture(&sState, sTexUnit, drawn_texture(first));
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    sState.want.fp = d->fp[0];
+    fragment_uniforms(d, 0);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, sStripIndices, corners);
+    return i - 1u;
+}
+
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
 {
     SceSize used = *ringUsed;
@@ -5506,8 +5549,12 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         }
         if (!d->date) seeded = 0;
         if (everyDraw && !bench_draws_differ() && plain(d)) {
-            const unsigned end = pass == 0 && sHazeEnd > sHazeFirst && i < sHazeFirst && sHazeFirst < drawn_end() ? sHazeFirst : drawn_end();
-            i = draw_plain(i, end, pass, &used);
+            i = draw_plain(i, before_haze(i, pass), pass, &used);
+            continue;
+        }
+        if (everyDraw && !bench_draws_differ() && d->cellRuns != 0 && strips(d)) {
+            if (d->restoreAlpha && restoreFrom == ~0u) restoreFrom = i;
+            i = draw_strips(i, before_haze(i, pass), pass, &used);
             continue;
         }
         Draw seenOnly;
