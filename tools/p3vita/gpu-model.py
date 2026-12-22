@@ -734,8 +734,7 @@ class Capture:
         if d.fog:
             farthest = (box_farthest(g.bucket_box(material_index), bones[0], clip) if g.boneCount == 0 else
                         spheres_farthest(bone_bounds(g, material_index), bones, clip))
-            has_dual = material is not None and struct.unpack_from("<I", data, material + 20)[0] in (4, 6)
-            if not has_dual and cam["far"] - cam["fogPlane"] > 1e-3 and farthest <= cam["fogPlane"]:
+            if cam["far"] - cam["fogPlane"] > 1e-3 and farthest <= cam["fogPlane"]:
                 d.fog = False
                 d.mesh_switches &= ~MV_FOG
         if d.date:
@@ -1964,9 +1963,9 @@ def order_free(d):
 
 def dual_joins(base, p):
     """gxm.c add_mesh: the dual pass blended (SRCALPHA over INVSRCALPHA or ONE) on a rigid, opaque, untested base is drawn by the base's program, where
-    it has fog and is lit or has a scaled prelit colour."""
+    it is lit or has a scaled prelit colour."""
     return (p.extra == "dual" and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
-            base.fog and bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
+            bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
 
 
 def flat_shadow(d):
