@@ -2,6 +2,8 @@
  *   - p4_mesh_sort_triangles (src/platform/p4rw_mesh_sort.c) against qsort with SortPolygons (bameshop.c): the same permutation of the
  *     triangle pointers, with shared materials, transparent and opaque ones, a NULL material and colliding indices;
  *   - the pass loop of SortPolygonsInTriListMesh (config/p4rw_fixes.txt) against retail's: the same output indices;
+ *   - p4_geometry_mesh_plan and p4_geometry_mesh_write (src/platform/p4rw_mesh_sort.c) against RpGeometryUnlock's build mesh, sort and
+ *     passes: the same meshes, materials and indices;
  *   - p4_mipmap_k_runs (src/platform/p4rw_mipmap_k.c) against the scan of func_003db360: the same triangles in the same order for every
  *     sector and texture of a pass, sectors visited again for each texture.
  * The qsort is retail's (decomp/src/libc_core.c, func_005225f8), copied. Built 32-bit, so a guest address is the host pointer and the
@@ -352,6 +354,85 @@ static void test_passes(void)
     }
 }
 
+/* ---- a geometry's meshes: RpGeometryUnlock's build mesh, sort and passes, and the port's plan ---- */
+u32 p4_geometry_mesh_plan(const void *triangles, u32 count, const u32 *materials, u32 material_count);
+u32 p4_geometry_mesh_write(u16 *indices, u32 *material_index);
+
+static u16 index_of(void **seen, u16 *count, void *value)
+{
+    u16 i;
+    for (i = 0; i < *count && seen[i] != value; i++) {
+    }
+    if (i == *count)
+        seen[(*count)++] = value;
+    return i;
+}
+
+static void test_geometry(void)
+{
+    static const u8 formats[] = {0x01, 0x02, 0x03, 0x05, 0x06, 0x15};
+    static u16 geometry[MAX_TRIS * 4], old[MAX_TRIS * 3], expect[MAX_TRIS * 3], got[MAX_TRIS * 3];
+    static u32 tags[2049];
+    RwRaster rasters[6];
+    RwTexture textures[8];
+    RpMaterial materials[64];
+    u32 list[64];
+    int trial;
+    u32 i, k;
+    memset(rasters, 0, sizeof rasters);
+    memset(textures, 0, sizeof textures);
+    for (trial = 0; trial < 6000; trial++) {
+        u32 n = 1 + rnd(trial % 10 == 0 ? MAX_TRIS : 400), n_materials = 1 + rnd(trial % 5 == 0 ? 64 : 9);
+        u32 vertices = 3 + rnd(trial % 3 == 0 ? 30 : 2000), meshes, first = 0;
+        void *seen_textures[64], *seen_rasters[64], *seen_pipelines[64];
+        u16 n_textures = 0, n_rasters = 0, n_pipelines = 0;
+        for (i = 0; i < 6; i++)
+            rasters[i].cFormat = formats[rnd(sizeof formats)];
+        for (i = 0; i < 8; i++)
+            textures[i].raster = rnd(8) ? &rasters[rnd(6)] : &rasters[0];
+        for (i = 0; i < n_materials; i++) {
+            memset(&materials[i], 0, sizeof materials[i]);
+            materials[i].texture = rnd(4) ? &textures[rnd(8)] : NULL;
+            materials[i].alpha = rnd(3) ? 0xff : (u8)rnd(256);
+            materials[i].pipeline = rnd(3) ? NULL : &rasters[rnd(3)];
+            list[i] = (u32)(uintptr_t)&materials[i];
+        }
+        for (i = 0; i < n; i++) {
+            RpMaterial *m;
+            for (k = 0; k < 3; k++) {
+                u32 v = trial % 4 == 0 ? rnd(vertices) : trial % 4 == 1 ? (i + k) % vertices : trial % 4 == 2 ? i / 2 + k : k ? (i + k) % vertices : 0;
+                geometry[i * 4 + k] = (u16)v;       /* any, a strip, quads, a fan */
+            }
+            geometry[i * 4 + 3] = (u16)(trial % 2 ? rnd(n_materials) : i * n_materials / n);
+            m = &materials[geometry[i * 4 + 3]];
+            tris[i].material = m;
+            memcpy(&tris[i], &geometry[i * 4], 6);
+            tris[i].matIndex = geometry[i * 4 + 3];
+            tris[i].textureIndex = index_of(seen_textures, &n_textures, m->texture);
+            tris[i].rasterIndex = index_of(seen_rasters, &n_rasters, m->texture ? m->texture->raster : NULL);
+            tris[i].pipelineIndex = index_of(seen_pipelines, &n_pipelines, m->pipeline);
+            retail[i] = &tris[i];
+        }
+        func_005225f8(retail, n, sizeof retail[0], SortPolygons);
+        meshes = p4_geometry_mesh_plan(geometry, n, list, n_materials);
+        CHECK(meshes > 0);
+        for (k = 0; k < meshes; k++) {
+            u32 material = 0, run = 0, count = p4_geometry_mesh_write(got, &material);
+            for (; first + run < n && retail[first + run]->material == retail[first]->material; run++)
+                memcpy(&old[run * 3], retail[first + run], 6);
+            passes_retail(expect, old, run, tags, 2049);
+            CHECK(count == run * 3 && list[material] == (u32)(uintptr_t)retail[first]->material);
+            CHECK(memcmp(expect, got, run * 6) == 0);
+            first += run;
+        }
+        CHECK(first == n);
+    }
+    list[1] = list[0];
+    geometry[3] = 0;
+    geometry[7] = 1;
+    CHECK(p4_geometry_mesh_plan(geometry, 2, list, 2) == 0);      /* a material listed twice: the build mesh's */
+}
+
 /* ---- the mipmap K scan of func_003db360 and the port's lists ---- */
 void p4_mipmap_k_begin(void);
 void p4_mipmap_k_end(void);
@@ -418,6 +499,7 @@ int main(void)
 {
     test_sort();
     test_passes();
+    test_geometry();
     test_mipmap_k();
     if (fails) {
         fprintf(stderr, "rw_mesh_sort_test: %d failures\n", fails);

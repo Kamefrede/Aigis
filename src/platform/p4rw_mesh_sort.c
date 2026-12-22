@@ -27,6 +27,7 @@
 #define TRIANGLE_INDICES 12         /* RwUInt16 matIndex, textureIndex, rasterIndex, pipelineIndex */
 #define MATERIAL_TEXTURE 0
 #define MATERIAL_ALPHA 7            /* RpMaterial.color.alpha */
+#define MATERIAL_PIPELINE 8
 #define TEXTURE_RASTER 0
 #define RASTER_FORMAT 35            /* RwRaster.cFormat: rwRASTERFORMAT >> 8 */
 
@@ -223,4 +224,167 @@ void p4_mesh_sort_triangles(uint32_t *triangles, uint32_t count)
     memcpy(saved, triangles, count * sizeof *saved);
     for (i = 0; i < count; i++)
         triangles[i] = saved[words[i]];
+}
+
+/* The meshes of a geometry's triangles, one per material, built from the triangles themselves (RpGeometryUnlock, config/p4rw_fixes.txt).
+ *
+ * Retail copies every triangle into a build mesh, sorts pointers to the copies, writes the sorted indices into the mesh and has
+ * SortPolygonsInTriListMesh reorder them again, about 550 guest instructions a triangle: 3.5 M on the flip an effect model of Nyx's
+ * fight loads (flips 2842, 3900 and 5036). Here the materials are ranked once, the ranked words take the same qsort, and
+ * SortPolygonsInTriListMesh's passes are worked out in one walk: the triangles come out in retail's order
+ * (tools/p3/tests/rw_mesh_sort_test.c).
+ *
+ * Each of its passes takes, in order, the triangles that share no vertex with one taken before in the pass. A triangle is therefore
+ * taken in the first pass that none of the triangles before it at its three vertices was taken in, which a word of passes per vertex
+ * answers. */
+#define PASS_LIMIT 32
+
+typedef struct {
+    uint16_t vertex[3];
+    uint16_t material;
+} GeometryTriangle;
+
+static struct {
+    const GeometryTriangle *triangles;
+    uint32_t first, count;
+} plan;
+static uint32_t vertex_capacity, pass_capacity;
+static uint32_t *vertex_passes;     /* the passes taken at each vertex, all 0 between two meshes */
+static uint8_t *passes;
+
+static void reserve_plan(uint32_t triangles, uint32_t vertices)
+{
+    if (vertices > vertex_capacity) {
+        vertex_passes = grow(vertex_passes, vertices, sizeof *vertex_passes);
+        memset(vertex_passes + vertex_capacity, 0, (vertices - vertex_capacity) * sizeof *vertex_passes);
+        vertex_capacity = vertices;
+    }
+    if (triangles > pass_capacity) {
+        passes = grow(passes, triangles, sizeof *passes);
+        pass_capacity = triangles;
+    }
+}
+
+static uint16_t first_seen(uint32_t *seen, uint32_t *count, uint32_t value)
+{
+    uint32_t i;
+    for (i = 0; i < *count && seen[i] != value; i++) {
+    }
+    if (i == *count)
+        seen[(*count)++] = value;
+    return (uint16_t)i;
+}
+
+/* Orders the triangles by material as p4_mesh_sort_triangles does. Returns the number of meshes, or 0 for a geometry the build mesh
+ * must handle: a material listed twice, or more triangles or materials than the words hold. */
+uint32_t p4_geometry_mesh_plan(const void *triangles, uint32_t count, const uint32_t *materials, uint32_t material_count)
+{
+    enum { MATERIALS = 64 };
+    uint32_t textures[MATERIALS], rasters[MATERIALS], pipelines[MATERIALS], order[MATERIALS];
+    uint32_t n_textures = 0, n_rasters = 0, n_pipelines = 0, n_used = 0, i, j;
+    uint32_t rank[MATERIALS];
+    uint8_t used[MATERIALS] = {0};
+    const GeometryTriangle *t = triangles;
+    uint32_t vertices = 0;
+
+    if (count == 0 || count > RANKED_MAX_TRIANGLES || material_count > MATERIALS)
+        return 0;
+    reserve(count > MATERIALS ? count : MATERIALS);
+    for (i = 0; i < count; i++) {
+        const uint32_t m = t[i].material;
+        uint32_t material, texture;
+        vertices |= t[i].vertex[0] | t[i].vertex[1] | t[i].vertex[2];
+        if (m >= material_count)
+            return 0;
+        if (used[m])
+            continue;
+        used[m] = 1;
+        material = materials[m];
+        for (j = 0; j < n_used; j++) {
+            if (keys[order[j]].material == material)
+                return 0;
+        }
+        texture = guest_u32(material + MATERIAL_TEXTURE);
+        keys[m].material = material;
+        keys[m].mat_index = (uint16_t)m;
+        keys[m].texture_index = first_seen(textures, &n_textures, texture);
+        keys[m].raster_index = first_seen(rasters, &n_rasters, texture ? guest_u32(texture + TEXTURE_RASTER) : 0);
+        keys[m].pipeline_index = first_seen(pipelines, &n_pipelines, guest_u32(material + MATERIAL_PIPELINE));
+        keys[m].transparent = material_transparent(material);
+        order[n_used++] = m;
+    }
+    qsort(order, n_used, sizeof *order, material_order);
+    for (i = 0; i < n_used; i++)
+        rank[order[i]] = i << RANK_SHIFT;
+    for (i = 0; i < count; i++)
+        words[i] = rank[t[i].material] | i;
+    rank_sort(words, count);
+    reserve_plan(count, vertices + 1);
+    plan.triangles = t;
+    plan.first = 0;
+    plan.count = count;
+    return n_used;
+}
+
+/* a mesh with a vertex of more than PASS_LIMIT triangles (a fan): retail's passes over the triangles left */
+static void write_in_passes(uint32_t *left, uint32_t count, uint16_t *indices)
+{
+    const GeometryTriangle *t = plan.triangles;
+    uint32_t pass, i, kept;
+    for (pass = 1; count > 0; pass++, count = kept) {
+        kept = 0;
+        for (i = 0; i < count; i++) {
+            const uint16_t *v = t[left[i] & (RANKED_MAX_TRIANGLES - 1)].vertex;
+            if (vertex_passes[v[0]] == pass || vertex_passes[v[1]] == pass || vertex_passes[v[2]] == pass) {
+                left[kept++] = left[i];
+                continue;
+            }
+            vertex_passes[v[0]] = vertex_passes[v[1]] = vertex_passes[v[2]] = pass;
+            memcpy(indices, v, 3 * sizeof *v);
+            indices += 3;
+        }
+    }
+}
+
+/* Writes the next mesh's indices, in the plan's order, and returns their number and the mesh's index in the material list. */
+uint32_t p4_geometry_mesh_write(uint16_t *indices, uint32_t *material_index)
+{
+    const GeometryTriangle *t = plan.triangles;
+    uint32_t *run = words + plan.first;
+    const uint32_t material_rank = run[0] >> RANK_SHIFT;
+    uint32_t start[PASS_LIMIT] = {0};
+    uint32_t n, i, next = 0, overflow = 0;
+
+    *material_index = t[run[0] & (RANKED_MAX_TRIANGLES - 1)].material;
+    for (n = 0; plan.first + n < plan.count && run[n] >> RANK_SHIFT == material_rank; n++) {
+        const uint16_t *v = t[run[n] & (RANKED_MAX_TRIANGLES - 1)].vertex;
+        const uint32_t open = ~(vertex_passes[v[0]] | vertex_passes[v[1]] | vertex_passes[v[2]]);
+        const uint32_t bit = open & (0u - open);
+        const uint32_t pass = open ? (uint32_t)__builtin_ctz(open) : 0;
+        overflow |= open == 0;
+        vertex_passes[v[0]] |= bit;
+        vertex_passes[v[1]] |= bit;
+        vertex_passes[v[2]] |= bit;
+        passes[n] = (uint8_t)pass;
+        start[pass]++;
+    }
+    plan.first += n;
+    for (i = 0; i < n; i++) {
+        const uint16_t *v = t[run[i] & (RANKED_MAX_TRIANGLES - 1)].vertex;
+        vertex_passes[v[0]] = vertex_passes[v[1]] = vertex_passes[v[2]] = 0;
+    }
+    if (overflow) {
+        write_in_passes(run, n, indices);
+        for (i = 0; i < 3 * n; i++)
+            vertex_passes[indices[i]] = 0;
+        return 3 * n;
+    }
+    for (i = 0; i < PASS_LIMIT; i++) {
+        const uint32_t in_pass = start[i];
+        start[i] = next;
+        next += in_pass;
+    }
+    for (i = 0; i < n; i++)
+        memcpy(indices + 3 * start[passes[i]]++, t[run[i] & (RANKED_MAX_TRIANGLES - 1)].vertex, 3 * sizeof *indices);
+    return 3 * n;
 }
