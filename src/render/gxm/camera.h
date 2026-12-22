@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "p4pkt.h"
+#include "../packet/p4pkt.h"
 
 /* World to clip, as p4gl_camera_object_matrix builds it (GL clip depth; camera +x is the screen's left). The layout model scale and the
  * half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
