@@ -1,4 +1,4 @@
-/* gxm_camera_test: camera.h against p4gl_camera_object_matrix's formula, written out per point.
+/* gxm_camera_test: camera.h against p4gl_camera_object_matrix's formula, written out per point, and whose clear a recorded clear is.
  *   cc -std=c11 -O2 -Isrc/render/packet tools/p3/tests/gxm_camera_test.c -lm -o /tmp/t && /tmp/t */
 #include <math.h>
 #include <stdio.h>
@@ -67,11 +67,27 @@ static void perspective(float offsetX, float offsetY)
     }
 }
 
+static void clears(void)
+{
+    const P4PktClear map = {3u, 0u, 1.0f}, screen = {3u, 0xf5f5ffu, 1.0f}, inside = {2u, 0u, 1.0f};
+    GxmClears c = {0};
+#define CHECK(x) do { if (!(x)) { printf("clears: not %s\n", #x); failures++; } } while (0)
+    CHECK(!gxm_clear_is_current(&c, &map)); /* before the map's pass: never the pass that ended last, the screen's */
+    CHECK(gxm_clears_begin(&c) == &map);
+    CHECK(gxm_clear_is_current(&c, &inside));
+    gxm_clears_end(&c);
+    CHECK(!gxm_clear_is_current(&c, &screen));
+    CHECK(gxm_clears_begin(&c) == &screen);
+    gxm_clears_end(&c);
+    CHECK(gxm_clears_begin(&c) == NULL); /* a clear serves one pass */
+}
+
 int main(void)
 {
     parallel();
     perspective(0.0f, 0.0f);
     perspective(0.5f, -0.25f);
+    clears();
     printf(failures ? "gxm_camera_test: %d failed\n" : "gxm_camera_test: ok\n", failures);
     return failures != 0;
 }

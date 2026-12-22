@@ -525,6 +525,13 @@ int p4gl_camera_projection(const void *camera, float out[8])
     return 1;
 }
 
+/* A camera texture's clear made before the flip's packet stream: the stream starts at the flip's first camera update, and the game clears a
+ * shadow map just before it begins the map's update. */
+static struct {
+    const void *camera;
+    uint32_t mode, colour;
+} sEarlyClear;
+
 /* CAMERABEGINUPDATE (stdFunc 1): RwCameraBeginUpdate(camera) calls (NULL, camera, 0).
  * The GL context is current from OPEN. */
 int32_t func_004d84c0(void *pOut, void *pInOut, int32_t nI)
@@ -557,7 +564,10 @@ int32_t func_004d84c0(void *pOut, void *pInOut, int32_t nI)
     sUpdateView[sDepth - 1].camera = pInOut;
     memcpy(sUpdateView[sDepth - 1].view, (const uint8_t *)pInOut + P4_CAMERA_VIEWWINDOW, sizeof sUpdateView[0].view);
     memcpy(sUpdateView[sDepth - 1].offset, (const uint8_t *)pInOut + P4_CAMERA_VIEWOFFSET, sizeof sUpdateView[0].offset);
+    const int streamBegan = !p4pkt_active();
     p4pkt_rec_camera_begin();
+    if (streamBegan && sEarlyClear.camera == pInOut) p4pkt_clear(sEarlyClear.mode, sEarlyClear.colour, 1.0f);
+    sEarlyClear.camera = NULL;
     if (p4pkt_active()) {
         P4PktCamera packet = {0};
         packet.camera = (uint32_t)(uintptr_t)pInOut;
@@ -613,7 +623,8 @@ int32_t func_004d8f40(void *pOut, void *pInOut, int32_t nI)
     if (pOut == NULL) {
         return 0;
     }
-    p4pkt_clear(mode, color != NULL ? ((uint32_t)color->red | (uint32_t)color->green << 8 | (uint32_t)color->blue << 16 | (uint32_t)color->alpha << 24) : 0u, 1.0f);
+    const uint32_t packed = color != NULL ? ((uint32_t)color->red | (uint32_t)color->green << 8 | (uint32_t)color->blue << 16 | (uint32_t)color->alpha << 24) : 0u;
+    p4pkt_clear(mode, packed, 1.0f);
     mode &= P4_CAMERA_CLEAR_IMAGE | P4_CAMERA_CLEAR_Z;
     if (mode == 0) {
         return 1;
@@ -628,6 +639,11 @@ int32_t func_004d8f40(void *pOut, void *pInOut, int32_t nI)
     fb = (P4RwRaster *)P4_G2H(fbAddr);
     if (fb == NULL || (fb->cType & P4_RASTER_TYPE_MASK) != P4_RASTER_TYPE_CAMERATEXTURE) {
         fb = NULL;
+    }
+    if (fb != NULL && !p4pkt_active()) {
+        sEarlyClear.camera = pOut;
+        sEarlyClear.mode = mode;
+        sEarlyClear.colour = packed;
     }
     p4gl_camera_clear(fb, mode, rgba);
     return 1;

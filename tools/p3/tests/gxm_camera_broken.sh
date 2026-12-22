@@ -10,6 +10,9 @@ variants=(
   "no view offset@if (cam->viewOffset[0] == 0.0f && cam->viewOffset[1] == 0.0f) return;@return;"
   "the offset from the eye, not depth 1@(col == 3 ? 1.0f : 0.0f);@0.0f;"
   "the offset's axes swapped@cam->viewOffset[0] / cam->viewWindow[0]@cam->viewOffset[1] / cam->viewWindow[0]"
+  "a clear joins the pass before@if (c->inPass) return 1;@return 1;"
+  "a clear kept after its pass@c->held = NULL;@"
+  "a pass never ends@{ c->inPass = 0; }@{ (void)c; }"
 )
 check() {
     local dir="$work/$1" name from to

@@ -463,6 +463,7 @@ class Capture:
         material = None
         npass = 1
         cur = 0
+        in_pass, held, begun = False, None, 0  # camera.h GxmClears: a clear between passes is the next pass's
         palette_cache = {}
 
         def slot_of(index):
@@ -495,8 +496,11 @@ class Capture:
                 clip = camera_matrix(cam)
             elif tag == 3:
                 raster = struct.unpack_from("<I", data, body)[0]
+                flags, held, in_pass, begun = held, None, True, begun + 1
                 if raster == NONE:
                     cur = 0
+                    if flags is not None:
+                        self.draws.append(self._clear(cur, flags))
                     continue
                 s = slot_of(raster)
                 r = assets.get(s) if s >= 0 else None
@@ -506,8 +510,12 @@ class Capture:
                 cur = npass
                 npass += 1
                 self.targets[cur] = (r.width, r.height)
+                if flags is None and begun == 1:
+                    flags = 3  # gxm.c read_capture: the clear the capture lacks
+                if flags is not None:
+                    self.draws.append(self._clear(cur, flags))
             elif tag == 4:
-                cur = 0
+                cur, in_pass = 0, False
             elif tag == 16:
                 material = body
             elif tag == 7:
@@ -515,7 +523,11 @@ class Capture:
             elif tag == 2:
                 self.draws.append(self._clear(cur, 3))
             elif tag == 5:
-                self.draws.append(self._clear(cur, struct.unpack_from("<I", data, body)[0]))
+                flags = struct.unpack_from("<I", data, body)[0]
+                if in_pass:
+                    self.draws.append(self._clear(cur, flags))
+                else:
+                    held = flags
             elif tag in (9, 10):
                 self._add_im(tag, body, cam, cur, slot_of, assets)
             elif tag == 8:

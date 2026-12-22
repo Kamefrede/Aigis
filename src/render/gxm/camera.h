@@ -1,4 +1,4 @@
-/* The recorded camera, as gxm.c reads it from the packet stream. Apart from gxm.c so that a host test reaches it
+/* The recorded camera and its clears, as gxm.c reads them from the packet stream. Apart from gxm.c so that a host test reaches it
  * (tools/p3/tests/gxm_camera_test.c). */
 #ifndef P3_GXM_CAMERA_H
 #define P3_GXM_CAMERA_H
@@ -48,5 +48,31 @@ static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
         rows[4 + col] += ky * past;
     }
 }
+
+/* Whose clear a P4PKT_CLEAR is. The record names no camera, and the game clears a camera before it begins the camera's update: a clear
+ * inside a pass is that pass's, one between passes the next pass's. */
+typedef struct {
+    int inPass;
+    const P4PktClear *held;
+} GxmClears;
+
+/* 1 when the clear belongs to the current pass; 0 when it is held for the next. */
+static inline int gxm_clear_is_current(GxmClears *c, const P4PktClear *clear)
+{
+    if (c->inPass) return 1;
+    c->held = clear;
+    return 0;
+}
+
+/* A pass begins: the clear held for it, or NULL. */
+static inline const P4PktClear *gxm_clears_begin(GxmClears *c)
+{
+    const P4PktClear *held = c->held;
+    c->inPass = 1;
+    c->held = NULL;
+    return held;
+}
+
+static inline void gxm_clears_end(GxmClears *c) { c->inPass = 0; }
 
 #endif

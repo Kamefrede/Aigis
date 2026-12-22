@@ -3341,6 +3341,21 @@ static void say_alpha_tests(const char *who)
         twice, discard, cannotFail, cannotMatter, cannotPass);
 }
 
+/* Clears the pass in progress. The main target's first clear also gives the colour the frame starts from: the stream's start clears depth
+ * only. */
+static void read_clear(const P4PktClear *c, unsigned frameClear, int *clearColoured)
+{
+    if (sPass == MAX_PASSES) return;
+    if (sPass == 0 && frameClear < sDrawCount && !*clearColoured) {
+        ImVertex *q = sDraws[frameClear].vertices;
+        for (int i = 0; i < 4; i++)
+            for (int k = 0; k < 3; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
+        *clearColoured = 1;
+        if (!sLive) say("p3replay: frame starts cleared to %08x (opaque; the capture's first clear, flags %u)\n", (unsigned)(c->colour | 0xff000000u), (unsigned)c->flags);
+    }
+    add_clear(c);
+}
+
 static int read_capture(const uint8_t *data, size_t size)
 {
     const P4PktFile *file = (const P4PktFile *)(data + sizeof(P4PktChunk));
@@ -3351,7 +3366,8 @@ static int read_capture(const uint8_t *data, size_t size)
     const uint32_t firstAsset = sNextAsset;
     unsigned dateDraws = 0, meshes = 0, ims = 0, culled = 0;
     int afterAlphaWrite = 0, clearColoured = 0;
-    unsigned frameClear = ~0u;
+    unsigned frameClear = ~0u, passesBegun = 0;
+    GxmClears clears = {0};
 
     if (size < sizeof(P4PktChunk) + sizeof *file || file->magic != P4PKT_MAGIC || file->version != P4PKT_VERSION) return 0;
     sPaletteMesh = NULL;
@@ -3423,8 +3439,11 @@ static int read_capture(const uint8_t *data, size_t size)
             /* A camera-texture target: its draws become their own scene on the raster's surface. One the back half has no surface for
              * (not 32-bit, not resident) keeps its draws off the main target: they are dropped, said once per asset. */
             const P4PktTarget *target = (const P4PktTarget *)body;
+            const P4PktClear *clear = gxm_clears_begin(&clears);
+            const int first = passesBegun++ == 0;
             if (target->raster == P4PKT_NONE) {
                 sPass = 0;
+                if (clear != NULL) read_clear(clear, frameClear, &clearColoured);
                 break;
             }
             const int slot = asset_slot(target->raster);
@@ -3438,9 +3457,16 @@ static int read_capture(const uint8_t *data, size_t size)
             sPassSlot[sPassCount] = slot;
             sPass = sPassCount++;
             asset_used(slot);
+            /* Captures made before p4rw_camera.c kept it lack the clear that came before the frame's first pass, a shadow map's in each. */
+            static const P4PktClear lost = {3u, 0u, 1.0f};
+            if (clear == NULL && first && !sLive) clear = &lost;
+            if (clear != NULL) read_clear(clear, frameClear, &clearColoured);
             break;
         }
-        case P4PKT_TARGET_END: sPass = 0; break;
+        case P4PKT_TARGET_END:
+            sPass = 0;
+            gxm_clears_end(&clears);
+            break;
         case P4PKT_LIGHTS: lights = (const P4PktLights *)body; break;
         case P4PKT_MATERIAL: material = (const P4PktMaterial *)body; break;
         case P4PKT_FRAME_BEGIN: {
@@ -3452,14 +3478,7 @@ static int read_capture(const uint8_t *data, size_t size)
         }
         case P4PKT_CLEAR: {
             const P4PktClear *c = (const P4PktClear *)body;
-            if (sPass == 0 && frameClear < sDrawCount && !clearColoured) {
-                ImVertex *q = sDraws[frameClear].vertices;
-                for (int i = 0; i < 4; i++)
-                    for (int k = 0; k < 3; k++) q[i].col[k] = (float)((c->colour >> (8 * k)) & 0xffu) / 255.0f;
-                clearColoured = 1;
-                if (!sLive) say("p3replay: frame starts cleared to %08x (opaque; the capture's first clear, flags %u)\n", (unsigned)(c->colour | 0xff000000u), (unsigned)c->flags);
-            }
-            add_clear(c);
+            if (gxm_clear_is_current(&clears, c)) read_clear(c, frameClear, &clearColoured);
             break;
         }
         case P4PKT_DRAW_IM2D:
