@@ -40,6 +40,7 @@
 #include "quadcut.h"
 #include "raycut.h"
 #include "sprites.h"
+#include "ring.h"
 #include "state.h"
 #include "support.h"
 #include "testpair.h"
@@ -1550,7 +1551,7 @@ static int sReorderAtOnce; /* the replay and the bench read a frame once and dra
  * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
 
-static Draw sDraws[MAX_DRAWS];
+static Draw sDraws[MAX_DRAWS + 1u]; /* the last is never drawn (next_draw) */
 static unsigned sDrawCount;
 
 #define MAX_PASSES 64
@@ -1756,12 +1757,20 @@ static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
     if (d->mask == SCE_GXM_COLOR_MASK_A || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
 }
 
+/* The frame's next draw. One past MAX_DRAWS is made in the entry no pass reads, so it is left out and the game goes on. */
+static Draw *next_draw(void)
+{
+    if (sDrawCount < MAX_DRAWS) return &sDraws[sDrawCount++];
+    static int told;
+    if (!told++) say("p3gxm: frame %u has more than %u draws: the rest are left out\n", sBuildSerial, MAX_DRAWS);
+    return &sDraws[MAX_DRAWS];
+}
+
 /* vertexAlphaMin: the smallest alpha the draw's vertex colours give a fragment (doubled, over 255; interpolation stays between the vertices),
  * -1 unknown. vertexAlphaMax: the largest, 1 when nothing smaller is known. */
 static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, float vertexAlphaMax)
 {
-    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
-    Draw *d = &sDraws[sDrawCount++];
+    Draw *d = next_draw();
     memset(d, 0, sizeof *d);
     d->pass = (uint8_t)sPass;
     d->kind = kind;
@@ -2062,8 +2071,7 @@ static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t materi
  * front blends over it, where RW's order, with the solid triangle later, blended over what was there before both. */
 static void split_solid(Draw *solid, const P4PktState *s, const GxmBucketAlpha *alpha)
 {
-    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
-    Draw *others = &sDraws[sDrawCount++];
+    Draw *others = next_draw();
     *others = *solid;
     solid->indexCount = alpha->solid * 3u;
     solid->alphaMin = 1.0f;
@@ -2080,7 +2088,11 @@ static MeshVertex *mesh_vertices(const Geometry *g)
     const P4PktGeometry *h = g->head;
     const uint32_t count = h->vertexCount;
     MeshVertex *v = pool_alloc(&sVertexPool, count * sizeof *v);
-    if (v == NULL) fail("mesh vertex block", sVertexPool.count);
+    if (v == NULL) {
+        static int told;
+        if (!told++) say("p3gxm: no room for a geometry's %u vertices (%u pool blocks): its draws are left out until there is\n", (unsigned)count, (unsigned)sVertexPool.count);
+        return NULL;
+    }
     /* An array the geometry lacks is one value read again for every vertex (step 0). */
     static const float zero[2] = {0.0f, 0.0f}, wholeWeight[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     static const uint8_t boneZero[4] = {0}, black[4] = {0, 0, 0, 255}, white[4] = {255, 255, 255, 255};
@@ -2160,8 +2172,7 @@ static int textured(const SceGxmTexture *t) { return !same_texels(t, &sWhite); }
 /* A second pass of a mesh draw over the same vertices, indices and bones, in its own state. */
 static Draw *extra_pass(const Draw *base)
 {
-    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
-    Draw *p = &sDraws[sDrawCount++];
+    Draw *p = next_draw();
     *p = *base;
     p->fix = 1.0f;
     if (base->onePass == ONE_PASS_CANNOT_PASS && base->failRgbOnly) p->mask |= SCE_GXM_COLOR_MASK_A; /* it was the test's */
@@ -2411,7 +2422,10 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         if (sMeshIndices[slot] == NULL) free(indices);
         return -1;
     }
-    if (sMeshVertices[slot] == NULL) sMeshVertices[slot] = mesh_vertices(g);
+    if (sMeshVertices[slot] == NULL && (sMeshVertices[slot] = mesh_vertices(g)) == NULL) {
+        if (sMeshIndices[slot] == NULL) free(indices);
+        return -1;
+    }
     asset_used(slot);
 
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
@@ -5173,19 +5187,34 @@ static void say_index_pool(const char *who)
 #define RING_SIZE (4 * 1024 * 1024)
 static uint8_t *sRing[CONTEXTS];
 
+/* NULL when the frame's ring has no room left: the caller leaves out what it was for. */
 static void *ring_reserve(SceSize *used, SceSize size)
 {
-    void *p = sRing[sFrameContext] + *used;
-    *used += (size + 15) & ~15u;
-    if (*used > RING_SIZE) fail("ring", (int)*used);
+    void *p = gxm_ring_reserve(sRing[sFrameContext], RING_SIZE, used, size);
+    static int told;
+    if (p == NULL && !told++)
+        say("p3gxm: frame %u needs more than its ring of %u KiB (%u taken, %u bytes asked): draws are left out\n", sBuildSerial, RING_SIZE / 1024u,
+            (unsigned)*used, (unsigned)size);
     return p;
 }
 
 static void *ring(SceSize *used, const void *src, SceSize size)
 {
     void *p = ring_reserve(used, size);
-    memcpy(p, src, size);
+    if (p != NULL) memcpy(p, src, size);
     return p;
+}
+
+/* The vertices of an Im draw that `count` indices name, and those indices, in the ring. */
+typedef struct { const ImVertex *vertices; const uint16_t *indices; } ImCopy;
+
+static ImCopy ring_named(SceSize *used, const Draw *d, const uint16_t *indices, uint32_t count)
+{
+    const GxmVertexSpan span = gxm_vertex_span(indices, count);
+    const ImVertex *vertices = ring(used, (const ImVertex *)d->vertices + span.first, span.count * sizeof(ImVertex));
+    uint16_t *own = vertices != NULL ? ring_reserve(used, count * sizeof *own) : NULL;
+    if (own != NULL) gxm_span_indices(own, indices, count, span);
+    return (ImCopy){vertices, own};
 }
 
 enum { DATE_STENCIL, DATE_NATIVE };
@@ -5294,12 +5323,16 @@ static struct { unsigned draws, calls; } sGxmCount;
 
 /* Indices live in sIndexPool (the mesh index blocks, the quads all cells share) or the frame ring (Im, quads, a mesh whose geometry has no
  * index block). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
- * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Exiting with a line in the log is the better failure. */
+ * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Such a draw is left out, as is one the ring had no room for. */
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
     const uint8_t *at = indices;
     const int inRing = at >= sRing[sFrameContext] && at + count * 2u <= sRing[sFrameContext] + RING_SIZE;
-    if (!inRing && !pool_holds(&sIndexPool, at, count * 2u)) fail("gxm_draw: indices outside GPU memory", (int)(uintptr_t)indices);
+    if (sState.want.stream[0] == NULL || (!inRing && !pool_holds(&sIndexPool, at, count * 2u))) {
+        static int told;
+        if (!told++) say("p3gxm: frame %u: a draw without its vertices or indices in GPU memory (%p) is left out\n", sBuildSerial, indices);
+        return;
+    }
 #if P3GXM_AUDIT
     if ((freed_span(&sFreed[0], at) || freed_span(&sFreed[1], at) || freed_span(&sQuarantine, at)) && sAuditTrips++ < 20)
         say("p3gxm: audit: frame %u draws from a freed index span\n", sBuildSerial);
@@ -5368,6 +5401,7 @@ static const uint16_t *pair_indices(const Draw *d, const GxmPairGroup *g, uint8_
     *count = n * 3u;
     if (n == 0) return NULL;
     uint16_t *const out = ring_reserve(used, *count * sizeof *out);
+    if (out == NULL) return NULL;
     for (uint32_t t = g->first, k = 0; t < g->end; t++)
         if (d->pairKind[t] == kind) memcpy(out + k++ * 3u, d->pairIndex + t * 3u, 3u * sizeof *out);
     return out;
@@ -5411,6 +5445,7 @@ static void issue_pairs(const Draw *d, const uint16_t *indices, SceSize *used)
 static void issue_fused(const Draw *layer, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, uint32_t count,
                         SceGxmFragmentProgram *fp)
 {
+    if (stampStream == NULL) return;
     const FragmentVariant *v = &sFused[sFuse][layer->variant[0]];
     sState.want.vp = sFusedVp;
     sState.want.stream[1] = stampStream;
@@ -5425,6 +5460,7 @@ static void issue_fused(const Draw *layer, const void *stampStream, const SceGxm
 static void issue_flash(const Draw *layer, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, const Draw *flash,
                         const void *flashStream, const void *flashIndices)
 {
+    if (stampStream == NULL) return;
     const float *colour = ((const ImVertex *)flash->vertices)->col;
     sState.want.vp = sFusedVp;
     sState.want.stream[1] = stampStream;
@@ -5772,6 +5808,7 @@ static void stencil_cells(const Draw *d, uint32_t g, unsigned ref, uint8_t keep,
     const GxmCellClip clip = gxm_cell_clip(m->map, (float)width * 0.5f, (float)height * 0.5f);
     const float32x2_t grow = vld1_f32(&m->growU), zw = vset_lane_f32(1.0f, vdup_n_f32(0.0f), 1);
     ImVertex *cells = ring_reserve(used, m->bands * 4u * sizeof *cells), *corner = cells;
+    if (cells == NULL) return;
     for (const GxmSupportBand *band = m->cells, *end = band + m->bands; band < end; band++, corner += 4) {
         float32x4_t u, v;
         cell_corners(vsub_f32(vld1_f32(&band->u0), grow), vadd_f32(vld1_f32(&band->u1), grow), &u, &v);
@@ -6640,6 +6677,10 @@ static void batch_haze(unsigned segment, SceSize *used)
             continue;
         }
         ImVertex *vertices = ring_reserve(used, corners * sizeof *vertices);
+        if (vertices == NULL) { /* drawn on its own, as far as that fits */
+            first = NULL;
+            continue;
+        }
         if (first == NULL || first->hazeBatch.corners + corners > QUAD_CORNERS || d->blend != first->blend || memcmp(&d->texture, &first->texture, sizeof d->texture) != 0) {
             first = d;
             d->hazeBatch.vertices = vertices;
@@ -6714,6 +6755,7 @@ static void haze_solids(const HazeSegment *s, SceSize *used)
                 palette = ring(used, d->bones, d->boneCount * 12 * sizeof(float));
                 paletteBones = d->bones;
             }
+            if (palette == NULL) continue;
             sState.want.palette = palette;
         }
         sState.want.fp = blended_with(0, mesh ? &sMeshProg : &sImProg, 0, SCE_GXM_COLOR_MASK_ALL);
@@ -6747,21 +6789,21 @@ static void haze_slot(unsigned segment, SceSize *used)
             i = d->hazeBatch.end - 1;
             continue;
         }
-        const void *stream = ring(used, d->vertices, d->vertexBytes);
         gxm_want_texture(&sState, sTexUnit, &d->texture);
         if (d->cellRuns == 0) {
-            const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
             const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
             if (count == 0) continue;
+            const ImCopy copy = ring_named(used, d, d->seen != NULL ? d->seen : d->indices, count);
             set_depth(s->depth, 0);
             gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
             sState.want.vp = d->vp;
-            sState.want.stream[0] = stream;
+            sState.want.stream[0] = copy.vertices;
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             sState.want.fp = fp;
-            gxm_draw(d->primitive, ring(used, kept, count * 2), count);
+            gxm_draw(d->primitive, copy.indices, count);
             continue;
         }
+        const void *stream = ring(used, d->vertices, d->vertexBytes);
         const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
             if (d->cellMaps[g].bands == 0) continue;
@@ -6827,6 +6869,7 @@ static void issue_fused_run(unsigned i, unsigned end, SceGxmFragmentProgram *fp,
     }
     uint8_t *layers = ring_reserve(used, layerBytes), *stamps = ring_reserve(used, stampBytes);
     uint16_t *indices = ring_reserve(used, indexBound * sizeof *indices);
+    if (layers == NULL || stamps == NULL || indices == NULL) return;
     uint32_t count = 0, base = 0;
     uint16_t last = 0; /* indices[count - 1], kept here: the ring is uncached, and a read from it waits on memory */
     SceSize layerAt = 0, stampAt = 0;
@@ -7013,8 +7056,9 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
             seenOnly.indexCount = d->seenCount;
             d = &seenOnly;
         }
-        const void *stream = ring(used, d->vertices, d->vertexBytes);
-        const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
+        const ImCopy copy = ring_named(used, d, d->indices, d->indexCount);
+        const void *stream = copy.vertices;
+        const uint16_t *idx = copy.indices;
         sState.want.vp = d->vp;
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
         sState.want.stream[0] = stream;
@@ -7095,6 +7139,7 @@ static unsigned draw_plain(unsigned first, unsigned end, unsigned pass, SceSize 
 
     ImVertex *stream = ring_reserve(used, vertices * sizeof *stream);
     GxmJoin join = {ring_reserve(used, indices * sizeof(uint16_t)), 0, 0, 0};
+    if (stream == NULL || join.to == NULL) return i - 1u;
     sBench.area = 0.0f;
     for (unsigned k = 0; k < count; k++) {
         const Draw *e = &sDraws[joined[k]];
@@ -7129,7 +7174,7 @@ static unsigned draw_strips(unsigned first, unsigned end, unsigned pass, SceSize
 {
     _Static_assert(sizeof(ImVertex) * 4u % 16u == 0, "one draw's cells follow the last's in the ring");
     const Draw *d = &sDraws[first];
-    const ImVertex *vertices = ring_reserve(used, 0);
+    const ImVertex *vertices = NULL;
     uint32_t corners = 0;
     unsigned i = first;
     sBench.area = 0.0f;
@@ -7138,7 +7183,13 @@ static unsigned draw_strips(unsigned first, unsigned end, unsigned pass, SceSize
         if (i != first && (e->pass != pass || e->segment != 0 || e->restoreAlpha != d->restoreAlpha || !same_state(first, i) || !strips(e))) break;
         const uint32_t own = haze_corners(e);
         if (corners + own > QUAD_CORNERS) break;
-        haze_cells(e, ring_reserve(used, own * sizeof *vertices));
+        ImVertex *cells = ring_reserve(used, own * sizeof *cells);
+        if (cells == NULL) {
+            i += corners == 0; /* left out; else tried again after the strip so far */
+            break;
+        }
+        if (vertices == NULL) vertices = cells;
+        haze_cells(e, cells);
         corners += own;
         sBench.area += sDrawArea[i];
     }
@@ -7210,18 +7261,20 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
         /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
         const int mesh = d->kind == MESH && !d->rays;
-        const void *stream = mesh ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
-        const void *idx = mesh && !d->heapIndices ? d->indices : ring(&used, d->indices, d->indexCount * 2);
+        const ImCopy copy = !mesh && d->seen != NULL ? ring_named(&used, d, d->indices, d->indexCount) : (ImCopy){NULL, NULL};
+        const void *stream = mesh ? d->vertices : d->seen != NULL ? copy.vertices : ring(&used, d->vertices, d->vertexBytes);
+        const void *idx = mesh && !d->heapIndices ? d->indices : !mesh && d->seen != NULL ? copy.indices : ring(&used, d->indices, d->indexCount * 2);
+        if (mesh && d->bones != paletteBones) {
+            palette = ring(&used, d->bones, d->boneCount * 12 * sizeof(float));
+            paletteBones = d->bones;
+        }
+        if (stream == NULL || idx == NULL || (mesh && palette == NULL)) continue; /* the ring is full */
         sState.want.vp = d->vp;
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
         sState.want.stream[0] = stream;
         if (mesh) {
             sState.vertexParameter = d->uniforms;
             sState.want.u = sDraws[i].u; /* not a copy of the draw: it outlives this turn */
-            if (d->bones != paletteBones) {
-                palette = ring(&used, d->bones, d->boneCount * 12 * sizeof(float));
-                paletteBones = d->bones;
-            }
             sState.want.palette = palette;
             gxm_want_texture(&sState, sTexUnit, texture);
         } else {
