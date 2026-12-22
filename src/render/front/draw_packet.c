@@ -87,8 +87,9 @@ static int obj3_enabled(void)
 
 /* What the bucket counts need of a geometry or sector, kept per geometry as the GL cache keeps its index ranges (p4gl_atomic.c
  * cache_lookup_or_build): the same key (the array pointers and counts), made again when the geometry was locked since its last draw.
- * Gathering and counting every triangle on every draw was a quarter of the boss fight's game thread. A slot holds the last geometry
- * whose triangles pointer hashed there. */
+ * Gathering and counting every triangle on every draw was a quarter of the boss fight's game thread. A set of four
+ * holds the last geometries whose triangles pointers hashed there: with one, two geometries of a battle that shared a slot evicted each
+ * other on every pass, nine gathers a flip. */
 typedef struct {
     const void *triangles, *verts, *normals, *prelit, *uv, *uv2;
     int32_t numVertices, numTriangles, numMaterials;
@@ -96,13 +97,24 @@ typedef struct {
     P4Tri *tris;      /* the triangles, kept from the geometry's first draw across the near plane (NULL until then) */
     int32_t numTris;
 } BucketEntry;
-#define BUCKET_CACHE_BITS 10
-static BucketEntry sBuckets[1u << BUCKET_CACHE_BITS];
+#define BUCKET_SET_BITS 8
+#define BUCKET_WAYS 4u
+static BucketEntry sBuckets[1u << BUCKET_SET_BITS][BUCKET_WAYS];
+
+/* The entry of that triangles pointer, else the set's next one to reuse. */
+static BucketEntry *bucket_slot(const void *triangles)
+{
+    static uint8_t next[1u << BUCKET_SET_BITS];
+    const uint32_t set = ((uint32_t)(uintptr_t)triangles * 2654435761u) >> (32 - BUCKET_SET_BITS);
+    for (uint32_t way = 0; way < BUCKET_WAYS; way++)
+        if (sBuckets[set][way].triangles == triangles) return &sBuckets[set][way];
+    return &sBuckets[set][next[set]++ % BUCKET_WAYS];
+}
 
 /* The geometry's entry, with its triangles when withTriangles; NULL when out of memory. */
 static const BucketEntry *bucket_entry(const P4GeomView *g, int withTriangles)
 {
-    BucketEntry *e = &sBuckets[((uint32_t)(uintptr_t)g->triangles * 2654435761u) >> (32 - BUCKET_CACHE_BITS)];
+    BucketEntry *e = bucket_slot(g->triangles);
     const int hit = g->locked == 0 && e->counts != NULL && e->triangles == g->triangles && e->verts == g->verts &&
                     e->normals == g->normals && e->prelit == g->prelit && e->uv == g->uv && e->uv2 == g->uv2 &&
                     e->numVertices == g->numVertices && e->numTriangles == g->numTriangles && e->numMaterials == g->numMaterials;
