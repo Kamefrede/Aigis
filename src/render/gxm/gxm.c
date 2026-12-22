@@ -3959,10 +3959,15 @@ static struct {
     const SceGxmTexture *texture; /* per draw index, in place of Draw.texture; NULL: as recorded */
     int fp;                       /* every draw's fragment program, a variant with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes;
-    unsigned gxmDraws, scenes;    /* this frame's sceGxmDraw calls and scenes */
+    unsigned scenes;              /* this frame's scenes */
     double fragments, area;       /* this frame's covered pixels (sum of triangle areas, not clipped), and the current draw's */
 } sBench;
 static float sDrawArea[MAX_DRAWS];
+
+/* The bench and P3VITA_DIAG=gpu: the sceGxmDraw calls, and all the calls to the context (state, uniforms, draws, scenes, the flip), summed
+ * until read. */
+static int sCounting;
+static struct { unsigned draws, calls; } sGxmCount;
 
 /* Indices live in sIndexPool (the mesh index blocks, the quads all cells share) or the frame ring (Im, quads, a mesh whose geometry has no
  * index block). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
@@ -3976,9 +3981,13 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
     if ((freed_span(&sFreed[0], at) || freed_span(&sFreed[1], at) || freed_span(&sQuarantine, at)) && sAuditTrips++ < 20)
         say("p3gxm: audit: frame %u draws from a freed index span\n", sBuildSerial);
 #endif
-    sBench.gxmDraws++;
-    sBench.fragments += sBench.area;
-    gxm_state_apply(&sState, sCtx);
+    if (sCounting) {
+        sGxmCount.draws++;
+        sGxmCount.calls += gxm_state_apply(&sState, sCtx) + 1u;
+        sBench.fragments += sBench.area;
+    } else {
+        gxm_state_apply(&sState, sCtx);
+    }
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
 }
 
@@ -4068,7 +4077,7 @@ static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmCo
     const int err = sceGxmBeginScene(sCtx, 0, rt, NULL, NULL, sync, colour, depth);
     if (err < 0) fail("sceGxmBeginScene", err);
     sceGxmSetViewport(sCtx, width / 2.0f, width / 2.0f, height / 2.0f, -(float)height / 2.0f, 0.5f, 0.5f);
-    gxm_state_begin(&sState, sCtx, width, height);
+    sGxmCount.calls += gxm_state_begin(&sState, sCtx, width, height) + 3u; /* the scene's begin, viewport and end */
 }
 
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed);
@@ -4750,6 +4759,7 @@ static void haze_slot(unsigned segment, SceSize *used)
     const HazeSegment *s = &sSegments[segment - 1u];
     const unsigned top = HAZE_SLOT_H * (segment - 1u);
     sceGxmSetViewport(sCtx, HAZE_W / 2.0f, HAZE_W / 2.0f, (float)top + HAZE_H / 2.0f, -HAZE_H / 2.0f, 0.5f, 0.5f);
+    sGxmCount.calls++;
     gxm_want_clip(&sState, 0, top, HAZE_W - 1, top + HAZE_SLOT_H - 1);
     batch_haze(segment, used);
     unsigned ref = 0;
@@ -5480,7 +5490,8 @@ static unsigned sInflight = 2;
  * fragment done to fragment done, the GPU's throughput. The render thread's times: wait = blocked on the fence, render = fence to the
  * display queue, queue = adding to it (blocked while two swaps are pending), period = start to start. late: flips that came more than two
  * vblanks after the flip before. stampgap: the watcher's poll gap that ended at the frame's fragment stamp, how late that stamp can be; a
- * watcher held off its core stamps late and inflates gpu, span and gpuperiod by as much.
+ * watcher held off its core stamps late and inflates gpu, span and gpuperiod by as much. gxmdraws, gxmcalls: the mean sceGxmDraw calls and
+ * calls to the context a frame (sGxmCount).
  * P3VITA_DIAG=gpuslow (timing on too): a `p3gxm: gpuslow` line for every frame whose gpu time is GXM_GPU_SLOW_MS or more, with the
  * game's flip and the frame's draws and scenes, written with its window's perf line so the render thread does no file write per frame;
  * at close the partial window's lines and the run's `p3gxm: gpuslow summary` histogram (gpuslow.h). */
@@ -5558,7 +5569,7 @@ static void live_timing_open(void)
         say("p3gxm: gpu timing off: watcher thread not started (0x%08x)\n", (unsigned)thread);
         return;
     }
-    sLiveTiming = 1;
+    sLiveTiming = sCounting = 1;
     say("p3gxm: gpu timing on: watcher polls every %d us; a perf line every %d frames\n", LIVE_POLL_US, LIVE_WINDOW);
     if (sLiveSlowOn) say("p3gxm: gpuslow on: a line per frame of gpu %.1f ms or more, with its window's perf line\n", GXM_GPU_SLOW_MS);
 }
@@ -5646,6 +5657,8 @@ static void live_window_print(void)
     window_stat("wait", w->wait, w->frames, &at, end);
     window_stat("queue", w->queue, w->frames, &at, end);
     window_stat("period", w->period, w->frames, &at, end);
+    if (at < end) at += snprintf(at, (size_t)(end - at), " gxmdraws=%.1f gxmcalls=%.1f", (double)sGxmCount.draws / w->frames, (double)sGxmCount.calls / w->frames);
+    memset(&sGxmCount, 0, sizeof sGxmCount);
     if (at < end) at += snprintf(at, (size_t)(end - at), " late=%u", __atomic_exchange_n(&sLate, 0u, __ATOMIC_RELAXED));
     say("%s\n", line);
     memset(w, 0, sizeof *w);
@@ -5918,6 +5931,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
     const SceUInt64 queued = sceKernelGetProcessTimeWide();
     const int err = sceGxmDisplayQueueAddEntry(sLiveSync[sLiveBuffer], sLiveSync[back], &shown);
     if (err < 0) say("p3gxm: sceGxmDisplayQueueAddEntry 0x%08x\n", (unsigned)err);
+    sGxmCount.calls++;
     sLiveBuffer = back;
     if (++sLiveFrames == 1 || sLiveFrames % 300 == 0) {
         say("p3gxm: frame %u presented, %u draws\n", sLiveFrames, sDrawCount);
@@ -6225,10 +6239,10 @@ static void bench_variant(const BenchVariant *v)
         const unsigned back = front ^ 1u;
         sSceneColour = v->present ? &sLiveColour[back] : &sColour;
         sSceneSync = v->present ? sLiveSync[back] : NULL;
-        sBench.gxmDraws = sBench.scenes = 0;
+        sGxmCount.draws = sBench.scenes = 0;
         sBench.fragments = 0;
         replay_frame(0, DATE_STENCIL, f < BENCH_WARMUP ? &warmup : &times);
-        gxmDraws = sBench.gxmDraws;
+        gxmDraws = sGxmCount.draws;
         scenes = sBench.scenes;
         fragments = sBench.fragments;
         if (v->present) {
@@ -6275,6 +6289,7 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsi
     if (thread < 0) return 1;
     live_surfaces();
     bench_textures();
+    sCounting = 1;
     double total = 0;
     for (unsigned i = 0; i < sDrawCount; i++) total += sDrawArea[i] = draw_area(&sDraws[i]);
     unsigned testTwice = 0;

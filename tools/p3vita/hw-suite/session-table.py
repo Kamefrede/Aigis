@@ -10,7 +10,8 @@ at the Vita's 59.94 Hz, which the integer p95 rounds to 34. game: the game threa
 the flips of the same windows) and its cycles per instruction (CPI) from the clean pmu spans; the clean spans cover only part of the
 thread's time, so their counts per flip would read low. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
 the main scene and the GPU's frame-to-frame period (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst
-window's. late: the flips that came more than two vblanks after the flip before, summed.
+window's. gxm draws/calls: the mean sceGxmDraw calls and calls to the GXM context a frame (gxmdraws, gxmcalls), "-" for a build that does
+not print them. late: the flips that came more than two vblanks after the flip before, summed.
 
 Under the table, each run with p3gxm: gpuslow lines (P3VITA_DIAG=gpuslow) gets one line naming its slowest flips by GPU ms, slowest first:
 "battle-stencil slowest gpu: flips 2731 52.1 ms, 2810 48.0 ms, ... (whole run: 37 of 4500 stamped frames at 33.3 ms or more)".
@@ -42,6 +43,17 @@ def merge(rows):
     return f"{mean:.1f}/{max(s[1] for _, s in rows):.1f}/{max(s[2] for _, s in rows):.1f}"
 
 
+def counts(line):
+    """(draws, calls) a frame of a p3gxm perf line, or None."""
+    m = re.search(r' gxmdraws=([\d.]+) gxmcalls=([\d.]+)', line)
+    return tuple(map(float, m.groups())) if m else None
+
+
+def mean_counts(rows):
+    rows = [r for r in rows if r]
+    return "/".join(f"{sum(column) / len(rows):.0f}" for column in zip(*rows)) if rows else "-"
+
+
 def measured(run):
     """The lines of the run's orpheus.log after the route's measure starts."""
     log = (run / "orpheus.log").read_text(errors="replace").splitlines() if (run / "orpheus.log").exists() else []
@@ -71,7 +83,7 @@ def row(run):
     within_two = over_two = 0
     cpu_ms = 0.0
     cycles = instructions = 0
-    render, gpu, gpu_period = [], [], []
+    render, gpu, gpu_period, gxm = [], [], [], []
     late = 0
     for line in measured(run):
         if m := PERF.search(line):
@@ -89,6 +101,7 @@ def row(run):
             instructions += int(m[3])
         elif m := GXM.search(line):
             render.append((150, stat(line, "render")))
+            gxm.append(counts(line))
             gpu.append((int(m[1]), stat(line, "gpu")))
             gpu_period.append((int(m[1]), stat(line, "gpuperiod")))
             late += int(n[1]) if (n := re.search(r' late=(\d+)', line)) else 0
@@ -97,14 +110,14 @@ def row(run):
     ticked = within_two + over_two
     holds = ("yes" if over_two <= 0.05 * ticked else "no") if ticked else "-"
     game = f"{cpu_ms / flips:.1f} {cycles / instructions:.2f}" if flips and instructions else "-"
-    return [scene, route, outcome, str(flips), frame, holds, game, merge(render), merge(gpu), merge(gpu_period), str(late)]
+    return [scene, route, outcome, str(flips), frame, holds, game, merge(render), mean_counts(gxm), merge(gpu), merge(gpu_period), str(late)]
 
 
 def main():
     if len(sys.argv) < 2:
         print(__doc__, file=sys.stderr)
         return 2
-    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game ms/flip CPI", "render ms", "gpu ms", "gpuperiod ms", "late"]
+    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game ms/flip CPI", "render ms", "gxm draws/calls", "gpu ms", "gpuperiod ms", "late"]
     rows = [head] + [row(Path(r)) for r in sys.argv[1:]]
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     for r in rows:
