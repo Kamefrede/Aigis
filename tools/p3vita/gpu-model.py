@@ -82,12 +82,27 @@ DISCARD_NS_GUESS = 0.92
 COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
-# gxm.c kFlashSource over the fused pair's program: the flash's colour in the last multiply's add (UNVERIFIED)
+# gxm.c kFlashSource over the fused pair's program: 4 instructions for 3, both in halves (the GXPs)
 FLASH_INSTRUCTIONS = 1
-# gxm.c kTwiceSource over the textured program: the alpha doubled and the colour's multiply by it (UNVERIFIED)
+# gxm.c kTwiceSource over the textured program in floats: 5 instructions in halves for 3 (the GXPs)
 TWICE_INSTRUCTIONS = 2
-# gxm.c FP_SUBTRACT: the GS's whole alpha under Cd - Cs * As, a multiply-add, a floor and a multiply-add (UNVERIFIED)
+# gxm.c kBrightenSource over the same: 4 for 3 (the GXPs)
+BRIGHTEN_INSTRUCTIONS = 1
+# gxm.c FP_SUBTRACT over the variant in floats: the GS's whole alpha under Cd - Cs * As, 6 instructions for 3 (the GXPs)
 SUBTRACT_INSTRUCTIONS = 3
+# The instructions of the programs gxm.c runs in half floats: in halves, and in floats as the bench measured the textured and the colour
+# program. Read from the GXPs of the Vita's compiler, less the NOPs and PHASes. That one of them costs INSTRUCTION_NS is UNVERIFIED.
+# "fp": the variant's (textured, discard, fog, fix). A variant not named here runs in floats.
+HALF_INSTRUCTIONS = {
+    "fp": {(False, False, False, False): (0, 1), (True, False, False, False): (1, 3), (False, False, False, True): (1, 3),
+           (True, False, False, True): (2, 4), (False, False, True, True): (5, 7), (True, False, True, True): (6, 8),
+           (False, True, False, True): (4, 5), (False, True, True, True): (8, 9)},
+    "fused-raw": {(False, False, False, False): (1, 2), (True, False, False, False): (3, 5), (False, False, True, False): (5, 6),
+                  (True, False, True, False): (6, 7), (False, False, False, True): (3, 5), (True, False, False, True): (3, 6),
+                  (True, False, True, True): (7, 9)},
+    "dual-1": {(True, False, False, False): (4, 6)},
+    "dual-2": {(True, False, False, False): (3, 5)},
+}
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # What the fused pass costs beyond its texture read and instructions: fusing saved 1.81 ms on hardware over date94-1370's 2.14 M fused
 # fragments and 0.18 ms over the ramp's 0.52 M, where the model saves 4.01 and 0.96 (the replay app's fusion probe,
@@ -156,17 +171,17 @@ MESH_INSTRUCTIONS.update({MV_SKINNED | (slots - 1) << MV_WEIGHTS_SHIFT | switche
 
 # gxm.c MV_DUAL's second UV transform, over the program's without it (UNVERIFIED)
 DUAL_VERTEX_INSTRUCTIONS = 4
-# gxm.c kDualSource over the base's variant and the second texture read: blended over, the lerp's two vector instructions and the alpha's
-# product; added, one for the sum, one for the fog colour's and the alpha's product (UNVERIFIED)
-DUAL_INSTRUCTIONS = {1: 3, 2: 3}
+# gxm.c kDualSource over the base's variant and the second texture read, all in floats: blended over, 6 instructions for 3 and 9 for 6 with
+# fog; added, 5 for 3 and 7 for 6 (the GXPs). By (kind, fog).
+DUAL_INSTRUCTIONS = {(1, False): 3, (1, True): 3, (2, False): 2, (2, True): 1}
 # gxm.c MV_FOG_ADDED over the program with MV_FOG, lit and with the prelit scale (the GXPs' primary instructions: 35 for 30, 29 for 25)
 MV_FOG_ADDED = 256
 FOG_ADDED_VERTEX_INSTRUCTIONS = {MV_LIT: 5, MV_PRELIT_SCALE: 4}
-# gxm.c FP_FOG_ADDED with an alpha test, the instructions it saves of the variant with FP_FOG: 8 for 10, less the NOPs and PHASes (the GXPs).
-# Without a test it runs 2 for 6, fewer than the textured variant with no fog (3), and is costed as that one: whether a half-precision
-# multiply-add costs what the bench's instructions do is UNVERIFIED. The second colour costs nothing here: the half form interpolates into 6
-# registers where the fog per pixel takes 9, the tested one into 12 (UNVERIFIED).
-FOG_ADDED_TESTED_INSTRUCTIONS = 2
+# gxm.c FP_FOG_ADDED, the instructions it saves of the variant with FP_FOG in floats: 2 for 6, and with an alpha test 7 for 10 (the GXPs). The
+# second colour costs nothing here: the program without a test interpolates into 6 registers and the one with it into 10, where the fog per
+# pixel takes 9 (UNVERIFIED).
+FOG_ADDED_SAVES = 4
+FOG_ADDED_TESTED_SAVES = 3
 FOG_BEND_MOST = 1.0  # fog.h GXM_FOG_BEND_MOST
 
 
@@ -2598,7 +2613,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         clear.indices = clear.vertices = 4
         clear.label = "haze target clear"
         if segment is segments[0]:
-            hz.append(Pass(clear, "colour", 0, 0, 0))
+            hz.append(Pass(clear, "fp", 0, 0, 0, features=(False, False, False, False)))
         tex = (True, False, False, False)
         under = haze_depth(cap.draws[n] for n in segment.members)
         tested = 1 if segment.solids is not None else 0
@@ -2664,7 +2679,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         clear.triangles = [shrunk(t, haze) for t in box_triangles(grown, 1.0)]
         clear.indices = clear.vertices = 4
         clear.label = "fused haze target clear"
-        hz.append(Pass(clear, "colour", 0, 0, 0))
+        hz.append(Pass(clear, "fp", 0, 0, 0, features=(False, False, False, False)))
         tested = [t[k] for c in cap.draws[first:end] if c.depthTest for t in c.triangles for k in (2, 5, 8)]
         under = max(tested) if tested else None
         for n in range(first, end):
@@ -2712,7 +2727,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 d = joined_clear(out.pop().draw, d)
             if d.mask_none and not d.depthWrite:
                 continue
-            out.append(Pass(d, "colour" if d.mask_all else "none", 0, 0, d.depthWrite))
+            clearing = "none" if not d.mask_all else "fp" if as_of == "main" else "colour"
+            out.append(Pass(d, clearing, 0, 0, d.depthWrite, features=(False, False, False, False)))
             continue
         if d.kind == CLEAR:
             mode, depth_write, program = 0, d.depthWrite, "uber"
@@ -2738,7 +2754,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             continue
         if fusing and d.brightened:
             if d.feedback:
-                out.append(Pass(d, "fp", 1, 0, 0, features=(True, False, False, False)))
+                out.append(Pass(d, "brighten", 1, 0, 0, features=(True, False, False, False)))
             continue
         if d.feedback:
             out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))
@@ -3011,8 +3027,21 @@ def rasterise(passes, size, scale):
 
 # ---- Cost --------------------------------------------------------------------------------------------------------------------------------
 
+def halves_ns(program, features):
+    """What gxm.c's half floats save a fragment of a program, of its cost in floats."""
+    halves, floats = HALF_INSTRUCTIONS.get(program, {}).get(tuple(map(bool, features)), (0, 0))
+    return (floats - halves) * INSTRUCTION_NS
+
+
 def fragment_ns(program, blend, params, features=None):
     """ns per shaded fragment of a program class."""
+    if program in HALF_INSTRUCTIONS:
+        return float_ns(program, blend, params, features) - halves_ns(program, features)
+    return float_ns(program, blend, params, features)
+
+
+def float_ns(program, blend, params, features=None):
+    """The same with every program in floats, but those that have no such form here (fog-added, twice, flash)."""
     blend_ns = params["blend"] if blend else 0.0
     uber_noblend = params["uber_blend"] - params["blend"]
     tex = params["tex_blend"] - params["col_blend"]
@@ -3040,19 +3069,19 @@ def fragment_ns(program, blend, params, features=None):
             ns += fogfix * 0.25
         return ns
     if program == "fog-added":
-        textured, discard, fog, fix = features
-        if not discard:
-            return fragment_ns("fp", blend, params, (textured, False, False, fix))
-        return fragment_ns("fp", blend, params, features) - FOG_ADDED_TESTED_INSTRUCTIONS * INSTRUCTION_NS
+        saves = FOG_ADDED_TESTED_SAVES if features[1] else FOG_ADDED_SAVES
+        return float_ns("fp", blend, params, features) - saves * INSTRUCTION_NS
     if program.startswith("dual-"):
-        return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:])] * INSTRUCTION_NS
+        return float_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:]), bool(features[2])] * INSTRUCTION_NS
     if program == "twice":
-        return fragment_ns("fp", blend, params, features) + TWICE_INSTRUCTIONS * INSTRUCTION_NS
+        return float_ns("fp", blend, params, features) + TWICE_INSTRUCTIONS * INSTRUCTION_NS
+    if program == "brighten":
+        return float_ns("fp", blend, params, features) + BRIGHTEN_INSTRUCTIONS * INSTRUCTION_NS
     if program == "flash":
         return fragment_ns("fused-raw", blend, params, features) + FLASH_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):
-        # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
-        return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS + params["fused_ns"]
+        # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions
+        return float_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS + params["fused_ns"]
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
@@ -3143,7 +3172,7 @@ def cost(cap, passes, params):
             d = p.draw
             ns = fragment_ns(p.program, p.blend, params, p.features)
             if p.program == "fp" and p.blend == 4 and d.kind == IM3D and as_main:
-                ns += SUBTRACT_INSTRUCTIONS * INSTRUCTION_NS
+                ns += halves_ns(p.program, p.features) + SUBTRACT_INSTRUCTIONS * INSTRUCTION_NS  # in floats
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             joined = p.batch is not None and rows and rows[-1][3].batch == p.batch
             v_ms = (0.0 if joined else params["draw_us"] * 1e-3) + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)
