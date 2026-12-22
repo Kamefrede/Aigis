@@ -78,6 +78,7 @@ ARITHMETIC(q, s32, int32x4_t)
 ARITHMETIC(, u16, uint16x4_t)
 ARITHMETIC(q, u16, uint16x8_t)
 ARITHMETIC(, u8, uint8x8_t)
+ARITHMETIC(q, u8, uint8x16_t)
 
 #define BITS(q, suffix, T)                                                                                                                           \
     NEON T vand##q##_##suffix(T a, T b) { return a & b; }                                                                                            \

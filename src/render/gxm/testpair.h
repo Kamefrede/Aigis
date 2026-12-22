@@ -44,6 +44,35 @@ typedef struct {
     uint8_t kind;
 } GxmPairGroup;
 
+static inline int gxm_mini(int a, int b) { return a < b ? a : b; }
+
+/* Widens range to the least and the most of count texels: 16 at a time, the last 16 over those before. A new bucket's large triangles read some
+ * hundred thousand texels in one frame. */
+static inline void gxm_pair_row(const uint8_t *texel, int count, uint8_t range[2])
+{
+#ifdef __ARM_NEON
+    if (count >= 16) {
+        uint8x16_t least = vld1q_u8(texel + count - 16), most = least;
+        for (int x = 0; x + 16 < count; x += 16) {
+            const uint8x16_t some = vld1q_u8(texel + x);
+            least = vminq_u8(least, some), most = vmaxq_u8(most, some);
+        }
+        uint8x8_t low = vpmin_u8(vget_low_u8(least), vget_high_u8(least)), high = vpmax_u8(vget_low_u8(most), vget_high_u8(most));
+        low = vpmin_u8(low, low), high = vpmax_u8(high, high);
+        low = vpmin_u8(low, low), high = vpmax_u8(high, high);
+        const uint8_t lowest = vget_lane_u8(low, 0) < vget_lane_u8(low, 1) ? vget_lane_u8(low, 0) : vget_lane_u8(low, 1);
+        const uint8_t highest = vget_lane_u8(high, 0) > vget_lane_u8(high, 1) ? vget_lane_u8(high, 0) : vget_lane_u8(high, 1);
+        if (lowest < range[0]) range[0] = lowest;
+        if (highest > range[1]) range[1] = highest;
+        return;
+    }
+#endif
+    for (int x = 0; x < count; x++) {
+        if (texel[x] < range[0]) range[0] = texel[x];
+        if (texel[x] > range[1]) range[1] = texel[x];
+    }
+}
+
 /* The least and the most texel alpha a sample at uv within the box of three corners can read, wrapped, filtered or not. Returns the texels read. */
 static inline uint32_t gxm_pair_texels(const uint8_t *alpha, int w, int h, const float *a, const float *b, const float *c, uint8_t range[2])
 {
@@ -64,12 +93,9 @@ static inline uint32_t gxm_pair_texels(const uint8_t *alpha, int w, int h, const
     range[1] = 0;
     for (int y = 0; y < count[1]; y++) {
         const uint8_t *row = alpha + (from[1] + y) % h * w;
-        for (int x = 0, at = from[0]; x < count[0]; x++) {
-            const uint8_t texel = row[at];
-            if (texel < range[0]) range[0] = texel;
-            if (texel > range[1]) range[1] = texel;
-            if (++at == w) at = 0;
-        }
+        const int right = gxm_mini(count[0], w - from[0]);
+        gxm_pair_row(row + from[0], right, range);
+        gxm_pair_row(row, count[0] - right, range);
         if (range[0] == 0 && range[1] == 255) return (uint32_t)((y + 1) * count[0]);
     }
     return (uint32_t)(count[0] * count[1]);

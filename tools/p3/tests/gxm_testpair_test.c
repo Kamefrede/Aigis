@@ -109,6 +109,29 @@ static void pixels(void)
     assert(some > 10000 && none > 10000);
 }
 
+/* gxm_pair_texels against each texel of the same box read on its own: boxes of any width that wrap round the texture. */
+static void texels_by_one(void)
+{
+    enum { W = 64, H = 32 };
+    static uint8_t texel[H][W];
+    for (int n = 0; n < 4000; n++) {
+        for (int i = 0; i < W * H; i++) texel[i / W][i % W] = (uint8_t)(100 + below(20));
+        for (int i = 0; i < 6; i++) texel[below(H)][below(W)] = (uint8_t)below(256);
+        const int x = below(W * 2) - W / 2, y = below(H * 2) - H / 2, wide = 1 + below(W - 4), high = 1 + below(H - 4);
+        /* corners at the texels' middles, a sample of which can read half a texel round it */
+        const float a[2] = {((float)x + 0.5f) / W, ((float)y + 0.5f) / H}, b[2] = {((float)(x + wide) + 0.5f) / W, a[1]}, c[2] = {a[0], ((float)(y + high) + 0.5f) / H};
+        uint8_t range[2], least = 255, most = 0;
+        const uint32_t read = gxm_pair_texels(&texel[0][0], W, H, a, b, c, range);
+        for (int v = y - 1; v <= y + high + 1; v++)
+            for (int u = x - 1; u <= x + wide + 1; u++) {
+                const uint8_t one = texel[(v + 2 * H) % H][(u + 2 * W) % W];
+                if (one < least) least = one;
+                if (one > most) most = one;
+            }
+        assert(range[0] == least && range[1] == most && read != 0);
+    }
+}
+
 int main(void)
 {
     pixels();
@@ -253,6 +276,7 @@ int main(void)
             assert(wanted == given && want == got);
         }
     }
+    texels_by_one();
     printf("%u rays, %u fragments; %u groups apart, %u of one kind; %u meshes of several, %u of more than 8 triangles in one, %u of too many\n", rays, hits, apart, single,
            many, one, tooMany);
     assert(rays > 100000 && hits > 100000 && apart > 1000 && single > 1000 && many > 500 && one > 200);

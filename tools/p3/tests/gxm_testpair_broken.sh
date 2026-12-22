@@ -18,6 +18,10 @@ wrongs=(
   "behind the eye@vcgtq_f32(w, vdupq_n_f32(0.0f))@vcgtq_f32(w, vdupq_n_f32(-9.0f))"
   "the box off the target@vmin_f32(high, size)@high"
   "the area of a square@whole = 0.5f * fabsf(vget@whole = fabsf(vget"
+  "a row's last texels left out@vld1q_u8(texel + count - 16)@vld1q_u8(texel)"
+  "a row's first texels left out@x + 16 < count@x + 32 < count"
+  "the high half of 16 left out@vpmin_u8(vget_low_u8(least), vget_high_u8(least))@vpmin_u8(vget_low_u8(least), vget_low_u8(least))"
+  "the texture's far side left out@gxm_pair_row(row, count[0] - right, range);@"
   "never the box@return whole < box ? whole : box;@return whole;"
 )
 for wrong in "${wrongs[@]}"; do
