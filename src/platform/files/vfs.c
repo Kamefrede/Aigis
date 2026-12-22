@@ -563,7 +563,7 @@ int vfs_open(const char *path, int writable)
     int layer = virtual_source.open ? -1 : host_path(key, idx, container, host, sizeof host);
     if (layer >= 0 && (!override_roots[layer].index.resolve || p4_os_is_file_nofollow(host)) &&
         p4_host_stat(host, &st) == 0 && st.is_file && host_size(host, &size) == 0) {
-        fp = p4_host_fopen(host, "rb");
+        fp = p4_os_fopen_rb(host);
         if (fp) {
             slots[fd].used = 1;
             slots[fd].fp = fp;

@@ -22,6 +22,7 @@
 
 #include "env_vita.h"
 #include "heartbeat_vita.h"
+#include "kept_file_vita.h"
 #include "log_vita.h"
 #include "memory_vita.h"
 #include "message_vita.h"
@@ -208,7 +209,7 @@ int p4_os_protect_pages(void *addr, size_t size, int access) { (void)addr; (void
 /* newlib's file offsets are 32-bit (off_t is long) and the disc image is 4.6 GB. The streams p4_os_fopen_rb opens (the disc, and the files the diagnostics size) read
  * through sceIo, whose offsets are 64-bit: p4_os_pread and p4_os_file_identity find them in this list. Only their stdio position stays below 2 GiB. */
 typedef struct SceStream {
-    SceUID fd;
+    P3VitaKeptFile *file;
     SceOff pos;
     FILE *stream;
     struct SceStream *next;
@@ -217,9 +218,24 @@ typedef struct SceStream {
 static SceStream *sce_streams;
 static pthread_mutex_t sce_streams_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* A read of the game's disc that keeps failing ends the game: most of its readers never look at the result (the PS2's disc drive had no such failure), so
+ * the game would go on with stale bytes. Any other file's reader handles the failure. */
+static int sce_stream_pread(const SceStream *s, void *out, SceSize size, SceOff offset) {
+    const int got = p3vita_kept_file_pread(s->file, out, size, offset);
+    const char *disc = getenv("P4PC_ISO");
+    if (got < 0 && disc != NULL && strcmp(disc, s->file->path) == 0) {
+        char text[1200];
+        snprintf(text, sizeof text, "The game's disc image can't be read any more (error 0x%08x).\n\nThe file: %s\n\nCheck that the memory card is in place and that the file is still "
+                 "there, then start the game again. Progress since your last save is lost.", (unsigned)got, disc);
+        p3vita_message(text);
+        sceKernelExitProcess(1);
+    }
+    return got;
+}
+
 static int sce_stream_read(void *cookie, char *buf, _READ_WRITE_BUFSIZE_TYPE n) {
     SceStream *s = cookie;
-    const int got = sceIoPread(s->fd, buf, (SceSize)n, s->pos);
+    const int got = sce_stream_pread(s, buf, (SceSize)n, s->pos);
     if (got < 0) { errno = EIO; return -1; }
     s->pos += got;
     return got;
@@ -227,8 +243,9 @@ static int sce_stream_read(void *cookie, char *buf, _READ_WRITE_BUFSIZE_TYPE n) 
 
 static fpos_t sce_stream_seek(void *cookie, fpos_t offset, int whence) {
     SceStream *s = cookie;
-    const SceOff base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? s->pos : sceIoLseek(s->fd, 0, SCE_SEEK_END);
-    if (base < 0) { errno = EIO; return -1; }
+    SceIoStat st = {0};
+    if (whence == SEEK_END && p3vita_kept_file_stat(s->file, &st) < 0) { errno = EIO; return -1; }
+    const SceOff base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? s->pos : st.st_size;
     const SceOff to = base + offset;
     if (to < 0) { errno = EINVAL; return -1; }
     if (to > LONG_MAX) { errno = EOVERFLOW; return -1; }
@@ -243,7 +260,7 @@ static int sce_stream_close(void *cookie) {
         if (*at == s) { *at = s->next; break; }
     }
     pthread_mutex_unlock(&sce_streams_lock);
-    const int bad = sceIoClose(s->fd) < 0;
+    const int bad = p3vita_kept_file_close(s->file) < 0;
     free(s);
     return bad ? -1 : 0;
 }
@@ -259,15 +276,15 @@ static SceStream *sce_stream_of(FILE *stream) {
 FILE *p4_os_fopen_rb(const char *path) {
     SceStream *s = calloc(1, sizeof *s);
     if (s == NULL) return NULL;
-    s->fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (s->fd < 0) {
+    s->file = p3vita_kept_file_open(path);
+    if (s->file == NULL) {
         free(s);
         errno = ENOENT;
         return NULL;
     }
     s->stream = funopen(s, sce_stream_read, NULL, sce_stream_seek, sce_stream_close);
     if (s->stream == NULL) {
-        sceIoClose(s->fd);
+        p3vita_kept_file_close(s->file);
         free(s);
         return NULL;
     }
@@ -294,7 +311,7 @@ int p4_os_file_identity(FILE *stream, P4OSFileIdentity *out) {
     const SceStream *s = sce_stream_of(stream);
     if (s != NULL) {
         SceIoStat st;
-        if (sceIoGetstatByFd(s->fd, &st) < 0 || !SCE_S_ISREG(st.st_mode) || st.st_size < 0) return -1;
+        if (p3vita_kept_file_stat(s->file, &st) < 0 || !SCE_S_ISREG(st.st_mode) || st.st_size < 0) return -1;
         const SceDateTime *m = &st.st_mtime;
         *out = (P4OSFileIdentity){0};
         out->size = (uint64_t)st.st_size;
@@ -399,7 +416,7 @@ int p4_os_pread(FILE *stream, void *dst, size_t n, long long offset) {
     const SceStream *s = stream != NULL ? sce_stream_of(stream) : NULL;
     if (s != NULL) {
         while (n != 0) {
-            const int got = sceIoPread(s->fd, out, n, offset);
+            const int got = sce_stream_pread(s, out, n, offset);
             if (got <= 0) { errno = EIO; return -1; }
             out += got; n -= (size_t)got; offset += got;
         }

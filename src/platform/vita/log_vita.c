@@ -24,13 +24,19 @@ static SceKernelLwMutexWork sLock; /* the ring's counters and sWriterIdle */
 static SceKernelLwMutexWork sIo;   /* held by whoever is writing ring bytes to the file */
 static SceUID sEvents = -1;
 static SceUID sFd = -1;
+static char sPath[256];
 static int sWriterIdle;
 
 static void write_all(const char *bytes, uint32_t length)
 {
     while (length > 0) {
-        const int wrote = sceIoWrite(sFd, bytes, length);
+        int wrote = sceIoWrite(sFd, bytes, length);
 
+        if (wrote < 0) { /* a wake of the console invalidates the descriptor (kept_file_vita.h) */
+            sceIoClose(sFd);
+            sFd = sceIoOpen(sPath, SCE_O_WRONLY | SCE_O_APPEND, 0666);
+            wrote = sceIoWrite(sFd, bytes, length);
+        }
         if (wrote <= 0) {
             return; /* the card refused: the bytes are dropped, as the unbuffered stream dropped them */
         }
@@ -126,6 +132,7 @@ void p3vita_log_start(const char *path)
 {
     SceUID thread;
 
+    snprintf(sPath, sizeof sPath, "%s", path);
     sFd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_APPEND, 0666);
     if (sFd < 0) {
         fprintf(stderr, "p3vita: log: cannot open %s for its writer (0x%08x): every line is written as it is printed\n", path, (unsigned)sFd);
