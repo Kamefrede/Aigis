@@ -1375,10 +1375,17 @@ def cut_pairs(cap):
 
 def fuse_pairs(cap):
     """gxm.c fuse_pairs: a stamp and its layer drawn as one draw, the layer's program reading the stamp's alpha, when the layer writes every
-    channel, no later draw reads its alpha before a rewrite, and both draws have the same primitive, indices and vertex positions."""
+    channel, no later draw reads its alpha before a rewrite, and both draws have the same primitive, indices and vertex positions. A
+    feedback draw and the stamp before it too (brightened, gxm.c kBrightenSource): one blended draw of the stamp's texture."""
     for a, b in zip(cap.draws, cap.draws[1:]):
         a.fused = b.fused = False
+        a.brightened = b.brightened = False
     for a, b in zip(cap.draws, cap.draws[1:]):
+        mode, _, no_depth_write = alpha_test_main(a.test1, a.depthWrite, a.alpha_min) if a.kind == IM2D else (1, 0, 0)
+        brightens = b.feedback and b.mask_all and not b.depthTest and not b.depthWrite and mode == 0 and a.mask_alpha and not a.depthTest \
+            and (no_depth_write or not a.depthWrite) and not a.date and a.cut is None and a.target == b.target
+        if brightens and a.im_order == b.im_order:
+            a.brightened = b.brightened = True
         if b.after_stamp and b.alpha_rewritten and b.mask_all and a.im_order is not None and a.im_order[0] == b.im_order[0] \
                 and a.im_order[1] == b.im_order[1] and all(a.im_order[2][k] == b.im_order[2][k] for k in a.im_order[1]):
             a.fused = b.fused = True
@@ -2071,6 +2078,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 out.append(Pass(seed_draw(cap, d.target, n if as_of == "main" else None), "seed", 0, 0, 0))
                 seeded[d.target] = True
             out.append(Pass(d, program, d.blend, 1, 0, features=features))
+            continue
+        if fusing and d.brightened:
+            if d.feedback:
+                out.append(Pass(d, "fp", 1, 0, 0, features=(True, False, False, False)))
             continue
         if d.feedback:
             out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))

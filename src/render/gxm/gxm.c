@@ -798,6 +798,14 @@ static const char kFeedbackSource[] =
     "    col = (unsigned char4)float4(rgb + 0.5f, s.a + 0.5f);\n"
     "}\n";
 
+/* A feedback draw with the draw before it that wrote the alpha it reads (fuse_pairs), as one draw: Cd * Cv * Ad + Cd is this source times the
+ * destination plus the destination (kBrighten), and its alpha the feedback's As. No fragment reads the frame, and the frame is shaded once. */
+static const char kBrightenSource[] =
+    "float4 main(float4 col : TEXCOORD2, float4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3, uniform sampler2D stampTex) : COLOR\n"
+    "{\n"
+    "    return saturate(col) * (tex2D(stampTex, stampUv).a * stampCol.a);\n"
+    "}\n";
+
 /* World to clip, as p4gl_camera_object_matrix builds it for a perspective camera (GL clip depth; camera +x is the screen's left). The layout
  * model scale and the half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
 static void camera_matrix(const P4PktCamera *cam, float rows[16])
@@ -1123,7 +1131,7 @@ enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
 /* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
 enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
 /* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
-enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER };
+enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK };
 
 typedef struct {
     float pos[4], col[4], uv[2], fog;
@@ -2714,17 +2722,27 @@ static void alpha_reads(void)
     }
 }
 
+/* A draw writing alpha alone and the feedback draw after it, whose fragments read that alpha and the frame under them: kBrightenSource's pair
+ * when both draw the same triangles. */
+static int brightens(const Draw *mask, const Draw *feedback)
+{
+    return feedback->feedback && feedback->mask == SCE_GXM_COLOR_MASK_ALL && !feedback->depthTest && !feedback->depthWrite && !feedback->date &&
+           writes_alpha_alone(mask) && !mask->depthTest && mask->clip == CLIP_NONE && mask->pass == feedback->pass;
+}
+
 /* Marks the stamp and layer pairs that can be drawn as one draw (P3GXM_FUSE): the layer writes every channel and no later draw reads its
  * alpha before a rewrite, so what the pair leaves in the alpha is never seen; the stamp's alpha is read by its layer alone; and both draws
  * have the same primitive, the same indices and, at each index, the same position, so each fragment of the fused draw is a fragment of
  * both, interpolated over the same triangle with its vertices in the same order. The stamp writes alpha alone, with no test and no depth
  * write, and the layer has no test, no depth write and the stamp's depth test (clip_to_support), so the fused draw covers the same pixels,
- * cut by the same stencil when the pair is cut. */
+ * cut by the same stencil when the pair is cut. A feedback draw and the stamp before it are such a pair too (kBrightenSource), whoever reads
+ * the alpha after them: the pair writes the feedback's. */
 static void fuse_pairs(void)
 {
     for (unsigned i = 1; i < sDrawCount; i++) {
         Draw *layer = &sDraws[i], *stamp = &sDraws[i - 1];
-        if (!layer->afterStamp || !layer->alphaRewritten || layer->mask != SCE_GXM_COLOR_MASK_ALL || stamp->primitive != layer->primitive ||
+        const int brighten = brightens(stamp, layer);
+        if ((!brighten && (!layer->afterStamp || !layer->alphaRewritten || layer->mask != SCE_GXM_COLOR_MASK_ALL)) || stamp->primitive != layer->primitive ||
             stamp->indexCount != layer->indexCount || memcmp(stamp->indices, layer->indices, layer->indexCount * sizeof *layer->indices) != 0)
             continue;
         const ImVertex *a = stamp->vertices, *b = layer->vertices;
@@ -2732,8 +2750,8 @@ static void fuse_pairs(void)
         for (uint32_t k = 0; k < layer->indexCount && samePositions; k++)
             samePositions = memcmp(a[layer->indices[k]].pos, b[layer->indices[k]].pos, sizeof a->pos) == 0;
         if (!samePositions) continue;
-        stamp->fused = FUSED_STAMP;
-        layer->fused = FUSED_LAYER;
+        stamp->fused = brighten ? FUSED_MASK : FUSED_STAMP;
+        layer->fused = brighten ? FUSED_FEEDBACK : FUSED_LAYER;
     }
 }
 
@@ -3528,6 +3546,9 @@ static FragmentVariant sFragment[FRAGMENT_VARIANTS];
 static FragmentVariant sFused[FUSE_MODES][FUSED_VARIANTS];
 static Program sFusedVertexProg;
 static SceGxmVertexProgram *sFusedVp;
+static Program sBrightenProg;
+static SceGxmFragmentProgram *sBrightenFp;
+static const SceGxmProgramParameter *sBrightenTex;
 
 #define BLENDS 10
 
@@ -3616,6 +3637,14 @@ static void build_fused(unsigned mode)
         const SceGxmVertexStream streams[2] = {{sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}, {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT}};
         const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sFusedVertexProg.id, a, 6, streams, 2, &sFusedVp);
         if (err < 0) fail("fused vertex program", err);
+    }
+    if (sBrightenFp == NULL) {
+        if (!program("brighten", kBrightenSource, 1, &sBrightenProg)) fail("brighten shader", 0);
+        const SceGxmBlendInfo info = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_DST_COLOR,
+                                      SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
+        sBrightenFp = fragment_program(&sBrightenProg, &sFusedVertexProg, &info);
+        sBrightenTex = param(sBrightenProg.gxp, "stampTex");
+        if (sBrightenTex == NULL) fail("brighten's texture unit", 0);
     }
     static const char *modes[FUSE_MODES] = {"off", "raw", "round", "floor"};
     for (unsigned v = 0; v < FUSED_VARIANTS; v++) {
@@ -4884,6 +4913,16 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             override_state(i);
             if (override_fp(i, d) != NULL) {
                 sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
+                gxm_draw(d->primitive, idx, d->indexCount);
+                continue;
+            }
+            if (fusing && d->fused == FUSED_MASK) continue;
+            if (fusing && d->fused == FUSED_FEEDBACK) {
+                const Draw *mask = &sDraws[i - 1];
+                sceGxmSetVertexProgram(sCtx, sFusedVp);
+                sceGxmSetVertexStream(sCtx, 1, ring(&used, mask->vertices, mask->vertexBytes));
+                sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sBrightenTex), sBench.texture != NULL ? &sBench.texture[i - 1] : &mask->texture);
+                sceGxmSetFragmentProgram(sCtx, sBrightenFp);
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
