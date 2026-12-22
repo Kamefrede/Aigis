@@ -1,0 +1,15 @@
+# encounter.route FROM=abyss: The Answer's lounge (save gf-18286-SaveG0-3-31), the Abyss entrance, block 1's first floor with control. `goto ^nofight` when it is not reached.
+include load_slot1_answer.route
+wait control timeout=3000 else=^nofight
+hold up 12
+sleep 60
+teleport hit 3407 nudge=up post=3
+wait field=f039_003 control timeout=3000 else=^nofight
+hold up 12
+sleep 60
+include w4_party_door.route X=-377 Z=-1028 PROC=entrance_to_dungeon1
+goto enter
+label nodoor
+goto ^nofight
+label enter
+talk idle=60 until control or battle timeout=6000 else=^nofight

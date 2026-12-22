@@ -30,3 +30,27 @@ unsigned char *p4pc_test_host_text(unsigned char *text)
     host_text[i] = 0;
     return host_text;
 }
+
+#define P3_ENCOUNTERS 1024 /* rows of the retail BATTLE/ENCOUNT_F.TBL (gEncountTbl) */
+
+/* P4PC_TEST_ENCOUNTER=<id> (docs/platform/testing.md): the encounter of every Shadow a Tartarus floor creates, in place of the one the
+ * floor picked. Only a scripted run reads it. K_FldUnit_CreateEnemy calls this when it makes a Shadow, never per frame. */
+int p4pc_test_encounter(int id)
+{
+    static int forced = -1;
+
+    if (forced < 0) {
+        const char *v = getenv("P4PC_INPUT_SCRIPT") != NULL ? getenv("P4PC_TEST_ENCOUNTER") : NULL;
+        char *end = NULL;
+        long n = v != NULL ? strtol(v, &end, 0) : 0;
+
+        forced = 0;
+        if (v != NULL && (end == v || *end != 0 || n <= 0 || n >= P3_ENCOUNTERS)) {
+            fprintf(stderr, "p4pc: P4PC_TEST_ENCOUNTER=%s: not an encounter number, ignored\n", v);
+        } else if (n > 0) {
+            forced = (int)n;
+            fprintf(stderr, "p4pc: P4PC_TEST_ENCOUNTER: every Shadow is encounter 0x%x\n", forced);
+        }
+    }
+    return forced > 0 ? forced : id;
+}

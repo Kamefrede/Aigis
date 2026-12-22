@@ -38,6 +38,12 @@ should remain private. For profiling controls see [performance](performance.md).
 scripted input. `P4PC_TITLE_WATCH_OPENING=1` allows the opening movie to finish.
 These controls are intended for bounded automated runs, not normal play.
 
+`P4PC_TEST_ENCOUNTER=<number>` makes every Shadow of a Tartarus or Abyss floor that encounter, so the next fight is any battle of the
+game: its enemies, arena, boss script and music all follow from the number. Only a run with `P4PC_INPUT_SCRIPT` reads it.
+`tools/p3/routes/encounter.route` reaches such a floor and plays the fight. The Journey reads `ENCOUNT.TBL` and The Answer
+`ENCOUNT_F.TBL`: the numbers of `GameIds/encountIds.h` hold for both up to 0x1ae, while 0x1af to 0x1b4 are empty rows in The Journey,
+so those need a save of The Answer. A number whose row is empty crashes the game when the floor is made.
+
 For mod testing, [`p4mod test`](https://github.com/Raikaru/Izanagi/blob/main/docs/modding/p4mod.md) provides boot, new-game and
 battle scenarios. The [native battle simulator](battle_sim.md) describes the
 worker and its limits; a simulator result alone does not establish PS2 parity.

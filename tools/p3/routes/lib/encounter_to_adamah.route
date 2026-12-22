@@ -1,0 +1,18 @@
+# encounter.route FROM=adamah: the Tartarus Entrance of 1/31 (save entrance-1-31), the warp pad, the first floor of Adamah with control. `goto ^nofight` when it is not reached.
+include load_slot1_any.route
+wait field=f032_002 control timeout=600
+hold up 6
+sleep 30
+include w3_npc.route X=685 Z=938 D=70                # the warp pad's Terminal Point list
+goto go
+label nonpc
+log encounter no-warp-pad
+goto ^nofight
+label go
+sleep 100
+wait task=y_StratumParts_proc timeout=300 else=^nofight
+press down                                               # wraps to the highest floor
+sleep 40
+press cross
+sleep 60
+talk idle=60 until control or battle timeout=6000 else=^nofight
