@@ -38,8 +38,8 @@ typedef struct {
 #define GXM_RASTER_CULL 3u
 #define GXM_RASTER_REF 0xff00u
 #define GXM_RASTER_DEPTH_FUNC 0x01c00000u
-#define GXM_RASTER_DEPTH_WRITE 0x00100000u
-#define GXM_RASTER_PROGRAM 0x00200000u
+#define GXM_RASTER_DEPTH_WRITE (1u << 20)
+#define GXM_RASTER_PROGRAM (1u << 21)
 
 static inline void gxm_want_raster(GxmState *s, uint32_t field, uint32_t value) { s->want.raster = (s->want.raster & ~field) | value; }
 static inline void gxm_want_stencil(GxmState *s, SceGxmStencilFunc func, SceGxmStencilOp fail, SceGxmStencilOp depthFail, SceGxmStencilOp pass,
