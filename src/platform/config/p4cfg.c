@@ -688,6 +688,7 @@ static void videoResolution(P4CfgVideo *video, const char *v)
     fprintf(stderr, "p4pc: invalid video.resolution '%s': expected native, native:1..8, WxH (1..16384), or scale:1..8; using scale:1\n", v);
 }
 
+#ifndef __vita__
 /* digits with at most one '.', at least one digit (strtod alone would take hex, exponents, inf and nan) */
 static int plainNumber(const char *s, const char *end)
 {
@@ -740,6 +741,7 @@ static void videoAspect(P4CfgVideo *video, const char *v)
         fprintf(stderr, "p4pc: invalid video.aspect '%s': expected 4:3, 16:9, auto, or N:M (e.g. 21:9, 16:10, between 1:2 and 8:1); using 4:3\n", v);
     }
 }
+#endif
 
 static void readVideo(P4CfgVideo *video, const char *resolution)
 {
@@ -754,8 +756,14 @@ static void readVideo(P4CfgVideo *video, const char *resolution)
     video->width = clampInt(p4cfg_int("video.width", 640), 160, 16384);
     video->height = clampInt(p4cfg_int("video.height", 448), 112, 16384);
     videoResolution(video, resolution != NULL && resolution[0] != '\0' ? resolution : p4cfg_default_resolution(p4cfg_player_run(), device));
+#ifdef __vita__
+    /* The screen is 16:9 and the renderer fills it: a 4:3 layout would come out a third too wide. */
+    video->aspect = P4CFG_ASPECT_16_9;
+    video->aspectRatio = 0.0f;
+#else
     v = p4cfg_get("video.aspect");
     videoAspect(video, v);
+#endif
     v = p4cfg_get("video.movie_fit");
     video->movieFit = v != NULL && strcmp(v, "zoom") == 0 ? P4CFG_MOVIE_ZOOM :
                       v != NULL && strcmp(v, "stretch") == 0 ? P4CFG_MOVIE_STRETCH : P4CFG_MOVIE_BARS;

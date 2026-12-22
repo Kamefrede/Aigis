@@ -313,7 +313,12 @@ static int rootRows(int *out)
     int n = 0;
 
     initBuiltins();
+#ifdef __vita__
+    /* One screen, one renderer: the shape, size and pacing of the picture are not a player's to choose. */
+    for (int i = B_VOLUME; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
+#else
     for (int i = 0; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
+#endif
     for (int i = 0; i < gExtCount; i++) if (available(&gExt[i])) out[n++] = ROW_EXT + i;
 #if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
     out[n++] = ROW_CONTROLS;
