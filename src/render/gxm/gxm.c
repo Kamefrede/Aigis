@@ -30,6 +30,7 @@
 #include "join.h"
 
 #include "png.h"
+#include "raycut.h"
 #include "state.h"
 #include "support.h"
 #define WIDTH 960
@@ -910,6 +911,13 @@ typedef struct {
 } DeadBands;
 static DeadBands *sDeadBands[MAX_ASSETS];
 static uint8_t *sAlphaPlane[MAX_ASSETS];
+/* The shapes of the raster's light rays (raycut.h), one per rectangle of UV and fade that drew; a mesh asking for one more stays whole. */
+#define RAY_SHAPES 4
+typedef struct {
+    GxmRayShape shape[RAY_SHAPES];
+    int count;
+} RayShapes;
+static RayShapes *sRayShapes[MAX_ASSETS];
 /* Whether a raster's support and bands are built (alpha_facts): NONE for a raster that has none to build (not P8 or P4, or a width the
  * scan cannot read). */
 enum { ALPHA_FACTS_NONE, ALPHA_FACTS_UNBUILT, ALPHA_FACTS_BUILT };
@@ -1110,6 +1118,24 @@ static uint8_t *raster_copy(int slot)
     return copy;
 }
 
+/* The raster's texel alphas (sAlphaPlane), of a raster with alpha facts. */
+static const uint8_t *alpha_plane(int slot)
+{
+    if (sAlphaPlane[slot] != NULL) return sAlphaPlane[slot];
+    const SceGxmTexture *t = &sTexture[slot];
+    const size_t texelCount = (size_t)sceGxmTextureGetWidth(t) * sceGxmTextureGetHeight(t);
+    const int p8 = sceGxmTextureGetFormat(t) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
+    uint8_t *copy = raster_copy(slot);
+    const uint8_t *palette = copy, *texels = copy + 1024;
+    uint8_t *plane = malloc(texelCount);
+    for (size_t k = 0; k < texelCount; k++) {
+        const uint8_t entry = p8 ? texels[k] : k % 2 == 0 ? texels[k / 2] & 15u : texels[k / 2] >> 4;
+        plane[k] = palette[entry * 4 + 3];
+    }
+    free(copy);
+    return sAlphaPlane[slot] = plane;
+}
+
 /* A P8 or P4 raster's alpha support and bands (support.h), from its palette and texels, at the first draw that asks: only Im draws read
  * them, and they sample about half the rasters an area sends (boss2819 26 of 60, rooftop-25449 9 of 32, battle-2780 50 of 87). */
 static void alpha_facts(int slot)
@@ -1183,8 +1209,8 @@ typedef struct {
     const SceGxmProgramParameter *uniforms; /* MESH: vp's u */
     uint8_t weights;     /* MESH: the weight slots its bucket's vertices use (GxmBucketBones.weights); 0: an unskinned geometry, every vertex
                           * bone 0 with weight 1 (mesh_vertices) */
-    void *vertices;      /* MESH: a GPU-visible interleaved array; IM: a CPU array copied into the ring each frame */
-    uint16_t *indices;   /* MESH: GPU-visible unless heapIndices; IM: CPU, copied into the ring */
+    void *vertices;      /* MESH: a GPU-visible interleaved array unless rays; IM: a CPU array copied into the ring each frame */
+    uint16_t *indices;   /* MESH: GPU-visible unless heapIndices or rays; IM: CPU, copied into the ring */
     uint8_t heapIndices; /* MESH: a CPU copy (its geometry has no index block), copied into the ring as an Im draw's */
     uint32_t vertexBytes, indexCount;
     float u[60];         /* MESH vertex uniforms */
@@ -1220,7 +1246,9 @@ typedef struct {
                              * (restore_alpha), through `fill` */
     uint8_t *cellRunEnd;    /* the triangle each run ends before */
     float cutPixels;        /* cut: its triangles' area times its cells' share of the texture (P3GXM_HAZE_LOWRES's estimate) */
-    uint32_t cutTexture;    /* Im: its texture's asset index, for alpha_reads to cut it */
+    uint32_t cutTexture;    /* Im, MESH: its texture's asset index, for alpha_reads to cut it */
+    int geometry;           /* MESH: its geometry's slot */
+    uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
     HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
@@ -2100,6 +2128,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
     Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, (float)alpha->most / 255.0f * materialAlpha);
     d->noAlpha = alpha->most == 0 || m->state.materialColour >> 24 == 0;
+    d->geometry = slot;
+    d->cutTexture = m->state.texture;
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
     d->weights = h->boneCount == 0 ? 0u : (uint8_t)sMeshBucketBones[slot][m->materialIndex].weights;
@@ -2394,20 +2424,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         /* The plane is a P8 texture whose palette entry i has alpha i. */
         static uint8_t identity[256 * 4];
         for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
-        if (sAlphaPlane[slot] == NULL) {
-            uint8_t *copy = raster_copy(slot);
-            const uint8_t *palette = copy, *texels = copy + 1024;
-            const int p8 = sceGxmTextureGetFormat(&d->texture) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
-            uint8_t *plane = malloc((size_t)texW * (size_t)texH);
-            for (int k = 0; k < texW * texH; k++) {
-                const uint8_t entry = p8 ? texels[k] : k % 2 == 0 ? texels[k / 2] & 15u : texels[k / 2] >> 4;
-                plane[k] = palette[entry * 4 + 3];
-            }
-            free(copy);
-            sAlphaPlane[slot] = plane;
-        }
         levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
-        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, sAlphaPlane[slot], 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
+        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, alpha_plane(slot), 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
     }
     const GxmSupportBand *band = dead == 0 ? sBands[slot] : dead == 255 ? NULL : levels->band[dead];
     const uint32_t bands = dead == 0 ? sBandCount[slot] : dead == 255 ? 0u : levels->count[dead];
@@ -2704,11 +2722,129 @@ static void depth_reads(void)
     }
 }
 
+/* Another draw of the mesh's geometry writes depth: this one then passes its test by equal depths, which a cut one's could miss. */
+static int geometry_writes_depth(const Draw *d)
+{
+    for (unsigned i = 0; i < sDrawCount; i++)
+        if (sDraws[i].kind == MESH && sDraws[i].geometry == d->geometry && sDraws[i].depthWrite) return 1;
+    return 0;
+}
+
+/* The shape of the raster's rays over uv, made when first asked for; NULL when the raster has RAY_SHAPES others. */
+static const GxmRayShape *ray_shape(int slot, const GxmSupportBand *uv, int fades)
+{
+    if (sRayShapes[slot] == NULL) sRayShapes[slot] = calloc(1, sizeof *sRayShapes[slot]);
+    RayShapes *s = sRayShapes[slot];
+    for (int k = 0; k < s->count; k++)
+        if (s->shape[k].fades == fades && memcmp(&s->shape[k].uv, uv, sizeof *uv) == 0) return &s->shape[k];
+    if (s->count == RAY_SHAPES) return NULL;
+    const SceGxmTexture *t = &sTexture[slot];
+    gxm_ray_shape(alpha_plane(slot), (int)sceGxmTextureGetWidth(t), (int)sceGxmTextureGetHeight(t), uv, fades, &s->shape[s->count]);
+    return &s->shape[s->count++];
+}
+
+/* Cuts a mesh of light rays to what shows of them (raycut.h): where the GS's fragment alpha is 0 a draw blended by As changes nothing (see
+ * cut_to_cells). The late fights' spells are fans of rays, quads up to four deep whose texture is half empty: 5.8 of blocks-5080's 30.7 ms
+ * by gpu-model.py. Only an unlit, unfogged, unculled, rigid mesh with no test and no depth write, its UV as recorded and its alpha read by no
+ * later draw, all of it quads gxm_ray_quad takes with no side in common, each with a shape worth its corners; any other stays whole. The rays
+ * move every frame, so their vertices are made anew, seen through the camera here, for the Im program. */
+static void cut_rays(Draw *d)
+{
+    static const float asRecorded[6] = {1, 0, 0, 1, 0, 0};
+    const uint32_t triangles = d->indexCount / 3u;
+    const int slot = asset_slot(d->cutTexture);
+    if ((d->blend != 1 && d->blend != 2 && d->blend != 4) || d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->fog ||
+        d->cull != SCE_GXM_CULL_NONE || d->weights != 0 || d->u[19] > 0.5f || d->u[58] > 0.0f || d->u[59] > 0.0f || d->heapIndices ||
+        d->textureOpaque || triangles < 2 || triangles % 2 != 0 || triangles > GXM_RAY_TRIANGLES ||
+        memcmp(d->u + 52, asRecorded, sizeof asRecorded) != 0 || slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE ||
+        sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
+        return;
+    const Geometry *g = &sGeometry[d->geometry];
+    if (g->head->uvBytes == 0 || g->head->prelitBytes == 0 || geometry_writes_depth(d)) return;
+
+    const float (*position)[3] = (const float (*)[3])g->positions, (*uv)[2] = (const float (*)[2])g->uv;
+    const uint8_t (*colour)[4] = (const uint8_t (*)[4])g->prelit;
+    const int textureHeight = (int)sceGxmTextureGetHeight(&d->texture);
+    uint16_t index[GXM_RAY_TRIANGLES * 3];
+    memcpy(index, d->indices, triangles * 3u * sizeof *index);
+    struct { const GxmRayShape *shape; uint16_t corner[3]; } ray[GXM_RAY_TRIANGLES / 2];
+    static GxmRaySides sides;
+    memset(&sides, 0, sizeof sides);
+    unsigned rays = 0;
+    uint32_t vertexCount = 0, indexCount = 0;
+    for (uint32_t t = 0; t < triangles; t += 2) {
+        const uint16_t *a = index + t * 3u;
+        uint16_t corner[4];
+        GxmSupportBand rect;
+        if (!gxm_ray_quad(a, a + 3, position, uv, colour, textureHeight, corner, &rect)) return;
+        if (gxm_ray_joined(&sides, position[corner[0]], position[corner[1]], position[corner[3]], position[corner[2]])) return;
+        const int fades = colour[corner[0]][3] == 0;
+        if (fades && colour[corner[2]][3] == 0) continue;
+        const GxmRayShape *shape = ray_shape(slot, &rect, fades);
+        if (shape == NULL || shape->share > GXM_RAY_MAX_SHARE) return;
+        ray[rays].shape = shape;
+        memcpy(ray[rays++].corner, corner, sizeof ray->corner);
+        vertexCount += (uint32_t)shape->points;
+        indexCount += (uint32_t)shape->indices;
+    }
+    if (indexCount == 0) {
+        d->seen = d->indices;
+        d->seenCount = 0;
+        return;
+    }
+
+    float clip[4][4]; /* geometry space to clip space */
+    for (int row = 0; row < 4; row++) {
+        const float *c = d->u + row * 4, *m = d->bones;
+        for (int k = 0; k < 4; k++) clip[row][k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + (k == 3 ? c[3] : 0.0f);
+    }
+    const int scaled = d->u[43] > 0.5f; /* MV_PRELIT_SCALE */
+    ImVertex *vertex = frame_alloc(vertexCount * sizeof *vertex);
+    uint16_t *order = frame_alloc(indexCount * sizeof *order);
+    d->vertices = vertex;
+    d->indices = order;
+    d->vertexBytes = vertexCount * (uint32_t)sizeof *vertex;
+    d->indexCount = indexCount;
+    d->rays = 1;
+    uint32_t base = 0;
+    for (unsigned n = 0; n < rays; n++) {
+        const GxmRayShape *shape = ray[n].shape;
+        const float *p = position[ray[n].corner[0]], *across = position[ray[n].corner[1]], *along = position[ray[n].corner[2]];
+        const uint8_t *near = colour[ray[n].corner[0]], *far = colour[ray[n].corner[2]];
+        float place[3][4], shade[2][4]; /* at (u0, v0), then the way to u1 and to v1; the colour goes along v alone */
+        for (int row = 0; row < 4; row++) {
+            const float *c = clip[row];
+            place[0][row] = c[0] * p[0] + c[1] * p[1] + c[2] * p[2] + c[3];
+            place[1][row] = c[0] * (across[0] - p[0]) + c[1] * (across[1] - p[1]) + c[2] * (across[2] - p[2]);
+            place[2][row] = c[0] * (along[0] - p[0]) + c[1] * (along[1] - p[1]) + c[2] * (along[2] - p[2]);
+        }
+        for (int c = 0; c < 4; c++) {
+            const int prelitScale = scaled && c < 3;
+            const float from = prelitScale ? gxm_minf((float)((near[c] * 255 + 64) >> 7), 255.0f) : (float)near[c];
+            const float to = prelitScale ? gxm_minf((float)((far[c] * 255 + 64) >> 7), 255.0f) : (float)far[c];
+            shade[0][c] = from * (1.0f / 255.0f) * d->u[36 + c];
+            shade[1][c] = (to - from) * (1.0f / 255.0f) * d->u[36 + c];
+        }
+        for (int k = 0; k < shape->points; k++, vertex++) {
+            const float s = shape->at[k][0], t = shape->at[k][1];
+            for (int c = 0; c < 4; c++) {
+                vertex->pos[c] = place[0][c] + s * place[1][c] + t * place[2][c];
+                vertex->col[c] = shade[0][c] + t * shade[1][c];
+            }
+            vertex->uv[0] = shape->uv.u0 + s * (shape->uv.u1 - shape->uv.u0);
+            vertex->uv[1] = shape->uv.v0 + t * (shape->uv.v1 - shape->uv.v0);
+            vertex->fog = 1.0f;
+        }
+        for (int k = 0; k < shape->indices; k++) *order++ = (uint16_t)(base + shape->index[k]);
+        base += (uint32_t)shape->points;
+    }
+}
+
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
  * the pair may be fused (fuse_pairs); an Im draw
- * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); and each Im3D draw is cut to its texture's alpha
+ * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); such a mesh of light rays is cut to what shows of them (cut_rays); and each Im3D draw is cut to its texture's alpha
  * cells (cut_to_cells), and learns whether its alpha is written again after it (restoreAlpha). */
 static void alpha_reads(void)
 {
@@ -2734,6 +2870,7 @@ static void alpha_reads(void)
         const int unread = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         d->alphaUnread = (uint8_t)unread;
         if (unread) drop_unseen(d);
+        if (unread && d->kind == MESH && d->seen == NULL) cut_rays(d);
         /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
          * where no later draw reads its alpha (writing it again would cost what the cut saves). */
         const int thinned = d->seen != NULL && d->seenCount != 0;
@@ -3026,6 +3163,8 @@ static void asset_free(int slot)
     sDeadBands[slot] = NULL;
     free(sAlphaPlane[slot]);
     sAlphaPlane[slot] = NULL;
+    free(sRayShapes[slot]);
+    sRayShapes[slot] = NULL;
     sAlphaFacts[slot] = ALPHA_FACTS_NONE;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
@@ -3238,7 +3377,7 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
     fuse_pairs();
-    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0;
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0, rays = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         pairs += d->clip == CLIP_STAMP;
@@ -3250,12 +3389,14 @@ static int read_capture(const uint8_t *data, size_t size)
         if (d->seen != NULL) dropped += triangle_count(d->primitive, d->indexCount) - d->seenCount / 3u;
         cut += d->cellRuns != 0;
         restored += d->restoreAlpha;
+        rays += d->rays;
     }
     if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
                     " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
                     rewritten, alone, unread, thinned, dropped);
     if (!sLive) say("p3replay: %u stamp and layer pairs can be drawn as one draw; P3GXM_FUSE %d\n", fusable, sFuse);
-    if (!sLive) say("p3replay: %u Im draws cut to their texture's alpha cells, %u of them with their alpha written again\n", cut, restored);
+    if (!sLive) say("p3replay: %u Im draws cut to their texture's alpha cells, %u of them with their alpha written again; %u meshes of light rays cut to what shows\n",
+                    cut, restored, rays);
     return sDrawCount > 0;
 }
 
@@ -3800,6 +3941,11 @@ static void build_programs(void)
 /* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source). */
 static void assign_mesh_program(Draw *d)
 {
+    if (d->rays) {
+        d->vp = sImVp;
+        d->uniforms = NULL;
+        return;
+    }
     if (d->u[59] > 0.0f) {
         d->vp = sMeshVp;
         d->uniforms = sMeshU;
@@ -3820,7 +3966,7 @@ static void assign_programs(void)
     const void *white = sceGxmTextureGetData(&sWhite);
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
-        const Program *vp = d->kind == MESH ? &sMeshProg : &sImProg;
+        const Program *vp = d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
         if (d->kind == MESH) assign_mesh_program(d);
         else d->vp = sImVp;
         const unsigned features = (sceGxmTextureGetData(&d->texture) != white ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
@@ -3842,7 +3988,7 @@ static void say_mesh_programs(const char *who)
 {
     unsigned draws[MESH_PROGRAMS + 1] = {0};
     for (unsigned i = 0; i < sDrawCount; i++) {
-        if (sDraws[i].kind != MESH) continue;
+        if (sDraws[i].kind != MESH || sDraws[i].rays) continue;
         unsigned s = 0;
         while (s < MESH_PROGRAMS && sMeshPrograms[s].vp != sDraws[i].vp) s++;
         draws[s]++;
@@ -5176,12 +5322,13 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         sBench.area = sDrawArea[i];
         const SceGxmTexture *texture = sBench.texture != NULL ? &sBench.texture[i] : &d->texture;
         /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
-        const void *stream = d->kind == MESH ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
-        const void *idx = d->kind == MESH && !d->heapIndices ? d->indices : ring(&used, d->indices, d->indexCount * 2);
+        const int mesh = d->kind == MESH && !d->rays;
+        const void *stream = mesh ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
+        const void *idx = mesh && !d->heapIndices ? d->indices : ring(&used, d->indices, d->indexCount * 2);
         sState.want.vp = d->vp;
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
         sState.want.stream[0] = stream;
-        if (d->kind == MESH) {
+        if (mesh) {
             sState.vertexParameter = d->uniforms;
             sState.want.u = sDraws[i].u; /* not a copy of the draw: it outlives this turn */
             if (d->bones != paletteBones) {
