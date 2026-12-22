@@ -80,6 +80,8 @@ DISCARD_NS_GUESS = 0.92
 COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
+# gxm.c kFlashSource over the fused pair's program: the flash's colour in the last multiply's add (UNVERIFIED)
+FLASH_INSTRUCTIONS = 1
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its draws cover (a cut one
 # inside its cells) and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
@@ -357,6 +359,7 @@ class Draw:
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh, add_im: a bucket or an Im draw wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
+        self.folded = False   # gxm.c fold_flashes: a flash, or the layer of the fused pair that adds it
         self.strip_colours = None  # Im strip or fan: the colour at each of its indices, for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
         self.cut_joined = None  # per run of cut_cells, its cells for a batch (add_batched)
@@ -1427,6 +1430,26 @@ def fuse_pairs(cap):
         if b.after_stamp and b.alpha_rewritten and b.mask_all and a.im_order is not None and a.im_order[0] == b.im_order[0] \
                 and a.im_order[1] == b.im_order[1] and all(a.im_order[2][k] == b.im_order[2][k] for k in a.im_order[1]):
             a.fused = b.fused = True
+    fold_flashes(cap)
+
+
+def fold_flashes(cap):
+    """gxm.c fold_flashes: a flash (one colour added over the whole target) right after a cut fused pair that adds a textured layer over every
+    pixel of its stamp's support is added by the pair's program there (kFlashSource), and drawn itself outside the support alone."""
+    for d in cap.draws:
+        d.folded = False
+    for stamp, layer, flash in zip(cap.draws, cap.draws[1:], cap.draws[2:]):
+        if not (layer.fused and layer.cut == "layer" and layer.blend == 7 and layer.target == flash.target and not layer.depthTest
+                and not layer.fog and layer.fix == 1.0 and layer.textured):
+            continue
+        w, h = size = cap.targets[flash.target]
+        if flash.kind != IM2D or flash.blend != 2 or not flash.mask_all or flash.depthWrite or flash.fog or flash.fix != 1.0 or flash.textured \
+                or flash.seen is not None or len(set(map(tuple, flash.strip_colours or flash.im_list[3]))) != 1 or rect_pixels(flash, size) != (0, 0, w, h):
+            continue
+        box = quad_pixels(layer, size)
+        xs, ys = ([min(max(p[a], 0.0), size[a]) for p in stamp.cut_polygon] for a in (0, 1))
+        if box is not None and min(xs) >= box[0] and min(ys) >= box[1] and max(xs) <= box[2] and max(ys) <= box[3]:
+            layer.folded = flash.folded = True
 
 
 def corner_triangles(d, size):
@@ -1452,12 +1475,17 @@ def corner_triangles(d, size):
 
 
 def rect_pixels(d, size):
-    """gxm.c rect_pixels (cover.h gxm_rect_pixels): for a draw corner_triangles would take whose two triangles make an axis-aligned
-    rectangle, sharing its diagonal vertex for vertex, the pixel box (x0, y0, x1, y1) of the pixels whose centres lie inside it by 1/64 of
-    a pixel or more, cut to the target; None for any other draw."""
+    """gxm.c rect_pixels: quad_pixels of a draw corner_triangles would take; None for any other draw."""
     if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0 \
             or d.im_order is None:
         return None
+    return quad_pixels(d, size)
+
+
+def quad_pixels(d, size):
+    """gxm.c quad_pixels (cover.h gxm_rect_pixels): for an Im draw whose two triangles make an axis-aligned rectangle, sharing its diagonal
+    vertex for vertex, the pixel box (x0, y0, x1, y1) of the pixels whose centres lie inside it by 1/64 of a pixel or more, cut to the
+    target; None for any other draw."""
     prim, idx, pos = d.im_order
     corners = triangle_corners(prim, list(idx))
     if len(corners) != 2:
@@ -2402,10 +2430,15 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             # the layer's program with the stamp's texture read and alpha (FUSE_INSTRUCTIONS), blended by that alpha as the source's
             if d.cut == "layer" and not in_fused_group:
                 d = with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 1].cut_polygon)[0])
-            out.append(Pass(d, "fused-" + fuse, blend, depth_test, dw, features=features))
+            out.append(Pass(d, "flash" if d.folded and fuse == "raw" else "fused-" + fuse, blend, depth_test, dw, features=features))
             if in_fused_group:
                 # gxm.c draw_haze: a pair joins the sceGxmDraw of the pair before it when they share its state (same_fused_state)
                 out[-1].batch = (cap.draws[n - 1].texture, d.texture, blend, depth_test, dw, features)
+            continue
+        elif fusing and d.folded and fuse == "raw":
+            # gxm.c issue_flash: the flash outside the stencil the pair before it was cut by
+            d = with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 2].cut_polygon)[1])
+            out.append(Pass(d, program, blend, depth_test, dw, features=features))
             continue
         elif cutting and d.cut == "stamp":
             # gxm.c stencil_support: the polygon into the stencil, the ISP alone; then the stamp and its layer inside it
@@ -2628,6 +2661,8 @@ def fragment_ns(program, blend, params, features=None):
         return ns
     if program.startswith("dual-"):
         return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:])] * INSTRUCTION_NS
+    if program == "flash":
+        return fragment_ns("fused-raw", blend, params, features) + FLASH_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
         return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS

@@ -848,6 +848,21 @@ static const char kBrightenSource[] =
     "    return saturate(col) * (tex2D(stampTex, stampUv).a * stampCol.a);\n"
     "}\n";
 
+/* A cut fused pair adding Cs * Ad with the one-colour flash that adds over the whole screen after it (fold_flashes), as one draw inside the
+ * stamp's support: Cs * Ad + flash, blended ONE, ONE (Draw.blend 3), and the flash's alpha, which it wrote last. flash holds the flash's
+ * colour times its alpha, and its alpha. The sum rounds to a byte once instead of twice: a pixel may differ by one level. */
+static const char kFlashSource[] =
+    "float4 main(float4 col : TEXCOORD2, float4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3, float2 uv : TEXCOORD0,\n"
+    "            uniform sampler2D stampTex, uniform sampler2D tex, uniform float4 flash) : COLOR\n"
+    "{\n"
+    "    float4 layer = tex2D(tex, uv) * col;\n"
+    "    float alpha = tex2D(stampTex, stampUv).a * stampCol.a;\n"
+    "    float4 c;\n"
+    "    c.rgb = layer.rgb * alpha + flash.rgb;\n"
+    "    c.a = flash.a;\n"
+    "    return c;\n"
+    "}\n";
+
 /* World to clip, as p4gl_camera_object_matrix builds it for a perspective camera (GL clip depth; camera +x is the screen's left). The layout
  * model scale and the half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
 static void camera_matrix(const P4PktCamera *cam, float rows[16])
@@ -1200,7 +1215,7 @@ enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
 /* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
 enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
 /* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
-enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK };
+enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK, FUSED_FLASH };
 
 typedef GxmImVertex ImVertex;
 
@@ -2568,11 +2583,9 @@ static int corner_triangles(const Draw *d, GxmCornerTriangle out[2])
     return (int)triangles;
 }
 
-/* Draw d's pixel box (cover.h gxm_rect_pixels), when it writes alpha at every pixel of it, whatever was there: a draw corner_triangles
- * would take, of two triangles making a rectangle. boss-2916 darkens the whole screen after the guardian's haze with 56 such tiles. */
-static int rect_pixels(const Draw *d, uint16_t box[4])
+/* The pixel box of an Im draw of two triangles making a rectangle (cover.h gxm_rect_pixels); 0 for any other. */
+static int quad_pixels(const Draw *d, uint16_t box[4])
 {
-    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
     if (triangle_count(d->primitive, d->indexCount) != 2) return 0;
     uint16_t corner[2][3];
     triangle_corners(d->primitive, d->indices, d->indexCount, corner);
@@ -2582,6 +2595,14 @@ static int rect_pixels(const Draw *d, uint16_t box[4])
     unsigned width, height;
     target_size(d->pass, &width, &height);
     return gxm_rect_pixels(p, (float)width, (float)height, box);
+}
+
+/* Draw d's pixel box (quad_pixels), when it writes alpha at every pixel of it, whatever was there: a draw corner_triangles
+ * would take, of two triangles making a rectangle. boss-2916 darkens the whole screen after the guardian's haze with 56 such tiles. */
+static int rect_pixels(const Draw *d, uint16_t box[4])
+{
+    if (d->kind != IM2D || d->date || d->feedback || d->clip != CLIP_NONE || d->testMode != ALPHA_TEST_OFF || d->depthTest) return 0;
+    return quad_pixels(d, box);
 }
 
 /* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
@@ -2966,6 +2987,41 @@ static void fuse_pairs(void)
         if (!samePositions) continue;
         stamp->fused = brighten ? FUSED_MASK : FUSED_STAMP;
         layer->fused = brighten ? FUSED_FEEDBACK : FUSED_LAYER;
+    }
+}
+
+/* 1 when the draw adds one colour times one alpha to every pixel of its target and does nothing else. */
+static int one_colour_flash(const Draw *d)
+{
+    if (d->kind != IM2D || d->blend != 2 || d->mask != SCE_GXM_COLOR_MASK_ALL || d->testMode != ALPHA_TEST_OFF || d->depthTest || d->depthWrite ||
+        d->date || d->fog || d->fix != 1.0f || textured(&d->texture) || d->seen != NULL)
+        return 0;
+    const ImVertex *v = d->vertices;
+    for (uint32_t k = 1; k < d->vertexBytes / sizeof *v; k++)
+        if (memcmp(v[k].col, v[0].col, sizeof v->col) != 0) return 0;
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    uint16_t box[4];
+    return quad_pixels(d, box) && box[0] == 0 && box[1] == 0 && box[2] == width && box[3] == height;
+}
+
+/* Marks each flash that the cut fused pair just before it can add (kFlashSource): the pair adds a textured layer, untested, over every pixel of
+ * its stamp's support, so the flash itself is left to draw outside that support alone. */
+static void fold_flashes(void)
+{
+    for (unsigned i = 1; i < sDrawCount; i++) {
+        Draw *flash = &sDraws[i];
+        const Draw *layer = &sDraws[i - 1];
+        if (layer->fused != FUSED_LAYER || layer->clip != CLIP_LAYER || layer->blend != 7 || layer->pass != flash->pass || layer->depthTest ||
+            layer->fog || layer->fix != 1.0f || !textured(&layer->texture) || !one_colour_flash(flash))
+            continue;
+        const Draw *stamp = layer - 1;
+        unsigned width, height;
+        target_size(layer->pass, &width, &height);
+        uint16_t box[4];
+        if (quad_pixels(layer, box) &&
+            gxm_box_holds(box, stamp->supportPolygon, sizeof *stamp->supportPolygon, stamp->supportCount, (float)width, (float)height))
+            flash->fused = FUSED_FLASH;
     }
 }
 
@@ -3430,6 +3486,7 @@ static int read_capture(const uint8_t *data, size_t size)
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
     fuse_pairs();
+    fold_flashes();
     unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0, rays = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
@@ -3786,6 +3843,9 @@ static FragmentVariant sDual[DUAL_KINDS];
 static SceGxmFragmentProgram *sDualFp[DUAL_KINDS];
 static SceGxmFragmentProgram *sBrightenFp;
 static const SceGxmProgramParameter *sBrightenTex;
+/* kFlashSource's program, whose flash takes the fog colour's place in the uniforms. */
+static FragmentVariant sFlash;
+static SceGxmFragmentProgram *sFlashFp;
 
 #define BLENDS 10
 
@@ -3896,6 +3956,17 @@ static void build_fused(unsigned mode)
         sBrightenFp = fragment_program(&sBrightenProg, &sFusedVertexProg, &info);
         sBrightenTex = param(sBrightenProg.gxp, "stampTex");
         if (sBrightenTex == NULL) fail("brighten's texture unit", 0);
+    }
+    if (sFlashFp == NULL) {
+        if (!program("flash", kFlashSource, 1, &sFlash.program)) fail("flash shader", 0);
+        sFlash.uniforms.fogColour = param(sFlash.program.gxp, "flash");
+        sFlash.stampTex = param(sFlash.program.gxp, "stampTex");
+        const SceGxmProgramParameter *tex = param(sFlash.program.gxp, "tex");
+        if (sFlash.stampTex == NULL || tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sTexUnit ||
+            sceGxmProgramParameterGetResourceIndex(sFlash.stampTex) == sTexUnit)
+            fail("flash program's texture units", 0);
+        const SceGxmBlendInfo add = blend_info(3, SCE_GXM_COLOR_MASK_ALL);
+        sFlashFp = fragment_program(&sFlash.program, &sFusedVertexProg, &add);
     }
     static const char *modes[FUSE_MODES] = {"off", "raw", "round", "floor"};
     for (unsigned v = 0; v < FUSED_VARIANTS; v++) {
@@ -4284,6 +4355,27 @@ static void issue_fused(const Draw *layer, const void *stampStream, const SceGxm
     sState.want.fp = fp;
     variant_uniforms(v, layer, 0);
     gxm_draw(layer->primitive, indices, count);
+}
+
+/* A cut fused pair with the flash after it (fold_flashes): the pair's draw adds the flash too, then the flash is drawn where the stencil does
+ * not hold the pair's value. */
+static void issue_flash(const Draw *layer, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, const Draw *flash,
+                        const void *flashStream, const void *flashIndices)
+{
+    const float *colour = ((const ImVertex *)flash->vertices)->col;
+    sState.want.vp = sFusedVp;
+    sState.want.stream[1] = stampStream;
+    gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sFlash.stampTex), stampTexture);
+    sState.want.fp = sFlashFp;
+    sState.fragmentParameters = &sFlash.uniforms;
+    for (int c = 0; c < 3; c++) sState.want.fragment[c] = colour[c] * colour[3];
+    sState.want.fragment[3] = colour[3];
+    gxm_draw(layer->primitive, indices, layer->indexCount);
+
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    sState.want.vp = flash->vp;
+    sState.want.stream[0] = flashStream;
+    issue(flash, 0, flashIndices);
 }
 
 /* A clear writes colour with the vertex colour alone, or only depth with the fragment program disabled: the ISP writes the depth and no
@@ -5535,6 +5627,14 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
             if (fusing && d->fused == FUSED_LAYER) {
+                const Draw *flash = cut && sFuse == FUSE_RAW && i + 1 < drawn_end() && sDraws[i + 1].fused == FUSED_FLASH ? &sDraws[i + 1] : NULL;
+                if (flash != NULL) {
+                    issue_flash(d, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
+                                sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, flash,
+                                ring(&used, flash->vertices, flash->vertexBytes), ring(&used, flash->indices, flash->indexCount * 2));
+                    i++;
+                    continue;
+                }
                 issue_fused(d, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
                             sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, d->indexCount,
                             fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask));

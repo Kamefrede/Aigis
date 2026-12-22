@@ -58,9 +58,67 @@ static void outside(void)
     assert(out > 20000 && in > 20000);
 }
 
+/* 1 when the pixel's centre lies in the convex polygon, its edges included. */
+static int centre_in(float (*at)[2], int count, int px, int py)
+{
+    int left = 0, right = 0;
+    for (int k = 0; k < count; k++) {
+        const float *a = at[k], *b = at[(k + 1) % count];
+        const double cross = ((double)b[0] - a[0]) * (py + 0.5 - a[1]) - ((double)b[1] - a[1]) * (px + 0.5 - a[0]);
+        left |= cross > 0.0;
+        right |= cross < 0.0;
+    }
+    return !(left && right);
+}
+
+static void holds(void)
+{
+    enum { W = 64, H = 32 };
+    unsigned held = 0, spilt = 0;
+    for (int n = 0; n < 60000; n++) {
+        /* A triangle or a parallelogram around the target, and a box on it: often the whole target, or the polygon's own bounds. */
+        const int count = below(2) ? 3 : 4;
+        float at[4][2];
+        for (int k = 0; k < 3; k++) at[k][0] = (float)below(W * 8) / 4.0f - W / 2.0f, at[k][1] = (float)below(H * 8) / 4.0f - H / 2.0f;
+        for (int a = 0; a < 2; a++) at[3][a] = at[0][a] + at[2][a] - at[1][a];
+        Vertex v[4] = {0};
+        float lo[2] = {W, H}, hi[2] = {0, 0};
+        for (int k = 0; k < count; k++) {
+            v[k].pos[0] = at[k][0] / W * 2.0f - 1.0f;
+            v[k].pos[1] = 1.0f - at[k][1] / H * 2.0f;
+            v[k].pos[3] = 1.0f;
+            const float size[2] = {W, H};
+            for (int a = 0; a < 2; a++) {
+                const float on = fminf(fmaxf(at[k][a], 0.0f), size[a]);
+                lo[a] = fminf(lo[a], on), hi[a] = fmaxf(hi[a], on);
+            }
+        }
+        uint16_t box[4] = {0, 0, W, H};
+        if (below(4)) {
+            for (int a = 0; a < 2; a++) box[a] = (uint16_t)floorf(lo[a]), box[a + 2] = (uint16_t)ceilf(hi[a]);
+            const uint32_t side = below(8);
+            if (side < 2 && box[side] < box[side + 2]) box[side]++;
+            else if (side >= 2 && side < 4 && box[side] > box[side - 2]) box[side]--;
+        }
+        const int all = lo[0] >= box[0] && lo[1] >= box[1] && hi[0] <= box[2] && hi[1] <= box[3];
+        const int result = gxm_box_holds(box, v, sizeof *v, (uint32_t)count, W, H);
+        assert(result == all);
+        if (!result) {
+            spilt++;
+            continue;
+        }
+        held++;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                if (x < box[0] || x >= box[2] || y < box[1] || y >= box[3]) assert(!centre_in(at, count, x, y) || lo[0] >= hi[0] || lo[1] >= hi[1]);
+    }
+    assert(held > 10000 && spilt > 5000);
+}
+
 int main(void)
 {
     outside();
+    holds();
     puts("gxm_screen_test: ok");
     return 0;
 }

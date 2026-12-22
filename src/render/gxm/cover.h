@@ -120,6 +120,19 @@ static inline int gxm_clip_outside(const void *vertices, size_t stride, uint32_t
     return outside != 0u;
 }
 
+/* 1 when a pixel box (gxm_rect_pixels) holds every pixel of a w x h target whose centre lies in a polygon: its count vertices, clip x, y, z, w
+ * with w 1 at the start of every stride bytes. */
+static inline int gxm_box_holds(const uint16_t box[4], const void *vertices, size_t stride, uint32_t count, float w, float h)
+{
+    float x0 = w, y0 = h, x1 = 0.0f, y1 = 0.0f;
+    for (uint32_t k = 0; k < count; k++) {
+        const float *p = (const float *)(const void *)((const char *)vertices + k * stride);
+        const float x = gxm_minf(gxm_maxf((p[0] + 1.0f) * 0.5f * w, 0.0f), w), y = gxm_minf(gxm_maxf((1.0f - p[1]) * 0.5f * h, 0.0f), h);
+        x0 = gxm_minf(x0, x), x1 = gxm_maxf(x1, x), y0 = gxm_minf(y0, y), y1 = gxm_maxf(y1, y);
+    }
+    return x0 >= (float)box[0] && y0 >= (float)box[1] && x1 <= (float)box[2] && y1 <= (float)box[3];
+}
+
 /* The most boxes a GxmBoxes set holds, and the most cells gxm_boxes_add checks: past them, a set holds nothing. */
 #define GXM_BOXES 64
 #define GXM_BOXES_CELLS 1024

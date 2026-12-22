@@ -212,7 +212,7 @@ static int in_source(const SceGxmProgram *p, const char *name)
     return 0;
 }
 /* The resource index: a sampler's texture unit, a uniform's first word in the default buffer. */
-static SceGxmProgramParameter kParameters[] = {{"tex", 0}, {"stampTex", 1}, {"dualTex", 1}, {"fogColour", 0}, {"test", 4}, {"fix", 5}, {"u", 0}, {"position", 0},
+static SceGxmProgramParameter kParameters[] = {{"tex", 0}, {"stampTex", 1}, {"dualTex", 1}, {"fogColour", 0}, {"flash", 0}, {"test", 4}, {"fix", 5}, {"u", 0}, {"position", 0},
     {"normal", 1}, {"uv", 2}, {"prelit", 3}, {"boneIndex", 4}, {"boneWeight", 5}, {"uv2", 6}, {"colour", 7}, {"fog", 8}, {"stampColour", 9}, {"stampUv", 10}};
 const SceGxmProgramParameter *sceGxmProgramFindParameterByName(const SceGxmProgram *program, const char *name)
 {
@@ -265,7 +265,7 @@ int sceGxmShaderPatcherCreateFragmentProgram(SceGxmShaderPatcher *s, SceGxmShade
     SceGxmFragmentProgram *p = calloc(1, sizeof *p);
     p->id = hash(2, source, strlen((const char *)source));
     if (blend != NULL) p->id = hash(p->id, blend, sizeof *blend);
-    p->uniforms = in_source(source, "fogColour") || in_source(source, "test") || in_source(source, "fix");
+    p->uniforms = in_source(source, "fogColour") || in_source(source, "flash") || in_source(source, "test") || in_source(source, "fix");
     p->texture[0] = in_source(source, "tex");
     p->texture[1] = in_source(source, "stampTex") || in_source(source, "dualTex");
     *out = p;

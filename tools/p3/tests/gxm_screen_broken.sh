@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gxm_screen_broken.sh: gxm_screen_test must fail for cover.h's gxm_clip_outside with any one of these wrong. Run from the repository's root.
+# gxm_screen_broken.sh: gxm_screen_test must fail for cover.h's gxm_clip_outside or gxm_box_holds with any one of these wrong. Run from the repository's root.
 set -euo pipefail
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # name @ the text in cover.h from gxm_clip_outside on @ what replaces its first match
@@ -14,6 +14,14 @@ variants=(
   "the last vertex unread@k < count@k + 1 < count"
   "the first vertex alone@k * stride@0 * stride"
   "any side for each vertex@unsigned outside = 15u;@unsigned outside = 31u;"
+  "x not cut to the target@gxm_minf(gxm_maxf((p[0] + 1.0f) * 0.5f * w, 0.0f), w)@(p[0] + 1.0f) * 0.5f * w"
+  "y not turned over@(1.0f - p[1]) * 0.5f * h@(p[1] + 1.0f) * 0.5f * h"
+  "the left edge free@x0 >= (float)box[0] && @"
+  "the top edge free@y0 >= (float)box[1] && @"
+  "the right edge free@x1 <= (float)box[2] && @"
+  "the bottom edge free@ && y1 <= (float)box[3]@"
+  "the right edge a pixel late@x1 <= (float)box[2]@x1 <= (float)box[2] + 1.0f"
+  "the sides swapped@x1 <= (float)box[2] && y1 <= (float)box[3]@x1 <= (float)box[3] && y1 <= (float)box[2]"
 )
 check() {
     local dir="$work/$1" name from to
