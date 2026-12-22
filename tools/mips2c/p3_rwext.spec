@@ -229,7 +229,6 @@ func 00461d00
 func 00461ea0
 func 00463490
 func 00463b20
-func 00461900
 # the triangle callbacks of the collision walks are called (a0, a1, a2, f12): intersection/context, record, data, distance (an i386 callee reads (int, ptr, int, float))
 icall 004632f8 i ipif
 icall 00462b48 i ipif
