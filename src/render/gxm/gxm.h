@@ -38,6 +38,8 @@ int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source);
  * surface as a PNG (0 on success); wait for the GPU and the display queue to go idle (before the process exits). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
  * frames (GPU and render-thread times). gpuSlow: P3VITA_DIAG=gpuslow, the timing and a `p3gxm: gpuslow` line per slow frame naming its
  * `flip` (the game's flip number), and a summary at close. */
+/* Called when a shader is not in the cache and there is no compiler to make it; NULL (the replay tools): the caller fails with a log line. */
+extern void (*p3gxm_no_compiler)(void);
 int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits);
 void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip);
 int p3gxm_live_shot(const char *path);

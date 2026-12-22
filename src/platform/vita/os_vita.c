@@ -24,6 +24,7 @@
 #include "heartbeat_vita.h"
 #include "log_vita.h"
 #include "memory_vita.h"
+#include "message_vita.h"
 #include "p4pc/os.h"
 #include "power_vita.h"
 #include "pmu_diag_vita.h"
@@ -173,6 +174,10 @@ int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
         fprintf(stderr, "p3vita: kuKernelAllocMemBlock at 0x%08x: 0x%08x (is kubridge.skprx under *KERNEL in config.txt? another base: -DP4_GUEST_FIXED_BASE=0xA0000000)\n",
                 (unsigned)addr, (unsigned)block);
         *why = "kubridge could not map the guest block at the fixed base";
+        if (block == 0 || block == -1) { /* what the import's stub answers when no kubridge is loaded: 0 in Vita3K, -1 on hardware */
+            p3vita_message("The kubridge plugin is not running. The game can't start without it.\n\nThe file goes here:\nux0:tai/kubridge.skprx\n\nAdd this line under *KERNEL in "
+                           "ux0:tai/config.txt (or ur0:tai/config.txt, if that is the one your Vita uses), then restart the console:\nux0:tai/kubridge.skprx");
+        }
         return -1;
     }
     fprintf(stderr, "p3vita: memory: guest block 0x%08x-0x%08x (%u MiB) through kubridge, free user RW %u KiB\n", (unsigned)addr, (unsigned)(addr + size),

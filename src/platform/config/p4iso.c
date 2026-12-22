@@ -27,6 +27,11 @@
 #include "p4pc/os.h"
 #ifdef __vita__
 #include "../vita/log_vita.h"
+#include "../vita/message_vita.h"
+/* Where a Vita player puts the disc image: there is no file dialog to ask with, so a first start must find it without a settings file. */
+#define DEFAULT_ISO "ux0:data/Orpheus/Persona3FES/p3fes.iso"
+#else
+#define DEFAULT_ISO NULL
 #endif
 
 #define ELF_NAME P4_GAME_ELF
@@ -115,7 +120,11 @@ static void show_problem(const char *text)
 {
     fprintf(stderr, "p4pc: %s\n", text);
     if (p4cfg_player_run()) {
+#ifdef __vita__
+        p3vita_message(text);
+#else
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Persona 3 FES", text, NULL);
+#endif
     }
 }
 
@@ -370,13 +379,19 @@ int p4iso_prepare(char *elf, size_t cap)
     p4cfg_load();
     iso = p4_host_getenv("P4PC_ISO");
     if (iso == NULL || iso[0] == '\0') {
-        iso = p4cfg_str("game.iso", NULL);
+        iso = p4cfg_str("game.iso", DEFAULT_ISO);
         if (iso != NULL) {
             P4DiscReport report;
 
             if (p4iso_check(iso, &report) != 0) {
                 char msg[1200];
 
+#ifdef __vita__
+                snprintf(msg, sizeof msg, "The game needs the disc image of your own " P4_GAME_TITLE " (" P4_GAME_REGION ") disc (" P4_GAME_SERIAL "). %s\n\nThe file goes here:\n%s",
+                         report.status == P4_DISC_UNREADABLE ? "It is missing or can't be read." : report.message, iso);
+                show_problem(msg);
+                return -1;
+#endif
                 snprintf(msg, sizeof msg, "The disc image in the settings can't be used. %s\n\nThe file: %s", report.message, iso);
                 show_problem(msg);
                 iso = NULL;

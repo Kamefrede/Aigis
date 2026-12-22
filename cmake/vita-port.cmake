@@ -10,6 +10,9 @@ set_target_properties(p3port PROPERTIES P4_VITA_GCC ON C_COMPILER_LAUNCHER "sh;$
 target_sources(p3port PRIVATE src/platform/vita/unported.c src/platform/vita/posix_unported.c src/platform/vita/printf_vita.c)
 # orpheus.log through a ring and a writer thread, so a printing thread never waits for the card (log_vita.h).
 target_sources(p3port PRIVATE src/platform/vita/log_vita.c)
+# The screen that tells a player why the game cannot run (message_vita.h), with the font of VitaSDK's debug screen sample.
+target_sources(p3port PRIVATE src/platform/vita/message_vita.c)
+target_include_directories(p3port PRIVATE "${VITASDK}/share/gcc-arm-vita-eabi/samples/common")
 # The ARM coroutine switch, which carries the thread's stack bounds (coro_vita.c).
 target_sources(p3port PRIVATE src/platform/vita/coro_vita.c)
 # The movie decoders read FFmpeg's structs, and FFmpeg is built with 4-byte enums (tools/p3vita/build-ffmpeg.sh): they are too. Only ints cross from them to the rest

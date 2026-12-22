@@ -347,6 +347,7 @@ static SceShaccCgSourceFile *open_source(const char *name, const SceShaccCgSourc
 }
 
 static int sCompilerLoaded;
+void (*p3gxm_no_compiler)(void);
 
 static void load_compiler(void)
 {
@@ -364,6 +365,7 @@ static void load_compiler(void)
         }
         say("p3replay: no shader compiler at %s (0x%08x)\n", paths[i], (unsigned)id);
     }
+    if (p3gxm_no_compiler != NULL) p3gxm_no_compiler();
 }
 
 static uint32_t fnv1a(const char *s)

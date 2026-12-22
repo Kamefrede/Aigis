@@ -10,6 +10,7 @@
 
 #include "../../platform/diag/p4diag.h"
 #include "../../platform/vita/diag_vita.h"
+#include "../../platform/vita/message_vita.h"
 #include "../../platform/vita/pmu_diag_vita.h"
 #include "gxm.h"
 
@@ -31,11 +32,19 @@ static char sShotPath[256];
 static volatile int sShotAsked, sShotDone;
 static uint32_t sShotFlip; /* the flip the shot was asked on: the shot is that flip, as Linux captures the next present */
 
+static void no_compiler(void)
+{
+    p3vita_message("The shader compiler libshacccg.suprx is missing or can't be loaded. The game needs it to prepare its graphics on the first start.\n\n"
+                   "The file goes here:\nur0:data/libshacccg.suprx\n\nThe homebrew ShaRKBR33D installs it.");
+    sceKernelExitProcess(1);
+}
+
 static int render_thread(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
     unsigned read = 0;
+    p3gxm_no_compiler = no_compiler;
     p3gxm_live_open(p3vita_diag("gpu"), p3vita_diag("gpuslow"), p3vita_diag("waits"));
     for (;;) {
         sceKernelWaitSema(sFull, 1, NULL);
