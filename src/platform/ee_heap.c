@@ -2983,11 +2983,72 @@ static void heap_zero_from(uint32_t p, uint32_t from) {
     if (usable > from) memset(P4_G2H(p + from), 0, usable - from);
 }
 
-/* The two commonest ways of heap_0043ef80 (_malloc_r) to a small block, with the same writes: a chunk of exactly that size from its bin, or the front of the
- * last chunk a split left over; `usable` is heap_usable of it. 0, with nothing written, when neither has it and heap_0043ef80 must look further. Battle flip 1193 allocates 2,490
- * blocks, nine in ten of them from the last remainder. */
+/* heap_0043ef80 (_malloc_r) for a small block, with the same writes, as long as the heap need not grow: a chunk of exactly that size from its bin, the last
+ * chunk a split left over, the front of a chunk from a larger bin, or the front of the top chunk. 0 when the heap must grow or the block is large. What it
+ * wrote by then is what heap_0043ef80 writes first, so that one goes on from there to the same heap. `usable` is heap_usable of the block. Battle flip 1193
+ * allocates 2,409 blocks. With only the first two ways 1,763 small ones went to heap_0043ef80, most of them for the top chunk. */
 enum { HEAP_ARENA = 0x00782EC0, HEAP_BINS = HEAP_ARENA + 128, HEAP_LAST_REMAINDER = HEAP_ARENA + 136, HEAP_LOCK_COUNT = HEAP_ARENA + 1240, HEAP_LOCK_STATE = HEAP_ARENA + 1244 };
+enum { HEAP_BIN_BLOCKS = HEAP_BINS + 4, HEAP_TOP = HEAP_BINS + 8, BINS_PER_BLOCK = 4, BIN_BYTES = 8, LAST_SMALL_BIN = 63 };
 enum { CHUNK_SIZE = 4, CHUNK_FORWARD = 8, CHUNK_BACK = 12, CHUNK_USER = 8, CHUNK_MINIMUM = 16, CHUNK_IN_USE = 1, SMALL_CHUNKS_END = 504 };
+
+static uint32_t heap_chunk_bytes(uint32_t chunk) { return heap_load32(chunk + CHUNK_SIZE) & ~3u; }
+
+static void heap_unlink(uint32_t chunk)
+{
+    const uint32_t back = heap_load32(chunk + CHUNK_BACK), forward = heap_load32(chunk + CHUNK_FORWARD);
+    heap_store32(back + CHUNK_FORWARD, forward);
+    heap_store32(forward + CHUNK_BACK, back);
+}
+
+static void heap_mark_in_use(uint32_t chunk, uint32_t bytes)
+{
+    const uint32_t next = chunk + bytes;
+    heap_store32(next + CHUNK_SIZE, heap_load32(next + CHUNK_SIZE) | CHUNK_IN_USE);
+}
+
+static void heap_split_to_remainder(uint32_t chunk, uint32_t bytes, uint32_t wanted)
+{
+    const uint32_t rest = chunk + wanted, left = bytes - wanted;
+    heap_store32(chunk + CHUNK_SIZE, wanted | CHUNK_IN_USE);
+    heap_store32(HEAP_LAST_REMAINDER + CHUNK_FORWARD, rest);
+    heap_store32(HEAP_LAST_REMAINDER + CHUNK_BACK, rest);
+    heap_store32(rest + CHUNK_FORWARD, HEAP_LAST_REMAINDER);
+    heap_store32(rest + CHUNK_BACK, HEAP_LAST_REMAINDER);
+    heap_store32(rest + CHUNK_SIZE, left | CHUNK_IN_USE);
+    heap_store32(rest + left, left);
+}
+
+static void heap_put_in_small_bin(uint32_t chunk, uint32_t bytes)
+{
+    const uint32_t bin = HEAP_BINS + bytes, first = heap_load32(bin + CHUNK_FORWARD);
+    heap_store32(HEAP_BIN_BLOCKS, heap_load32(HEAP_BIN_BLOCKS) | 1u << (bytes / BIN_BYTES / BINS_PER_BLOCK));
+    heap_store32(chunk + CHUNK_BACK, bin);
+    heap_store32(chunk + CHUNK_FORWARD, first);
+    heap_store32(first + CHUNK_BACK, chunk);
+    heap_store32(bin + CHUNK_FORWARD, chunk);
+}
+
+/* The last chunk of the first bin that is not empty from `index` on, or 0. A block without one loses its bit, as in retail: the only bin of it that is not
+ * looked at is the one of the wanted size, which is empty. */
+static uint32_t heap_larger_bin_chunk(uint32_t index)
+{
+    uint32_t blocks = heap_load32(HEAP_BIN_BLOCKS);
+
+    for (uint32_t block = 1u << index / BINS_PER_BLOCK; block != 0 && block <= blocks; block <<= 1) {
+        const uint32_t next_index = (index | (BINS_PER_BLOCK - 1)) + 1;
+        if (blocks & block) {
+            const uint32_t step = index < LAST_SMALL_BIN ? 2 : 1; /* small chunks are multiples of 16 bytes */
+            for (; index < next_index; index += step) {
+                const uint32_t bin = HEAP_BINS + index * BIN_BYTES, chunk = heap_load32(bin + CHUNK_BACK);
+                if (chunk != bin) return chunk;
+            }
+            blocks &= ~block;
+            heap_store32(HEAP_BIN_BLOCKS, blocks);
+        }
+        index = next_index;
+    }
+    return 0;
+}
 
 static uint32_t heap_malloc_small(uint32_t size, uint32_t *usable)
 {
@@ -2998,24 +3059,39 @@ static uint32_t heap_malloc_small(uint32_t size, uint32_t *usable)
     const uint32_t bin = HEAP_BINS + wanted;
     uint32_t chunk = heap_load32(bin + CHUNK_BACK);
     if (chunk != bin) {
-        const uint32_t back = heap_load32(chunk + CHUNK_BACK), forward = heap_load32(chunk + CHUNK_FORWARD);
-        const uint32_t next = chunk + (heap_load32(chunk + CHUNK_SIZE) & ~3u);
-        heap_store32(back + CHUNK_FORWARD, forward);
-        heap_store32(forward + CHUNK_BACK, back);
-        heap_store32(next + CHUNK_SIZE, heap_load32(next + CHUNK_SIZE) | CHUNK_IN_USE);
-    } else {
-        chunk = heap_load32(HEAP_LAST_REMAINDER + CHUNK_FORWARD);
-        const uint32_t available = heap_load32(chunk + CHUNK_SIZE) & ~3u;
-        if (chunk == HEAP_LAST_REMAINDER || (int32_t)(available - wanted) < CHUNK_MINIMUM) return 0;
-        const uint32_t rest = chunk + wanted, left = available - wanted;
-        heap_store32(chunk + CHUNK_SIZE, wanted | CHUNK_IN_USE);
-        heap_store32(HEAP_LAST_REMAINDER + CHUNK_FORWARD, rest);
-        heap_store32(HEAP_LAST_REMAINDER + CHUNK_BACK, rest);
-        heap_store32(rest + CHUNK_FORWARD, HEAP_LAST_REMAINDER);
-        heap_store32(rest + CHUNK_BACK, HEAP_LAST_REMAINDER);
-        heap_store32(rest + CHUNK_SIZE, left | CHUNK_IN_USE);
-        heap_store32(rest + left, left);
+        heap_unlink(chunk);
+        heap_mark_in_use(chunk, wanted);
+        goto taken;
     }
+    chunk = heap_load32(HEAP_LAST_REMAINDER + CHUNK_FORWARD);
+    if (chunk != HEAP_LAST_REMAINDER) {
+        const uint32_t bytes = heap_chunk_bytes(chunk);
+        if ((int32_t)(bytes - wanted) >= CHUNK_MINIMUM) {
+            heap_split_to_remainder(chunk, bytes, wanted);
+            goto taken;
+        }
+        heap_store32(HEAP_LAST_REMAINDER + CHUNK_FORWARD, HEAP_LAST_REMAINDER);
+        heap_store32(HEAP_LAST_REMAINDER + CHUNK_BACK, HEAP_LAST_REMAINDER);
+        if (bytes == wanted) {
+            heap_mark_in_use(chunk, bytes);
+            goto taken;
+        }
+        heap_put_in_small_bin(chunk, bytes);
+    }
+    /* what a bin from here on holds is at least 16 bytes longer than wanted, so it is always split */
+    chunk = heap_larger_bin_chunk(wanted / BIN_BYTES + 2);
+    if (chunk != 0) {
+        heap_unlink(chunk);
+        heap_split_to_remainder(chunk, heap_chunk_bytes(chunk), wanted);
+        goto taken;
+    }
+    chunk = heap_load32(HEAP_TOP);
+    const int32_t left = (int32_t)(heap_chunk_bytes(chunk) - wanted);
+    if (left < CHUNK_MINIMUM) return 0;
+    heap_store32(chunk + CHUNK_SIZE, wanted | CHUNK_IN_USE);
+    heap_store32(HEAP_TOP, chunk + wanted);
+    heap_store32(chunk + wanted + CHUNK_SIZE, (uint32_t)left | CHUNK_IN_USE);
+taken:
     /* what taking and releasing the allocator's lock (heap_0043fa88, heap_0043fae0) leaves behind; the interrupt state ends as it was */
     if (QueryIntrContext() != 1 && heap_load32(HEAP_LOCK_COUNT) == 0) heap_store32(HEAP_LOCK_STATE, 0);
     *usable = wanted - 4u;
