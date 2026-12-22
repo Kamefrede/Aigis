@@ -801,7 +801,7 @@ class Capture:
             uv = [struct.unpack_from("<2f", data, verts + i * vsize + 32) for i in range(vc)]
             alpha = [f32(f32(struct.unpack_from("<f", data, verts + i * vsize + 28)[0]) * f32(mat[3])) for i in range(vc)]
             raster = r if d.textured and isinstance(r, Raster) else None
-            if raster is not None and prim == 4 and all(p[3] > 0.0 for p in pos):
+            if raster is not None and prim == 4 and all(pos[i][3] > 0.0 for i in idx):
                 d.texel_spans = texel_spans(triangle_corners(prim, idx), pos, uv, raster.width, raster.height, tsize)
             d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
             if prim == 4 and raster is not None and getattr(raster, "edge_clear", False) and d.blend == 1 and not d.depthWrite and not d.date \
