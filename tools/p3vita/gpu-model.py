@@ -339,6 +339,7 @@ class Draw:
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh: a bucket wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
+        self.strip_colours = None  # Im strip or fan: the colour at each of its indices, for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
         self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
         self.cut_runs = None  # cut_cells' runs as triangle ranges (first, end) of the draw
@@ -572,13 +573,15 @@ class Capture:
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
         d.im_order = (prim, tuple(idx), tuple(tuple(p) for p in pos))
+        cols = []
+        for i in range(vc):
+            f = struct.unpack_from("<12f", data, verts + i * vsize)
+            c = (f[8] / 255.0, f[9] / 255.0, f[10] / 255.0, f[11] / 255.0) if tag == 9 else f[4:8]
+            cols.append([c[k] * mat[k] for k in range(4)])
         if prim == 4:
-            cols = []
-            for i in range(vc):
-                f = struct.unpack_from("<12f", data, verts + i * vsize)
-                c = (f[8] / 255.0, f[9] / 255.0, f[10] / 255.0, f[11] / 255.0) if tag == 9 else f[4:8]
-                cols.append([c[k] * mat[k] for k in range(4)])
             d.im_list = (idx, pos, tsize, cols)
+        elif prim in (5, 6):
+            d.strip_colours = [cols[i] for i in idx]
         if tag == 9 and prim != 1:
             # gxm.c clip_to_support's inputs: each vertex's target pixel and texture coordinates as the GPU gets them (keep_attribute_field:
             # a vertex cell_edge moved takes the coordinates of its first triangle with an area where it now lies), the triangles' corners,
@@ -1465,14 +1468,20 @@ def box_union(box, add):
 
 def drop_unseen(d):
     """gxm.c drop_unseen: an Im triangle list whose alpha nothing reads, writing no depth, keeps only the triangles that can change a colour
-    (d.seen): one whose three vertices have alpha 0 changes none under blends 1, 2 and 4, one whose three have colour 0 (fog off) none under
+    (d.seen; a strip or a fan is kept or left out whole): one whose three vertices have alpha 0 changes none under blends 1, 2 and 4, one whose three have colour 0 (fog off) none under
     2, 3, 4 and 9."""
     d.seen = None
     no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2] if not d.date else 0
-    if d.im_list is None or (d.depthWrite and not no_depth_write) or d.date or d.feedback or d.cut:
+    if (d.depthWrite and not no_depth_write) or d.date or d.feedback or d.cut:
         return
     by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
     if not by_alpha and not by_colour:
+        return
+    if d.strip_colours is not None:
+        if (by_alpha and all(c[3] == 0.0 for c in d.strip_colours)) or (by_colour and all(c[k] == 0.0 for c in d.strip_colours for k in range(3))):
+            d.seen, d.seen_indices, d.seen_dropped = [], 0, len(d.triangles)
+        return
+    if d.im_list is None:
         return
     idx, pos, tsize, cols = d.im_list
     kept = []

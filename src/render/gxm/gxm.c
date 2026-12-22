@@ -2558,16 +2558,29 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
  * depth: under a blend weighing the source by As ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As), a triangle whose three vertices have
  * alpha 0 has As 0 at every fragment, whatever the texel; under Cs * As + Cd, Cd - Cs * As, Cs + Cd and Cd - Cs, one whose three vertices
  * have colour 0 has Cs 0 (with fog off: fog moves Cs toward the fog colour). The title's and the menu's fades draw such triangles over the
- * whole screen. */
+ * whole screen. A strip or a fan is left out only whole: the High Priestess' fight adds a light over the screen as 56 strips of two
+ * triangles, 30 of them black. */
 static void drop_unseen(Draw *d)
 {
-    if ((d->kind != IM2D && d->kind != IM3D) || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || d->depthWrite || d->date || d->feedback ||
-        d->clip != CLIP_NONE)
-        return;
+    if ((d->kind != IM2D && d->kind != IM3D) || d->depthWrite || d->date || d->feedback || d->clip != CLIP_NONE) return;
     const int byAlpha = d->blend == 1 || d->blend == 2 || d->blend == 4;
     const int byColour = (d->blend == 2 || d->blend == 3 || d->blend == 4 || d->blend == 9) && !d->fog;
     if (!byAlpha && !byColour) return;
     const ImVertex *v = d->vertices;
+    if (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP || d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN) {
+        int noAlpha = 1, noColour = 1;
+        for (uint32_t k = 0; k < d->indexCount && (noAlpha || noColour); k++) {
+            const float *c = v[d->indices[k]].col;
+            noAlpha &= c[3] == 0.0f;
+            noColour &= c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f;
+        }
+        if ((byAlpha && noAlpha) || (byColour && noColour)) {
+            d->seen = d->indices;
+            d->seenCount = 0;
+        }
+        return;
+    }
+    if (d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES) return;
     uint16_t *seen = frame_alloc(d->indexCount * sizeof *seen);
     uint32_t count = 0;
     for (uint32_t t = 0; t + 3u <= d->indexCount; t += 3u) {
@@ -3182,7 +3195,7 @@ static int read_capture(const uint8_t *data, size_t size)
         alone += d->alphaAlone;
         unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
         thinned += d->seen != NULL;
-        if (d->seen != NULL) dropped += (d->indexCount - d->seenCount) / 3u;
+        if (d->seen != NULL) dropped += triangle_count(d->primitive, d->indexCount) - d->seenCount / 3u;
         cut += d->cellRuns != 0;
         restored += d->restoreAlpha;
     }
