@@ -945,8 +945,8 @@ static const char kDateSource[] =
     "    col = (unsigned char4)float4(rgb + 0.5f, f * 255.0f + 0.5f);\n"
     "}\n";
 
-/* A cut fused pair adding Cs * Ad with the one-colour flash that adds over the whole screen after it (fold_flashes), as one draw inside the
- * stamp's support: Cs * Ad + flash, blended ONE, ONE (Draw.blend 3), and the flash's alpha, which it wrote last. flash holds the flash's
+/* A fused pair adding Cs * Ad with the one-colour flash that adds over the whole screen after it (fold_flashes), as one draw, inside the
+ * stamp's support when the pair is cut: Cs * Ad + flash, blended ONE, ONE (Draw.blend 3), and the flash's alpha, which it wrote last. flash holds the flash's
  * colour times its alpha, and its alpha. The sum rounds to a byte once instead of twice: a pixel may differ by one level. */
 static const char kFlashSource[] =
     "half4 main(half4 col : TEXCOORD2, half4 stampCol : TEXCOORD4, float2 stampUv : TEXCOORD3, float2 uv : TEXCOORD0,\n"
@@ -2338,6 +2338,10 @@ static void cut_to_bucket_box(Draw *d, const float bucket[6])
 {
     float seen[4];
     if (!gxm_box_seen(bucket, bucket + 3, d->bones, d->u, seen)) return;
+    if (seen[0] > seen[2]) {
+        memset(d->box, 0, sizeof d->box);
+        return;
+    }
     unsigned width, height;
     target_size(d->pass, &width, &height);
     const uint16_t box[4] = {box_edge(seen[0], (float)width, -1.0f), box_edge(-seen[3], (float)height, -1.0f), /* the viewport flips y */
@@ -3023,6 +3027,15 @@ static void box_union(uint16_t box[4], const uint16_t add[4])
     }
 }
 
+/* Every triangle of the draw is left out (drop_unseen, join_flashes). */
+static int wholly_unseen(const Draw *d) { return d->seen != NULL && d->seenCount == 0; }
+
+static void leave_out(Draw *d)
+{
+    d->seen = d->indices;
+    d->seenCount = 0;
+}
+
 /* Draw d's alpha writes, then its reads, into what the draws from d on read of the alpha before d. */
 static void alpha_ahead(AlphaAhead *a, const Draw *d)
 {
@@ -3049,6 +3062,7 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     }
     /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments), and so does an Im draw
      * blended by Ad, other than a stamp's layer (im_box); a mesh draw blended by Ad wherever it lands. */
+    if (d->date && wholly_unseen(d)) return;
     const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
     if (!readsBox && !reads_dest_alpha(d)) return;
     const uint16_t *read = readsBox ? d->box : whole;
@@ -3085,16 +3099,14 @@ static void drop_unseen_sprites(Draw *d, int byAlpha, int byColour)
  * alpha 0 has As 0 at every fragment, whatever the texel; under Cs * As + Cd, Cd - Cs * As, Cs + Cd and Cd - Cs, one whose three vertices
  * have colour 0 has Cs 0 (with fog off: fog moves Cs toward the fog colour). The title's and the menu's fades draw such triangles over the
  * whole screen. A strip or a fan is left out only whole: the High Priestess' fight adds a light over the screen as 56 strips of two
- * triangles, 30 of them black. So is a mesh, by its alpha: a late fight's spell keeps a faded-out mesh of 56 triangles over the screen. */
+ * triangles, 30 of them black. So is a mesh, by its alpha: a late fight's spell keeps a faded-out mesh of 56 triangles over the screen, and a
+ * party member behind the camera a faded-out shadow, whose stencil seed shaded every pixel of it. */
 static void drop_unseen(Draw *d)
 {
-    if (d->kind == CLEAR || d->depthWrite || d->date || d->clip != CLIP_NONE) return;
+    if (d->kind == CLEAR || d->depthWrite || (d->date && d->kind != MESH) || d->clip != CLIP_NONE) return;
     const int byAlpha = d->blend == 1 || d->blend == 2 || d->blend == 4;
     if (d->kind == MESH) {
-        if (byAlpha && d->noAlpha) {
-            d->seen = d->indices;
-            d->seenCount = 0;
-        }
+        if (byAlpha && d->noAlpha) leave_out(d);
         return;
     }
     const int byColour = (d->blend == 2 || d->blend == 3 || d->blend == 4 || d->blend == 9) && !d->fog;
@@ -3107,10 +3119,7 @@ static void drop_unseen(Draw *d)
             noAlpha &= c[3] == 0.0f;
             noColour &= c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f;
         }
-        if ((byAlpha && noAlpha) || (byColour && noColour)) {
-            d->seen = d->indices;
-            d->seenCount = 0;
-        }
+        if ((byAlpha && noAlpha) || (byColour && noColour)) leave_out(d);
         return;
     }
     if (d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES) return;
@@ -3702,11 +3711,11 @@ static void fuse_pairs(void)
     }
 }
 
-/* 1 when the draw adds one colour times one alpha to every pixel of its target and does nothing else. */
+/* 1 when the draw adds one colour, times one alpha or as it is (join_flashes), to every pixel of its target and does nothing else. */
 static int one_colour_flash(const Draw *d)
 {
-    if (d->kind != IM2D || d->blend != 2 || d->mask != SCE_GXM_COLOR_MASK_ALL || d->testMode != ALPHA_TEST_OFF || d->depthTest || d->depthWrite ||
-        d->date || d->fog || d->fix != 1.0f || textured(&d->texture) || d->seen != NULL)
+    if (d->kind != IM2D || (d->blend != 2 && d->blend != 3) || d->mask != SCE_GXM_COLOR_MASK_ALL || d->testMode != ALPHA_TEST_OFF || d->depthTest ||
+        d->depthWrite || d->date || d->fog || d->fix != 1.0f || textured(&d->texture) || d->seen != NULL)
         return 0;
     const ImVertex *v = d->vertices;
     for (uint32_t k = 1; k < d->vertexBytes / sizeof *v; k++)
@@ -3717,22 +3726,67 @@ static int one_colour_flash(const Draw *d)
     return quad_pixels(d, box) && box[0] == 0 && box[1] == 0 && box[2] == width && box[3] == height;
 }
 
-/* Marks each flash that the cut fused pair just before it can add (kFlashSource): the pair adds a textured layer, untested, over every pixel of
- * its stamp's support, so the flash itself is left to draw outside that support alone. */
+/* What a flash adds to each colour, and the alpha it writes. */
+static void flash_colour(const Draw *flash, float colour[4])
+{
+    const float *c = ((const ImVertex *)flash->vertices)->col;
+    for (int k = 0; k < 3; k++) colour[k] = flash->blend == 3 ? c[k] : c[k] * c[3];
+    colour[3] = c[3];
+}
+
+/* The later of two flashes adds both colours: the target clamps the sum either way, and one rounding for two may differ by a level. 0 with
+ * no memory left. */
+static int join_flash(const Draw *first, Draw *flash)
+{
+    ImVertex *v = frame_alloc(flash->vertexBytes);
+    if (v == NULL) return 0;
+    memcpy(v, flash->vertices, flash->vertexBytes);
+    float a[4], b[4];
+    flash_colour(first, a);
+    flash_colour(flash, b);
+    for (uint32_t i = 0; i < flash->vertexBytes / sizeof *v; i++)
+        for (int k = 0; k < 3; k++) v[i].col[k] = gxm_minf(a[k] + b[k], 1.0f);
+    flash->vertices = v;
+    flash->blend = 3;
+    return 1;
+}
+
+/* Joins each flash to the next one of its target when nothing but fused pairs that add (and clears of depth) are drawn between: they add in
+ * any order, and none reads the alpha the first flash writes, which the next writes over. */
+static void join_flashes(void)
+{
+    Draw *held = NULL;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        Draw *d = &sDraws[i];
+        if (d->kind == CLEAR && d->mask == SCE_GXM_COLOR_MASK_NONE) continue;
+        if (one_colour_flash(d)) {
+            if (held != NULL && held->pass == d->pass && join_flash(held, d)) leave_out(held);
+            held = d;
+        } else if (!(d->fused == FUSED_STAMP || (d->fused == FUSED_LAYER && d->blend == 7)) || (held != NULL && held->pass != d->pass)) {
+            held = NULL;
+        }
+    }
+}
+
+/* Marks each flash that the fused pair just before it can add (kFlashSource): the pair adds a textured layer, untested, over every pixel of
+ * its stamp's support when it is cut, so the flash itself is left to draw outside that support alone, or over the whole target, when none
+ * of the flash is left. */
 static void fold_flashes(void)
 {
+    join_flashes();
     for (unsigned i = 1; i < sDrawCount; i++) {
         Draw *flash = &sDraws[i];
         const Draw *layer = &sDraws[i - 1];
-        if (layer->fused != FUSED_LAYER || layer->clip != CLIP_LAYER || layer->blend != 7 || layer->pass != flash->pass || layer->depthTest ||
-            layer->fog || layer->fix != 1.0f || !textured(&layer->texture) || !one_colour_flash(flash))
+        if (layer->fused != FUSED_LAYER || layer->blend != 7 || layer->pass != flash->pass || layer->depthTest || layer->fog || layer->fix != 1.0f ||
+            !textured(&layer->texture) || !one_colour_flash(flash))
             continue;
         const Draw *stamp = layer - 1;
         unsigned width, height;
         target_size(layer->pass, &width, &height);
         uint16_t box[4];
-        if (quad_pixels(layer, box) &&
-            gxm_box_holds(box, stamp->supportPolygon, sizeof *stamp->supportPolygon, stamp->supportCount, (float)width, (float)height))
+        if (!quad_pixels(layer, box)) continue;
+        if (layer->clip == CLIP_LAYER ? gxm_box_holds(box, stamp->supportPolygon, sizeof *stamp->supportPolygon, stamp->supportCount, (float)width, (float)height)
+                                      : box[0] == 0 && box[1] == 0 && box[2] == width && box[3] == height)
             flash->fused = FUSED_FLASH;
     }
 }
@@ -5455,21 +5509,20 @@ static void issue_fused(const Draw *layer, const void *stampStream, const SceGxm
     gxm_draw(layer->primitive, indices, count);
 }
 
-/* A cut fused pair with the flash after it (fold_flashes): the pair's draw adds the flash too, then the flash is drawn where the stencil does
- * not hold the pair's value. */
-static void issue_flash(const Draw *layer, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, const Draw *flash,
+/* A fused pair with the flash after it (fold_flashes): the pair's draw adds the flash too, then, when the pair is cut, the flash is drawn where
+ * the stencil does not hold the pair's value. */
+static void issue_flash(const Draw *layer, int cut, const void *stampStream, const SceGxmTexture *stampTexture, const void *indices, const Draw *flash,
                         const void *flashStream, const void *flashIndices)
 {
     if (stampStream == NULL) return;
-    const float *colour = ((const ImVertex *)flash->vertices)->col;
     sState.want.vp = sFusedVp;
     sState.want.stream[1] = stampStream;
     gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sFlash.stampTex), stampTexture);
     sState.want.fp = sFlashFp;
     sState.fragmentParameters = &sFlash.uniforms;
-    for (int c = 0; c < 3; c++) sState.want.fragment[c] = colour[c] * colour[3];
-    sState.want.fragment[3] = colour[3];
+    flash_colour(flash, sState.want.fragment);
     gxm_draw(layer->primitive, indices, layer->indexCount);
+    if (!cut) return;
 
     gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
     sState.want.vp = flash->vp;
@@ -5639,8 +5692,8 @@ static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4
 {
     memcpy(box, sDraws[first].box, 4 * sizeof *box);
     for (unsigned i = first + 1; i < drawn_end(); i++) {
-        if (left_out(i, pass, skip)) continue;
         const Draw *d = &sDraws[i];
+        if (left_out(i, pass, skip) || (d->date && wholly_unseen(d))) continue;
         if (!d->date) break;
         if (d->box[2] <= d->box[0] || d->box[3] <= d->box[1]) continue;
         if (box[2] <= box[0] || box[3] <= box[1]) {
@@ -7050,7 +7103,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         }
         Draw seenOnly;
         if (d->seen != NULL) {
-            if (d->seenCount == 0) continue;
+            if (wholly_unseen(d)) continue;
             seenOnly = *d;
             seenOnly.indices = d->seen;
             seenOnly.indexCount = d->seenCount;
@@ -7251,7 +7304,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         }
         Draw seenOnly;
         if (d->seen != NULL && everyDraw && !bench_draws_differ()) {
-            if (d->seenCount == 0) continue;
+            if (wholly_unseen(d)) continue;
             seenOnly = *d;
             seenOnly.indices = d->seen;
             seenOnly.indexCount = d->seenCount;
@@ -7391,9 +7444,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
             if (fusing && d->fused == FUSED_LAYER) {
-                const Draw *flash = cut && sFuse == FUSE_RAW && i + 1 < drawn_end() && sDraws[i + 1].fused == FUSED_FLASH ? &sDraws[i + 1] : NULL;
+                const Draw *flash = (cut || d->clip == CLIP_NONE) && sFuse == FUSE_RAW && i + 1 < drawn_end() && sDraws[i + 1].fused == FUSED_FLASH ? &sDraws[i + 1] : NULL;
                 if (flash != NULL) {
-                    issue_flash(d, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
+                    issue_flash(d, cut, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
                                 sBench.texture != NULL ? &sBench.texture[i - 1] : &sDraws[i - 1].texture, idx, flash,
                                 ring(&used, flash->vertices, flash->vertexBytes), ring(&used, flash->indices, flash->indexCount * 2));
                     i++;

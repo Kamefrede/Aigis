@@ -497,11 +497,32 @@ static inline int gxm_box_outside(const float lo[3], const float hi[3], const fl
     return gxm_lanes_any_above(least, gxm_lanes_mul(magnitude, gxm_lanes_all(1e-5f)));
 }
 
-/* Bounds on x / w and y / w (seen: least x, least y, most x, most y) of every point of the box [lo, hi], placed and seen as in
- * gxm_box_outside and with its allowance for the rounding: with every w above 0 the view keeps lines lines, so the box's points stay within
- * its corners. 0 when a corner may be at or behind the eye. */
+/* A corner of a box in clip space, x, y, z, w, and what each may be off by. */
+typedef struct {
+    float at[4], off[4];
+} GxmSeenCorner;
+
+/* Widens seen by a corner; 0 when it may be at or behind the eye. */
+static inline int gxm_corner_seen(const GxmSeenCorner *c, float seen[4])
+{
+    const float nearest = c->at[3] - c->off[3], farthest = c->at[3] + c->off[3];
+    if (!(nearest > 1e-6f)) return 0;
+    for (int a = 0; a < 2; a++) {
+        const float least = c->at[a] - c->off[a], most = c->at[a] + c->off[a];
+        seen[a] = gxm_minf(seen[a], gxm_minf(least / nearest, least / farthest));
+        seen[a + 2] = gxm_maxf(seen[a + 2], gxm_maxf(most / nearest, most / farthest));
+    }
+    return 1;
+}
+
+/* Bounds on x / w and y / w (seen: least x, least y, most x, most y) of every point of the box [lo, hi] past the near plane (z >= -w, as the
+ * GPU clips), placed and seen as in gxm_box_outside and with its allowance for the rounding: with every w above 0 the view keeps lines lines,
+ * so those points stay within the corners past the plane and the points where the box's edges cross it. seen is empty (least above most)
+ * when no point is past it. 0 when a corner may be at or behind the eye. */
 static inline int gxm_box_seen(const float lo[3], const float hi[3], const float rows[12], const float clip[16], float seen[4])
 {
+    GxmSeenCorner corner[8];
+    float past[8];
     seen[0] = seen[1] = INFINITY;
     seen[2] = seen[3] = -INFINITY;
     for (unsigned c = 0; c < 8u; c++) {
@@ -515,25 +536,36 @@ static inline int gxm_box_seen(const float lo[3], const float hi[3], const float
                 size[r] += fabsf(rows[r * 4 + k] * g[k]);
             }
         }
-        float least[3], most[3];
-        const int axis[3] = {0, 1, 3};
-        for (int a = 0; a < 3; a++) {
-            const float *row = clip + axis[a] * 4;
+        for (int a = 0; a < 4; a++) {
+            const float *row = clip + a * 4;
             float at = row[3], magnitude = fabsf(row[3]);
             for (int k = 0; k < 3; k++) {
                 at += row[k] * world[k];
                 magnitude += fabsf(row[k]) * size[k];
             }
-            least[a] = at - 1e-5f * magnitude;
-            most[a] = at + 1e-5f * magnitude;
+            corner[c].at[a] = at;
+            corner[c].off[a] = 1e-5f * magnitude;
         }
-        if (!(least[2] > 1e-6f)) return 0;
-        for (int a = 0; a < 2; a++) {
-            seen[a] = gxm_minf(seen[a], gxm_minf(least[a] / least[2], least[a] / most[2]));
-            seen[a + 2] = gxm_maxf(seen[a + 2], gxm_maxf(most[a] / least[2], most[a] / most[2]));
+        past[c] = corner[c].at[2] + corner[c].at[3] + 2.0f * (corner[c].off[2] + corner[c].off[3]);
+    }
+    for (unsigned c = 0; c < 8u; c++) {
+        if (past[c] >= 0.0f) {
+            if (!gxm_corner_seen(&corner[c], seen)) return 0;
+            continue;
+        }
+        for (unsigned side = 1; side < 8u; side <<= 1) {
+            const GxmSeenCorner *from = &corner[c], *to = &corner[c ^ side];
+            if (!(past[c ^ side] >= 0.0f)) continue;
+            const float along = past[c] / (past[c] - past[c ^ side]);
+            GxmSeenCorner cut;
+            for (int a = 0; a < 4; a++) {
+                cut.at[a] = from->at[a] + along * (to->at[a] - from->at[a]);
+                cut.off[a] = gxm_maxf(from->off[a], to->off[a]);
+            }
+            if (!gxm_corner_seen(&cut, seen)) return 0;
         }
     }
-    return isfinite(seen[0] + seen[1] + seen[2] + seen[3]);
+    return !isnan(seen[0] + seen[1]) && (seen[0] > seen[2] || isfinite(seen[0] + seen[1] + seen[2] + seen[3]));
 }
 
 /* The largest clip w of any point of the box [lo, hi], placed and seen as in gxm_box_outside and with its allowance for the rounding: a bound

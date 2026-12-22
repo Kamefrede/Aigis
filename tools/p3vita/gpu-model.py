@@ -1100,13 +1100,24 @@ def box_outside(box, rows, clip):
 def cut_to_bucket_box(box, bucket, rows, clip, size):
     """gxm.c cut_to_bucket_box: a rigid mesh draw's box cut to its bucket's corners as seen (cover.h gxm_box_seen)."""
     lo, hi = bucket
-    seen = []
+    corners, seen = [], []
     for c in range(8):
         g = [hi[k] if c >> k & 1 else lo[k] for k in range(3)]
         world = [rows[r][3] + sum(rows[r][k] * g[k] for k in range(3)) for r in range(3)]
         bulk = [abs(rows[r][3]) + sum(abs(rows[r][k] * g[k]) for k in range(3)) for r in range(3)]
-        x, y, w = ((row[3] + sum(row[k] * world[k] for k in range(3)), 1e-5 * (abs(row[3]) + sum(abs(row[k]) * bulk[k] for k in range(3))))
-                   for row in (clip[0], clip[1], clip[3]))
+        corners.append([(row[3] + sum(row[k] * world[k] for k in range(3)), 1e-5 * (abs(row[3]) + sum(abs(row[k]) * bulk[k] for k in range(3))))
+                        for row in clip])
+    before = [c[2][0] + c[3][0] + 2.0 * (c[2][1] + c[3][1]) for c in corners]
+    if min(before) < 0.0:
+        cut = []
+        for a, b in ((a, a | 1 << k) for k in range(3) for a in range(8) if not a >> k & 1):
+            if (before[a] < 0.0) != (before[b] < 0.0):
+                t = before[a] / (before[a] - before[b])
+                cut.append([(u[0] + t * (v[0] - u[0]), max(u[1], v[1])) for u, v in zip(corners[a], corners[b])])
+        corners = [c for c, d in zip(corners, before) if d >= 0.0] + cut
+        if not corners:
+            return (0, 0, 0, 0)
+    for x, y, _, w in corners:
         if not w[0] - w[1] > 1e-6:
             return box
         ends = (w[0] - w[1], w[0] + w[1])
@@ -1683,22 +1694,55 @@ def fuse_pairs(cap):
     fold_again(cap)
 
 
+def one_colour_flash(cap, d):
+    """gxm.c one_colour_flash."""
+    w, h = size = cap.targets[d.target]
+    return d.kind == IM2D and d.blend == 2 and d.mask_all and not (d.depthTest or d.depthWrite or d.date or d.fog or d.textured) and d.fix == 1.0 and \
+        alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] == 0 and d.seen is None and \
+        len(set(map(tuple, d.strip_colours or d.im_list[3]))) == 1 and rect_pixels(d, size) == (0, 0, w, h)
+
+
+def folding_layer(cap, n):
+    """gxm.c fold_flashes: draw n is the layer of a fused pair kFlashSource can draw: it adds a texture times its stamp's alpha, untested."""
+    d = cap.draws[n]
+    return d.fused and d.after_stamp and d.blend == 7 and not d.depthTest and not d.fog and d.fix == 1.0 and d.textured
+
+
+def join_flashes(cap):
+    """gxm.c join_flashes: a flash with a later one of its target after nothing but fused pairs that add is left out, its colour added to that one's."""
+    held = {}
+    for n, d in enumerate(cap.draws):
+        if d.kind == CLEAR and d.mask_none:
+            continue
+        if one_colour_flash(cap, d):
+            if held.get(d.target) is not None:
+                first = held[d.target]
+                first.seen, first.seen_indices, first.seen_dropped = [], 0, len(first.triangles)
+            held[d.target] = d
+        elif not (d.fused and d.blend in (0, 7)):
+            held[d.target] = None
+
+
 def fold_flashes(cap):
-    """gxm.c fold_flashes: a flash (one colour added over the whole target) right after a cut fused pair that adds a textured layer over every
-    pixel of its stamp's support is added by the pair's program there (kFlashSource), and drawn itself outside the support alone."""
+    """gxm.c fold_flashes: a flash (one colour added over the whole target) right after a fused pair that adds a textured layer over every
+    pixel of its stamp's support, or an uncut one over the whole target, is added by the pair's program there (kFlashSource), and drawn
+    itself outside the support alone."""
     for d in cap.draws:
         d.folded = False
-    for stamp, layer, flash in zip(cap.draws, cap.draws[1:], cap.draws[2:]):
-        if not (layer.fused and layer.cut == "layer" and layer.blend == 7 and layer.target == flash.target and not layer.depthTest
-                and not layer.fog and layer.fix == 1.0 and layer.textured):
+    join_flashes(cap)
+    for n in range(len(cap.draws) - 2):
+        stamp, layer, flash = cap.draws[n:n + 3]
+        if not (folding_layer(cap, n + 1) and layer.target == flash.target and one_colour_flash(cap, flash)):
             continue
         w, h = size = cap.targets[flash.target]
-        if flash.kind != IM2D or flash.blend != 2 or not flash.mask_all or flash.depthWrite or flash.fog or flash.fix != 1.0 or flash.textured \
-                or flash.seen is not None or len(set(map(tuple, flash.strip_colours or flash.im_list[3]))) != 1 or rect_pixels(flash, size) != (0, 0, w, h):
-            continue
         box = quad_pixels(layer, size)
+        if box is None:
+            continue
+        if layer.cut != "layer":
+            layer.folded = flash.folded = box == (0, 0, w, h)
+            continue
         xs, ys = ([min(max(p[a], 0.0), size[a]) for p in stamp.cut_polygon] for a in (0, 1))
-        if box is not None and min(xs) >= box[0] and min(ys) >= box[1] and max(xs) <= box[2] and max(ys) <= box[3]:
+        if min(xs) >= box[0] and min(ys) >= box[1] and max(xs) <= box[2] and max(ys) <= box[3]:
             layer.folded = flash.folded = True
 
 
@@ -1831,7 +1875,7 @@ def drop_unseen(d):
     2, 3, 4 and 9."""
     d.seen = None
     no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2] if not d.date else 0
-    if (d.depthWrite and not no_depth_write) or d.date or d.cut:
+    if (d.depthWrite and not no_depth_write) or (d.date and d.kind != MESH) or d.cut:
         return
     by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
     if not by_alpha and not by_colour:
@@ -2240,6 +2284,8 @@ def alpha_reads(cap):
             rewrites = boxes_cover(a[2], a[0])
         if rewrites:
             a[0], a[1], a[2], a[3] = (0, 0, 0, 0), {}, [], []
+        if d.date and d.seen == []:
+            continue
         if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp):
             a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
         elif d.blend in (5, 6, 7) and not d.after_stamp:
@@ -3263,6 +3309,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             program, features = "fp", (d.textured, mode != 0, d.fog and not d.mask_alpha, d.fix != 1.0 and not d.mask_alpha)
         if not d.date:
             seeded[d.target] = False
+        if cutting and d.date and d.seen == []:
+            continue
         if d.date:
             if not seeded[d.target]:
                 seed = seed_draw(cap, d.target, n if as_of == "main" else None)
@@ -3279,7 +3327,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             continue
         if as_of == "main" and not bench and d.extra == "dual" and d.base.dual:
             continue
-        if fusing and d.again:
+        if fusing and d.again or cutting and d.kind == IM2D and d.seen == []:
             continue
         if fusing and d.twice:
             out.append(Pass(d, "twice", 1, d.depthTest, 0, features=features))
@@ -3323,7 +3371,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 out[-1].batch = (cap.draws[n - 1].texture, d.texture, blend, depth_test, dw, features)
             continue
         elif fusing and d.folded and fuse == "raw":
-            # gxm.c issue_flash: the flash outside the stencil the pair before it was cut by
+            # gxm.c issue_flash: the flash outside the stencil the pair before it was cut by, if it was
+            if cap.draws[n - 2].cut_polygon is None:
+                continue
             d = with_triangles(d, split_by_polygon(d.triangles, cap.draws[n - 2].cut_polygon)[1])
             out.append(Pass(d, program, blend, depth_test, dw, features=features))
             continue
@@ -3466,7 +3516,7 @@ def seed_draw(cap, target, first=None):
     if first is not None:
         boxes = []
         for e in cap.draws[first:]:
-            if e.target != target:
+            if e.target != target or (e.date and e.seen == []):
                 continue
             if not e.date:
                 break

@@ -10,10 +10,13 @@ variants=(
   "a largest alpha at the reference@alphatest.h@gxm_alpha_test@alphaMax <= t.threshold - ALPHA_TEST_MARGIN / 2.0f@alphaMax <= t.threshold + ALPHA_TEST_MARGIN * 2.0f@random_tests"
   "any order for a draw writing depth@indices.h@gxm_adds_in_any_order@!depthWrite && @@random_orders"
   "any order for alphas that differ@indices.h@gxm_adds_in_any_order@alphaMin >= 1.0f@alphaMin >= 0.0f@random_orders"
-  "a corner left out@cover.h@gxm_box_seen@c < 8u@c < 7u@random_boxes"
-  "x over the farthest w alone@cover.h@gxm_box_seen@gxm_minf(least[a] / least[2], least[a] / most[2])@least[a] / 1e4f@random_boxes"
-  "a corner behind the eye bounded@cover.h@gxm_box_seen@if (!(least[2] > 1e-6f)) return 0;@@random_boxes"
+  "a corner left out@cover.h@gxm_box_seen@if (past[c] >= 0.0f) {@if (c == 7u) continue; if (past[c] >= 0.0f) {@random_boxes"
+  "x over the farthest w alone@cover.h@gxm_corner_seen@gxm_minf(least / nearest, least / farthest)@least / 1e4f@random_boxes"
+  "a corner behind the eye bounded@cover.h@gxm_corner_seen@if (!(nearest > 1e-6f)) return 0;@@random_boxes"
   "the row's constant left out@cover.h@gxm_box_seen@float at = row[3]@float at = 0.0f@random_boxes"
+  "an edge cut by the near plane left out@cover.h@gxm_box_seen@if (!(past[c ^ side] >= 0.0f)) continue;@continue;@random_boxes"
+  "an edge cut halfway@cover.h@gxm_box_seen@past[c] / (past[c] - past[c ^ side])@0.5f@random_boxes"
+  "the near plane at the eye@cover.h@gxm_box_seen@corner[c].at[2] + corner[c].at[3] + 2.0f@corner[c].at[3] + 2.0f@random_boxes"
 )
 check() {
     local dir="$work/$1" name header in from to where

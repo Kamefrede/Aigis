@@ -103,11 +103,11 @@ static void random_orders(void)
     assert(free_ > 50000 && shows > 50000);
 }
 
-/* Points of a box, placed and seen in floats as the vertex program does it: each within the box's bounds, give or take the pixel that
+/* Points of a box past the near plane (z >= -w), placed and seen in floats as the vertex program does it: each within the box's bounds, give or take the pixel that
  * gxm.c box_edge adds (here a thousandth of one). The bounds reach no further than the farthest corners. */
 static void random_boxes(void)
 {
-    unsigned seenBoxes = 0, behind = 0;
+    unsigned seenBoxes = 0, behind = 0, cut = 0, empty = 0;
     for (unsigned round = 0; round < 100000; round++) {
         float lo[3], hi[3], rows[12], clip[16];
         for (int k = 0; k < 3; k++) lo[k] = random_in(-300.0f, 300.0f), hi[k] = lo[k] + (random_below(4) ? random_in(0.0f, 300.0f) : 0.0f);
@@ -115,13 +115,29 @@ static void random_boxes(void)
         if (random_below(2)) for (int k = 4; k < 7; k++) rows[k] = 0.0f; /* flattened, as a shadow */
         for (int k = 0; k < 16; k++) clip[k] = k % 4 == 3 ? random_in(-900.0f, 900.0f) : random_in(-1.5f, 1.5f);
         clip[15] = random_in(0.0f, 4000.0f);
+        const float plane = random_in(1.0f, 200.0f), far = random_below(4) ? 1.0f : 0.0f; /* as gxm_camera_matrix: z is w's row but for its constant */
+        const int camera = random_below(4) != 0; /* else a plane at any angle, near which the rounding moves the cut far */
+        if (camera) for (int k = 8; k < 12; k++) clip[k] = far * clip[k + 4] + (k == 11 ? -(1.0f + far) * plane : 0.0f);
         float seen[4], reach[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, nearest = INFINITY;
         const int bounded = gxm_box_seen(lo, hi, rows, clip, seen);
-        for (int v = 0; v < 40; v++) {
+        unsigned clipped = 0, shown = 0;
+        float corner[8][4];
+        for (int v = 0; v < 52; v++) {
             float g[3], world[3], at[4];
             for (int k = 0; k < 3; k++) g[k] = v < 8 ? (v >> k & 1 ? hi[k] : lo[k]) : gxm_minf(random_in(lo[k], hi[k]), hi[k]);
             for (int r = 0; r < 3; r++) world[r] = rows[r * 4] * g[0] + rows[r * 4 + 1] * g[1] + rows[r * 4 + 2] * g[2] + rows[r * 4 + 3];
             for (int r = 0; r < 4; r++) at[r] = clip[r * 4] * world[0] + clip[r * 4 + 1] * world[1] + clip[r * 4 + 2] * world[2] + clip[r * 4 + 3];
+            if (v < 8) memcpy(corner[v], at, sizeof at);
+            if (v >= 40) { /* where an edge of the box crosses the plane */
+                static const int edge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+                const float *a = corner[edge[v - 40][0]], *b = corner[edge[v - 40][1]], da = a[2] + a[3], db = b[2] + b[3];
+                if ((da < 0.0f) == (db < 0.0f)) continue;
+                for (int k = 0; k < 4; k++) at[k] = a[k] + da / (da - db) * (b[k] - a[k]);
+            } else if (at[2] + at[3] < 0.0f) {
+                clipped += v < 8;
+                continue;
+            }
+            shown++;
             nearest = gxm_minf(nearest, at[3]);
             if (!bounded) continue;
             const float x = at[0] / at[3], y = at[1] / at[3];
@@ -131,12 +147,14 @@ static void random_boxes(void)
         assert(nearest > 0.0f || !bounded);
         assert(nearest < 1.0f || bounded);
         behind += !bounded;
-        if (!bounded || nearest < 100.0f) continue;
+        empty += bounded && seen[0] > seen[2];
+        if (!bounded || nearest < 100.0f || shown == 0 || (clipped != 0 && !camera)) continue;
+        cut += clipped != 0;
         for (int k = 0; k < 4; k++) assert(fabsf(seen[k] - reach[k]) < 2e-3f * (1.0f + fabsf(reach[k])));
         seenBoxes++;
     }
-    printf("gxm_drawnagain_test: %u boxes bounded, %u at or behind the eye\n", seenBoxes, behind);
-    assert(seenBoxes > 10000 && behind > 3000);
+    printf("gxm_drawnagain_test: %u boxes bounded, %u of them cut by the near plane, %u wholly before it, %u at or behind the eye\n", seenBoxes, cut, empty, behind);
+    assert(seenBoxes > 10000 && cut > 500 && empty > 1000 && behind > 300);
 }
 
 int main(void)
