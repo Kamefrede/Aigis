@@ -553,6 +553,7 @@ class Capture:
         d.depthWrite = 1 if flags & 2 else 0
         d.mask_all = bool(flags & 1)
         d.mask_none = not flags & 1
+        d.colour = colour
         d.triangles = quad_triangles(self.targets.get(target, (WIDTH, HEIGHT)), 1.0)
         d.indices, d.vertices = 4, 4
         d.label = "clear"
@@ -2924,12 +2925,28 @@ def shades(tris):
     return _shades[key][1]
 
 
+def target_scenes(cap):
+    """The camera-texture passes gxm.c replay_frame draws a scene for: not one whose target already holds the one clear it is
+    (maps.h gxm_target_needs_scene). The frame before is taken to be this one: a map with no caster has been clear since then."""
+    held, scenes = {}, []
+    for _ in range(2):
+        scenes = []
+        for t, raster in cap.pass_raster.items():
+            draws = [d for d in cap.draws if d.target == t]
+            clear = draws[0].colour if len(draws) == 1 and draws[0].kind == CLEAR and draws[0].mask_all else None
+            if clear is None or held.get(raster) != clear:
+                scenes.append(t)
+            held[raster] = clear
+    return scenes
+
+
 def cost(cap, passes, params):
     """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
     as_main = cap.as_of == "main"
     out = {}
+    scenes = target_scenes(cap) if as_main else list(cap.pass_raster)
     for t, plist in passes.items():
-        if not plist:
+        if not plist or t in cap.pass_raster and t not in scenes:
             continue
         frag = params["frame_ms"]
         vert = params["vertex0_ms"]

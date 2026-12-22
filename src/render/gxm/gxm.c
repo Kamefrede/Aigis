@@ -30,6 +30,7 @@
 #include "indices.h"
 #include "join.h"
 #include "mapbox.h"
+#include "maps.h"
 
 #include "png.h"
 #include "raycut.h"
@@ -1042,6 +1043,7 @@ static unsigned sLiveBuffer;
  * pass renders straight into it as its own scene (design-capture-replay section 3), with no copy. Its width and height, 0 for no surface. */
 static SceGxmColorSurface sTargetSurface[MAX_ASSETS];
 static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
+static GxmTargetHeld sTargetHeld[MAX_ASSETS];
 static uint8_t sTargetEdgeClear[MAX_ASSETS]; /* the draws read so far leave the target's edge texels at alpha 0 (edge_after) */
 
 static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pixels)
@@ -1066,6 +1068,7 @@ static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pi
         say("p3replay: raster %u: %dx%d target surface 0x%08x\n", (unsigned)asset, (int)r->width, (int)r->height, (unsigned)err);
         return 0;
     }
+    sTargetHeld[asset] = (GxmTargetHeld){0};
     sTargetW[asset] = (uint16_t)r->width;
     sTargetH[asset] = (uint16_t)r->height;
     sHasTexture[asset] = 1;
@@ -4601,7 +4604,21 @@ static int find_haze(void);
 static int find_im3d_haze(void);
 static void haze_scene(SceSize *used);
 
-/* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. */
+/* The colour of a pass that is one clear of every channel and no other draw, NULL for any other. */
+static const float *only_clear(unsigned pass)
+{
+    const Draw *clear = NULL;
+    for (unsigned i = 0; i < drawn_end(); i++) {
+        const Draw *d = &sDraws[i];
+        if (d->pass != pass) continue;
+        if (clear != NULL || d->kind != CLEAR || d->mask != SCE_GXM_COLOR_MASK_ALL) return NULL;
+        clear = d;
+    }
+    return clear != NULL ? ((const ImVertex *)clear->vertices)->col : NULL;
+}
+
+/* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. A
+ * target that already holds what its pass would leave has no scene (gxm_target_needs_scene). */
 static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze);
 
 static void replay_frame(unsigned skip, int dateRoute, Times *t)
@@ -4610,18 +4627,19 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
     const SceUInt64 begin = sceKernelGetProcessTimeWide();
     SceUInt64 firstEnd = 0;
     unsigned targets = 0;
+    const int asRecorded = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u && !bench_draws_differ();
     for (unsigned p = 1; p < sPassCount && !sBench.noTargetScenes; p++) {
         const int slot = sPassSlot[p];
+        if (!gxm_target_needs_scene(&sTargetHeld[slot], asRecorded ? only_clear(p) : NULL)) continue;
         sBench.scenes++;
         targets++;
         begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot], &sDepth);
         draw_pass(p, skip, dateRoute, &used);
-        if (p == 1) firstEnd = sceKernelGetProcessTimeWide();
+        if (targets == 1) firstEnd = sceKernelGetProcessTimeWide();
         const int err = sceGxmEndScene(sCtx, NULL, NULL);
         if (err < 0) fail("sceGxmEndScene (target)", err);
     }
-    const int haze = sHazeLowres && skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u && !bench_draws_differ() &&
-                     find_haze() && sHazeFirst < sStop;
+    const int haze = sHazeLowres && asRecorded && find_haze() && sHazeFirst < sStop;
     if (!haze) sHazeFirst = sHazeEnd = 0;
     if (haze) haze_scene(&used);
     sBench.scenes++;
