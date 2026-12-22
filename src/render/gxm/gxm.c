@@ -626,7 +626,8 @@ static const char kDualSource[] =
     "    float4 d = tex2D(dualTex, dualUv);\n"
     "    float4 c;\n"
     "    c.a = d.a * col.a;\n"
-    "    c.rgb = lerp(fogColour.rgb, lerp(tex2D(tex, uv).rgb, d.rgb, c.a) * col.rgb, fog);\n"
+    "    float3 b = tex2D(tex, uv).rgb;\n"
+    "    c.rgb = lerp(fogColour.rgb, lerp(b, d.rgb, c.a) * col.rgb, fog);\n"
     "    return c;\n"
     "}\n";
 
