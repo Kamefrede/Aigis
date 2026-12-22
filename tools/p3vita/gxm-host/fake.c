@@ -1,7 +1,8 @@
 /* The Vita's libraries as src/render/gxm/ calls them, for the replay app on an x86 host (run.sh): nothing is drawn. It counts the sceGxm
  * calls of a frame by function, and hashes every triangle with all the state its pixels depend on (the programs, the uniforms' and
  * palette's values, the textures, the depth, stencil, cull and clip state, the vertices' bytes), in order. Two builds whose traces are
- * equal ask GXM for the same pixels. Nothing GXM leaves open is taken for granted: a scene starts with every state unset, and a program
+ * equal ask GXM for the same pixels. The pixel hash is the same for the order each pixel gets its triangles in, whatever draws they come in:
+ * equal ones ask for the same pixels even when triangles that share no pixel change places. Nothing GXM leaves open is taken for granted: a scene starts with every state unset, and a program
  * set drops the default uniform buffer reserved for the one before. A draw that needs a state then unset is an error, and fails the run. */
 #include <psp2/display.h>
 #include <psp2/gxm.h>
@@ -14,6 +15,7 @@
 #include <psp2/shacccg.h>
 #include <shacccg_ext.h>
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +34,7 @@ typedef struct { const char *name; unsigned calls, repeats; } Count;
 static Count sCounts[96], sFrameCounts[96];
 static unsigned sKinds, sFrames, sTriangles, sErrors;
 static uint64_t sTrace = 14695981039346656037ull;
+static uint64_t sPixels; /* paint_scene() */
 static FILE *sTraceFile;
 
 static Count *counted(const char *name)
@@ -151,7 +154,7 @@ static void report(void)
     if (counted != 0) printf("%-18s %6u\n%-18s %6u\n%-18s %6u\n", "sum", context, "texture words", all - context, "all sceGxm", all);
     if (getenv("GXM_HOST_CALLS") != NULL)
         for (unsigned k = 0; k < counted; k++) printf("  %s %u (%u repeats)\n", sFrameCounts[k].name, sFrameCounts[k].calls, sFrameCounts[k].repeats);
-    printf("trace %016llx over %u triangles, %u errors\n", (unsigned long long)sTrace, sTriangles, sErrors);
+    printf("trace %016llx over %u triangles, pixels %016llx, %u errors\n", (unsigned long long)sTrace, sTriangles, (unsigned long long)sPixels, sErrors);
 }
 
 int sceKernelExitProcess(int status)
@@ -458,14 +461,86 @@ int sceGxmBeginScene(SceGxmContext *c, unsigned int flags, const SceGxmRenderTar
     sGxm.surface = hash(3, colour->pbeEmitWords, 12);
     return 0;
 }
+static void paint_scene(void);
 int sceGxmEndScene(SceGxmContext *c, const SceGxmNotification *v, const SceGxmNotification *f)
 {
     CALL();
     (void)c;
+    paint_scene();
     sGxm.scene = 0;
     if (v != NULL) *v->address = v->value;
     if (f != NULL) *f->address = f->value;
     return 0;
+}
+
+/* Each pixel's triangles, in order. An Im triangle reaches the pixel centres within REACH of it, more than the GPU's rounding moves an edge;
+ * a mesh's, which a shader places, may reach every pixel, so it goes into a barrier that every later Im triangle carries. A scene is painted
+ * when it ends, once: the replay and the bench draw the same one a hundred times. */
+#define REACH 0.25f
+typedef struct { uint64_t hash; float x[3], y[3]; int everywhere; } Triangle;
+static Triangle *sScene;
+static unsigned sSceneCount, sSceneRoom;
+static struct { uint64_t scene, pixels; } sPainted[4096];
+static unsigned sPaintedCount;
+
+static void scene_triangle(uint64_t h, const unsigned corner[3])
+{
+    if (sSceneCount == sSceneRoom && (sScene = realloc(sScene, (sSceneRoom = sSceneRoom * 2 + 4096) * sizeof *sScene)) == NULL) abort();
+    Triangle *t = &sScene[sSceneCount++];
+    memset(t, 0, sizeof *t);
+    t->hash = h;
+    t->everywhere = sGxm.vp->uniforms;
+    float viewport[4];
+    memcpy(viewport, sGxm.fixed[VIEWPORT], sizeof viewport);
+    for (int k = 0; k < 3 && !t->everywhere; k++) {
+        const float *at = (const float *)(sGxm.stream[0] + corner[k] * sGxm.vp->stride[0]);
+        t->everywhere = !(at[3] > 0.0f);
+        t->x[k] = viewport[0] + viewport[1] * at[0] / at[3], t->y[k] = viewport[2] + viewport[3] * at[1] / at[3];
+    }
+}
+
+static void paint(uint64_t pixels[544][960], const Triangle *t, uint64_t h)
+{
+    const float *x = t->x, *y = t->y;
+    const float side = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]) < 0.0f ? -1.0f : 1.0f;
+    float edge[3][3];
+    for (int k = 0; k < 3; k++) {
+        const int n = (k + 1) % 3;
+        const float a = side * (y[k] - y[n]), b = side * (x[n] - x[k]);
+        edge[k][0] = a, edge[k][1] = b, edge[k][2] = REACH * sqrtf(a * a + b * b) - a * x[k] - b * y[k];
+    }
+    const int left = (int)fmaxf(0.0f, ceilf(fminf(x[0], fminf(x[1], x[2])) - REACH - 0.5f)), right = (int)fminf(959.0f, floorf(fmaxf(x[0], fmaxf(x[1], x[2])) + REACH - 0.5f));
+    const int top = (int)fmaxf(0.0f, ceilf(fminf(y[0], fminf(y[1], y[2])) - REACH - 0.5f)), bottom = (int)fminf(543.0f, floorf(fmaxf(y[0], fmaxf(y[1], y[2])) + REACH - 0.5f));
+    for (int py = top; py <= bottom; py++)
+        for (int px = left; px <= right; px++) {
+            int in = 1;
+            for (int k = 0; k < 3; k++) in &= edge[k][0] * ((float)px + 0.5f) + edge[k][1] * ((float)py + 0.5f) + edge[k][2] >= 0.0f;
+            if (!in) continue;
+            const uint64_t mixed = (pixels[py][px] ^ h) * 0x9e3779b97f4a7c15ull;
+            pixels[py][px] = mixed ^ mixed >> 32;
+        }
+}
+
+static void paint_scene(void)
+{
+    static uint64_t pixels[544][960];
+    uint64_t scene = sGxm.surface;
+    for (unsigned i = 0; i < sSceneCount; i++) scene = hash(scene, &sScene[i], sizeof sScene[i]);
+    unsigned k = 0;
+    while (k < sPaintedCount && sPainted[k].scene != scene) k++;
+    if (k == sPaintedCount) {
+        if (k == sizeof sPainted / sizeof *sPainted) abort();
+        uint64_t barrier = sGxm.surface;
+        memset(pixels, 0, sizeof pixels);
+        for (unsigned i = 0; i < sSceneCount; i++) {
+            if (sScene[i].everywhere) barrier = hash(barrier, &sScene[i].hash, sizeof sScene[i].hash);
+            else paint(pixels, &sScene[i], sScene[i].hash ^ barrier);
+        }
+        sPainted[sPaintedCount].scene = scene;
+        sPainted[sPaintedCount++].pixels = hash(barrier, pixels, sizeof pixels);
+    }
+    sPixels = hash(sPixels, &sPainted[k].pixels, sizeof sPainted[k].pixels);
+    sSceneCount = 0;
 }
 
 /* What the draw's pixels depend on besides its vertices. */
@@ -522,7 +597,9 @@ int sceGxmDraw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmIndexForma
     if (sGxm.vp == NULL || sGxm.fp == NULL) { broken("a draw with no program"); return -1; }
     for (unsigned k = 0; k < sGxm.vp->streams; k++)
         if (sGxm.stream[k] == NULL) { broken("a draw with no vertex stream"); return -1; }
-    if (sFrames % FRAME_EVERY != 0 && getenv("GXM_HOST_ALL") == NULL) return 0;
+    static int all = -1;
+    if (all < 0) all = getenv("GXM_HOST_ALL") != NULL;
+    if (sFrames % FRAME_EVERY != 0 && !all) return 0;
     const int shaded = sGxm.fixed[FRAGMENT_ENABLE][0] != SCE_GXM_FRAGMENT_PROGRAM_DISABLED;
     const uint64_t state = state_hash(shaded);
     const uint16_t *index = indices;
@@ -536,6 +613,7 @@ int sceGxmDraw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmIndexForma
         uint64_t h = state;
         for (int k = 0; k < 3; k++) h = vertex_hash(h, corner[k], shaded);
         sTrace = hash(sTrace, &h, sizeof h);
+        scene_triangle(h, corner);
         sTriangles++;
         if (sTraceFile != NULL) fwrite(&h, sizeof h, 1, sTraceFile);
     }

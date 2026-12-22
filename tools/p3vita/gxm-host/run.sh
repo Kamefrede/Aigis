@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run.sh build OUT, or run.sh OUT CAPTURE.p3f [live|replay|bench]: the replay app (tools/p3vita/replay/) with this tree's src/render/gxm/ on
 # this x86 host, over a fake sceGxm (fake.c). It prints the last frame's sceGxm calls by kind, with those that set what was set, and a hash
-# of every triangle with the state it is drawn in: builds with equal hashes ask GXM for the same pixels. It needs gcc -m32 and VITASDK.
+# of every triangle with the state it is drawn in, and one of the triangles each pixel gets, in order: builds with an equal hash ask GXM for the
+# same pixels. It needs gcc -m32 and VITASDK.
 #   live (default)   the live path, 301 frames, each hundredth traced; the calls are the settled frame's
 #   replay, bench    the replay's variants and the GPU bench's, every draw traced (no table: it is the frames drawn last)
 # GXM_HOST_CALLS=1 lists every function; GXM_HOST_TRACE=FILE writes each triangle's hash, eight bytes each, for cmp.
