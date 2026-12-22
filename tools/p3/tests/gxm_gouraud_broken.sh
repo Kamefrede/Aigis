@@ -23,6 +23,13 @@ variants=(
   "a mesh's range without alpha@for (int i = 0; i < 4; i++) {
             const int high@for (int i = 0; i < 3; i++) {
             const int high"
+  "the nearest corner of two@near = low < r ? low : r@near = low"
+  "the farthest corner of two@far = high > r ? high : r@far = high"
+  "corners behind the eye ruled out@if (!(near > 0.0f)) return 1;@if (!(near > 0.0f)) continue;"
+  "the share held against itself@times = apart * apart;@times = apart * apart * apart;"
+  "the colours without their factor@(float)range * scale / 255.0f@(float)range * 0.5f * scale / 255.0f"
+  "a side by the third corner's depth@near = w[k] < w[n] ? w[k] : w[n], far = w[k] < w[n] ? w[n] : w[k];@near = w[k], far = w[k];"
+  "every deep triangle asked again@if (prelit == NULL) return 1;@return 1;"
   "a ray's colour in perspective@return far / (near + far);@return t;"
   "the other diagonal's colour@    if (rising) {@    if (!rising) {"
   "a ray cut along the other diagonal@side[k] = rising ?@side[k] = !rising ?"
@@ -47,6 +54,11 @@ P
     grep -q '^wrong: ' "$dir/out" || { echo "FAILED ELSEWHERE: $name"; return 1; }
     echo "caught: $name"
 }
+# the NEON halves, over the host's stand-in for arm_neon.h
+for flags in "" "-D__ARM_NEON -Itools/p3vita/gxm-host"; do
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror $flags tools/p3/tests/gxm_gouraud_test.c -lm -o "$work/whole"
+    "$work/whole"
+done
 pids=() failed=0
 for i in "${!variants[@]}"; do check "$i" "${variants[$i]}" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p" || failed=1; done

@@ -114,18 +114,17 @@ static inline GxmBucketAlpha gxm_bucket_alpha(const uint16_t *triangles, uint32_
 {
     GxmBucketAlpha a = {255, 255, 0, 0, count};
     if (prelit == NULL || count == 0) return a;
-    a.solid = 0;
+    uint32_t solid = 0, least = 255, most = 0; /* not in `a`, which prelit might alias */
     for (uint32_t t = 0; t < count; t++, triangles += 3) {
-        if (gxm_solid(triangles, prelit)) {
-            a.solid++;
+        const uint32_t x = prelit[triangles[0] * 4u + 3u], y = prelit[triangles[1] * 4u + 3u], z = prelit[triangles[2] * 4u + 3u];
+        if ((x & y & z & 254u) == 254u) { /* gxm_solid */
+            solid++;
             continue;
         }
-        for (uint32_t k = 0; k < 3u; k++) {
-            const uint8_t alpha = prelit[triangles[k] * 4u + 3u];
-            if (alpha < a.least) a.least = alpha;
-            if (alpha > a.othersMost) a.othersMost = alpha;
-        }
+        least = x < least ? x : least, least = y < least ? y : least, least = z < least ? z : least;
+        most = x > most ? x : most, most = y > most ? y : most, most = z > most ? z : most;
     }
+    a.solid = solid, a.least = (uint8_t)least, a.othersMost = (uint8_t)most;
     a.mixed = a.solid > 0 && a.solid < count;
     if (a.solid == 0) a.most = a.othersMost;
     return a;

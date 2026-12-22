@@ -972,17 +972,19 @@ static const char kTwiceSource[] =
  * written as the three rows of a column-vector matrix, as the mesh program reads them. */
 static void bone_rows(const float *a, const float *b, float rows[12])
 {
-    /* Unrolled: about a third of the instructions per bone, and the same operations in the same order. */
-#pragma GCC unroll 3
-    for (int r = 0; r < 3; r++) {
+    /* Each of a's rows over b's, a column of the result, then turned: the scalar loop's operations in its order. */
+    const float32x4_t b0 = vld1q_f32(b), b1 = vld1q_f32(b + 4), b2 = vld1q_f32(b + 8), zero = vdupq_n_f32(0.0f);
+    float32x4_t column[4];
 #pragma GCC unroll 4
-        for (int i = 0; i < 4; i++) {
-            float sum = i == 3 ? b[12 + r] : 0.0f;
-#pragma GCC unroll 3
-            for (int k = 0; k < 3; k++) sum += a[i * 4 + k] * b[k * 4 + r];
-            rows[r * 4 + i] = sum;
-        }
+    for (int i = 0; i < 4; i++) {
+        const float32x2_t xy = vld1_f32(a + i * 4), z = vld1_dup_f32(a + i * 4 + 2);
+        column[i] = vmlaq_lane_f32(vmlaq_lane_f32(vmlaq_lane_f32(i == 3 ? vld1q_f32(b + 12) : zero, b0, xy, 0), b1, xy, 1), b2, z, 0);
     }
+    const float32x4x2_t even = vzipq_f32(column[0], column[2]), odd = vzipq_f32(column[1], column[3]);
+    const float32x4x2_t top = vzipq_f32(even.val[0], odd.val[0]);
+    vst1q_f32(rows, top.val[0]);
+    vst1q_f32(rows + 4, top.val[1]);
+    vst1q_f32(rows + 8, vzipq_f32(even.val[1], odd.val[1]).val[0]);
 }
 
 /* ---- The capture ---- */
@@ -1522,7 +1524,7 @@ typedef struct {
     GxmBucketAlpha alpha;
     GxmFogBend fogBend; /* a rigid geometry's, as far as fog_bend has read it */
     const uint16_t *fogIndices; /* the order it reads them in */
-    float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1 */
+    float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1; 1 past GXM_GOURAUD_TRIANGLES */
     uint16_t *asRecorded;
     TestPair *pair;     /* a two-pass test's (test_pairs), made at its first draw */
 } Bucket;
@@ -1903,7 +1905,8 @@ static void mesh_index_block(int slot, const Geometry *g)
         const uint32_t triangleCount = (end[b] - first) / 3u;
         const uint8_t *prelit = h->prelitBytes ? g->prelit : NULL;
         sMeshBuckets[slot][b].alpha = gxm_bucket_alpha(all + first, triangleCount, prelit);
-        sMeshBuckets[slot][b].colourRange = gxm_gouraud_range(all + first, triangleCount, prelit);
+        /* bent_corners asks it of small buckets alone */
+        sMeshBuckets[slot][b].colourRange = triangleCount > GXM_GOURAUD_TRIANGLES ? 1.0f : gxm_gouraud_range(all + first, triangleCount, prelit);
     }
     /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
      * its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull less. */
@@ -2140,7 +2143,9 @@ static void uv_transform(Draw *d, const float uv[3][2])
 }
 
 /* 1 when the texture is not the white one a draw without a texture has. */
-static int textured(const SceGxmTexture *t) { return sceGxmTextureGetData(t) != sceGxmTextureGetData(&sWhite); }
+/* Not sceGxmTextureGetData, a call into the firmware: the draws ask 1,200 times in a late fight's frame. */
+static int same_texels(const SceGxmTexture *a, const SceGxmTexture *b) { return a->data_addr == b->data_addr; }
+static int textured(const SceGxmTexture *t) { return !same_texels(t, &sWhite); }
 
 /* A second pass of a mesh draw over the same vertices, indices and bones, in its own state. */
 static Draw *extra_pass(const Draw *base)
@@ -2174,6 +2179,7 @@ static int named_nodes_equal(const uint32_t *a, const uint32_t *b, const uint8_t
     uint32x4_t differ = vdupq_n_u32(0);
     for (uint32_t k = 0; k < count; k++) {
         const uint32_t *x = a + named[k] * 16u, *y = b + named[k] * 16u;
+#pragma GCC unroll 4
         for (int q = 0; q < 16; q += 4) differ = vorrq_u32(differ, veorq_u32(vld1q_u32(x + q), vld1q_u32(y + q)));
     }
     const uint32x2_t half = vorr_u32(vget_low_u32(differ), vget_high_u32(differ));
@@ -2193,9 +2199,10 @@ __attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, con
 {
     const float *nodes = (const float *)(m + 1);
     uint32_t carried = 0;
+    if (count != 0 && named[count - 1u] < m->boneCount) carried = count;
     while (carried < count && named[carried] < m->boneCount) carried++;
     const P4PktDrawMesh *last = sPaletteMesh;
-    if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && memcmp(last->world, m->world, sizeof m->world) == 0 &&
+    if (last != NULL && last->geometry == m->geometry && last->boneCount == m->boneCount && gxm_same_words(last->world, m->world, sizeof m->world / 4u) &&
         named_nodes_equal((const uint32_t *)(last + 1), (const uint32_t *)nodes, named, carried))
         return sPalette;
     if (sPaletteSpare) free(sPalette);
@@ -2463,7 +2470,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const int onTarget = d->pass > 0 && d->pass < MAX_PASSES;
     if (d->date || (onTarget && sTargetEdgeClear[sPassSlot[d->pass]] && !d->noAlpha)) {
         if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = geometry_bounds(slot, h);
-        if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
+        if (d->bones == sBoxBones && gxm_same_words(d->u, sBoxClip, sizeof sBoxClip / 4u)) {
             memcpy(d->box, sBoxLast, sizeof d->box);
         } else {
             mesh_box(d, &sBoneBounds[slot]);
@@ -2630,7 +2637,7 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
         }
     }
     const int slot = asset_slot(texture);
-    if (!writes_alpha_alone(d) || slot < 0 || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot])) return;
+    if (!writes_alpha_alone(d) || slot < 0 || !same_texels(&d->texture, &sTexture[slot])) return;
     alpha_facts(slot);
     if (sSupportCount[slot] == 0) return;
     const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
@@ -2724,7 +2731,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     const int slot = asset_slot(texture);
     if (d->kind == MESH || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) ||
         d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || slot < 0 ||
-        sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
+        !same_texels(&d->texture, &sTexture[slot]))
         return;
     const uint32_t triangles = d->indexCount / 3u;
     if (triangles == 0 || triangles > CUT_TRIANGLES) return;
@@ -3133,7 +3140,7 @@ static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4
 /* The triangles of a mesh whose colour in perspective parts from the GS's by more than GXM_GOURAUD_BEND_MOST levels, in clip space and cut at
  * the near plane; returns their corners, 0 for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
  * colour: another pass must not meet its depth again, as the CPU's may differ from the mesh program's in the last bit. The bucket's range of
- * colour and its box settle nearly every mesh before a vertex is read. */
+ * colour, its box and then its triangles' depths (gxm_gouraud_may_bend) settle nearly every mesh before a vertex is lit. */
 static uint32_t bent_corners(const Draw *d, ImVertex **corners)
 {
     const uint32_t triangles = d->indexCount / 3u;
@@ -3156,6 +3163,14 @@ static uint32_t bent_corners(const Draw *d, ImVertex **corners)
     memcpy(index, d->indices, triangles * 3u * sizeof *index);
     float clip[4][4];
     geometry_to_clip(d, clip);
+    float strongest = 0.0f; /* the material's factor on a channel */
+    for (int c = 0; c < 4; c++) strongest = gxm_maxf(strongest, d->u[36 + c]);
+    /* MV_PRELIT_SCALE takes a byte's step to 1.99 times it and a level of rounding */
+    const int doubled = d->u[43] > 0.5f;
+    const float widest = strongest * (doubled ? gxm_minf(range + 1.0f / 255.0f, 1.0f) : range);
+    const float front[4] = {clip[2][0] + clip[3][0], clip[2][1] + clip[3][1], clip[2][2] + clip[3][2], clip[2][3] + clip[3][3]};
+    const uint8_t *own = g->head->prelitBytes != 0 && (d->u[19] <= 0.5f || black) ? g->prelit : NULL;
+    if (!gxm_gouraud_may_bend(index, triangles, g->positions, clip[3], front, widest, own, doubled ? 2.0f * strongest : strongest, doubled ? 1.0f / 255.0f : 0.0f)) return 0;
     ImVertex *out = frame_alloc(triangles * GXM_GOURAUD_CORNERS * sizeof *out);
     uint32_t count = 0;
     float bend = 0.0f;
@@ -3220,7 +3235,7 @@ static void cut_rays(Draw *d, int bent)
         d->cull != SCE_GXM_CULL_NONE || d->weights != 0 || d->u[19] > 0.5f || d->u[58] > 0.0f || d->u[59] > 0.0f || d->heapIndices ||
         d->textureOpaque || triangles < 2 || triangles % 2 != 0 || triangles > GXM_RAY_TRIANGLES ||
         memcmp(d->u + 52, asRecorded, sizeof asRecorded) != 0 || slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE ||
-        sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]))
+        !same_texels(&d->texture, &sTexture[slot]))
         return;
     const Geometry *g = &sGeometry[d->geometry];
     if (g->head->uvBytes == 0 || g->head->prelitBytes == 0 || geometry_writes_depth(d)) return;
@@ -3432,7 +3447,7 @@ static void cut_quad(Draw *d)
         d->weights != 0 || d->u[58] > 0.0f || d->u[59] > 0.0f || d->heapIndices || d->textureOpaque || memcmp(d->u + 52, asRecorded, sizeof asRecorded) != 0)
         return;
     const int slot = asset_slot(d->cutTexture);
-    if (slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]) ||
+    if (slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || !same_texels(&d->texture, &sTexture[slot]) ||
         (d->depthTest && geometry_writes_depth(d)))
         return;
     Quad *q = quad_of(d);
@@ -6806,7 +6821,7 @@ static int same_state(unsigned i, unsigned k)
     const Draw *a = &sDraws[i], *b = &sDraws[k];
     return a->fp[0] == b->fp[0] && a->fp[1] == b->fp[1] && a->testMode == b->testMode && a->primitive == b->primitive && a->depthTest == b->depthTest &&
            a->depthWrite == b->depthWrite && a->cull == b->cull && a->alphaThreshold == b->alphaThreshold && a->fix == b->fix &&
-           memcmp(a->fogColour, b->fogColour, sizeof a->fogColour) == 0 && memcmp(drawn_texture(i), drawn_texture(k), sizeof(SceGxmTexture)) == 0;
+           gxm_same_words(a->fogColour, b->fogColour, sizeof a->fogColour / 4u) && gxm_same_words(drawn_texture(i), drawn_texture(k), sizeof(SceGxmTexture) / 4u);
 }
 
 #define JOINED_DRAWS 64u

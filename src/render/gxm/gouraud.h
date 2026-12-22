@@ -9,6 +9,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "im2d.h"
 
 /* The most levels of 255 a mesh's colour may part from the GS's and still be drawn in perspective. A beam parts by 44 to 105. The wide soft
@@ -28,9 +29,28 @@ static inline float gxm_gouraud_share(float near, float far)
     return (b - a) / (b + a);
 }
 
+#ifdef __ARM_NEON
+static inline uint8x8_t gxm_gouraud_colour(const uint8_t *prelit, uint32_t vertex)
+{
+    return vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)(prelit + vertex * 4u)));
+}
+#endif
+
 /* The widest range of a channel, alpha too, over one of the triangles, 0 to 1; prelit NULL: the geometry has no colours. */
 static inline float gxm_gouraud_range(const uint16_t *indices, uint32_t triangles, const uint8_t *prelit)
 {
+#ifdef __ARM_NEON
+    uint8x8_t widest = vdup_n_u8(0);
+    for (uint32_t t = 0; prelit != NULL && t < triangles; t++) {
+        const uint8x8_t a = gxm_gouraud_colour(prelit, indices[t * 3u]), b = gxm_gouraud_colour(prelit, indices[t * 3u + 1u]),
+                        c = gxm_gouraud_colour(prelit, indices[t * 3u + 2u]);
+        widest = vmax_u8(widest, vsub_u8(vmax_u8(vmax_u8(a, b), c), vmin_u8(vmin_u8(a, b), c)));
+    }
+    uint8_t channel[8];
+    vst1_u8(channel, widest);
+    int most = 0;
+    for (int i = 0; i < 4; i++) most = channel[i] > most ? channel[i] : most;
+#else
     int most = 0;
     for (uint32_t t = 0; prelit != NULL && t < triangles; t++) {
         const uint8_t *a = prelit + indices[t * 3u] * 4u, *b = prelit + indices[t * 3u + 1u] * 4u, *c = prelit + indices[t * 3u + 2u] * 4u;
@@ -40,7 +60,52 @@ static inline float gxm_gouraud_range(const uint16_t *indices, uint32_t triangle
             if (high - low > most) most = high - low;
         }
     }
+#endif
     return (float)most / 255.0f;
+}
+
+/* 1 when a side of the triangle may part by more than `most`, each side held against its own depths and step of colour: for the few whose widest step of colour lies along another side than the deepest. */
+static inline int gxm_gouraud_side_bends(const uint8_t *const colour[3], const float w[3], float scale, float step, float most)
+{
+    for (int k = 0; k < 3; k++) {
+        const int n = k == 2 ? 0 : k + 1;
+        int range = 0;
+        for (int i = 0; i < 4; i++) {
+            const int apart = abs(colour[k][i] - colour[n][i]);
+            range = apart > range ? apart : range;
+        }
+        const float near = w[k] < w[n] ? w[k] : w[n], far = w[k] < w[n] ? w[n] : w[k];
+        if (((float)range * scale / 255.0f + step) * gxm_gouraud_share(near, far) > most) return 1;
+    }
+    return 0;
+}
+
+/* 0 when no triangle can part by more than GXM_GOURAUD_BEND_MOST levels, seen from its corners' depths alone: a colour parts by at most the
+ * triangle's range times gxm_gouraud_share of its nearest and farthest corners, and what the near plane leaves of it lies between them.
+ * `depth` is the clip matrix's w row over a position, `front` its z row and w row together, `range` the most a channel spans over a triangle,
+ * 0 to 1; prelit, when two colours part by at most `scale` times the vertices' own and `step`, tells each side's of a triangle not cut. 1 for a triangle not wholly in front of the eye. */
+static inline int gxm_gouraud_may_bend(const uint16_t *indices, uint32_t triangles, const float *positions, const float depth[4], const float front[4],
+                                       float range, const uint8_t *prelit, float scale, float step)
+{
+    const float most = GXM_GOURAUD_BEND_MOST * 0.999f / 255.0f; /* the depths are rounded, and so are the levels they are held against */
+    if (range <= most) return 0;
+    const float share = most / range, apart = (1.0f + share) / (1.0f - share), times = apart * apart; /* gxm_gouraud_share without its roots */
+    for (uint32_t t = 0; t < triangles; t++, indices += 3) {
+        const float *a = positions + indices[0] * 3u, *b = positions + indices[1] * 3u, *c = positions + indices[2] * 3u;
+        const float p = depth[0] * a[0] + depth[1] * a[1] + depth[2] * a[2] + depth[3];
+        const float q = depth[0] * b[0] + depth[1] * b[1] + depth[2] * b[2] + depth[3];
+        const float r = depth[0] * c[0] + depth[1] * c[1] + depth[2] * c[2] + depth[3];
+        const float low = p < q ? p : q, high = p < q ? q : p, near = low < r ? low : r, far = high > r ? high : r;
+        if (!(near > 0.0f)) return 1;
+        if (far <= near * times) continue;
+        if (prelit == NULL) return 1;
+        const float *const corner[3] = {a, b, c};
+        const uint8_t *const colour[3] = {prelit + indices[0] * 4u, prelit + indices[1] * 4u, prelit + indices[2] * 4u};
+        for (int k = 0; k < 3; k++) /* the near plane may cut it: that makes a side of its own */
+            if (!(front[0] * corner[k][0] + front[1] * corner[k][1] + front[2] * corner[k][2] + front[3] > 1e-4f * far)) return 1;
+        if (gxm_gouraud_side_bends(colour, (const float[3]){p, q, r}, scale, step, most)) return 1;
+    }
+    return 0;
 }
 
 /* The levels a triangle's colour parts by, its corners in front of the eye. */

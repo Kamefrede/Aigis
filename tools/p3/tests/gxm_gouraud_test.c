@@ -165,13 +165,57 @@ static void rays(void)
     assert(compared > 3000);
 }
 
+/* gxm_gouraud_may_bend says no only of meshes no triangle of which parts by too much, as drawn, and of most of those. */
+static void may_bend(void)
+{
+    int bends = 0, ruledOut = 0, asked = 0, byOwn = 0;
+    for (int n = 0; n < 60000; n++) {
+        const float depth[4] = {random_in(-1, 1), random_in(-1, 1), random_in(-1, 1), random_in(0, 12)}, front[4] = {random_in(-1, 1), random_in(-1, 1), random_in(-1, 1), random_in(1, 14)}, scale = random_in(0.2f, 1);
+        const int spread = 1 + (int)random_in(0, 255), triangles = 1 + (int)random_in(0, 3);
+        const float size = random_in(0.1f, 6);
+        float positions[8][3];
+        uint8_t prelit[8][4];
+        GxmImVertex v[8];
+        uint16_t index[9];
+        for (int k = 0; k < 8; k++) {
+            for (int i = 0; i < 3; i++) positions[k][i] = random_in(-size, size);
+            for (int i = 0; i < 4; i++) prelit[k][i] = i == n % 4 ? (uint8_t)random_in(0, (float)spread) : 90;
+            v[k] = corner(depth[0] * positions[k][0] + depth[1] * positions[k][1] + depth[2] * positions[k][2] + depth[3]);
+            v[k].pos[2] = front[0] * positions[k][0] + front[1] * positions[k][1] + front[2] * positions[k][2] + front[3] - v[k].pos[3];
+            for (int i = 0; i < 4; i++) v[k].col[i] = scale * (float)prelit[k][i] / 255.0f;
+        }
+        for (int k = 0; k < triangles * 3; k++) index[k] = (uint16_t)random_in(0, 7.99f);
+        float bend = 0.0f;
+        for (int t = 0; t < triangles; t++) {
+            GxmImVertex out[GXM_GOURAUD_CORNERS];
+            const int count = gxm_gouraud_near(&v[index[t * 3]], &v[index[t * 3 + 1]], &v[index[t * 3 + 2]], out);
+            for (int k = 0; k < count; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(&out[k], &out[k + 1], &out[k + 2]));
+        }
+        const float range = scale * gxm_gouraud_range(index, (uint32_t)triangles, prelit[0]);
+        const int own = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, prelit[0], scale, 0.0f);
+        const int without = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, NULL, scale, 0.0f);
+        expect(bend <= GXM_GOURAUD_BEND_MOST || (own && without), "a mesh that bends ruled out");
+        expect(without || !own, "a triangle's own colours rule out less than the mesh's");
+        byOwn += without && !own;
+        float nearest = INFINITY;
+        for (int k = 0; k < triangles * 3; k++) nearest = gxm_minf(nearest, v[index[k]].pos[3]);
+        bends += bend > GXM_GOURAUD_BEND_MOST;
+        asked += bend <= GXM_GOURAUD_BEND_MOST && nearest > 0.0f;
+        ruledOut += bend <= GXM_GOURAUD_BEND_MOST && nearest > 0.0f && !own;
+    }
+    expect(bends > 2000 && byOwn > 500 && ruledOut > asked * 9 / 10, "meshes that cannot bend are asked again");
+}
+
 int main(void)
 {
     const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
     const uint8_t prelit[16] = {10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 35, 40, 10, 20, 30, 140};
     expect(gxm_gouraud_range(index, 1, prelit) == 5.0f / 255.0f && gxm_gouraud_range(index, 2, prelit) == 100.0f / 255.0f &&
                gxm_gouraud_range(index, 2, NULL) == 0.0f, "the range of a mesh's colours");
+    const uint8_t alphaFirst[16] = {0, 0, 0, 9, 0, 0, 0, 200, 0, 0, 0, 9, 0, 0, 0, 9};
+    expect(gxm_gouraud_range(index, 1, alphaFirst) == 191.0f / 255.0f, "the range of a mesh's colours");
     triangles();
+    may_bend();
     rays();
     puts("gxm_gouraud_test: ok");
     return 0;
