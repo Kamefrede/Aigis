@@ -2983,10 +2983,49 @@ static void heap_zero_from(uint32_t p, uint32_t from) {
     if (usable > from) memset(P4_G2H(p + from), 0, usable - from);
 }
 
+/* The two commonest ways of heap_0043ef80 (_malloc_r) to a small block, with the same writes: a chunk of exactly that size from its bin, or the front of the
+ * last chunk a split left over. 0, with nothing written, when neither has it and heap_0043ef80 must look further. Battle flip 1193 allocates 2,490
+ * blocks, nine in ten of them from the last remainder. */
+enum { HEAP_ARENA = 0x00782EC0, HEAP_BINS = HEAP_ARENA + 128, HEAP_LAST_REMAINDER = HEAP_ARENA + 136, HEAP_LOCK_COUNT = HEAP_ARENA + 1240, HEAP_LOCK_STATE = HEAP_ARENA + 1244 };
+enum { CHUNK_SIZE = 4, CHUNK_FORWARD = 8, CHUNK_BACK = 12, CHUNK_USER = 8, CHUNK_MINIMUM = 16, CHUNK_IN_USE = 1, SMALL_CHUNKS_END = 504 };
+
+static uint32_t heap_malloc_small(uint32_t size)
+{
+    const uint32_t padded = size + 19u;
+    const uint32_t wanted = padded < 31u ? CHUNK_MINIMUM : padded & ~15u;
+    if (wanted >= SMALL_CHUNKS_END) return 0;
+
+    const uint32_t bin = HEAP_BINS + wanted;
+    uint32_t chunk = heap_load32(bin + CHUNK_BACK);
+    if (chunk != bin) {
+        const uint32_t back = heap_load32(chunk + CHUNK_BACK), forward = heap_load32(chunk + CHUNK_FORWARD);
+        const uint32_t next = chunk + (heap_load32(chunk + CHUNK_SIZE) & ~3u);
+        heap_store32(back + CHUNK_FORWARD, forward);
+        heap_store32(forward + CHUNK_BACK, back);
+        heap_store32(next + CHUNK_SIZE, heap_load32(next + CHUNK_SIZE) | CHUNK_IN_USE);
+    } else {
+        chunk = heap_load32(HEAP_LAST_REMAINDER + CHUNK_FORWARD);
+        const uint32_t available = heap_load32(chunk + CHUNK_SIZE) & ~3u;
+        if (chunk == HEAP_LAST_REMAINDER || (int32_t)(available - wanted) < CHUNK_MINIMUM) return 0;
+        const uint32_t rest = chunk + wanted, left = available - wanted;
+        heap_store32(chunk + CHUNK_SIZE, wanted | CHUNK_IN_USE);
+        heap_store32(HEAP_LAST_REMAINDER + CHUNK_FORWARD, rest);
+        heap_store32(HEAP_LAST_REMAINDER + CHUNK_BACK, rest);
+        heap_store32(rest + CHUNK_FORWARD, HEAP_LAST_REMAINDER);
+        heap_store32(rest + CHUNK_BACK, HEAP_LAST_REMAINDER);
+        heap_store32(rest + CHUNK_SIZE, left | CHUNK_IN_USE);
+        heap_store32(rest + left, left);
+    }
+    /* what taking and releasing the allocator's lock (heap_0043fa88, heap_0043fae0) leaves behind; the interrupt state ends as it was */
+    if (QueryIntrContext() != 1 && heap_load32(HEAP_LOCK_COUNT) == 0) heap_store32(HEAP_LOCK_STATE, 0);
+    return chunk + CHUNK_USER;
+}
+
 uint32_t p4pc_ee_heap_malloc(uint32_t reent, uint32_t size)
 {
     uint64_t start = p4pc_prof_span_begin();
-    uint32_t result = (uint32_t)heap_0043ef80(reent, size, 0, 0);
+    uint32_t result = heap_malloc_small(size);
+    if (result == 0) result = (uint32_t)heap_0043ef80(reent, size, 0, 0);
     if (p4pc_heap_zero_on()) heap_zero_from(result, 0);
     p4pc_prof_span_end(start, "heap.malloc", size, result, reent, NULL);
     return result;
