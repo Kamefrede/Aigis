@@ -105,6 +105,21 @@ static inline int gxm_rect_pixels(const float *const p[6], float w, float h, uin
     return box[2] > box[0] && box[3] > box[1];
 }
 
+/* 1 when a triangle draw reaches no pixel: its count vertices, clip x, y, z, w at the start of every stride bytes, all lie at or beyond one
+ * same side of the view. x + w and its like are linear, so every point between them does too, whatever the sign of w. */
+static inline int gxm_clip_outside(const void *vertices, size_t stride, uint32_t count)
+{
+    unsigned outside = 15u; /* bit 2a: axis a at or past +w; bit 2a + 1: at or past -w */
+    for (uint32_t k = 0; k < count && outside != 0u; k++) {
+        const float *p = (const float *)(const void *)((const char *)vertices + k * stride);
+        for (int a = 0; a < 2; a++) {
+            if (!(p[a] >= p[3])) outside &= ~(1u << (2 * a));
+            if (!(p[a] <= -p[3])) outside &= ~(2u << (2 * a));
+        }
+    }
+    return outside != 0u;
+}
+
 /* The most boxes a GxmBoxes set holds, and the most cells gxm_boxes_add checks: past them, a set holds nothing. */
 #define GXM_BOXES 64
 #define GXM_BOXES_CELLS 1024

@@ -355,7 +355,7 @@ class Draw:
         self.fused = False    # gxm.c Draw.fused: a stamp, or its layer, of a pair drawn as one draw (fuse_pairs)
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the tile boxes (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
-        self.culled = False   # gxm.c add_mesh: a bucket wholly beyond one side of the view, left out at main
+        self.culled = False   # gxm.c add_mesh, add_im: a bucket or an Im draw wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.strip_colours = None  # Im strip or fan: the colour at each of its indices, for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
@@ -595,6 +595,7 @@ class Capture:
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
         d.im_order = (prim, tuple(idx), tuple(tuple(p) for p in pos))
+        d.culled = prim != 1 and clip_outside(pos)
         cols = []
         for i in range(vc):
             f = struct.unpack_from("<12f", data, verts + i * vsize)
@@ -1575,12 +1576,14 @@ def depth_reads(cap):
     """gxm.c depth_reads: walking each target backwards, a draw that tests and writes depth at one depth z (an Im2D draw whose triangles
     are flat) drops its write when no later draw up to a depth clear tests a fragment farther than z on its pixels; a mesh or Im3D draw
     tests everywhere at any depth, an Im2D draw over its vertices' box, DEPTH_SLACK past its farthest vertex when it is not flat, and
-    everywhere when DEPTH_READS boxes are kept already. A two-pass FB_ONLY test then cannot matter (alpha_test_main)."""
+    everywhere when DEPTH_READS boxes are kept already. A clear drops its write when no draw up to the next tests depth. A two-pass FB_ONLY test then cannot matter (alpha_test_main)."""
     farthest = {t: -math.inf for t in cap.targets}
     reads = []
     for d in reversed(cap.draws):
         if d.kind == CLEAR:
             if d.depthWrite:
+                if farthest[d.target] == -math.inf and all(r[0] != d.target for r in reads):
+                    d.depthWrite = 0
                 farthest[d.target] = -math.inf
                 reads = [r for r in reads if r[0] != d.target]
             continue
@@ -2124,6 +2127,11 @@ def find_fused_haze(cap):
     return None
 
 
+def clip_outside(pos):
+    """cover.h gxm_clip_outside: every vertex at or beyond one same side of the view."""
+    return any(all(sign * p[a] >= p[3] for p in pos) for a in (0, 1) for sign in (1.0, -1.0))
+
+
 def box_triangles(box, depth):
     x0, y0, x1, y1 = box
     return [(x0, y0, depth, x1, y0, depth, x0, y1, depth), (x1, y0, depth, x0, y1, depth, x1, y1, depth)]
@@ -2338,6 +2346,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             seeded[d.target] = False
             if out and out[-1].draw.kind == CLEAR:
                 d = joined_clear(out.pop().draw, d)
+            if d.mask_none and not d.depthWrite:
+                continue
             out.append(Pass(d, "colour" if d.mask_all else "none", 0, 0, d.depthWrite))
             continue
         if d.kind == CLEAR:

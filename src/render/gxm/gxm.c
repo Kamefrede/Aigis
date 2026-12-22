@@ -2697,7 +2697,8 @@ static void drop_unseen(Draw *d)
  * that need no depth write (alpha_reads) reach the draw. No depth outlives its scene, so each pass is walked back from the frame's end.
  * A draw that tests depth, writes it, and is flat at depth z has passed only where the depth before it was z or farther. A later test
  * of a fragment at z or nearer passes against either depth, and so does the draw's own failing half and its later triangles. So the
- * write is dead when no draw after it, up to the next depth clear, tests a fragment farther than z on its pixels. An Im2D draw's pixels are
+ * write is dead when no draw after it, up to the next depth clear, tests a fragment farther than z on its pixels. A clear's is when none
+ * tests depth at all: the full-screen flash and glare lie between two of them. An Im2D draw's pixels are
  * its vertices' box, two pixels of slack against another's. Meshes and Im3D draws count as testing everywhere at any depth, and so does,
  * at its own depth, an Im2D draw past the DEPTH_READS a frame keeps: sheet-914 draws the menu's 93 sprites in front of 12 names beside them. An Im2D draw that is not flat counts DEPTH_SLACK farther, above the interpolation's rounding and below the
  * GS's Z step of 2 * 0.999 / 65535. */
@@ -2723,10 +2724,11 @@ static void depth_reads(void)
         float *read = &farthestRead[d->pass];
         if (d->kind == CLEAR) {
             if (!d->depthWrite) continue;
-            *read = -INFINITY;
             unsigned kept = 0;
             for (unsigned k = 0; k < readCount; k++)
                 if (reads[k].pass != d->pass) reads[kept++] = reads[k];
+            if (*read == -INFINITY && kept == readCount) d->depthWrite = 0;
+            *read = -INFINITY;
             readCount = kept;
             continue;
         }
@@ -3053,6 +3055,8 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
             alphaMin = gxm_alpha_min(alphaMin, out[i].col[3]);
         }
     }
+    /* The HUD slides its panels in from beyond the screen: most frames of a fight draw 10 to 13 there. */
+    if (primitive != SCE_GXM_PRIMITIVE_LINES && gxm_clip_outside(out, sizeof *out, im->vertexCount)) return 0;
     Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, 1.0f);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
@@ -4292,6 +4296,7 @@ static void draw_clear(const Draw *d, const void *indices)
         gxm_draw(d->primitive, indices, d->indexCount);
         return;
     }
+    if (!d->depthWrite) return; /* depth_reads */
     gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(d->primitive, indices, d->indexCount);
     gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
