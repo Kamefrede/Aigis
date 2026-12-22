@@ -96,6 +96,7 @@ BITS(q, u32, uint32x4_t)
     NEON M vcge##q##_##suffix(T a, T b) { return (M)(a >= b); }
 COMPARE(, f32, float32x2_t, uint32x2_t)
 COMPARE(q, f32, float32x4_t, uint32x4_t)
+COMPARE(, s32, int32x2_t, uint32x2_t)
 COMPARE(q, s32, int32x4_t, uint32x4_t)
 COMPARE(, u32, uint32x2_t, uint32x2_t)
 COMPARE(q, u32, uint32x4_t, uint32x4_t)
@@ -150,6 +151,7 @@ NEON int32x4_t vcvtq_s32_f32(float32x4_t v) { EACH(int32x4_t, v[i] >= 2147483648
 
 NEON uint32x4_t vreinterpretq_u32_f32(float32x4_t v) { return (uint32x4_t)v; }
 NEON float32x4_t vreinterpretq_f32_u32(uint32x4_t v) { return (float32x4_t)v; }
+NEON int32x2_t vreinterpret_s32_f32(float32x2_t v) { return (int32x2_t)v; }
 NEON int32x4_t vreinterpretq_s32_f32(float32x4_t v) { return (int32x4_t)v; }
 NEON float32x2_t vreinterpret_f32_u32(uint32x2_t v) { return (float32x2_t)v; }
 NEON uint32x2_t vreinterpret_u32_f32(float32x2_t v) { return (uint32x2_t)v; }
@@ -177,5 +179,11 @@ DEINTERLEAVE(vld4q_u16, uint16_t, uint16x8x4_t, 4u)
 DEINTERLEAVE(vld4_u8, uint8_t, uint8x8x4_t, 4u)
 INTERLEAVE(vst4_u8, uint8_t, uint8x8x4_t, 4u)
 INTERLEAVE(vst3q_u16, uint16_t, uint16x8x3_t, 3u)
+
+NEON float32x4_t vabsq_f32(float32x4_t v) { EACH(float32x4_t, fabsf(v[i])); }
+NEON float32x4_t vmlaq_f32(float32x4_t a, float32x4_t b, float32x4_t c) { const float32x4_t product = b * c; return a + product; }
+/* Off by 2^-9, as the CPU's estimate may be. */
+NEON float32x4_t vrsqrteq_f32(float32x4_t v) { EACH(float32x4_t, 1.001953125f / sqrtf(v[i])); }
+NEON float32x4_t vrsqrtsq_f32(float32x4_t a, float32x4_t b) { EACH(float32x4_t, (3.0f - a[i] * b[i]) * 0.5f); }
 
 #endif

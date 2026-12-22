@@ -371,7 +371,8 @@ static inline GxmTwo gxm_two_add(GxmTwo a, GxmTwo b) { return vadd_f32(a, b); }
 static inline GxmTwo gxm_two_sub(GxmTwo a, GxmTwo b) { return vsub_f32(a, b); }
 static inline GxmTwo gxm_two_min(GxmTwo a, GxmTwo b) { return vmin_f32(a, b); }
 static inline GxmTwo gxm_two_max(GxmTwo a, GxmTwo b) { return vmax_f32(a, b); }
-static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return vclt_f32(a, b); }
+/* By the bits of b - a as an integer (im2d.h gxm_four_less). */
+static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return vcgt_s32(vreinterpret_s32_f32(vsub_f32(b, a)), vdup_n_s32(0)); }
 static inline GxmTwo gxm_two_pick(GxmMask m, GxmTwo a, GxmTwo b) { return vbsl_f32(m, a, b); }
 /* (a0, b0), (a1, b1), (a1, b0) and (a0, a1, b0, b1). */
 static inline GxmTwo gxm_two_firsts(GxmTwo a, GxmTwo b) { return vtrn_f32(a, b).val[0]; }

@@ -339,6 +339,130 @@ static inline void gxm_reads_add(GxmReads *r, const uint16_t box[4])
     r->count++;
 }
 
+/* Four floats at once. Off the Vita (the host tests) as GCC's vectors, with the same steps. */
+#ifdef __ARM_NEON
+typedef float32x4_t GxmLanes;
+static inline GxmLanes gxm_lanes(const float *p) { return vld1q_f32(p); }
+static inline GxmLanes gxm_lanes_all(float x) { return vdupq_n_f32(x); }
+static inline void gxm_lanes_store(float *p, GxmLanes a) { vst1q_f32(p, a); }
+static inline GxmLanes gxm_lanes_add(GxmLanes a, GxmLanes b) { return vaddq_f32(a, b); }
+static inline GxmLanes gxm_lanes_sub(GxmLanes a, GxmLanes b) { return vsubq_f32(a, b); }
+static inline GxmLanes gxm_lanes_mul(GxmLanes a, GxmLanes b) { return vmulq_f32(a, b); }
+static inline GxmLanes gxm_lanes_mla(GxmLanes a, GxmLanes b, GxmLanes c) { return vmlaq_f32(a, b, c); }
+static inline GxmLanes gxm_lanes_min(GxmLanes a, GxmLanes b) { return vminq_f32(a, b); }
+static inline GxmLanes gxm_lanes_max(GxmLanes a, GxmLanes b) { return vmaxq_f32(a, b); }
+static inline GxmLanes gxm_lanes_abs(GxmLanes a) { return vabsq_f32(a); }
+#define GXM_LANES_AT(a, k) ((k) < 2 ? vdupq_lane_f32(vget_low_f32(a), (k) & 1) : vdupq_lane_f32(vget_high_f32(a), (k) & 1))
+/* The square root of a (0 or more), by the CPU's estimate of 1 / sqrt(a) and two of its steps: within 1e-6 of it. */
+static inline GxmLanes gxm_lanes_root(GxmLanes a)
+{
+    const float32x4_t some = vmaxq_f32(a, vdupq_n_f32(1e-30f));
+    float32x4_t r = vrsqrteq_f32(some);
+    r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(some, r), r));
+    r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(some, r), r));
+    return vmulq_f32(some, r);
+}
+/* By the bits of b - a as an integer, below 0 for a negative float alone (a NaN of NEON's is positive): GCC makes a float compare of vectors four of the VFP's. */
+static inline int gxm_lanes_any_above(GxmLanes a, GxmLanes b)
+{
+    const uint32x4_t above = vcgtq_s32(vdupq_n_s32(0), vreinterpretq_s32_f32(vsubq_f32(b, a)));
+    const uint32x2_t any = vorr_u32(vget_low_u32(above), vget_high_u32(above));
+    return vget_lane_u64(vreinterpret_u64_u32(any), 0) != 0;
+}
+static inline void gxm_lanes_turn(GxmLanes row[4])
+{
+    const float32x4x2_t even = vzipq_f32(row[0], row[2]), odd = vzipq_f32(row[1], row[3]);
+    const float32x4x2_t low = vzipq_f32(even.val[0], odd.val[0]), high = vzipq_f32(even.val[1], odd.val[1]);
+    row[0] = low.val[0], row[1] = low.val[1], row[2] = high.val[0], row[3] = high.val[1];
+}
+#else
+typedef float GxmLanes __attribute__((vector_size(16)));
+static inline GxmLanes gxm_lanes(const float *p) { return (GxmLanes){p[0], p[1], p[2], p[3]}; }
+static inline GxmLanes gxm_lanes_all(float x) { return (GxmLanes){x, x, x, x}; }
+static inline void gxm_lanes_store(float *p, GxmLanes a) { memcpy(p, &a, sizeof a); }
+static inline GxmLanes gxm_lanes_add(GxmLanes a, GxmLanes b) { return a + b; }
+static inline GxmLanes gxm_lanes_sub(GxmLanes a, GxmLanes b) { return a - b; }
+static inline GxmLanes gxm_lanes_mul(GxmLanes a, GxmLanes b) { return a * b; }
+static inline GxmLanes gxm_lanes_mla(GxmLanes a, GxmLanes b, GxmLanes c) { return a + b * c; }
+static inline GxmLanes gxm_lanes_min(GxmLanes a, GxmLanes b) { return (GxmLanes){gxm_minf(a[0], b[0]), gxm_minf(a[1], b[1]), gxm_minf(a[2], b[2]), gxm_minf(a[3], b[3])}; }
+static inline GxmLanes gxm_lanes_max(GxmLanes a, GxmLanes b) { return (GxmLanes){gxm_maxf(a[0], b[0]), gxm_maxf(a[1], b[1]), gxm_maxf(a[2], b[2]), gxm_maxf(a[3], b[3])}; }
+static inline GxmLanes gxm_lanes_abs(GxmLanes a) { return (GxmLanes){fabsf(a[0]), fabsf(a[1]), fabsf(a[2]), fabsf(a[3])}; }
+#define GXM_LANES_AT(a, k) gxm_lanes_all((a)[k])
+static inline GxmLanes gxm_lanes_root(GxmLanes a) { return (GxmLanes){sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3])}; }
+static inline int gxm_lanes_any_above(GxmLanes a, GxmLanes b) { return a[0] > b[0] || a[1] > b[1] || a[2] > b[2] || a[3] > b[3]; }
+static inline void gxm_lanes_turn(GxmLanes row[4])
+{
+    const GxmLanes a = row[0], b = row[1], c = row[2], d = row[3];
+    for (int k = 0; k < 4; k++) row[k] = (GxmLanes){a[k], b[k], c[k], d[k]};
+}
+#endif
+
+/* Whether two cameras (4 x 4 rows) are the same bits. */
+static inline int gxm_same_clip(const float a[16], const float b[16])
+{
+    uint32_t differ = 0;
+    for (int k = 0; k < 16; k++) {
+        uint32_t x, y;
+        memcpy(&x, a + k, sizeof x);
+        memcpy(&y, b + k, sizeof y);
+        differ |= x ^ y;
+    }
+    return differ == 0;
+}
+
+/* Four rows over the world (x, y, z, 1) placed by the 3 x 4 rows at m: their terms in x, y, z and 1 of what m places. by[k] holds term k of the four. */
+static inline void gxm_rows_through(const GxmLanes by[4], const float *m, GxmLanes through[4])
+{
+    const GxmLanes m0 = gxm_lanes(m), m1 = gxm_lanes(m + 4), m2 = gxm_lanes(m + 8);
+#define GXM_THROUGH(k) gxm_lanes_mla(gxm_lanes_mla(gxm_lanes_mul(by[0], GXM_LANES_AT(m0, k)), by[1], GXM_LANES_AT(m1, k)), by[2], GXM_LANES_AT(m2, k))
+    through[0] = GXM_THROUGH(0);
+    through[1] = GXM_THROUGH(1);
+    through[2] = GXM_THROUGH(2);
+    through[3] = GXM_THROUGH(3);
+#undef GXM_THROUGH
+}
+
+/* The magnitudes of the terms of the four rows `by` over the world placed by m, for points no further from 0 than reach (x, y, z, 1). */
+static inline GxmLanes gxm_rows_terms(const GxmLanes by[4], const float *m, GxmLanes reach)
+{
+    GxmLanes size[4] = {gxm_lanes_mul(gxm_lanes_abs(gxm_lanes(m)), reach), gxm_lanes_mul(gxm_lanes_abs(gxm_lanes(m + 4)), reach), gxm_lanes_mul(gxm_lanes_abs(gxm_lanes(m + 8)), reach), gxm_lanes_all(0.0f)};
+    gxm_lanes_turn(size);
+    const GxmLanes sum = gxm_lanes_add(gxm_lanes_add(size[0], size[1]), gxm_lanes_add(size[2], size[3])); /* of world x, y and z */
+    const GxmLanes xy = gxm_lanes_mla(gxm_lanes_mul(gxm_lanes_abs(by[0]), GXM_LANES_AT(sum, 0)), gxm_lanes_abs(by[1]), GXM_LANES_AT(sum, 1));
+    return gxm_lanes_mla(xy, gxm_lanes_abs(by[2]), GXM_LANES_AT(sum, 2));
+}
+
+/* The four sides of the view as gxm_rows_through's rows, a point outside where its row is above 0: clip x past +w, past -w, y past +w, past -w. */
+static inline void gxm_view_sides(const float clip[16], GxmLanes by[4])
+{
+    const GxmLanes x = gxm_lanes(clip), y = gxm_lanes(clip + 4), w = gxm_lanes(clip + 12), none = gxm_lanes_all(0.0f);
+    by[0] = gxm_lanes_sub(x, w), by[1] = gxm_lanes_sub(gxm_lanes_sub(none, x), w), by[2] = gxm_lanes_sub(y, w), by[3] = gxm_lanes_sub(gxm_lanes_sub(none, y), w);
+    gxm_lanes_turn(by);
+}
+
+/* Clip x, y and w (and w again) as gxm_rows_through's rows. */
+static inline void gxm_view_axes(const float clip[16], GxmLanes by[4])
+{
+    by[0] = gxm_lanes(clip), by[1] = gxm_lanes(clip + 4), by[2] = by[3] = gxm_lanes(clip + 12);
+    gxm_lanes_turn(by);
+}
+
+/* The least and the most of clip x, y and w over the box [lo, hi], placed and seen as in gxm_box_outside. */
+static inline void gxm_box_ends(const float lo[3], const float hi[3], const float rows[12], const float clip[16], float least[4], float most[4])
+{
+    GxmLanes by[4], through[4];
+    gxm_view_axes(clip, by);
+    gxm_rows_through(by, rows, through);
+    GxmLanes low = gxm_lanes_add(through[3], by[3]), high = low;
+    for (int k = 0; k < 3; k++) {
+        const GxmLanes a = gxm_lanes_mul(through[k], gxm_lanes_all(lo[k])), b = gxm_lanes_mul(through[k], gxm_lanes_all(hi[k]));
+        low = gxm_lanes_add(low, gxm_lanes_min(a, b));
+        high = gxm_lanes_add(high, gxm_lanes_max(a, b));
+    }
+    gxm_lanes_store(least, low);
+    gxm_lanes_store(most, high);
+}
+
 /* 1 when every point of the box [lo, hi] in geometry space lands beyond one side plane of the view (clip x or y past w or -w), placed by
  * rows (3 x 4, geometry to world, as gxm.c's bone palette) and seen through clip (4 x 4 rows, world to clip): a triangle within it has no
  * pixel, whatever the GPU clips it against, since clipping keeps a point within the convex hull of its triangle's vertices. Each corner must
@@ -346,36 +470,18 @@ static inline void gxm_reads_add(GxmReads *r, const uint16_t box[4])
  * their terms, some 40 float32 rounding steps of each. */
 static inline int gxm_box_outside(const float lo[3], const float hi[3], const float rows[12], const float clip[16])
 {
-    unsigned outside = 15u; /* bit 2a: clip axis a (x, y) past +w; bit 2a + 1: past -w */
-    for (unsigned c = 0; c < 8u && outside != 0u; c++) {
-        const float g[3] = {(c & 1u) ? hi[0] : lo[0], (c & 2u) ? hi[1] : lo[1], (c & 4u) ? hi[2] : lo[2]};
-        float world[3], size[3];
-        for (int r = 0; r < 3; r++) {
-            world[r] = rows[r * 4 + 3];
-            size[r] = fabsf(rows[r * 4 + 3]);
-            for (int k = 0; k < 3; k++) {
-                world[r] += rows[r * 4 + k] * g[k];
-                size[r] += fabsf(rows[r * 4 + k] * g[k]);
-            }
-        }
-        float at[3], magnitude[3];
-        const int axis[3] = {0, 1, 3};
-        for (int a = 0; a < 3; a++) {
-            const float *row = clip + axis[a] * 4;
-            at[a] = row[3];
-            magnitude[a] = fabsf(row[3]);
-            for (int k = 0; k < 3; k++) {
-                at[a] += row[k] * world[k];
-                magnitude[a] += fabsf(row[k]) * size[k];
-            }
-        }
-        for (int a = 0; a < 2; a++) {
-            const float slack = 1e-5f * (magnitude[a] + magnitude[2]);
-            if (!(at[a] - at[2] > slack)) outside &= ~(1u << (2 * a));
-            if (!(-at[a] - at[2] > slack)) outside &= ~(2u << (2 * a));
-        }
+    GxmLanes by[4], through[4];
+    gxm_view_sides(clip, by);
+    gxm_rows_through(by, rows, through);
+    GxmLanes least = gxm_lanes_add(through[3], by[3]);
+    float reach[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (int k = 0; k < 3; k++) {
+        least = gxm_lanes_add(least, gxm_lanes_min(gxm_lanes_mul(through[k], gxm_lanes_all(lo[k])), gxm_lanes_mul(through[k], gxm_lanes_all(hi[k]))));
+        const float low = fabsf(lo[k]), high = fabsf(hi[k]);
+        reach[k] = low > high ? low : high;
     }
-    return outside != 0u;
+    const GxmLanes magnitude = gxm_lanes_add(gxm_rows_terms(by, rows, gxm_lanes(reach)), gxm_lanes_abs(by[3]));
+    return gxm_lanes_any_above(least, gxm_lanes_mul(magnitude, gxm_lanes_all(1e-5f)));
 }
 
 /* Bounds on x / w and y / w (seen: least x, least y, most x, most y) of every point of the box [lo, hi], placed and seen as in
@@ -582,6 +688,16 @@ static inline GxmBucketBones gxm_bones_union(const GxmBucketBones *bucket, uint3
     return b;
 }
 
+/* A bone's sphere placed by its palette rows m: the four rows `by` at its centre, their own constants left out, and how far they reach over it. */
+static inline void gxm_sphere_through(const GxmLanes by[4], const float *m, const GxmBoneSphere *s, GxmLanes *at, GxmLanes *extent)
+{
+    GxmLanes through[4];
+    gxm_rows_through(by, m, through);
+    *at = gxm_lanes_mla(gxm_lanes_mla(gxm_lanes_mla(through[3], through[0], gxm_lanes_all(s->centre[0])), through[1], gxm_lanes_all(s->centre[1])), through[2], gxm_lanes_all(s->centre[2]));
+    const GxmLanes length2 = gxm_lanes_mla(gxm_lanes_mla(gxm_lanes_mul(through[0], through[0]), through[1], through[1]), through[2], through[2]);
+    *extent = gxm_lanes_mul(gxm_lanes_root(length2), gxm_lanes_all(s->radius));
+}
+
 /* 1 when every point the bucket's vertices can reach lands beyond one side plane of the view (clip x or y past w or -w), skinned by the
  * palette (3 x 4 rows per bone, as gxm.c builds it) and seen through clip (4 x 4 rows). The vertex program puts a vertex at
  * sum of w_k B_k g: with s its weight sum, s times a mix of the B_k g, each within bone k's sphere placed by B_k; a plane's signed distance
@@ -590,39 +706,41 @@ static inline GxmBucketBones gxm_bones_union(const GxmBucketBones *bucket, uint3
 static inline int gxm_spheres_outside(const GxmBucketBones *b, const float *palette, const float clip[16])
 {
     if (b->weightMin < 0.0f || b->count == 0) return 0;
-    float row[4][4]; /* plane 2a: clip axis a past +w; plane 2a + 1: past -w; outside where row . (world, 1) > 0 */
-    for (int p = 0; p < 4; p++)
-        for (int k = 0; k < 4; k++) row[p][k] = (p & 1 ? -clip[(p >> 1) * 4 + k] : clip[(p >> 1) * 4 + k]) - clip[12 + k];
-    float least[4] = {INFINITY, INFINITY, INFINITY, INFINITY}, magnitude[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    unsigned outside = 15u;
-    for (uint32_t i = 0; i < b->count && outside != 0u; i++) {
-        const GxmBoneSphere *s = &b->sphere[i];
+    GxmLanes by[4];
+    gxm_view_sides(clip, by);
+    const GxmLanes weightMin = gxm_lanes_all(b->weightMin), weightMax = gxm_lanes_all(b->weightMax), slack = gxm_lanes_all(1e-5f), farther = gxm_lanes_abs(by[3]);
+    GxmLanes least = gxm_lanes_all(INFINITY), magnitude = gxm_lanes_all(0.0f);
+    for (const GxmBoneSphere *s = b->sphere, *end = s + b->count; s < end; s++) {
         const float *m = palette + s->bone * 12u;
-        float world[3], size[3];
-        for (int r = 0; r < 3; r++) {
-            world[r] = m[r * 4 + 3];
-            size[r] = fabsf(m[r * 4 + 3]);
-            for (int k = 0; k < 3; k++) {
-                world[r] += m[r * 4 + k] * s->centre[k];
-                size[r] += fabsf(m[r * 4 + k]) * (fabsf(s->centre[k]) + s->radius);
-            }
-        }
-        for (int p = 0; p < 4; p++) {
-            if (!(outside & 1u << p)) continue;
-            float at = 0.0f, length2 = 0.0f, terms = 0.0f;
-            for (int k = 0; k < 3; k++) {
-                at += row[p][k] * world[k];
-                terms += fabsf(row[p][k]) * size[k];
-                const float through = row[p][0] * m[k] + row[p][1] * m[4 + k] + row[p][2] * m[8 + k];
-                length2 += through * through;
-            }
-            least[p] = gxm_minf(least[p], at - s->radius * sqrtf(length2));
-            magnitude[p] = gxm_maxf(magnitude[p], terms);
-            const float reach = gxm_minf(b->weightMin * least[p], b->weightMax * least[p]) + row[p][3];
-            if (!(reach > 1e-5f * (b->weightMax * magnitude[p] + fabsf(row[p][3])))) outside &= ~(1u << p);
-        }
+        GxmLanes at, extent;
+        gxm_sphere_through(by, m, s, &at, &extent);
+        const GxmLanes reach = {fabsf(s->centre[0]) + s->radius, fabsf(s->centre[1]) + s->radius, fabsf(s->centre[2]) + s->radius, 1.0f};
+        least = gxm_lanes_min(least, gxm_lanes_sub(at, extent));
+        magnitude = gxm_lanes_max(magnitude, gxm_rows_terms(by, m, reach));
+        const GxmLanes nearest = gxm_lanes_add(gxm_lanes_min(gxm_lanes_mul(weightMin, least), gxm_lanes_mul(weightMax, least)), by[3]);
+        if (!gxm_lanes_any_above(nearest, gxm_lanes_mul(slack, gxm_lanes_mla(farther, weightMax, magnitude)))) return 0;
     }
-    return outside != 0u;
+    return 1;
+}
+
+/* The least and the most of clip x, y and w over the bucket's vertices, skinned and seen as in gxm_spheres_outside, of weights 0 or more and
+ * at least one sphere: the whole is bilinear in the weight sum and in the mix of the bones' extremes, so its own lie at the ends of both. */
+static inline void gxm_spheres_ends(const GxmBucketBones *b, const float *palette, const float clip[16], float least[4], float most[4])
+{
+    GxmLanes by[4], low = gxm_lanes_all(INFINITY), high = gxm_lanes_all(-INFINITY);
+    gxm_view_axes(clip, by);
+    for (const GxmBoneSphere *s = b->sphere, *end = s + b->count; s < end; s++) {
+        GxmLanes at, extent;
+        gxm_sphere_through(by, palette + s->bone * 12u, s, &at, &extent);
+        low = gxm_lanes_min(low, gxm_lanes_sub(at, extent));
+        high = gxm_lanes_max(high, gxm_lanes_add(at, extent));
+    }
+    const GxmLanes weightMin = gxm_lanes_all(b->weightMin), weightMax = gxm_lanes_all(b->weightMax);
+    low = gxm_lanes_add(gxm_lanes_min(gxm_lanes_mul(weightMin, low), gxm_lanes_mul(weightMax, low)), by[3]);
+    high = gxm_lanes_add(gxm_lanes_max(gxm_lanes_mul(weightMin, high), gxm_lanes_mul(weightMax, high)), by[3]);
+    const GxmLanes slack = gxm_lanes_mul(gxm_lanes_all(1e-5f), gxm_lanes_add(gxm_lanes_abs(low), gxm_lanes_abs(high))); /* this arithmetic's rounding against the vertex program's */
+    gxm_lanes_store(least, gxm_lanes_sub(low, slack));
+    gxm_lanes_store(most, gxm_lanes_add(high, slack));
 }
 
 /* gxm_box_farthest for the bucket's vertices, skinned by the palette as in gxm_spheres_outside. INFINITY when no sphere bounds them. */
@@ -630,23 +748,22 @@ static inline float gxm_spheres_farthest(const GxmBucketBones *b, const float *p
 {
     if (b->weightMin < 0.0f || b->count == 0) return INFINITY;
     const float *w = clip + 12;
+    const GxmLanes w0 = gxm_lanes_all(w[0]), w1 = gxm_lanes_all(w[1]), w2 = gxm_lanes_all(w[2]);
     float most = -INFINITY, magnitude = 0.0f;
-    for (uint32_t i = 0; i < b->count; i++) {
-        const GxmBoneSphere *s = &b->sphere[i];
+    for (const GxmBoneSphere *s = b->sphere, *end = s + b->count; s < end; s++) {
         const float *m = palette + s->bone * 12u;
-        float at = 0.0f, length2 = 0.0f, terms = 0.0f;
-        for (int r = 0; r < 3; r++) {
-            at += w[r] * m[r * 4 + 3];
-            terms += fabsf(w[r] * m[r * 4 + 3]);
-        }
+        const GxmLanes a = gxm_lanes_mul(w0, gxm_lanes(m)), c = gxm_lanes_mul(w1, gxm_lanes(m + 4)), e = gxm_lanes_mul(w2, gxm_lanes(m + 8));
+        float through[4], terms[4];
+        gxm_lanes_store(through, gxm_lanes_add(gxm_lanes_add(a, c), e));
+        gxm_lanes_store(terms, gxm_lanes_add(gxm_lanes_add(gxm_lanes_abs(a), gxm_lanes_abs(c)), gxm_lanes_abs(e)));
+        float at = through[3], length2 = 0.0f, size = terms[3];
         for (int k = 0; k < 3; k++) {
-            const float through = w[0] * m[k] + w[1] * m[4 + k] + w[2] * m[8 + k];
-            at += through * s->centre[k];
-            length2 += through * through;
-            terms += (fabsf(w[0] * m[k]) + fabsf(w[1] * m[4 + k]) + fabsf(w[2] * m[8 + k])) * (fabsf(s->centre[k]) + s->radius);
+            at += through[k] * s->centre[k];
+            length2 += through[k] * through[k];
+            size += terms[k] * (fabsf(s->centre[k]) + s->radius);
         }
         most = gxm_maxf(most, at + s->radius * sqrtf(length2));
-        magnitude = gxm_maxf(magnitude, terms);
+        magnitude = gxm_maxf(magnitude, size);
     }
     return gxm_maxf(b->weightMin * most, b->weightMax * most) + w[3] + 1e-5f * (b->weightMax * magnitude + fabsf(w[3]));
 }

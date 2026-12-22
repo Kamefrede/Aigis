@@ -266,8 +266,74 @@ static void random_full(void)
     assert(gxm_full_parts(kept, clean, (const uint16_t[4]){0, 0, 8, 8}, 0, part, rest) == 1 && "random_full");
 }
 
+/* Random boxes and skins against the points they hold, placed one by one in double: nothing with a point inside a side of the view is outside it, what
+ * lies clear of a side is, and the bounds on clip x, y and w hold every point, a box's no looser than its corners. */
+static void bounds_hold(void)
+{
+    unsigned out[2] = {0, 0}, clear[2] = {0, 0};
+    for (int round = 0; round < 60000; round++) {
+        float clip[16], palette[3 * 12], box[6];
+        for (int k = 0; k < 16; k++) clip[k] = random_in(-1.0f, 1.0f);
+        clip[15] = random_in(-4.0f, 4.0f);
+        for (int k = 0; k < 36; k++) palette[k] = k % 4 == 3 ? random_in(-6.0f, 6.0f) : random_in(-1.0f, 1.0f);
+        for (int k = 0; k < 3; k++) box[k] = random_in(-3.0f, 3.0f), box[k + 3] = box[k] + random_in(0.0f, 2.0f);
+        const int skinned = round & 1;
+        GxmBoneSphere sphere[3];
+        for (int b = 0; b < 3; b++) sphere[b] = (GxmBoneSphere){{random_in(-2.0f, 2.0f), random_in(-2.0f, 2.0f), random_in(-2.0f, 2.0f)}, random_in(0.0f, 1.0f), (uint32_t)b};
+        const GxmBucketBones skin = {sphere, NULL, 3, random_in(0.5f, 1.0f), random_in(1.0f, 1.5f), 3};
+        float least[4], most[4];
+        double low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY}, side[4] = {INFINITY, INFINITY, INFINITY, INFINITY};
+        for (int i = 0; i < (skinned ? 60 : 8); i++) {
+            double world[3] = {0, 0, 0};
+            const double sum = skinned ? (i & 1 ? skin.weightMin : skin.weightMax) : 1.0;
+            double share[3] = {1, 0, 0};
+            if (skinned) {
+                const double a = random_in(0.0f, 1.0f), b = random_in(0.0f, 1.0f);
+                if (i < 30) share[0] = i % 3 == 0, share[1] = i % 3 == 1, share[2] = i % 3 == 2;
+                else share[0] = a, share[1] = (1 - a) * b, share[2] = (1 - a) * (1 - b);
+            }
+            for (int b = 0; b < (skinned ? 3 : 1); b++) {
+                double g[3];
+                if (skinned) {
+                    double way[3] = {random_in(-1.0f, 1.0f), random_in(-1.0f, 1.0f), random_in(-1.0f, 1.0f)};
+                    const double length = sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]) + 1e-9;
+                    for (int k = 0; k < 3; k++) g[k] = sphere[b].centre[k] + way[k] / length * sphere[b].radius;
+                } else {
+                    for (int k = 0; k < 3; k++) g[k] = box[i >> k & 1 ? k + 3 : k];
+                }
+                const float *m = palette + b * 12;
+                for (int r = 0; r < 3; r++) world[r] += sum * share[b] * (m[r * 4] * g[0] + m[r * 4 + 1] * g[1] + m[r * 4 + 2] * g[2] + m[r * 4 + 3]);
+            }
+            double at[3];
+            for (int a = 0; a < 3; a++) {
+                const float *row = clip + (a == 2 ? 12 : a * 4);
+                at[a] = row[0] * world[0] + row[1] * world[1] + row[2] * world[2] + row[3];
+                low[a] = fmin(low[a], at[a]), high[a] = fmax(high[a], at[a]);
+            }
+            side[0] = fmin(side[0], at[0] - at[2]), side[1] = fmin(side[1], -at[0] - at[2]);
+            side[2] = fmin(side[2], at[1] - at[2]), side[3] = fmin(side[3], -at[1] - at[2]);
+        }
+        const double farthest = fmax(fmax(side[0], side[1]), fmax(side[2], side[3]));
+        const int outside = skinned ? gxm_spheres_outside(&skin, palette, clip) : gxm_box_outside(box, box + 3, palette, clip);
+        if (farthest <= 0.0) assert(!outside);
+        if (!skinned && farthest > 0.01) assert(outside);
+        out[skinned] += outside != 0, clear[skinned] += farthest > 0.0;
+        if (skinned) gxm_spheres_ends(&skin, palette, clip, least, most);
+        else gxm_box_ends(box, box + 3, palette, clip, least, most);
+        for (int a = 0; a < 3; a++) {
+            const double loose = skinned ? 0.0 : 1e-4;
+            assert(least[a] <= low[a] + loose && most[a] >= high[a] - loose);
+            if (!skinned) assert(least[a] >= low[a] - loose && most[a] <= high[a] + loose);
+        }
+    }
+    assert(out[0] > 1000 && out[1] > 1000 && out[1] * 2 > clear[1]);
+    const float one[16] = {1, 2, 3}, other[16] = {1, 2, 3, [15] = 1};
+    assert(gxm_same_clip(one, one) && !gxm_same_clip(one, other));
+}
+
 int main(void)
 {
+    bounds_hold();
     random_fog();
     random_full();
 
