@@ -34,7 +34,7 @@ when none does (gxm.c alpha_reads; two corner triangles of separate draws that s
 mesh bucket wholly beyond one side of the view is left out with its RpMatFX passes (gxm.c add_mesh; unskinned, its box: cover.h
 gxm_box_outside; skinned, its bone spheres placed by the draw's palette: cover.h gxm_spheres_outside);
 an Im triangle list whose alpha nothing reads, writing no depth, leaves out each triangle that writes only that alpha: alpha 0 at its three
-vertices under a blend weighing Cs by As, colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
+vertices under a blend weighing Cs by As (a mesh whose every vertex has alpha 0 is left out whole), colour 0 at them (fog off) under one adding or subtracting Cs (gxm.c drop_unseen); an Im3D
 triangle list blended by As, with no test and no depth write, is drawn run by run (a particle's quad), each run inside its texture's cells
 above the draw's dead level (the texel alphas the GS's whole alpha makes 0 under its largest vertex alpha), which a stencil draw with the
 fragment program disabled marks first, and not at all when no texel is above it (gxm.c cut_to_cells), and so is such an Im2D list, at
@@ -1487,6 +1487,10 @@ def drop_unseen(d):
         return
     by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
     if not by_alpha and not by_colour:
+        return
+    if d.kind == MESH:
+        if by_alpha and d.alpha_max == 0.0:
+            d.seen, d.seen_indices, d.seen_dropped = [], 0, len(d.triangles)
         return
     if d.strip_colours is not None:
         if (by_alpha and all(c[3] == 0.0 for c in d.strip_colours)) or (by_colour and all(c[k] == 0.0 for c in d.strip_colours for k in range(3))):

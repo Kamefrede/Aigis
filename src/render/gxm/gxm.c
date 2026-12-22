@@ -1203,6 +1203,7 @@ typedef struct {
                              * them all; empty (x1 <= x0) when none */
     uint16_t *seen;         /* Im: its triangles that can change a colour, when the rest write only an alpha nothing reads (drop_unseen) */
     uint32_t seenCount;     /* the indices in seen */
+    uint8_t noAlpha;        /* MESH: every vertex alpha is 0, so every fragment's is (drop_unseen) */
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support; restoreAlpha: its alpha */
@@ -2052,6 +2053,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
     const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
     Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, (float)alpha->most / 255.0f * materialAlpha);
+    d->noAlpha = alpha->most == 0 || m->state.materialColour >> 24 == 0;
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
     d->weights = h->boneCount == 0 ? 0u : (uint8_t)sMeshBucketBones[slot][m->materialIndex].weights;
@@ -2578,11 +2580,18 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
  * alpha 0 has As 0 at every fragment, whatever the texel; under Cs * As + Cd, Cd - Cs * As, Cs + Cd and Cd - Cs, one whose three vertices
  * have colour 0 has Cs 0 (with fog off: fog moves Cs toward the fog colour). The title's and the menu's fades draw such triangles over the
  * whole screen. A strip or a fan is left out only whole: the High Priestess' fight adds a light over the screen as 56 strips of two
- * triangles, 30 of them black. */
+ * triangles, 30 of them black. So is a mesh, by its alpha: a late fight's spell keeps a faded-out mesh of 56 triangles over the screen. */
 static void drop_unseen(Draw *d)
 {
-    if ((d->kind != IM2D && d->kind != IM3D) || d->depthWrite || d->date || d->feedback || d->clip != CLIP_NONE) return;
+    if (d->kind == CLEAR || d->depthWrite || d->date || d->feedback || d->clip != CLIP_NONE) return;
     const int byAlpha = d->blend == 1 || d->blend == 2 || d->blend == 4;
+    if (d->kind == MESH) {
+        if (byAlpha && d->noAlpha) {
+            d->seen = d->indices;
+            d->seenCount = 0;
+        }
+        return;
+    }
     const int byColour = (d->blend == 2 || d->blend == 3 || d->blend == 4 || d->blend == 9) && !d->fog;
     if (!byAlpha && !byColour) return;
     const ImVertex *v = d->vertices;
