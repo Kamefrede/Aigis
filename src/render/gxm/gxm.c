@@ -1636,10 +1636,10 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
         if (sAlphaMin[slot] >= 0) *alphaMin = (float)sAlphaMin[slot] / 255.0f;
     }
     if (addressU > 3u || addressV > 3u) {
-        static uint8_t toldBorder[MAX_ASSETS];
-        if (!toldBorder[asset % MAX_ASSETS]) {
-            toldBorder[asset % MAX_ASSETS] = 1;
-            say("p3replay: raster asset %u addressing %u,%u (border) drawn as repeat\n", (unsigned)asset, (unsigned)addressU, (unsigned)addressV);
+        static int toldBorder; /* once: the game asks for it on every glyph, some 2,000 rasters up to the rooftop */
+        if (!toldBorder) {
+            toldBorder = 1;
+            say("p3replay: border addressing drawn as repeat, first on raster asset %u (%u,%u)\n", (unsigned)asset, (unsigned)addressU, (unsigned)addressV);
         }
     }
     if (!uploaded) set_sampler(&t, sampler);
