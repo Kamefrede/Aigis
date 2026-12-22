@@ -345,10 +345,12 @@ class Draw:
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.strip_colours = None  # Im strip or fan: the colour at each of its indices, for drop_unseen
         self.seen = None      # gxm.c Draw.seen: the screen triangles left once those writing only an unread alpha are out (drop_unseen)
+        self.cut_joined = None  # per run of cut_cells, its cells for a batch (add_batched)
         self.cut_cells = None  # Im3D: gxm.c cut_to_cells, per run of triangles (its screen triangles, its cells as drawn, the same disjoint)
         self.cut_runs = None  # cut_cells' runs as triangle ranges (first, end) of the draw
         self.seen_kept = None  # the triangles drop_unseen keeps, by number
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
+        self.joined = None    # cells as a batch draws them, bands and seams (support.h gxm_strip_open), per run
         self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
@@ -1237,6 +1239,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     d.cut_pixels = covered * area
     runs, first = [], 0
     d.cut_runs = []
+    d.cut_joined = []
     d.flat_runs = not d.cull and all(tuple(pos[k][2:]) == tuple(pos[t[0]][2:]) for t in corners for k in t)
 
     def shares(a, b):
@@ -1256,6 +1259,18 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
         drawn = [quad(u0 - a, v0 - b, u1 + a, v1 + b) for u0, v0, u1, v1 in bands]
         disjoint = [quad(u0 - a, v0 - (0 if k and bands[k - 1][3] == v0 else b), u1 + a, v1 + (0 if k + 1 < len(bands) and bands[k + 1][1] == v1 else b))
                     for k, (u0, v0, u1, v1) in enumerate(bands)]
+        # support.h gxm_strip_open: each band and the seam to the next, a quarter of a texel high in the narrower one at each end
+        edges, seam = [], 0.25 / h
+        for k, (u0, v0, u1, v1) in enumerate(bands):
+            def inside(n):
+                """how far band k's edge to n lies inside it, at u0 and at u1"""
+                return (seam if n[0] < u0 else 0.0), (seam if n[2] > u1 else 0.0)
+            up = [v0 + s for s in inside(bands[k - 1])] if k else [max(0.0, v0 - b)] * 2
+            down = [v1 - s for s in inside(bands[k + 1])] if k + 1 < len(bands) else [min(1.0, v1 + b)] * 2
+            l, r = max(0.0, u0 - a), min(1.0, u1 + a)
+            edges += [((l, up[0]), (r, up[1])), ((l, down[0]), (r, down[1]))]
+        joined = [[(ox + xu * u + xv * v, oy + yu * u + yv * v) for u, v in (p[0], p[1], q[1], q[0])] for p, q in zip(edges, edges[1:])]
+        d.cut_joined.append(joined)
         d.flat_runs = d.flat_runs and uv_rectangle(corners[first:end], uv)
         runs.append((triangles_from(4, idx[first * 3:end * 3], pos, size, d.cull), drawn, disjoint))
         d.cut_runs.append((first, end))
@@ -1577,11 +1592,13 @@ def alpha_reads(cap):
         if empty:
             drop_unseen(d)
         d.cells = d.cut_cells
+        d.joined = d.cut_joined
         d.cell_runs = d.cut_runs
         if d.cut_cells is not None and d.seen is not None and d.seen_indices:
             # gxm.c alpha_reads: keep_seen_runs, the runs drop_unseen left out whole left out
             kept = [k for k, (a, b) in enumerate(d.cut_runs) if any(t in d.seen_kept for t in range(a, b))]
             d.cells = [d.cut_cells[k] for k in kept]
+            d.joined = [d.cut_joined[k] for k in kept]
             d.cell_runs = [d.cut_runs[k] for k in kept]
             d.seen = None
         if d.kind == IM2D and d.cells is not None and not empty:
@@ -1954,15 +1971,15 @@ def batches(d):
 def add_batched(out, d, before, scale, **state):
     """gxm.c batch_haze: d's cells, as triangles with their own UVs, into the sceGxmDraw of `before` (the group's draw before it on this target)
     when that batches too and has d's texture, else into a new one in `out` (Pass's arguments in state); on a target 1/scale the frame's."""
-    cells = [q for _, _, disjoint in d.cells for q in disjoint]
-    triangles = [shrunk(t, scale) for run, _, disjoint in d.cells for q in disjoint for t in split_by_polygon(run, q)[0]]
+    triangles = [shrunk(t, scale) for (run, _, _), joined in zip(d.cells, d.joined) for q in joined for t in split_by_polygon(run, q)[0]]
     if before is None or not batches(before) or before.texture != d.texture or before.blend != d.blend:
         out.append(Pass(with_triangles(d, [], d.label + " (haze batch)"), "fp", **state))
         out[-1].draw.indices = out[-1].draw.vertices = 0
     batch = out[-1].draw
     batch.triangles = batch.triangles + triangles
-    batch.indices += 6 * len(cells)
-    batch.vertices += 4 * len(cells)
+    corners = sum(2 * (len(joined) + 1) + 2 for joined in d.joined if joined)
+    batch.indices += corners
+    batch.vertices += corners
 
 
 def haze_depth(group):

@@ -360,4 +360,96 @@ static inline GxmFour gxm_cell_y(const GxmCellClip *c, GxmFour u, GxmFour v)
     return gxm_four_sub(gxm_four(1.0f, 1.0f, 1.0f, 1.0f), gxm_over_half_height(pixels, c->half));
 }
 
+/* Two floats, and a mask for each. */
+#ifdef __ARM_NEON
+typedef float32x2_t GxmTwo;
+typedef uint32x2_t GxmMask;
+static inline GxmTwo gxm_two(float a, float b) { return vset_lane_f32(b, vdup_n_f32(a), 1); }
+static inline GxmTwo gxm_two_load(const float *at) { return vld1_f32(at); }
+static inline GxmTwo gxm_two_add(GxmTwo a, GxmTwo b) { return vadd_f32(a, b); }
+static inline GxmTwo gxm_two_sub(GxmTwo a, GxmTwo b) { return vsub_f32(a, b); }
+static inline GxmTwo gxm_two_min(GxmTwo a, GxmTwo b) { return vmin_f32(a, b); }
+static inline GxmTwo gxm_two_max(GxmTwo a, GxmTwo b) { return vmax_f32(a, b); }
+static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return vclt_f32(a, b); }
+static inline GxmTwo gxm_two_pick(GxmMask m, GxmTwo a, GxmTwo b) { return vbsl_f32(m, a, b); }
+/* (a0, b0), (a1, b1), (a1, b0) and (a0, a1, b0, b1). */
+static inline GxmTwo gxm_two_firsts(GxmTwo a, GxmTwo b) { return vtrn_f32(a, b).val[0]; }
+static inline GxmTwo gxm_two_seconds(GxmTwo a, GxmTwo b) { return vtrn_f32(a, b).val[1]; }
+static inline GxmTwo gxm_two_inner(GxmTwo a, GxmTwo b) { return vext_f32(a, b, 1); }
+static inline GxmFour gxm_two_beside(GxmTwo a, GxmTwo b) { return vcombine_f32(a, b); }
+#else
+typedef struct { float at[2]; } GxmTwo;
+typedef struct { int at[2]; } GxmMask;
+static inline GxmTwo gxm_two(float a, float b) { return (GxmTwo){{a, b}}; }
+static inline GxmTwo gxm_two_load(const float *at) { return gxm_two(at[0], at[1]); }
+static inline GxmTwo gxm_two_add(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0] + b.at[0], a.at[1] + b.at[1]); }
+static inline GxmTwo gxm_two_sub(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0] - b.at[0], a.at[1] - b.at[1]); }
+static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return (GxmMask){{a.at[0] < b.at[0], a.at[1] < b.at[1]}}; }
+static inline GxmTwo gxm_two_pick(GxmMask m, GxmTwo a, GxmTwo b) { return gxm_two(m.at[0] ? a.at[0] : b.at[0], m.at[1] ? a.at[1] : b.at[1]); }
+static inline GxmTwo gxm_two_min(GxmTwo a, GxmTwo b) { return gxm_two_pick(gxm_two_less(a, b), a, b); }
+static inline GxmTwo gxm_two_max(GxmTwo a, GxmTwo b) { return gxm_two_pick(gxm_two_less(a, b), b, a); }
+static inline GxmTwo gxm_two_firsts(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0], b.at[0]); }
+static inline GxmTwo gxm_two_seconds(GxmTwo a, GxmTwo b) { return gxm_two(a.at[1], b.at[1]); }
+static inline GxmTwo gxm_two_inner(GxmTwo a, GxmTwo b) { return gxm_two(a.at[1], b.at[0]); }
+static inline GxmFour gxm_two_beside(GxmTwo a, GxmTwo b) { return gxm_four(a.at[0], a.at[1], b.at[0], b.at[1]); }
+#endif
+
+/* A layer's bands (gxm_alpha_bands) as one triangle strip that covers each pixel of them once, for a draw that blends without a stencil mark.
+ * Quads of the bands do not: where one band is wider than the next, a corner of one lies on the other's side, and once the GPU has rounded
+ * both to its sub-pixels a pixel centre between them is in neither or in both. In a strip every edge has two triangles of the same vertices.
+ * It takes each band's top and bottom edge, u0 then u1, and between two bands a seam a quarter of a texel high from one's edge to the
+ * other's. At each end the seam lies in the narrower band, so the wider keeps all of its own; what the seam adds is in no band, where the
+ * draw's alpha is 0. A gap between two bands is part of their seam. The seam is high enough that rounding cannot turn it over while a texel
+ * spans a pixel or more. The strip opens and closes with a vertex three times, so strips laid end to end are one strip.
+ * For count bands, count + 1 calls of four vertices: gxm_strip_open, gxm_strip_between each two bands, gxm_strip_close. */
+typedef struct {
+    GxmTwo growU, growV, seam; /* (-a, a) and (-b, b) of gxm_support_map's growth; a quarter of a texel's v, twice */
+    GxmTwo u, v;               /* the u0 and u1 of the band last taken, grown, and its v0 and v1 */
+} GxmStrip;
+
+static inline void gxm_strip_take(GxmStrip *s, const GxmSupportBand *band)
+{
+    const GxmTwo low = gxm_two_load(&band->u0), high = gxm_two_load(&band->u1);
+    s->u = gxm_two_min(gxm_two_max(gxm_two_add(gxm_two_firsts(low, high), s->growU), gxm_two(0.0f, 0.0f)), gxm_two(1.0f, 1.0f));
+    s->v = gxm_two_seconds(low, high);
+}
+
+/* The band's v0 and v1 grown, for the layer's first and last edge. */
+static inline GxmTwo gxm_strip_ends(const GxmStrip *s)
+{
+    return gxm_two_min(gxm_two_max(gxm_two_add(s->v, s->growV), gxm_two(0.0f, 0.0f)), gxm_two(1.0f, 1.0f));
+}
+
+/* first: the layer's first band; growU and growV: gxm_support_map's a and b; texH: its texture's height. */
+static inline GxmStrip gxm_strip_open(const GxmSupportBand *first, float growU, float growV, int texH, GxmFour *u, GxmFour *v)
+{
+    const float seam = 0.25f / (float)texH;
+    GxmStrip s = {.growU = gxm_two(-growU, growU), .growV = gxm_two(-growV, growV), .seam = gxm_two(seam, seam)};
+    gxm_strip_take(&s, first);
+    const GxmTwo ends = gxm_strip_ends(&s), top = gxm_two_firsts(ends, ends);
+    *u = gxm_two_beside(gxm_two_firsts(s.u, s.u), s.u);
+    *v = gxm_two_beside(top, top);
+    return s;
+}
+
+/* The bottom edge of the band last taken and the top edge of `next`. */
+static inline void gxm_strip_between(GxmStrip *s, const GxmSupportBand *next, GxmFour *u, GxmFour *v)
+{
+    const GxmTwo aboveU = s->u, bottom = gxm_two_seconds(s->v, s->v);
+    gxm_strip_take(s, next);
+    const GxmTwo top = gxm_two_firsts(s->v, s->v), none = gxm_two(0.0f, 0.0f);
+    /* at u0 and at u1, whether the band above reaches farther out */
+    const GxmTwo leftRightAbove = gxm_two_firsts(aboveU, gxm_two_inner(s->u, s->u)), leftRightBelow = gxm_two_firsts(s->u, gxm_two_inner(aboveU, aboveU));
+    const GxmMask wider = gxm_two_less(leftRightAbove, leftRightBelow);
+    *u = gxm_two_beside(aboveU, s->u);
+    *v = gxm_two_beside(gxm_two_sub(bottom, gxm_two_pick(wider, none, s->seam)), gxm_two_add(top, gxm_two_pick(wider, s->seam, none)));
+}
+
+static inline void gxm_strip_close(const GxmStrip *s, GxmFour *u, GxmFour *v)
+{
+    const GxmTwo ends = gxm_strip_ends(s), bottom = gxm_two_seconds(ends, ends);
+    *u = gxm_two_beside(s->u, gxm_two_seconds(s->u, s->u));
+    *v = gxm_two_beside(bottom, bottom);
+}
+
 #endif
