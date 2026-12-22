@@ -1,17 +1,6 @@
-# DEBUG-ASSISTED (`partyhp`): $ROUNDS turns of the running boss fight with the party kept standing, for measuring its frames: the hero attacks with the weapon, the
-# others act by themselves, the foes use what they have. Ends at the turn count or when the fight does.
+# DEBUG-ASSISTED (`partyhp`): $ROUNDS casts of the running boss fight by the state-keyed policy with the party kept standing, for measuring its frames, then the end of the run.
 default ROUNDS 16
 zero 2
-label round
 partyhp 999
-talk idle=40 nomenu until battle=command or battle=allout or nobattle timeout=6000
-goto over if nobattle
-inc 2
-goto over if ctr2>=$ROUNDS
-partyhp 999
-press cross
-sleep 40
-press cross
-sleep 60
-goto round
-label over
+include bt_policy.route HEALHP=0 ALLYHP=0 AIM=debug_aim FOCUS=0
+log fight-over

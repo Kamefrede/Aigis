@@ -1,0 +1,13 @@
+# lib/bt_aim.route for lib/debug_rounds.route: at each of the hero's casts the party's HP goes over its maximum (`partyhp`, DEBUG ONLY), and the run ends after $ROUNDS of them.
+default ROUNDS 16
+partyhp 999
+inc 2
+goto more if !ctr2>=$ROUNDS
+log fight-measured
+exit 0
+label more
+include bt_aim.route
+goto aimed
+label fail
+goto ^fail
+label aimed
