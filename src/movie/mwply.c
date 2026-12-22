@@ -46,6 +46,9 @@
 #include "p4pc/golden_movie.h"
 #include "../platform/config/p4cfg.h"
 #include "vfs.h"
+#ifdef __vita__
+#include "../platform/vita/power_vita.h"
+#endif
 #include <pthread.h>
 #include <limits.h>
 
@@ -645,6 +648,9 @@ void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
         const MwPly *q = ply_from(h);
         const int32_t retail = q && q->replay ? p4pc_movie_replay->poll(q->replay) : -2;
         get_cur_frm(h, frmp, retail);
+#ifdef __vita__
+        if (q && q->stat == STAT_PLAYING && !q->loop) p3vita_power_movie_tick();
+#endif
         if (q && q->replay && frmp) {
             int32_t buffer, number;
             memcpy(&buffer, (const uint8_t *)frmp + 0x00, 4);

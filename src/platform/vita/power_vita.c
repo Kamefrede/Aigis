@@ -45,6 +45,11 @@ static void set_clocks(const char *wanted)
             (unsigned)result[0], (unsigned)result[1], (unsigned)result[2], (unsigned)result[3], before, after);
 }
 
+void p3vita_power_movie_tick(void)
+{
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+}
+
 static int powertick_thread(SceSize args, void *argp)
 {
     (void)args;
