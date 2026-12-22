@@ -43,8 +43,8 @@ int func_005211b8(const void *a, const void *b, uint32_t n)
     return 0;
 }
 
-/* func_00524128 is strcmp: the difference of the first bytes that differ, 0 for equal. While both strings are word aligned it skips
- * equal words that hold no terminator; an aligned word never leaves the page its first byte is on. */
+/* func_00524128 is strcmp: the difference of the first bytes that differ, 0 for equal. While both strings are word aligned it compares words, and
+ * the lowest set bit of what differs or ends finds the byte; an aligned word never leaves the page its first byte is on. */
 typedef uint32_t __attribute__((may_alias)) StringWord;
 
 int func_00524128(const char *left, const char *right)
@@ -55,9 +55,14 @@ int func_00524128(const char *left, const char *right)
     if ((((uintptr_t)a | (uintptr_t)b) & 3) == 0) {
         for (;;) {
             const uint32_t word = *(const StringWord *)a;
-            const uint32_t has_zero = (word - 0x01010101u) & ~word & 0x80808080u;
+            const uint32_t other = *(const StringWord *)b;
+            const uint32_t stop = (word ^ other) | ((word - 0x01010101u) & ~word & 0x80808080u);
 
-            if (word != *(const StringWord *)b || has_zero != 0) break;
+            if (stop != 0) {
+                const uint32_t shift = (uint32_t)__builtin_ctz(stop) & 24u;
+
+                return (int)((word >> shift) & 0xffu) - (int)((other >> shift) & 0xffu);
+            }
             a += 4;
             b += 4;
         }

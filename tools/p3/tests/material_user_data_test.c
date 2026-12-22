@@ -1,10 +1,10 @@
-/* The port's material user data lookups (overrides/001a6400.c, 001a64f0.c, 001a7370.c, 001a7910.c) and its strcmp (src/platform/ee_bytes.c) against
+/* The port's material user data lookups (overrides/001a6350.c, 001a6400.c, 001a64f0.c, 001a7370.c, 001a7910.c) and its strcmp (src/platform/ee_bytes.c) against
  * retail's: random materials with up to six arrays, some without data (a removed array), of every format, with repeated, short and
  * unaligned names, must give the same values, colours and added arrays. The retail side is the decompilation's own C, copied below.
  *
  * Build and run (from the repository root):
  *   clang -m32 -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude tools/p3/tests/material_user_data_test.c -o material_user_data_test && ./material_user_data_test
- * -DGET_INT_FILE='"path"', -DHAS_DATA_FILE, -DCOLLECT_FILE, -DCOLOR_FILE or -DBYTES_FILE tests another version of a file: a broken one must fail.
+ * -DGET_INT_FILE='"path"', -DHAS_DATA_FILE, -DFIND_FILE, -DCOLLECT_FILE, -DCOLOR_FILE or -DBYTES_FILE tests another version of a file: a broken one must fail.
  * Exit 0 = passes, 1 = a check failed. */
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +17,9 @@
 #endif
 #ifndef HAS_DATA_FILE
 #define HAS_DATA_FILE "../../../overrides/001a64f0.c"
+#endif
+#ifndef FIND_FILE
+#define FIND_FILE "../../../overrides/001a6350.c"
 #endif
 #ifndef COLLECT_FILE
 #define COLLECT_FILE "../../../overrides/001a7370.c"
@@ -79,6 +82,16 @@ static u32 retail_has_data(const RpMaterial *material, const char *name)
     return 0;
 }
 
+/* Without a match, the last array visited; retail leaves the result unset for a material without arrays. */
+static RpUserDataArray *retail_find(const RpMaterial *material, const char *name)
+{
+    RpUserDataArray *array = NULL;
+    for (s32 i = 0; i < RpMaterialGetUserDataArrayCount(material); i++) {
+        array = RpMaterialGetUserDataArray(material, i);
+        if (retail_strcmp(array->name, name) == 0) break;
+    }
+    return array;
+}
 static char color_name[] __attribute__((aligned(4))) = "per3modelMatColor";
 static void K_Fldrc_EnsureMaterialColorBackup(RpMaterial *material)
 {
@@ -126,6 +139,7 @@ static void retail_collect(const RpMaterial *material, u32 *state)
 #include COLLECT_FILE
 #pragma clang diagnostic pop
 #include COLOR_FILE
+#include FIND_FILE
 #undef strcmp
 
 static u32 seed = 1;
@@ -139,7 +153,7 @@ static void fail(const char *what, u32 round)
 
 static const char *const texts[] = {"per3modelMatColor", "per3modelMatColo", "per3modelMatColor2", "per3MatAlpha", "per3TrnsWall", "per3FogDisable", "per3MatAlph", "per3TrnsWal", "per3FogDisabled", "per3", "per", ""};
 enum { TEXTS = sizeof texts / sizeof texts[0] };
-static char names[TEXTS][4][32] __attribute__((aligned(4)));
+static char names[TEXTS][4][32] __attribute__((aligned(8))); /* bytes other than zero after each terminator */
 
 static void random_material(RpMaterial *material)
 {
@@ -191,9 +205,13 @@ static void test_materials(void)
             copy_material(&port[m], &retail[m]);
             retail_list[m] = &retail[m];
             port_list[m] = &port[m];
-            const char *name = names[rnd(TEXTS)][0];
+            char name[32] __attribute__((aligned(4))); /* its own bytes after the terminator */
+            for (u32 i = 0; i < sizeof name; i++) name[i] = (char)(1 + rnd(255));
+            strcpy(name, texts[rnd(TEXTS)]);
             const u32 has = retail_has_data(&retail[m], name);
             found += has;
+            const RpUserDataArray *match = retail_find(&retail[m], name);
+            if (K_Misc_FindMaterialUserDataByName(&port[m], name) != (match ? &port[m].arrays[match - retail[m].arrays] : NULL)) fail("FindByName", round);
             if (K_Clump_MatUsrDataHasData(&port[m], name) != has) fail("HasData", round);
             if (!reads_null(&retail[m], name) && K_Clump_MatUsrDataGetInt(&port[m], name) != retail_get_int(&retail[m], name)) fail("GetInt", round);
             if (!reads_null(&retail[m], "per3MatAlpha")) {
@@ -236,7 +254,10 @@ static void test_strings(void)
 
 int main(void)
 {
-    for (u32 t = 0; t < TEXTS; t++) for (u32 shift = 0; shift < 4; shift++) strcpy(names[t][shift] + shift, texts[t]);
+    for (u32 t = 0; t < TEXTS; t++) for (u32 shift = 0; shift < 4; shift++) {
+        for (u32 i = 0; i < sizeof names[t][shift]; i++) names[t][shift][i] = (char)(1 + rnd(255));
+        strcpy(names[t][shift] + shift, texts[t]);
+    }
     test_strings();
     test_materials();
     puts("material_user_data_test: all checks passed");
