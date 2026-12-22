@@ -331,9 +331,23 @@ static void bounds_hold(void)
     assert(gxm_same_clip(one, one) && !gxm_same_clip(one, other));
 }
 
+/* gxm_same_words sees a bit changed in any of the words asked about, and none past them. */
+static void same_words(void)
+{
+    uint32_t a[9], b[9];
+    for (uint32_t k = 0; k < 9; k++) a[k] = b[k] = k * 0x01010101u;
+    for (uint32_t bit = 0; bit < 9 * 32; bit++) {
+        b[bit / 32] ^= 1u << bit % 32;
+        assert(gxm_same_words(a, b, 8) == (bit / 32 == 8));
+        b[bit / 32] ^= 1u << bit % 32;
+    }
+    assert(gxm_same_words(a, b, 9) && gxm_same_words(a, a + 1, 0));
+}
+
 int main(void)
 {
     bounds_hold();
+    same_words();
     random_fog();
     random_full();
 

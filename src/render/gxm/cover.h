@@ -16,6 +16,19 @@
 static inline float gxm_minf(float x, float y) { return x != x ? y : y != y ? x : x < y ? x : y; }
 static inline float gxm_maxf(float x, float y) { return x != x ? y : y != y ? x : x > y ? x : y; }
 
+/* The same `count` words. newlib's memcmp is a call of some 150 instructions even where the first word differs. */
+static inline int gxm_same_words(const void *a, const void *b, uint32_t count)
+{
+    const uint8_t *x = a, *y = b;
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t p, q;
+        memcpy(&p, x + k * 4u, sizeof p);
+        memcpy(&q, y + k * 4u, sizeof q);
+        if (p != q) return 0;
+    }
+    return 1;
+}
+
 /* floorf and ceilf, bit for bit, inline: the Vita's VFPv3 has no rounding instruction, so newlib's are calls (0.24 M instructions a flip on
  * date94's Entrance menu, Vita3K block counts, date94-1050). A float of 2^23 or more is whole, as are the infinities; a NaN comes back as
  * it is. The result has the sign of x, so floorf(-0) and ceilf(-0.5) stay -0. */
@@ -128,7 +141,7 @@ static inline int gxm_rect_pixels(const float *const p[6], float w, float h, uin
     int shared = 0, diagonal[2] = {0, 0};
     for (int a = 0; a < 3; a++)
         for (int b = 0; b < 3; b++)
-            if (memcmp(p[a], p[3 + b], 4 * sizeof *p[a]) == 0) {
+            if (gxm_same_words(p[a], p[3 + b], 4)) {
                 if (shared < 2) diagonal[shared] = a;
                 shared++;
             }

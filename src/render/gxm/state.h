@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "cover.h"
 
 #define GXM_VERTEX_UNIFORMS 60u
 
@@ -54,7 +55,7 @@ static inline void gxm_want_clip(GxmState *s, unsigned x0, unsigned y0, unsigned
 }
 static inline void gxm_want_texture(GxmState *s, unsigned unit, const SceGxmTexture *t)
 {
-    if (memcmp(&s->texture[unit], t, sizeof *t) == 0) return;
+    if (gxm_same_words(&s->texture[unit], t, sizeof *t / 4u)) return;
     s->texture[unit] = *t;
     s->stale |= 1u << unit;
 }
@@ -111,7 +112,7 @@ static inline __attribute__((always_inline)) unsigned gxm_state_apply(GxmState *
     s->stale = 0;
     if (want->u != NULL) {
         if (want->palette != have->palette) sceGxmSetVertexUniformBuffer(c, 0, want->palette), have->palette = want->palette, calls++;
-        if (have->u == NULL || memcmp(want->u, have->u, GXM_VERTEX_UNIFORMS * sizeof(float)) != 0) {
+        if (have->u == NULL || !gxm_same_words(want->u, have->u, GXM_VERTEX_UNIFORMS)) {
             void *buffer;
             sceGxmReserveVertexDefaultUniformBuffer(c, &buffer);
             sceGxmSetUniformDataF(buffer, s->vertexParameter, 0, GXM_VERTEX_UNIFORMS, want->u);
@@ -121,7 +122,7 @@ static inline __attribute__((always_inline)) unsigned gxm_state_apply(GxmState *
         want->u = NULL;
     }
     const GxmFragmentParameters *f = s->fragmentParameters;
-    if (f != NULL && !(s->fragmentReserved && memcmp(want->fragment, have->fragment, sizeof have->fragment) == 0)) {
+    if (f != NULL && !(s->fragmentReserved && gxm_same_words(want->fragment, have->fragment, sizeof have->fragment / 4u))) {
         void *buffer;
         sceGxmReserveFragmentDefaultUniformBuffer(c, &buffer);
         if (f->fogColour != NULL) sceGxmSetUniformDataF(buffer, f->fogColour, 0, 4, want->fragment), calls++;
