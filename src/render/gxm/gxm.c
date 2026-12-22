@@ -37,6 +37,7 @@
 #include "maps.h"
 
 #include "png.h"
+#include "quadcut.h"
 #include "raycut.h"
 #include "state.h"
 #include "support.h"
@@ -1042,6 +1043,13 @@ typedef struct {
     int count;
 } RayShapes;
 static RayShapes *sRayShapes[MAX_ASSETS];
+/* The same for its single quads (quadcut.h), one per rectangle of UV. */
+#define QUAD_SHAPES 4
+typedef struct {
+    GxmQuadShape shape[QUAD_SHAPES];
+    int count;
+} QuadShapes;
+static QuadShapes *sQuadShapes[MAX_ASSETS];
 /* Whether a raster's support and bands are built (alpha_facts): NONE for a raster that has none to build (not P8 or P4, or a width the
  * scan cannot read). */
 enum { ALPHA_FACTS_NONE, ALPHA_FACTS_UNBUILT, ALPHA_FACTS_BUILT };
@@ -1430,6 +1438,7 @@ typedef struct {
     int geometry;           /* MESH: its geometry's slot */
     uint32_t bucket;        /* MESH: its bucket there */
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
+    uint8_t quadCut;        /* MESH: its vertices and indices are its quad's cut to what shows (cut_quad) */
     uint8_t projected;      /* rays: its vertices are on the screen already, for its colour to go straight across it (gouraud.h) */
     uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
                              * (alpha_reads): drawn only over mapBox */
@@ -1458,6 +1467,25 @@ static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block 
                                                 * first draw (bucket_indices); NULL when the pool had no room */
 static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
 static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, per bucket: where its vertices can go */
+/* Per geometry of one quad (cut_quad): its corner at the least UV and its two sides from there, and its cut mesh for each texture it drew
+ * with, by asset index; one of QUAD_CUTS others draws it whole. */
+#define QUAD_CUTS 4
+typedef struct {
+    int flat; /* gxm_ray_quad takes it, of one colour and one normal */
+    int turned; /* its triangles turn from +v to +u */
+    GxmSupportBand uv;
+    float at[3], across[3], along[3];
+    uint16_t corner;
+    struct {
+        uint32_t texture;
+        MeshVertex *vertices; /* NULL: not worth it, or no room */
+        uint16_t *indices;
+        int points, indexCount;
+        float share;
+    } cut[QUAD_CUTS];
+    int cuts;
+} Quad;
+static Quad *sQuads[MAX_ASSETS];
 /* Per skinned geometry: the bones its vertices name in any of their four slots (as mesh_vertices keeps them: an index past the bones is
  * bone 0), ascending. No other palette row is read, by the mesh program or the culling: a character's skin names 3 to 58 of its 94 to 123
  * bones. */
@@ -3057,13 +3085,17 @@ static void depth_reads(void)
     }
 }
 
-/* Another draw of the mesh's geometry writes depth: this one then passes its test by equal depths, which a cut one's could miss. */
-static int geometry_writes_depth(const Draw *d)
+static uint8_t sDepthGeometry[MAX_ASSETS]; /* a draw of the geometry writes depth (find_depth_geometries) */
+
+static void find_depth_geometries(void)
 {
+    memset(sDepthGeometry, 0, sizeof sDepthGeometry);
     for (unsigned i = 0; i < sDrawCount; i++)
-        if (sDraws[i].kind == MESH && sDraws[i].geometry == d->geometry && sDraws[i].depthWrite) return 1;
-    return 0;
+        if (sDraws[i].kind == MESH && sDraws[i].depthWrite) sDepthGeometry[sDraws[i].geometry] = 1;
 }
+
+/* Another draw of the mesh's geometry writes depth: this one then passes its test by equal depths, which a cut one's could miss. */
+static int geometry_writes_depth(const Draw *d) { return sDepthGeometry[d->geometry]; }
 
 /* The shape of the raster's rays over uv, made when first asked for; NULL when the raster has RAY_SHAPES others. */
 static const GxmRayShape *ray_shape(int slot, const GxmSupportBand *uv, int fades)
@@ -3327,15 +3359,142 @@ static void map_box(Draw *d)
     }
 }
 
+/* What a frame of the game may do for quads new to it, in textures scanned or shapes found: each some 100,000 instructions for a 128 by 128
+ * texture by estimate. A quad draws whole until its turn. */
+#define QUAD_STEPS 1u
+static uint32_t sQuadSteps; /* left to this frame */
+
+static Quad *quad_of(const Draw *d)
+{
+    if (sQuads[d->geometry] != NULL) return sQuads[d->geometry];
+    Quad *q = sQuads[d->geometry] = calloc(1, sizeof *q);
+    const Geometry *g = &sGeometry[d->geometry];
+    const P4PktGeometry *h = g->head;
+    if (h->triangleCount != 2 || h->uvBytes == 0) return q;
+    const float (*position)[3] = (const float (*)[3])g->positions, (*uv)[2] = (const float (*)[2])g->uv;
+    uint16_t index[6], corner[4];
+    memcpy(index, d->indices, sizeof index);
+    /* any height: the bands below hold the texture's wrap from row to row */
+    if (!gxm_ray_quad(index, index + 3, position, uv, NULL, 0, corner, &q->uv)) return q;
+    for (int k = 1; k < 4; k++) {
+        if (h->prelitBytes != 0 && memcmp(g->prelit + 4 * corner[k], g->prelit + 4 * corner[0], 4) != 0) return q;
+        if (h->normalBytes != 0 && memcmp(g->normals + 3 * corner[k], g->normals + 3 * corner[0], 3 * sizeof(float)) != 0) return q;
+    }
+    for (int c = 0; c < 3; c++) {
+        q->at[c] = position[corner[0]][c];
+        q->across[c] = position[corner[1]][c] - q->at[c];
+        q->along[c] = position[corner[2]][c] - q->at[c];
+    }
+    q->corner = corner[0];
+    q->turned = gxm_support_cross(uv[index[0]], uv[index[1]], uv[index[2]]) < 0.0f;
+    q->flat = 1;
+    return q;
+}
+
+/* The shape of the raster's texels over uv; NULL until a frame has the time to find it, and when the raster has none or QUAD_SHAPES others. */
+static const GxmQuadShape *quad_shape(int slot, const GxmSupportBand *uv, int *later)
+{
+    if (sQuadShapes[slot] == NULL) sQuadShapes[slot] = calloc(1, sizeof *sQuadShapes[slot]);
+    QuadShapes *s = sQuadShapes[slot];
+    for (int k = 0; k < s->count; k++)
+        if (memcmp(&s->shape[k].uv, uv, sizeof *uv) == 0) return &s->shape[k];
+    if (s->count == QUAD_SHAPES) return NULL;
+    *later = 1;
+    if (sAlphaFacts[slot] == ALPHA_FACTS_UNBUILT) {
+        if (sQuadSteps == 0) return NULL;
+        sQuadSteps--;
+        alpha_facts(slot);
+    }
+    if (sBandCount[slot] != 0 && sQuadSteps == 0) return NULL;
+    *later = 0;
+    if (sBandCount[slot] == 0) return NULL;
+    sQuadSteps--;
+    gxm_quad_shape(sBands[slot], sBandCount[slot], uv, &s->shape[s->count]);
+    return &s->shape[s->count++];
+}
+
+/* The quad's vertices and indices through the shape, for the mesh program. */
+static void make_quad_cut(Quad *q, int geometry, uint32_t texture, const GxmQuadShape *shape)
+{
+    const int n = q->cuts++;
+    q->cut[n].texture = texture;
+    if (shape == NULL || shape->share > GXM_QUAD_MAX_SHARE) return;
+    q->cut[n].share = shape->share;
+    q->cut[n].points = shape->points;
+    q->cut[n].indexCount = shape->indices;
+    if (shape->indices == 0) return;
+    MeshVertex *v = pool_alloc(&sVertexPool, (size_t)shape->points * sizeof *v);
+    uint16_t *index = v != NULL ? index_span((uint32_t)shape->indices) : NULL;
+    if (index == NULL) {
+        if (v != NULL) pool_free(&sVertexPool, v);
+        return;
+    }
+    MeshVertex own = sMeshVertices[geometry][q->corner];
+    for (int k = 0; k < shape->points; k++) {
+        const float s = shape->at[k][0], t = shape->at[k][1];
+        for (int c = 0; c < 3; c++) own.pos[c] = q->at[c] + s * q->across[c] + t * q->along[c];
+        own.uv[0] = q->uv.u0 + s * (q->uv.u1 - q->uv.u0);
+        own.uv[1] = q->uv.v0 + t * (q->uv.v1 - q->uv.v0);
+        v[k] = own;
+    }
+    for (int k = 0; k < shape->indices; k += 3) {
+        index[k] = shape->index[k];
+        index[k + 1] = shape->index[k + 1 + q->turned];
+        index[k + 2] = shape->index[k + 2 - q->turned];
+    }
+    q->cut[n].vertices = v;
+    q->cut[n].indices = index;
+}
+
+/* Cuts a mesh of one quad to its texture's texels with any alpha (quadcut.h): elsewhere a draw blended by As changes nothing (see
+ * cut_to_cells). Frolic covers the screen some 26 deep in petals two thirds empty and glints nearly all empty: 22 of its 38 ms by
+ * gpu-model.py. Only a rigid quad of one colour and one normal, so that the cut one's vertices carry what the whole one's would interpolate,
+ * its UV as recorded, with no test and no depth write, and its alpha read by no later draw. */
+static void cut_quad(Draw *d)
+{
+    static const float asRecorded[6] = {1, 0, 0, 1, 0, 0};
+    if (d->indexCount != 6 || (d->blend != 1 && d->blend != 2 && d->blend != 4) || d->testMode != ALPHA_TEST_OFF || d->depthWrite || d->date || d->dual ||
+        d->weights != 0 || d->u[58] > 0.0f || d->u[59] > 0.0f || d->heapIndices || d->textureOpaque || memcmp(d->u + 52, asRecorded, sizeof asRecorded) != 0)
+        return;
+    const int slot = asset_slot(d->cutTexture);
+    if (slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || sceGxmTextureGetData(&d->texture) != sceGxmTextureGetData(&sTexture[slot]) ||
+        (d->depthTest && geometry_writes_depth(d)))
+        return;
+    Quad *q = quad_of(d);
+    if (!q->flat) return;
+    int n = 0;
+    while (n < q->cuts && q->cut[n].texture != d->cutTexture) n++;
+    if (n == QUAD_CUTS) return;
+    if (n == q->cuts) {
+        int later = 0;
+        const GxmQuadShape *shape = quad_shape(slot, &q->uv, &later);
+        if (later) return;
+        make_quad_cut(q, d->geometry, d->cutTexture, shape);
+    }
+    if (q->cut[n].vertices == NULL) return;
+    float clip[4][4];
+    geometry_to_clip(d, clip);
+    const float anywhere[2] = {0.0f, INFINITY}, *fogged = &d->u[40];
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    if (!gxm_quad_worth(clip, q->at, q->across, q->along, d->fog ? fogged : anywhere, (float)width, (float)height, q->cut[n].share, q->cut[n].points)) return;
+    d->vertices = q->cut[n].vertices;
+    d->indices = q->cut[n].indices;
+    d->indexCount = (uint32_t)q->cut[n].indexCount;
+    d->quadCut = 1;
+}
+
 /* Walking each pass backwards from its end, where a camera-texture target's alpha is still to be read whole and the frame's is not (the next
  * frame reads its colour alone: FRAME_FORMAT): each draw writing alpha alone that no stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
  * the pair may be fused (fuse_pairs); an Im draw
- * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); such a mesh of light rays is cut to what shows of them (cut_rays); and each Im3D draw is cut to its texture's alpha
+ * whose alpha nothing reads leaves out its triangles that write nothing else (drop_unseen); such a mesh of light rays is cut to what shows of them (cut_rays), such a quad to its texture's texels with alpha (cut_quad); and each Im3D draw is cut to its texture's alpha
  * cells (cut_to_cells), and learns whether its alpha is written again after it (restoreAlpha). */
 static void alpha_reads(void)
 {
     static AlphaAhead ahead[MAX_PASSES];
+    find_depth_geometries();
+    sQuadSteps = sLive ? QUAD_STEPS : UINT32_MAX; /* a capture's one reading takes them all */
     for (unsigned p = 0; p < MAX_PASSES; p++) {
         unsigned width, height;
         target_size(p, &width, &height);
@@ -3371,6 +3530,7 @@ static void alpha_reads(void)
             const uint32_t count = bent_corners(d, &corners);
             if (unread) cut_rays(d, count != 0);
             if (count != 0 && !d->rays && d->seen == NULL) draw_projected(d, corners, count);
+            if (unread && !d->rays && d->seen == NULL) cut_quad(d);
         }
         /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
          * where no later draw reads its alpha (writing it again would cost what the cut saves). */
@@ -3723,7 +3883,12 @@ static void asset_free(int slot)
             if (k->asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->asRecorded, lastUse});
             if (k->order.reordered != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->order.reordered, lastUse});
         }
+        for (int n = 0; sQuads[slot] != NULL && n < sQuads[slot]->cuts; n++)
+            if (sQuads[slot]->cut[n].vertices != NULL)
+                freed_add(&sFreed[sFrameContext], (Freed){NULL, sQuads[slot]->cut[n].vertices, sQuads[slot]->cut[n].indices, lastUse});
     }
+    free(sQuads[slot]);
+    sQuads[slot] = NULL;
     gxm_reorder_drop(&sReorder, slot);
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
@@ -3753,6 +3918,8 @@ static void asset_free(int slot)
     sDeadBands[slot] = NULL;
     free(sAlphaPlane[slot]);
     sAlphaPlane[slot] = NULL;
+    free(sQuadShapes[slot]);
+    sQuadShapes[slot] = NULL;
     free(sRayShapes[slot]);
     sRayShapes[slot] = NULL;
     sAlphaFacts[slot] = ALPHA_FACTS_NONE;
@@ -4112,7 +4279,7 @@ static int read_capture(const uint8_t *data, size_t size)
     fuse_pairs();
     fold_flashes();
     fold_again();
-    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0, rays = 0;
+    unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0, rays = 0, quads = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
         pairs += d->clip == CLIP_STAMP;
@@ -4125,13 +4292,14 @@ static int read_capture(const uint8_t *data, size_t size)
         cut += d->cellRuns != 0;
         restored += d->restoreAlpha;
         rays += d->rays;
+        quads += d->quadCut;
     }
     if (!sLive) say("p3replay: %u stamp and layer pairs cut to the stamp's alpha support, %u with no alpha redraw; %u draws writing alpha alone"
                     " drawn where it is read, %u of them left out; %u Im draws leave out %u triangles writing only an unread alpha\n", pairs,
                     rewritten, alone, unread, thinned, dropped);
     if (!sLive) say("p3replay: %u stamp and layer pairs can be drawn as one draw; P3GXM_FUSE %d\n", fusable, sFuse);
-    if (!sLive) say("p3replay: %u Im draws cut to their texture's alpha cells, %u of them with their alpha written again; %u meshes of light rays cut to what shows\n",
-                    cut, restored, rays);
+    if (!sLive) say("p3replay: %u Im draws cut to their texture's alpha cells, %u of them with their alpha written again; %u meshes of light rays and %u single quads cut to what shows\n",
+                    cut, restored, rays, quads);
     return sDrawCount > 0;
 }
 

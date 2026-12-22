@@ -499,6 +499,7 @@ class Draw:
         self.pair_source = None  # mesh: what split_pair reads: (geometry, bones, clip, raster, wrapped, material alpha, UVs as recorded)
         self.solid_source = None  # mesh: what its bounds are placed by (haze_solid_in): (geometry, bones, clip, bucket)
         self.ray_source = self.ray_cut = None  # mesh: what cut_rays reads; its (screen triangles, index triples) when cut
+        self.quad_cut = None  # mesh: its (screen triangles, index triples) when cut_quad cut it
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
         self.texel_spans = None  # textured Im2D draw or Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
@@ -857,6 +858,7 @@ class Capture:
         if d.mask_all and not d.date and s.test1 >> 12 & 3 == 3 and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 3:
             d.mask_all = False  # gxm.c alpha_test: every fragment fails with RGB_ONLY
             d.rgb_alone = True
+        d.fog_span = cam["fogPlane"], cam["far"]
         d.black = s.materialColour & 0xffffff == 0
         d.one_black = least == 255 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
@@ -2048,6 +2050,87 @@ def cut_rays(cap, d):
     d.ray_cut = (out, walk)
 
 
+QUAD_BANDS = 8  # quadcut.h GXM_QUAD_BANDS
+QUAD_MAX_SHARE = 0.9  # quadcut.h GXM_QUAD_MAX_SHARE
+QUAD_PIXEL_NS, QUAD_VERTEX_NS = 1.9, 100.0  # quadcut.h: a pixel left out against a vertex added
+
+
+def quad_shape(bands, rect):
+    """quadcut.h gxm_quad_shape: the texture's alpha bands inside the rectangle, joined two and two at the least added area while more than
+    QUAD_BANDS, as a mesh without cracks: (share of the rectangle, points in fractions of it, triangles)."""
+    u0, v0, u1, v1 = rect
+    own = [(max(b[0], u0), max(b[1], v0), min(b[2], u1), min(b[3], v1)) for b in bands]
+    own = [b for b in own if b[0] < b[2] and b[1] < b[3]]
+    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    both = lambda a, b: (min(a[0], b[0]), a[1], max(a[2], b[2]), b[3])
+    while len(own) > QUAD_BANDS:
+        k = min(range(len(own) - 1), key=lambda k: size(both(own[k], own[k + 1])) - size(own[k]) - size(own[k + 1]))
+        own[k:k + 2] = [both(own[k], own[k + 1])]
+    share = sum(map(size, own)) / size(rect)
+    points, triangles = {}, []
+    ends = lambda y: {x for b in own if y in (b[1], b[3]) for x in (b[0], b[2])}
+    for b in own:
+        top, bottom = ([points.setdefault((x, y), len(points)) for x in sorted(ends(y)) if b[0] <= x <= b[2]] for y in (b[1], b[3]))
+        i = j = 0
+        at = list(points)
+        while i < len(top) - 1 or j < len(bottom) - 1:
+            if j == len(bottom) - 1 or (i < len(top) - 1 and at[top[i + 1]][0] <= at[bottom[j + 1]][0]):
+                triangles.append((top[i], top[i + 1], bottom[j]))
+                i += 1
+            else:
+                triangles.append((bottom[j], top[i], bottom[j + 1]))
+                j += 1
+    return share, [((x - u0) / (u1 - u0), (y - v0) / (v1 - v0)) for x, y in points], triangles
+
+
+def cut_quad(cap, d):
+    """gxm.c cut_quad: a geometry of one textured quad, blended by As, drawn through the part of it whose texels have any alpha (d.quad_cut)."""
+    g, pos, r, material = d.ray_source or (None,) * 4
+    if d.ray_cut or d.blend not in (1, 2, 4) or d.depthWrite or d.date or d.extra or d.dual or not isinstance(r, Raster) or d.texture_opaque or \
+            d.skinned or g.boneCount or g.triangleCount != 2 or len(d.tris) != 2 or not g.uvs or \
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] or \
+            material is not None and struct.unpack_from("<6f", cap.data, material + 24) != (1, 0, 0, 1, 0, 0) or \
+            d.depthTest and any(o.kind == MESH and o.ray_source and o.ray_source[0] is g and o.depthWrite for o in cap.draws):
+        return
+    a, b = d.tris
+    c = sorted(set(a) | set(b))
+    uv = {v: struct.unpack_from("<2f", g.data, g.uvs + 8 * v) for v in c}
+    us, vs = sorted({uv[v][0] for v in c}), sorted({uv[v][1] for v in c})
+    if len(c) != 4 or len(us) != 2 or len(vs) != 2 or len(set(uv.values())) != 4 or us[0] < 0 or vs[0] < 0 or us[1] > 1 or vs[1] > 1 or \
+            any(uv[p][k] == uv[q][k] for p, q in [tuple(set(a) & set(b))] for k in (0, 1)):
+        return
+    at = {uv[v]: v for v in c}
+    corner = [at[us[k & 1], vs[k >> 1]] for k in range(4)]
+    place = [struct.unpack_from("<3f", g.data, g.positions + 12 * v) for v in corner]
+    if sum(abs(place[0][k] - place[1][k] - place[2][k] + place[3][k]) for k in range(3)) > sum(abs(place[0][k] - place[3][k]) for k in range(3)) / 65536 or \
+            g.prelitBytes and len({g.data[g.prelit + 4 * v:g.prelit + 4 * v + 4] for v in c}) != 1 or \
+            g.normals and len({g.data[g.normals + 12 * v:g.normals + 12 * v + 12] for v in c}) != 1:
+        return
+    bands = alpha_bands(cap.data, r)
+    if bands is None:
+        return
+    if not hasattr(r, "quads"):
+        r.quads = {}
+    rect = us[0], vs[0], us[1], vs[1]
+    if rect not in r.quads:
+        r.quads[rect] = quad_shape(bands[2], rect)
+    share, points, triangles = r.quads[rect]
+    q = [pos[v] for v in corner]
+    if not triangles or share > QUAD_MAX_SHARE or any(p[3] <= 0.0 for p in q) or d.fog and not all(d.fog_span[0] <= p[3] <= d.fog_span[1] for p in q):
+        return
+    w, h = cap.targets[d.target]
+    s = [(p[0] / p[3] * w / 2, p[1] / p[3] * h / 2) for p in q]
+    area = abs((s[3][0] - s[0][0]) * (s[2][1] - s[1][1]) - (s[3][1] - s[0][1]) * (s[2][0] - s[1][0])) / 2
+    seen = [max(min(max(p[k] for p in s), half) - max(min(p[k] for p in s), -half), 0.0) for k, half in enumerate((w / 2, h / 2))]
+    if min(area, seen[0] * seen[1]) * (1.0 - share) * QUAD_PIXEL_NS < len(points) * QUAD_VERTEX_NS:
+        return
+    where = [tuple(q[0][k] + s_ * (q[1][k] - q[0][k]) + t_ * (q[2][k] - q[0][k]) for k in range(4)) for s_, t_ in points]
+    turn = lambda t: (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])
+    if turn([uv[v] for v in a]) * turn([points[v] for v in triangles[0]] if triangles else [uv[v] for v in a]) < 0:
+        triangles = [(x, z, y) for x, y, z in triangles]
+    d.quad_cut = triangles_from(4, [v for t in triangles for v in t], where, (w, h), d.cull), triangles
+
+
 def map_box(triangles, size):
     """gxm.c map_box, mapbox.h gxm_map_box: the box of whole tiles that holds every pixel of the triangles with UV in 0..1."""
     box = [size[0], size[1], 0, 0]
@@ -2117,11 +2200,12 @@ def alpha_reads(cap):
         if d.after_stamp:
             d.alpha_rewritten = empty
         stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
-        d.seen = d.ray_cut = None
+        d.seen = d.ray_cut = d.quad_cut = None
         if empty:
             drop_unseen(d)
             if d.kind == MESH and d.seen is None:
                 cut_rays(cap, d)
+                cut_quad(cap, d)
         d.cells = d.cut_cells
         d.joined = d.cut_joined
         d.cell_runs = d.cut_runs
@@ -3256,6 +3340,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if cutting and d.ray_cut is not None:
             walk = d.ray_cut[1]
             d = with_triangles(d, d.ray_cut[0])
+            d.walk = walk
+        if cutting and d.quad_cut is not None:
+            walk = d.quad_cut[1]
+            d = with_triangles(d, d.quad_cut[0])
             d.walk = walk
         if cutting and d.seen is not None:
             if d.seen_indices == 0:
