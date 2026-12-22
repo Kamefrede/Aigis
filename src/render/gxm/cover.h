@@ -69,23 +69,54 @@ static inline int gxm_corner_triangles_cover(const GxmCornerTriangle *a, const G
     return same || swapped;
 }
 
-/* A box of a target whose every pixel holds alpha 1 (empty when x1 <= x0), after a draw that writes alpha: `least`, the smallest alpha a
- * fragment of it can have (under 0 unknown), and `rect`, the box it fills whatever was there, NULL for a draw that may leave a pixel out. */
-static inline void gxm_full_after(uint16_t full[4], float least, const uint16_t *rect)
+/* A box of a target whose every pixel holds alpha 1 but those of a box inside or across it, `stain` (each empty when x1 <= x0), after a draw
+ * that writes alpha: `least`, the smallest alpha a fragment of it can have (under 0 unknown); `rect`, the box it fills whatever was there,
+ * NULL for a draw that may leave a pixel out; and `reach`, a box that holds every fragment of a draw whose alpha can be under 1. */
+static inline void gxm_full_after(uint16_t full[4], uint16_t stain[4], float least, const uint16_t *rect, const uint16_t *reach)
 {
     if (!(least >= 1.0f)) {
-        full[2] = full[0];
+        if (reach[2] <= reach[0] || reach[3] <= reach[1]) return;
+        if (stain[2] <= stain[0]) {
+            memcpy(stain, reach, 4 * sizeof *stain);
+            return;
+        }
+        for (int k = 0; k < 2; k++) {
+            if (reach[k] < stain[k]) stain[k] = reach[k];
+            if (reach[k + 2] > stain[k + 2]) stain[k + 2] = reach[k + 2];
+        }
         return;
     }
     if (rect == NULL) return;
+    if (stain[0] >= rect[0] && stain[1] >= rect[1] && stain[2] <= rect[2] && stain[3] <= rect[3]) stain[2] = stain[0];
     const uint32_t held = full[2] > full[0] && full[3] > full[1] ? (uint32_t)(full[2] - full[0]) * (uint32_t)(full[3] - full[1]) : 0u;
     if ((uint32_t)(rect[2] - rect[0]) * (uint32_t)(rect[3] - rect[1]) >= held) memcpy(full, rect, 4 * sizeof *full);
 }
 
-/* 1 when every pixel of box holds alpha 1 (gxm_full_after). */
-static inline int gxm_full_holds(const uint16_t full[4], const uint16_t box[4])
+/* The parts of box whose every pixel holds alpha 1 (gxm_full_after): up to four boxes that share no pixel, and in rest the box of the others,
+ * empty when there is none. Returns how many. Under `least` pixels in all they are not worth their draw: none, and rest is box. */
+static inline uint32_t gxm_full_parts(const uint16_t full[4], const uint16_t stain[4], const uint16_t box[4], uint32_t least, uint16_t part[4][4], uint16_t rest[4])
 {
-    return full[2] > full[0] && full[3] > full[1] && box[0] >= full[0] && box[1] >= full[1] && box[2] <= full[2] && box[3] <= full[3];
+    memcpy(rest, box, 4 * sizeof *rest);
+    if (!(full[2] > full[0] && full[3] > full[1] && box[0] >= full[0] && box[1] >= full[1] && box[2] <= full[2] && box[3] <= full[3])) return 0;
+    for (int k = 0; k < 2; k++) {
+        if (stain[k] > rest[k]) rest[k] = stain[k];
+        if (stain[k + 2] < rest[k + 2]) rest[k + 2] = stain[k + 2];
+    }
+    if (stain[2] <= stain[0] || rest[2] <= rest[0] || rest[3] <= rest[1]) {
+        memcpy(part[0], box, 4 * sizeof *box);
+        rest[2] = rest[0];
+        return 1;
+    }
+    const uint16_t around[4][4] = {{box[0], box[1], box[2], rest[1]}, {box[0], rest[3], box[2], box[3]}, {box[0], rest[1], rest[0], rest[3]}, {rest[2], rest[1], box[2], rest[3]}};
+    uint32_t count = 0, pixels = 0;
+    for (int k = 0; k < 4; k++) {
+        if (around[k][2] <= around[k][0] || around[k][3] <= around[k][1]) continue;
+        memcpy(part[count++], around[k], sizeof around[k]);
+        pixels += (uint32_t)(around[k][2] - around[k][0]) * (uint32_t)(around[k][3] - around[k][1]);
+    }
+    if (pixels >= least) return count;
+    memcpy(rest, box, 4 * sizeof *rest);
+    return 0;
 }
 
 /* The pixel box (x0, y0, x1, y1, x1 and y1 past the last) a rectangle with sides along the axes fills on a w x h target: two triangles,

@@ -27,6 +27,16 @@ static int outside(float x, float y, const uint16_t box[4])
     return gxm_box_outside(lo, hi, rows, view);
 }
 
+/* The same cube at depth z, its clip z / w being 1 - 1 / z: 1 when it lies wholly behind a layer at depth `layer`. */
+static int behind(float z, float layer)
+{
+    const float clip[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1, 0, 0, 1, 0};
+    const float lo[3] = {-0.1f, -0.1f, -0.1f}, hi[3] = {0.1f, 0.1f, 0.1f}, rows[12] = {1, 0, 0, 50, 0, 1, 0, -50, 0, 0, 1, z};
+    float view[16];
+    gxm_haze_behind_view(clip, 1.0f - 1.0f / layer, view);
+    return gxm_box_outside(lo, hi, rows, view);
+}
+
 int main(void)
 {
     const GxmHazeDraw clear = {1, 1, 1, 0}, colourClear = {1, 1, 0, 0}, rock = {1, 0, 1, 0}, water = {1, 0, 0, 0}, leaves = {1, 0, 1, 1}, shadow = {0, 0, 1, 0};
@@ -42,6 +52,9 @@ int main(void)
     assert(!outside(-9.0f, -9.0f, whole) && !outside(9.0f, 9.0f, whole) && outside(11.0f, 0.0f, whole) && outside(0.0f, -11.0f, whole));
     assert(!outside(1.0f, 1.0f, quarter) && !outside(9.0f, 9.0f, quarter) && !outside(0.0f, 0.0f, quarter));
     assert(outside(-1.0f, 5.0f, quarter) && outside(5.0f, -1.0f, quarter) && outside(11.0f, 5.0f, quarter) && outside(5.0f, 11.0f, quarter));
+
+    /* A solid behind every layer hides none, wherever it is on the screen; one before or across the farthest layer may. */
+    assert(behind(11.0f, 10.0f) && behind(500.0f, 10.0f) && !behind(9.0f, 10.0f) && !behind(1.0f, 10.0f) && !behind(10.05f, 10.0f));
 
     /* l-kyoto-1710: 16.7 M pixels nearer than the farthest layer, 116 solids of 62,000 indices. The largest other additive segment, date94-1546's,
      * has 0.55 M pixels, fight4-5040's 0.73 M. Neither pays, even with no solid. */

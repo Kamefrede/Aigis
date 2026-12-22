@@ -212,9 +212,14 @@ static void random_full(void)
 {
     enum { SIZE = 8, ROUNDS = 200000 };
     uint8_t one[SIZE][SIZE] = {{0}};
-    uint16_t full[4] = {0, 0, 0, 0};
-    unsigned held = 0, bare = 0;
+    uint16_t full[4] = {0, 0, 0, 0}, stain[4] = {0, 0, 0, 0};
+    unsigned held = 0, bare = 0, split = 0;
     for (unsigned round = 0; round < ROUNDS; round++) {
+        if (round % 16 == 0) { /* a new frame: once the box is the whole target it stays so */
+            memset(one, 0, sizeof one);
+            memset(full, 0, sizeof full);
+            memset(stain, 0, sizeof stain);
+        }
         uint16_t box[2][4];
         for (int b = 0; b < 2; b++)
             for (int k = 0; k < 2; k++) {
@@ -222,25 +227,43 @@ static void random_full(void)
                 box[b][k + 2] = (uint16_t)(box[b][k] + 1 + rand() % (SIZE - box[b][k]));
             }
         const int kind = rand() % 8, whole = kind != 1;
+        if (kind == 2 && rand() % 4 == 0) memcpy(box[0], (const uint16_t[4]){0, 0, SIZE, SIZE}, sizeof box[0]); /* a frame's own: a full-screen alpha write */
         const float least = kind == 0 ? (rand() % 2 ? -1.0f : 254.0f / 255.0f) : 1.0f;
         for (int y = box[0][1]; y < box[0][3]; y++)
             for (int x = box[0][0]; x < box[0][2]; x++)
                 if (whole || rand() % 2) one[y][x] = least >= 1.0f;
-        gxm_full_after(full, least, whole ? box[0] : NULL);
-        if (!gxm_full_holds(full, box[1])) {
+        gxm_full_after(full, stain, least, whole ? box[0] : NULL, box[0]);
+        uint16_t part[4][4], rest[4];
+        const uint32_t worth = (uint32_t)(rand() % 12), parts = gxm_full_parts(full, stain, box[1], worth, part, rest);
+        if (parts == 0) {
             bare++;
+            assert(memcmp(rest, box[1], sizeof rest) == 0 && "random_full");
             continue;
         }
         held++;
-        for (int y = box[1][1]; y < box[1][3]; y++)
-            for (int x = box[1][0]; x < box[1][2]; x++) assert(one[y][x] && "random_full");
+        split += rest[2] > rest[0];
+        /* Each pixel of the box is in one part, where it holds alpha 1, or in the rest. */
+        uint8_t in[SIZE][SIZE] = {{0}};
+        uint32_t pixels = 0;
+        for (uint32_t p = 0; p < parts; p++)
+            for (int y = part[p][1]; y < part[p][3]; y++)
+                for (int x = part[p][0]; x < part[p][2]; x++, pixels++) {
+                    assert(one[y][x] && "random_full");
+                    in[y][x]++;
+                }
+        assert((pixels >= worth || rest[2] <= rest[0]) && "random_full");
+        for (int y = rest[1]; y < rest[3]; y++)
+            for (int x = rest[0]; x < rest[2]; x++) in[y][x]++;
+        for (int y = 0; y < SIZE; y++)
+            for (int x = 0; x < SIZE; x++)
+                assert(in[y][x] == (x >= box[1][0] && x < box[1][2] && y >= box[1][1] && y < box[1][3]) && "random_full");
     }
-    assert(held > ROUNDS / 50 && bare > ROUNDS / 50 && "random_full");
+    assert(held > ROUNDS / 50 && bare > ROUNDS / 50 && split > ROUNDS / 200 && "random_full");
     /* A smaller rectangle does not take a larger one's place. */
-    uint16_t kept[4] = {0, 0, 0, 0};
-    gxm_full_after(kept, 1.0f, (const uint16_t[4]){0, 0, 8, 8});
-    gxm_full_after(kept, 1.0f, (const uint16_t[4]){2, 2, 4, 4});
-    assert(gxm_full_holds(kept, (const uint16_t[4]){0, 0, 8, 8}) && "random_full");
+    uint16_t kept[4] = {0, 0, 0, 0}, clean[4] = {0, 0, 0, 0}, part[4][4], rest[4];
+    gxm_full_after(kept, clean, 1.0f, (const uint16_t[4]){0, 0, 8, 8}, NULL);
+    gxm_full_after(kept, clean, 1.0f, (const uint16_t[4]){2, 2, 4, 4}, NULL);
+    assert(gxm_full_parts(kept, clean, (const uint16_t[4]){0, 0, 8, 8}, 0, part, rest) == 1 && "random_full");
 }
 
 int main(void)

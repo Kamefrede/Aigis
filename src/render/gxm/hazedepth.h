@@ -1,4 +1,4 @@
-/* A haze segment of layers that only add, drawn against the depth of the solids in front of it on the haze target itself: which draws are its
+/* A haze segment drawn against the depth of the solids in front of it on the haze target itself: which draws are its
  * solids, the view they are looked for in, and when that costs less than the redraw at full size. Apart from gxm.c so that a host test
  * reaches it (tools/p3/tests/gxm_hazedepth_test.c). */
 #ifndef P3_GXM_HAZEDEPTH_H
@@ -35,6 +35,17 @@ static inline void gxm_haze_view(const float clip[16], const uint16_t box[4], fl
     for (int k = 0; k < 4; k++) {
         view[k] = (clip[k] - x * clip[12 + k]) / w;
         view[4 + k] = (clip[4 + k] - y * clip[12 + k]) / h;
+    }
+}
+
+/* clip with the farthest depth of a segment's layers, `far` (clip z / w, 1 at most), as the right side of its whole view: gxm_box_outside and
+ * gxm_spheres_outside then tell what lies wholly behind every layer, and hides none. */
+static inline void gxm_haze_behind_view(const float clip[16], float far, float view[16])
+{
+    memcpy(view, clip, 16 * sizeof *view);
+    for (int k = 0; k < 4; k++) {
+        view[k] = clip[8 + k] - far * clip[12 + k] + clip[12 + k];
+        view[4 + k] = 0.0f;
     }
 }
 

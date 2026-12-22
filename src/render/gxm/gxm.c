@@ -606,10 +606,13 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
  * guardian's haze, bossfine-2813 to -2829, keeps it at 0.5% or less at a quarter (its texels span 3.6 to 158 pixels). boss-2921 at 0.75%
  * and bossfine-2831 and -2834 at 0.55 and 0.62% change no pixel by more than 6 levels; boss-2926 (1.7%) and -2931 (3.6%) stay at full size. */
 #define HAZE_FINE_SHARE (1.0f / 64.0f)
+/* A layer that only adds is judged by itself, and finer where a texel spans fewer than HAZE_ADD_FINE_SCALE pixels. */
+#define HAZE_ADD_FINE_SCALE 3
+#define HAZE_ADD_FINE_SHARE (1.0f / 8.0f)
 /* The same for layers blended Cd - Cs * As. june-28884 to -28908's smoke has 0.4 to 4.6 % of its area finer, and its sum at a quarter is
  * within 12 levels of full size, 0.5 on average. */
 #define HAZE_SUBTRACT_FINE_SHARE (1.0f / 16.0f)
-/* The stencil bit the composite sets where it is drawn. A segment's cells take the values below it (find_im3d_haze keeps their runs under it). */
+/* The stencil bit the composite sets where it is drawn. A segment's cells take the values below it, over and over (draw_haze). */
 #define HAZE_BEHIND 0x80u
 /* P3GXM_HAZE_FUSED (1 on, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
  * fire, drawn as a haze group at half size: its two streams through fused_source's program with the haze target's blend, the composite and
@@ -4732,6 +4735,7 @@ typedef struct {
     float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
     int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
+    float far;                /* depth: its farthest layer's (haze_depth) */
 } HazeSegment;
 static HazeSegment sSegments[HAZE_SEGMENTS];
 static unsigned sSegmentCount;
@@ -5083,43 +5087,88 @@ static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4
     }
 }
 
-/* The box of the pass's target whose alpha is 1 at every pixel before draw `end` (gxm_full_after), from what it was before draw `*from`. It
- * walks every draw of the pass rather than those draw_pass issues one by one, so a draw joined to another or drawn with the haze counts. A
- * two-texture draw writes its second texture's alpha, which its alphaMin does not bound. */
-static void full_before(unsigned end, unsigned pass, unsigned *from, uint16_t full[4])
+/* A box that holds every fragment of a draw: a mesh's from its bucket's bounds. */
+static void reach_box(Draw *d)
 {
-    for (; *from < end; ++*from) {
-        const Draw *d = &sDraws[*from];
-        if (d->pass != pass || !(d->mask & SCE_GXM_COLOR_MASK_A)) continue;
-        const float least = d->kind == CLEAR || d->dual != DUAL_NONE ? -1.0f : d->alphaMin;
-        uint16_t rect[4];
-        gxm_full_after(full, least, least >= 1.0f && rect_pixels(d, rect) ? rect : NULL);
+    if (d->kind == CLEAR) {
+        full_box(d);
+    } else if (d->kind != MESH) {
+        im_box(d);
+    } else if (d->weights != 0) {
+        mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
+    } else {
+        const float *b = sMeshBucketBox[d->geometry][d->bucket];
+        const float *row[3] = {d->u, d->u + 4, d->u + 12}; /* clip x, y, w */
+        float end[3][2] = {{INFINITY, -INFINITY}, {INFINITY, -INFINITY}, {INFINITY, -INFINITY}};
+        for (int corner = 0; corner < 8; corner++) {
+            const float p[3] = {b[corner & 1 ? 3 : 0], b[corner & 2 ? 4 : 1], b[corner & 4 ? 5 : 2]};
+            float world[3];
+            for (int r = 0; r < 3; r++) world[r] = d->bones[r * 4] * p[0] + d->bones[r * 4 + 1] * p[1] + d->bones[r * 4 + 2] * p[2] + d->bones[r * 4 + 3];
+            for (int a = 0; a < 3; a++) {
+                const float v = row[a][0] * world[0] + row[a][1] * world[1] + row[a][2] * world[2] + row[a][3];
+                end[a][0] = gxm_minf(end[a][0], v), end[a][1] = gxm_maxf(end[a][1], v);
+            }
+        }
+        clip_box(d, end[0], end[1], end[2]);
     }
 }
 
-/* A stencil quad over a box of the pass's target, stencil always replaced by `ref`, which stays the reference: the DATE seed (ref > 0), where
+/* The box of the pass's target whose alpha is 1 at every pixel outside stain before draw `end` (gxm_full_after), from what it was before draw `*from`. It
+ * walks every draw of the pass rather than those draw_pass issues one by one, so a draw joined to another or drawn with the haze counts. A
+ * two-texture draw writes its second texture's alpha, which its alphaMin does not bound. */
+static void full_before(unsigned end, unsigned pass, unsigned *from, uint16_t full[4], uint16_t stain[4])
+{
+    for (; *from < end; ++*from) {
+        Draw *d = &sDraws[*from];
+        if (d->pass != pass || !(d->mask & SCE_GXM_COLOR_MASK_A)) continue;
+        const float least = d->kind == CLEAR || d->dual != DUAL_NONE ? -1.0f : d->alphaMin;
+        uint16_t rect[4];
+        if (!(least >= 1.0f)) {
+            if (full[2] <= full[0]) continue;
+            reach_box(d);
+        }
+        gxm_full_after(full, stain, least, least >= 1.0f && rect_pixels(d, rect) ? rect : NULL, d->box);
+    }
+}
+
+/* Stencil quads over boxes of the pass's target, stencil always replaced by `ref`, but for the bits `keep`; ref stays the reference: the DATE seed (ref > 0), where
  * the seed program keeps only fragments whose live alpha has GS bit 7; or, with the fragment program disabled, so the ISP alone, a seed
  * where every pixel's has (`whole`) or a reset to 0. A disabled draw binds a program that keeps every fragment: Vita3K runs the bound one with
  * no colour behind FRAGCOLOR, so the seed's reads alpha 0 and discards the draw's stencil. An empty box draws nothing. */
-static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, int whole, SceSize *used)
+static void stencil_quads(const uint16_t (*box)[4], uint32_t count, unsigned pass, unsigned ref, uint8_t keep, int whole, SceSize *used)
 {
     gxm_want_raster(&sState, GXM_RASTER_REF, (ref) << 8);
-    if (box[2] <= box[0] || box[3] <= box[1]) return;
     unsigned width, height;
     target_size(pass, &width, &height);
-    const float x0 = (float)box[0] / (float)width * 2.0f - 1.0f, x1 = (float)box[2] / (float)width * 2.0f - 1.0f;
-    const float y0 = 1.0f - (float)box[3] / (float)height * 2.0f, y1 = 1.0f - (float)box[1] / (float)height * 2.0f;
-    const ImVertex quad[4] = {{{x0, y0, 0, 1}, {0}, {0}, 1}, {{x1, y0, 0, 1}, {0}, {0}, 1}, {{x0, y1, 0, 1}, {0}, {0}, 1}, {{x1, y1, 0, 1}, {0}, {0}, 1}};
-    static const uint16_t quadIdx[4] = {0, 1, 2, 3};
+    ImVertex quad[4 * 4];
+    uint32_t corners = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (box[i][2] <= box[i][0] || box[i][3] <= box[i][1]) continue;
+        for (int k = 0; k < 4; k++) {
+            const float x = (float)box[i][k == 1 || k == 2 ? 2 : 0], y = (float)box[i][k >= 2 ? 1 : 3];
+            quad[corners++] = (ImVertex){{x / (float)width * 2.0f - 1.0f, 1.0f - y / (float)height * 2.0f, 0, 1}, {0}, {0}, 1};
+        }
+    }
+    if (corners == 0) return;
     sState.want.vp = sImVp;
-    sState.want.stream[0] = ring(used, quad, sizeof quad);
+    sState.want.stream[0] = ring(used, quad, corners * sizeof *quad);
     sState.want.u = NULL; /* a DATE mesh's, wanted again after its seed */
-    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, (uint8_t)~keep);
     sState.want.fp = whole ? blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL) : sSeedFp;
     if (whole) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
-    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, quadIdx, sizeof quadIdx), 4);
+    gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLES, sQuadIndices, corners / 4u * 6u);
     if (whole) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
+
+static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, int whole, SceSize *used)
+{
+    uint16_t one[1][4];
+    memcpy(one[0], box, sizeof one[0]);
+    stencil_quads((const uint16_t (*)[4])one, 1, pass, ref, 0, whole, used);
+}
+
+/* The pixels the shader leaves the seed that pay for a second draw: 3.7 ns each against 0.06 ms (gpu-model.py). */
+#define SEED_PART_PIXELS 16384u
 
 /* A stencil value no earlier DATE run or clipped pair of the scene used, from *ref, the last one taken. Past 255 the whole target goes
  * back to the background value, 0, and the values start again. */
@@ -5474,7 +5523,7 @@ static float close_segment(void)
     const HazeSegment *s = &sSegments[sSegmentCount];
     if (s->pixels >= sIm3dBest.pixels) sIm3dBest = *s;
     const float saves = segment_saves(s);
-    if (saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE) && s->runs < HAZE_BEHIND) {
+    if (saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE)) {
         sSegmentCount++;
         return saves;
     }
@@ -5504,17 +5553,20 @@ static unsigned haze_solids_from(const HazeSegment *s)
     return from;
 }
 
-/* Draw d is a solid a layer inside the box can lie behind. An Im draw's place is not looked at. */
-static int haze_solid_in(const Draw *d, const uint16_t box[4])
+/* Draw d is a solid a layer inside the box, no farther than far, can lie behind. An Im draw's place is not looked at. */
+static int haze_solid_in(const Draw *d, const uint16_t box[4], float far)
 {
     const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
     if (gxm_haze_solid(&draw) != GXM_HAZE_SOLID) return 0;
     if (d->kind != MESH || d->rays) return 1;
-    float view[16];
-    gxm_haze_view(d->u, box, (float)WIDTH, (float)HEIGHT, view);
-    if (d->weights != 0) return !gxm_spheres_outside(&sMeshBucketBones[d->geometry][d->bucket], d->bones, view);
-    const float *bounds = sMeshBucketBox[d->geometry][d->bucket];
-    return !gxm_box_outside(bounds, bounds + 3, d->bones, view);
+    float view[2][16];
+    gxm_haze_view(d->u, box, (float)WIDTH, (float)HEIGHT, view[0]);
+    gxm_haze_behind_view(d->u, far, view[1]);
+    const float *bounds = d->weights != 0 ? NULL : sMeshBucketBox[d->geometry][d->bucket];
+    for (int k = 0; k < 2; k++)
+        if (bounds == NULL ? gxm_spheres_outside(&sMeshBucketBones[d->geometry][d->bucket], d->bones, view[k]) : gxm_box_outside(bounds, bounds + 3, d->bones, view[k]))
+            return 0;
+    return 1;
 }
 
 /* The on-screen pixels of a segment's layers nearer than its farthest one: its pixels by their share of the triangles' area. */
@@ -5550,9 +5602,10 @@ static void segment_choose_depth(unsigned segment)
     if (!gxm_haze_depth_pays(nearer, 0, 0)) return;
     uint16_t box[4];
     segment_box(s, box);
+    s->far = haze_depth(segment, s->first, s->end);
     uint32_t solids = 0, indices = 0;
     for (unsigned i = haze_solids_from(s); i < s->first; i++) {
-        if (!haze_solid_in(&sDraws[i], box)) continue;
+        if (!haze_solid_in(&sDraws[i], box, s->far)) continue;
         solids++;
         indices += sDraws[i].indexCount;
     }
@@ -5560,8 +5613,8 @@ static void segment_choose_depth(unsigned segment)
 }
 
 /* P3GXM_HAZE_LOWRES: the main target's segments, runs of haze_draw draws that each save more than their composite costs (segment_saves), when
- * together they save more than the target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target and fewer runs
- * of cells than HAZE_BEHIND (draw_haze gives each its own stencil value below it). An additive layer joins the segment before it over draws
+ * together they save more than the target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target, its additive layers
+ * left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An additive layer joins the segment before it over draws
  * that only add; one finer than the target is itself such a draw, and stays at full size. Layers blended Cd - Cs * As make segments of their
  * own: the frame less each in turn, clamped at 0, is the frame less their sum, whole levels both (GXM_GS_SUBTRACT_ALPHA), so the target
  * sums them and the composite takes the sum off. One finer than the target stays at full size and ends the segment. 1 when there is one. */
@@ -5577,14 +5630,15 @@ static int find_im3d_haze(void)
         if (d->pass != 0 || sSegmentCount == HAZE_SEGMENTS) continue;
         float fine = 0.0f;
         int layer = haze_draw(d);
-        const float area = layer ? haze_area(d, &fine, P3GXM_HAZE_SCALE) : 0.0f;
+        const float area = layer ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
         if (d->blend == 4 && fine > area * HAZE_SUBTRACT_FINE_SHARE) layer = 0;
-        const int fineAdditive = layer && d->blend == 2 && fine > area * HAZE_FINE_SHARE;
+        const int fineAdditive = layer && d->blend == 2 && fine > area * HAZE_ADD_FINE_SHARE;
         if (fineAdditive || adds_only(d)) {
             gap = 1;
             continue;
         }
-        if (open && (!layer || (gap && d->blend != 2) || (d->blend == 4) != (sDraws[sSegments[sSegmentCount].first].blend == 4))) {
+        const int added = open && sDraws[sSegments[sSegmentCount].end - 1u].blend == 2; /* the frame clamps a sum before a later layer covers it */
+        if (open && (!layer || ((gap || added) && d->blend != 2) || (d->blend == 4) != (sDraws[sSegments[sSegmentCount].first].blend == 4))) {
             saves += close_segment();
             open = 0;
         }
@@ -5598,7 +5652,7 @@ static int find_im3d_haze(void)
         d->segment = (uint8_t)(sSegmentCount + 1u);
         s->end = i + 1;
         if (!gap) s->solidEnd = i + 1;
-        segment_add(s, d, area, fine);
+        segment_add(s, d, area, d->blend == 2 ? 0.0f : fine);
     }
     if (open) saves += close_segment();
     if (saves <= HAZE_SCENE_NS) {
@@ -5796,7 +5850,7 @@ static void haze_solids(const HazeSegment *s, SceSize *used)
     const void *palette = NULL;
     for (unsigned i = haze_solids_from(s); i < s->first; i++) {
         const Draw *d = &sDraws[i];
-        if (!haze_solid_in(d, box)) continue;
+        if (!haze_solid_in(d, box, s->far)) continue;
         const int mesh = d->kind == MESH && !d->rays;
         set_depth(d->depthTest, 1);
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
@@ -6045,7 +6099,7 @@ static void draw_haze_sum(unsigned segment, SceSize *used)
 /* P3GXM_HAZE_LOWRES: in the main scene, at a segment's first draw, or the fused group's (segment 0): the haze target blended on at the
  * farthest depth of its draws (haze_depth), depth-tested, marking HAZE_BEHIND where drawn, then its draws outside that mark: its batches
  * (batch_haze), and any other draw as draw_pass draws it, each cut run inside its cells, marked below HAZE_BEHIND and nowhere it is set. The
- * stencil starts and ends at 0, its values taken again from 1. Returns the first draw whose alpha restore_alpha writes again, ~0u for none. */
+ * stencil starts and ends at 0, its values taken again from 1, and once more past the last below HAZE_BEHIND. Returns the first draw whose alpha restore_alpha writes again, ~0u for none. */
 static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
 {
     if (segment != 0 && sSegments[segment - 1u].depth) {
@@ -6124,7 +6178,12 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         }
         for (uint32_t g = 0, from = 0; g < d->cellRuns; from = d->cellRunEnd[g++]) {
             if (d->cellMaps[g].bands == 0) continue;
-            stencil_cells(d, g, next_stencil_ref(0, &ref, used), HAZE_BEHIND, used);
+            if (ref == HAZE_BEHIND - 1u) {
+                set_depth(0, 0);
+                stencil_quads((const uint16_t (*)[4])&box, 1, 0, 0, HAZE_BEHIND, 1, used);
+                ref = 0;
+            }
+            stencil_cells(d, g, ++ref, HAZE_BEHIND, used);
             set_depth(d->depthTest, d->depthWrite);
             sState.want.vp = d->vp;
             sState.want.stream[0] = stream;
@@ -6251,8 +6310,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     unsigned restoreFrom = ~0u; /* the first of the run of cut draws whose alpha restore_alpha writes again after its last */
     int seeded = 0;
     unsigned stencilRef = 0; /* the stencil value the scene took last (next_stencil_ref) */
-    unsigned fullFrom = 0;     /* the draw full_before goes on from, and its box before it */
-    uint16_t full[4] = {0, 0, 0, 0};
+    unsigned fullFrom = 0;     /* the draw full_before goes on from, and its boxes before it */
+    uint16_t full[4] = {0, 0, 0, 0}, stain[4] = {0, 0, 0, 0};
     unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
     /* alpha_reads holds when every draw is drawn: a variant that leaves one out may leave out a draw that rewrites or reads alpha */
     const int everyDraw = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u;
@@ -6321,11 +6380,13 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                  * pass EQUAL and ZERO it, so a later fragment fails, as on the GS, where the shadow's own alpha write (below 0x80) makes it
                  * fail. A value no earlier run or clipped pair of the scene used: a pixel the seed leaves alone (alpha below 255, or outside
                  * the box) holds no earlier value equal to it, so it fails as on the GS. The scene starts at the background stencil, 0. */
-                uint16_t box[4];
+                uint16_t box[4], part[4][4], rest[4];
                 run_box(i, pass, skip, box);
-                full_before(i, pass, &fullFrom, full);
+                full_before(i, pass, &fullFrom, full, stain);
+                const uint32_t parts = everyDraw && !bench_draws_differ() ? gxm_full_parts(full, stain, box, SEED_PART_PIXELS, part, rest) : 0;
                 const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
-                stencil_quad(box, pass, ref, everyDraw && !bench_draws_differ() && gxm_full_holds(full, box), &used);
+                if (parts != 0) stencil_quads((const uint16_t (*)[4])part, parts, pass, ref, 0, 1, &used);
+                stencil_quad(parts != 0 ? rest : box, pass, ref, 0, &used);
                 sState.want.vp = d->vp;
                 if (d->kind == MESH) sState.want.u = sDraws[i].u;
                 sState.want.stream[0] = stream;
@@ -6566,9 +6627,9 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     assign_programs();
     if (sHazeLowres) find_haze();
     if (sHazeLowres && sIm3dBest.count > 0)
-        say("p3replay: im3d segment from draw %u, %u draws: cut %.3fM pixels, saves %.2f ms, fine %.4f of %.4f, runs %u of %u\n", sIm3dBest.first,
+        say("p3replay: im3d segment from draw %u, %u draws: cut %.3fM pixels, saves %.2f ms, fine %.4f of %.4f, runs %u\n", sIm3dBest.first,
             sIm3dBest.count, (double)sIm3dBest.pixels / 1e6, (double)segment_saves(&sIm3dBest) / 1e6,
-            sIm3dBest.area > 0.0f ? (double)(sIm3dBest.fine / sIm3dBest.area) : 0.0, (double)HAZE_FINE_SHARE, sIm3dBest.runs, HAZE_BEHIND);
+            sIm3dBest.area > 0.0f ? (double)(sIm3dBest.fine / sIm3dBest.area) : 0.0, (double)HAZE_FINE_SHARE, sIm3dBest.runs);
     if (P3GXM_HAZE_FUSED && sHazeLowres && (!find_haze() || sHazeFused))
         say("p3replay: fused run from draw %u, %u pairs: layers %.3fM pixels, box %.3fM, saves %.2f ms, fine %.4f of %.4f\n", sFusedBest.first,
             sFusedBest.pairs, (double)sFusedBest.area / 1e6, (double)sFusedBest.boxPixels / 1e6,
@@ -6833,10 +6894,10 @@ static void live_say_haze(int haze)
         return;
     }
     if (sIm3dBest.count < 8) return;
-    say("p3gxm: haze none flip=%u: segment from draw %u, %u draws, %.2fM cut pixels, saves %.2f of %.2f ms, fine %.4f of %.4f, runs %u of %u\n",
+    say("p3gxm: haze none flip=%u: segment from draw %u, %u draws, %.2fM cut pixels, saves %.2f of %.2f ms, fine %.4f of %.4f, runs %u\n",
         (unsigned)sLiveFlip, sIm3dBest.first, sIm3dBest.count, (double)sIm3dBest.pixels / 1e6, (double)segment_saves(&sIm3dBest) / 1e6,
         (double)HAZE_SCENE_NS / 1e6, sIm3dBest.area > 0.0f ? (double)(sIm3dBest.fine / sIm3dBest.area) : 0.0, (double)HAZE_FINE_SHARE,
-        sIm3dBest.runs, HAZE_BEHIND);
+        sIm3dBest.runs);
     said = 1;
     lastFlip = sLiveFlip;
 }

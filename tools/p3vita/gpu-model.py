@@ -122,6 +122,8 @@ HAZE_ROW = 32
 HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
+HAZE_ADD_FINE_SCALE, HAZE_ADD_FINE_SHARE = 3, 1.0 / 8.0  # an additive layer's own, for texels that span fewer than SCALE pixels
+SEED_PART_PIXELS = 16384
 HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
 # hazedepth.h: what the redraw of an additive segment costs per on-screen pixel of its layers nearer than its farthest; what a solid's depth on
 # the haze target costs, a draw and an index; the least gain the route is taken for
@@ -459,6 +461,7 @@ class Draw:
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
+        self.reach = full_box  # gxm.c reach_box, by the target's size
         self.box = None       # DATE, and an Im draw blended by Ad: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment
         #                       it can draw
         self.texture_opaque = False
@@ -807,6 +810,7 @@ class Capture:
             self.pass_raster[target].edge_clear = False
         if d.date or d.blend in (5, 6, 7):
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
+        d.reach = lambda size, pos=pos: clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], size)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         self.draws.append(d)
 
@@ -898,6 +902,7 @@ class Capture:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
             if g.boneCount == 0:
                 d.box = cut_to_bucket_box(d.box, g.bucket_box(material_index), bones[0], clip, self.targets.get(target, (WIDTH, HEIGHT)))
+        d.reach = lambda size, g=g, bones=bones, clip=clip, material=material_index: mesh_reach(g, bones, clip, size, material)
         edge = self.pass_raster.get(target)
         if edge is not None and getattr(edge, "edge_clear", False) and d.alpha_max != 0.0:
             x0, y0, x1, y1 = mesh_box(g, bones, clip, self.targets[target])
@@ -1034,9 +1039,9 @@ def clip_box(x, y, w, size):
     return (edge(nx0, size[0], -1), edge(-ny1, size[1], -1), edge(nx1, size[0], 1), edge(-ny0, size[1], 1))
 
 
-def mesh_box(g, bones, clip, size):
-    """gxm.c mesh_box: a DATE mesh draw's box from its geometry's bone spheres, its palette and the clip rows."""
-    spheres, wmin, wmax, _ = bone_bounds(g)
+def mesh_box(g, bones, clip, size, material=None):
+    """gxm.c mesh_box: a DATE mesh draw's box from its geometry's (or its bucket's) bone spheres, its palette and the clip rows."""
+    spheres, wmin, wmax, _ = bone_bounds(g, material)
     if wmin < 0.0:
         return full_box(size)
     rows = (clip[0], clip[1], clip[3])
@@ -1060,6 +1065,20 @@ def mesh_box(g, bones, clip, size):
         slack = 1e-5 * (abs(min(v)) + abs(max(v)))
         x.append((min(v) - slack, max(v) + slack))
     return clip_box(x[0], x[1], x[2], size)
+
+
+def mesh_reach(g, bones, clip, size, material):
+    """gxm.c reach_box of a mesh: a box that holds every fragment of its bucket."""
+    if g.boneCount > 0:
+        return mesh_box(g, bones, clip, size, material)
+    b, m = g.bucket_box(material), bones[0]
+    ends = [[], [], []]
+    for corner in range(8):
+        p = [b[corner >> k & 1][k] for k in range(3)]
+        world = [m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3] for r in range(3)]
+        for a, c in enumerate((clip[0], clip[1], clip[3])):
+            ends[a].append(c[0] * world[0] + c[1] * world[1] + c[2] * world[2] + c[3])
+    return clip_box(*[(min(e), max(e)) for e in ends], size)
 
 
 def box_outside(box, rows, clip):
@@ -2339,7 +2358,7 @@ class Segment:
         self.solids = None  # gxm.c HazeSegment.depth: the solids whose depth its layers meet on the haze target; None: redrawn at full size
 
     def choose_depth(self, cap):
-        """gxm.c segment_choose_depth: the solids, when the segment only adds and their depth costs less than its redraw (hazedepth.h
+        """gxm.c segment_choose_depth: the solids no farther than the layers, when the segment only adds and their depth costs less than its redraw (hazedepth.h
         gxm_haze_depth_pays). A mesh is looked for in the box by its triangles', where gxm.c takes its bucket's bounds."""
         layers = [cap.draws[n] for n in self.members]
         if any(d.blend != 2 for d in layers):
@@ -2361,7 +2380,7 @@ class Segment:
                 continue
             if d.kind == CLEAR:
                 solids = []
-            elif mode == 0 and (d.kind != MESH or reaches(d.triangles, box)):
+            elif mode == 0 and (d.kind != MESH or reaches(d.triangles, box) and min(t[k] for t in d.triangles for k in (2, 5, 8)) < far):
                 solids.append(d)
         gain = self.pixels * nearer / area * HAZE_REDRAW_NS if area else 0.0
         if gain - len(solids) * HAZE_SOLID_NS - sum(d.indices for d in solids) * HAZE_INDEX_NS >= HAZE_DEPTH_LEAST_NS:
@@ -2382,7 +2401,7 @@ class Segment:
         d = cap.draws[n]
         self.members.append(n)
         a, f = haze_area(d, MAIN_HAZE)
-        self.area, self.fine = self.area + a, self.fine + f
+        self.area, self.fine = self.area + a, self.fine + (0.0 if d.blend == 2 else f)
         if d.cells is None:
             # gxm.c segment_add_whole
             for t in d.seen if d.seen is not None else d.triangles:
@@ -2421,13 +2440,13 @@ def additive_mesh(d):
 
 def find_haze(cap, scale):
     """gxm.c find_im3d_haze: the main target's runs of haze_draw draws that each save more than their composite costs, when together they
-    save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area) and fewer
-    runs of cells than HAZE_BEHIND. An additive layer joins the run before it over draws that only add (additive_mesh); one finer than the
+    save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area), its
+    additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An additive layer joins the run before it over draws that only add (additive_mesh); one finer than the
     target stays at full size, such a draw itself. Draws of other targets leave a run whole. [] when there is none."""
     segments, now = [], None
 
     def close():
-        if now is not None and len(segments) < HAZE_SEGMENTS and now.runs < HAZE_BEHIND and now.fine <= now.area * (HAZE_SUBTRACT_FINE_SHARE if cap.draws[now.members[0]].blend == 4 else HAZE_FINE_SHARE) and \
+        if now is not None and len(segments) < HAZE_SEGMENTS and now.fine <= now.area * (HAZE_SUBTRACT_FINE_SHARE if cap.draws[now.members[0]].blend == 4 else HAZE_FINE_SHARE) and \
                 now.saves_ns() > 0.0:
             segments.append(now)
 
@@ -2435,16 +2454,16 @@ def find_haze(cap, scale):
         if d.target != 0:
             continue
         if haze_draw(d):
-            a, f = haze_area(d, scale)
+            a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale)
             if d.blend == 4 and f > a * HAZE_SUBTRACT_FINE_SHARE:
                 close()
                 now = None
                 continue
-            if d.blend == 2 and f > a * HAZE_FINE_SHARE:
+            if d.blend == 2 and f > a * HAZE_ADD_FINE_SHARE:
                 if now is not None:
                     now.gap = True
                 continue
-            if now is None or now.gap and d.blend != 2 or (d.blend == 4) != (cap.draws[now.members[0]].blend == 4):
+            if now is None or (now.gap or cap.draws[now.members[-1]].blend == 2) and d.blend != 2 or (d.blend == 4) != (cap.draws[now.members[0]].blend == 4):
                 close()
                 now = Segment()
             now.add(cap, n)
@@ -2784,8 +2803,14 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if d.date:
             if not seeded[d.target]:
                 seed = seed_draw(cap, d.target, n if as_of == "main" else None)
-                whole = as_of == "main" and not bench and seed.triangles and full_holds(full_before(cap, n), seed.box)
-                out.append(Pass(seed, "none" if whole else "seed", 0, 0, 0))
+                parts, rest = full_parts(*full_before(cap, n), seed.box) if as_of == "main" and not bench and seed.triangles else ([], seed.box)
+                if parts:
+                    known = with_triangles(seed, [t for b in parts for t in box_triangles(b, 0.5)])
+                    known.indices, known.vertices = 6 * len(parts), 4 * len(parts)
+                    out.append(Pass(known, "none", 0, 0, 0))
+                    seed.triangles = box_triangles(rest, 0.5) if rest is not None else []
+                if rest is not None or not parts:
+                    out.append(Pass(seed, "seed", 0, 0, 0))
                 seeded[d.target] = True
             out.append(Pass(d, program, d.blend, 1, 0, features=features))
             continue
@@ -2932,23 +2957,41 @@ def main_blend(d):
 
 
 def full_before(cap, n):
-    """gxm.c full_before: the box of draw n's target whose alpha is 1 at every pixel before draw n, or None."""
-    target, full = cap.draws[n].target, None
+    """gxm.c full_before: the box of draw n's target whose alpha is 1 at every pixel before draw n, or None, but those of a
+    second box, None when there is none."""
+    target, full, stain = cap.draws[n].target, None, None
     for d in cap.draws[:n]:
         if d.target != target or not (d.mask_all or d.mask_alpha):
             continue
         if d.kind == CLEAR or d.dual or d.extra is not None or not d.alpha_min >= 1.0:
-            full = None
+            if full is not None:
+                reach = d.reach(cap.targets[target])
+                if reach[2] > reach[0] and reach[3] > reach[1]:
+                    stain = reach if stain is None else (min(stain[0], reach[0]), min(stain[1], reach[1]), max(stain[2], reach[2]), max(stain[3], reach[3]))
             continue
         rect = rect_pixels(d, cap.targets[target])
+        if rect is not None and stain is not None and full_holds(rect, stain):
+            stain = None
         if rect is not None and (full is None or (rect[2] - rect[0]) * (rect[3] - rect[1]) >= (full[2] - full[0]) * (full[3] - full[1])):
             full = rect
-    return full
+    return full, stain
 
 
 def full_holds(full, box):
-    """cover.h gxm_full_holds."""
+    """box lies in full"""
     return full is not None and box[0] >= full[0] and box[1] >= full[1] and box[2] <= full[2] and box[3] <= full[3]
+
+
+def full_parts(full, stain, box):
+    """cover.h gxm_full_parts: (the boxes of the seed's box that hold alpha 1, the box of its other pixels or None)."""
+    if not full_holds(full, box):
+        return [], box
+    rest = None if stain is None else (max(box[0], stain[0]), max(box[1], stain[1]), min(box[2], stain[2]), min(box[3], stain[3]))
+    if rest is None or rest[2] <= rest[0] or rest[3] <= rest[1]:
+        return [box], None
+    around = ((box[0], box[1], box[2], rest[1]), (box[0], rest[3], box[2], box[3]), (box[0], rest[1], rest[0], rest[3]), (rest[2], rest[1], box[2], rest[3]))
+    parts = [b for b in around if b[2] > b[0] and b[3] > b[1]]
+    return (parts, rest) if sum((b[2] - b[0]) * (b[3] - b[1]) for b in parts) >= SEED_PART_PIXELS else ([], box)
 
 
 def seed_draw(cap, target, first=None):

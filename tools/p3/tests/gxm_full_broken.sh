@@ -4,15 +4,20 @@ set -euo pipefail
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # name @ the function @ the text in it @ what replaces its first match
 variants=(
-  "an alpha under 1 passed over@gxm_full_after@full[2] = full[0];@"
+  "an alpha under 1 passed over@gxm_full_after@memcpy(stain, reach, 4 * sizeof *stain);@"
+  "a second stain passed over@gxm_full_after@stain[k + 2] = reach[k + 2]@(void)0"
+  "a stain wiped by any rectangle@gxm_full_after@stain[0] >= rect[0] && @"
+  "the parts past the stain's top taken@gxm_full_parts@{box[0], rest[3], box[2], box[3]}@{box[0], rest[1], box[2], box[3]}"
+  "a part left out@gxm_full_parts@k < 4; k++) {@k < 3; k++) {"
+  "small parts drawn@gxm_full_parts@pixels >= least@1"
   "an unknown alpha taken for 1@gxm_full_after@!(least >= 1.0f)@least >= 0.0f && least < 1.0f"
   "254 of 255 taken for 1@gxm_full_after@least >= 1.0f@least >= 0.99f"
   "a smaller box for a larger@gxm_full_after@ >= held@ >= 0u"
   "no box taken@gxm_full_after@memcpy(full, rect, 4 * sizeof *full)@(void)held"
-  "the left side left out@gxm_full_holds@box[0] >= full[0] && @"
-  "the top left out@gxm_full_holds@box[1] >= full[1] && @"
-  "the right side left out@gxm_full_holds@box[2] <= full[2] && @"
-  "the bottom left out@gxm_full_holds@ && box[3] <= full[3]@"
+  "the left side left out@gxm_full_parts@box[0] >= full[0] && @"
+  "the top left out@gxm_full_parts@box[1] >= full[1] && @"
+  "the right side left out@gxm_full_parts@box[2] <= full[2] && @"
+  "the bottom left out@gxm_full_parts@ && box[3] <= full[3]@"
 )
 check() {
     local dir="$work/$1" name in from to
