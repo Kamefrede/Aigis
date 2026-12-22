@@ -314,6 +314,7 @@ class Draw:
         self.box = None       # DATE, and an Im draw blended by Ad: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment
         #                       it can draw
         self.texture_opaque = False
+        self.one_black = False  # mesh: the material is black and every vertex alpha is 255
         self.screen_uv = self.corners = self.support = None  # Im2D: gxm.c clip_to_support's inputs
         self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
         self.cut_polygon = None  # the stamp's support polygon on its target
@@ -645,6 +646,7 @@ class Capture:
         vmin = -1.0 if g.prelit_alpha_min < 0.0 else f32(g.prelit_alpha_min * f32(material_alpha))
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
+        d.one_black = g.prelit_alpha_min == 1.0 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
         prelit_unlit = g.prelitBytes != 0 and not g.lit
         skin = 0 if g.boneCount == 0 else MV_SKINNED | (bone_bounds(g, material_index)[3] - 1) << MV_WEIGHTS_SHIFT
@@ -1607,6 +1609,11 @@ def order_free(d):
     return opaque and bool(d.depthTest) and bool(d.depthWrite) and not no_depth_write and mode != 1
 
 
+def flat_shadow(d):
+    """gxm.c flat_shadow: a DATE draw whose fragments all have one colour, so the first at a pixel is as good as any."""
+    return d.date and d.extra is None and not d.depthWrite and not d.fog and d.texture_opaque and d.one_black
+
+
 def tipsify(tris, k=VERTEX_CACHE):
     """indices.h gxm_tipsify: the same triangles in an order a FIFO post-transform cache of k vertices reuses (Sander, Nehab and Barczak, "Fast
     Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007)."""
@@ -1653,7 +1660,8 @@ def tipsify(tris, k=VERTEX_CACHE):
 
 def walk_buckets(cap, as_of):
     """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a bucket's first draw keeps
-    its RW order, or reorders it (tipsify) when order_free; a later draw walks the reordered triangles only when it is order_free too."""
+    its RW order, or reorders it (tipsify) when its order cannot show (order_free,
+    flat_shadow); a later draw walks the reordered triangles only when its order cannot show either."""
     reordered = {}
     for d in cap.draws:
         if d.kind != MESH or d.tris is None:
@@ -1661,7 +1669,7 @@ def walk_buckets(cap, as_of):
         d.walk = d.tris
         if as_of != "main":
             continue
-        free = order_free(d)
+        free = order_free(d) or flat_shadow(d)
         if id(d.tris) not in reordered:
             reordered[id(d.tris)] = tipsify(d.tris) if free else None
         if free and reordered[id(d.tris)] is not None:

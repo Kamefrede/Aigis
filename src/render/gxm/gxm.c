@@ -1615,6 +1615,13 @@ static int order_free(const Draw *d)
     return opaque && d->depthTest && d->depthWrite && d->testMode != ALPHA_TEST_TWO_PASS && !d->date;
 }
 
+/* A DATE draw writes no depth and each pixel takes its first fragment alone (the run's stencil). When every fragment has the same colour,
+ * which one came first cannot show: a flat shadow, whose material is black, over opaque texels and one vertex alpha. */
+static int flat_shadow(const Draw *d, const P4PktState *s, float prelitAlphaMin)
+{
+    return d->date && !d->depthWrite && !d->fog && d->textureOpaque && prelitAlphaMin == 1.0f && (s->materialColour & 0xffffffu) == 0;
+}
+
 /* Points a draw with indices in its geometry's index block at its bucket reordered (gxm_tipsify) when its triangle order cannot show, else in
  * RW's order. The bucket's first draw fixes the order the block keeps, and writes it there. A later draw whose
  * order shows, of a bucket kept reordered, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the
@@ -1984,7 +1991,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->heapIndices = sMeshIndices[slot] == NULL;
     d->indexCount = indexCount;
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
-    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, order_free(d));
+    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, order_free(d) || flat_shadow(d, &m->state, g->prelitAlphaMin));
 
     memcpy(d->u, clip, 16 * sizeof(float));
     const float ka = mat ? mat->surface[0] : 1.0f, kd = mat ? mat->surface[2] : 1.0f;
