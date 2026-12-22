@@ -630,23 +630,27 @@ static uint32_t geometry_asset(const P4PktGeomSource *g)
 
 void p4pkt_state_now(P4PktState *s)
 {
+    uint32_t written;
+    const uint32_t *const states = p4gl_render_states(&written);
+#define STATE_OR(id, unset) ((written >> (id) & 1u) != 0u ? states[id] : (unset))
     memset(s, 0, sizeof *s);
-    s->zTest = (uint8_t)(p4gl_render_state_or(P4GL_RS_ZTESTENABLE, 1u) != 0);
-    s->zWrite = (uint8_t)(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0);
-    s->cull = (uint8_t)p4gl_render_state_or(P4GL_RS_CULLMODE, 1u);
-    s->vertexAlpha = (uint8_t)(p4gl_render_state_or(P4GL_RS_VERTEXALPHAENABLE, 0u) != 0);
-    s->srcBlend = (uint8_t)p4gl_render_state_or(10u, 0u); /* rwRENDERSTATESRCBLEND */
-    s->dstBlend = (uint8_t)p4gl_render_state_or(11u, 0u); /* rwRENDERSTATEDESTBLEND */
-    s->fog = (uint8_t)(p4gl_render_state_or(P4GL_RS_FOGENABLE, 0u) != 0);
+    s->zTest = (uint8_t)(STATE_OR(P4GL_RS_ZTESTENABLE, 1u) != 0);
+    s->zWrite = (uint8_t)(STATE_OR(P4GL_RS_ZWRITEENABLE, 1u) != 0);
+    s->cull = (uint8_t)STATE_OR(P4GL_RS_CULLMODE, 1u);
+    s->vertexAlpha = (uint8_t)(STATE_OR(P4GL_RS_VERTEXALPHAENABLE, 0u) != 0);
+    s->srcBlend = (uint8_t)STATE_OR(10u, 0u); /* rwRENDERSTATESRCBLEND */
+    s->dstBlend = (uint8_t)STATE_OR(11u, 0u); /* rwRENDERSTATEDESTBLEND */
+    s->fog = (uint8_t)(STATE_OR(P4GL_RS_FOGENABLE, 0u) != 0);
     s->date = (uint8_t)p4gl_sky_date();
     s->alpha1 = p4gl_sky_alpha_raw();
     s->test1 = p4gl_sky_test_raw();
     s->frameMask = p4gl_frame_mask_get();
-    s->texture = p4gl_render_state_or(P4GL_RS_TEXTURERASTER, 0u);
-    s->filter = p4gl_render_state_or(P4GL_RS_TEXTUREFILTER, 0u);
-    s->addressU = p4gl_render_state_or(P4GL_RS_TEXTUREADDRESSU, 0u);
-    s->addressV = p4gl_render_state_or(P4GL_RS_TEXTUREADDRESSV, 0u);
-    s->fogColor = p4gl_render_state_or(P4GL_RS_FOGCOLOR, 0u);
+    s->texture = STATE_OR(P4GL_RS_TEXTURERASTER, 0u);
+    s->filter = STATE_OR(P4GL_RS_TEXTUREFILTER, 0u);
+    s->addressU = STATE_OR(P4GL_RS_TEXTUREADDRESSU, 0u);
+    s->addressV = STATE_OR(P4GL_RS_TEXTUREADDRESSV, 0u);
+    s->fogColor = STATE_OR(P4GL_RS_FOGCOLOR, 0u);
+#undef STATE_OR
     s->materialColour = 0xffffffffu;
     s->alphaFix = s->alpha1 >> 24; /* the RpSky ALPHA_1 word keeps FIX in bits 24-31 */
 }

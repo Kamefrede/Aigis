@@ -100,6 +100,13 @@ uint32_t p4gl_render_state_or(uint32_t state, uint32_t dflt)
     return sRenderState[state];
 }
 
+/* Every recorded state by id, and the ids the game has set as bits: p4gl_render_state_or for a reader of a dozen states at once. */
+const uint32_t *p4gl_render_states(uint32_t *written)
+{
+    *written = sRenderStateHit;
+    return sRenderState;
+}
+
 /* Retail globals written by RpSkySelectDeepZBuffer (basky.c). The core reads D_00960088
  * as the depth scale and iGpffffbdd8 as the sky driver's disable flag. */
 #define iGpffffb0e8 P4_GPDATA(int32_t, 0xb0e8)
