@@ -1230,8 +1230,8 @@ typedef struct {
 static MeshVertex *sMeshVertices[MAX_ASSETS]; /* per geometry, built at its first draw */
 static uint32_t *sMeshBucketEnd[MAX_ASSETS];   /* per geometry, built at its first draw (mesh_index_block) */
 static uint8_t sMeshInOrder[MAX_ASSETS];       /* per geometry: its triangles lie in bucket order (gxm_buckets_in_order) */
-static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool, each bucket written at its first draw
-                                                * (bucket_indices); NULL when the pool had no room */
+static uint16_t *sMeshIndices[MAX_ASSETS];     /* per geometry: its index block in sIndexPool, each bucket's first order written at its
+                                                * first draw (bucket_indices); NULL when the pool had no room */
 static float (*sMeshBucketBox[MAX_ASSETS])[6];  /* per geometry, per bucket: the geometry-space box of its vertices (lo, hi) */
 static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, per bucket: where its vertices can go */
 /* Per skinned geometry: the bones its vertices name in any of their four slots (as mesh_vertices keeps them: an index past the bones is
@@ -1239,16 +1239,22 @@ static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, pe
  * bones. */
 static uint8_t *sNamedBones[MAX_ASSETS];
 static uint16_t sNamedBoneCount[MAX_ASSETS];
-/* Per bucket: its vertex alphas (gxm_bucket_alpha); and, with an index block, the order the block keeps its triangles in (bucket_indices),
- * and, for a bucket kept reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first draw whose order
- * shows. */
-enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
+/* Per bucket: its vertex alphas (gxm_bucket_alpha); and, with an index block, its triangles as bucket_indices keeps them, first and
+ * reordered; and, for a bucket with solid triangles and others, its triangles in RW's order in a span of sIndexPool of their own, made for
+ * the first draw whose order shows. */
 typedef struct {
-    uint8_t order;
+    GxmBucketOrder order;
     GxmBucketAlpha alpha;
     uint16_t *asRecorded;
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
+/* The triangles a live frame may reorder: about 0.76 M instructions, 4.6 ms at 6 ms per million, over the heaviest steady frame's 4.27 M
+ * (bossfine-2819) of the 5.5 M a frame has. 0 keeps every bucket in its first order. */
+#ifndef P3GXM_REORDER_TRIANGLES
+#define P3GXM_REORDER_TRIANGLES 6000u
+#endif
+static GxmReorderQueue sReorder;
+static int sReorderAtOnce; /* the replay and the bench read a frame once and draw it many times: they reorder at a bucket's first draw */
 /* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
  * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
@@ -1668,36 +1674,56 @@ static int flat_shadow(const Draw *d, const P4PktState *s, const GxmBucketAlpha 
     return d->date && !d->depthWrite && !d->fog && d->textureOpaque && alpha->least == 255 && (s->materialColour & 0xffffffu) == 0;
 }
 
-/* Points a draw with indices in its geometry's index block at its bucket reordered (gxm_tipsify) when its triangle order cannot show, else in
- * RW's order. The bucket's first draw fixes the order the block keeps, and writes it there; a bucket with solid triangles and others is
- * always kept reordered, its solid triangles first and the others after them in RW's order, for split_solid. A draw whose
- * order shows, of a bucket kept reordered, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the
- * ring takes every frame, as a geometry with no index block does. Only the DATE draws of the captures need that span. */
+/* The bucket as its first draw lays it out: RW's order, a bucket with solid triangles and others its solid ones first, for split_solid. */
+static void first_order(int slot, const Geometry *g, uint32_t material, uint32_t triangles, uint16_t *out)
+{
+    const GxmBucketAlpha *alpha = &sMeshBuckets[slot][material].alpha;
+    if (!alpha->mixed) {
+        as_recorded(slot, g, material, out);
+        return;
+    }
+    uint16_t *recorded = malloc(triangles * 3u * sizeof *recorded);
+    as_recorded(slot, g, material, recorded);
+    gxm_solid_first(recorded, triangles, g->prelit, alpha->solid, out);
+    free(recorded);
+}
+
+static uint16_t *index_span(uint32_t indices) { return pool_alloc(&sIndexPool, indices * sizeof(uint16_t)); }
+
+/* The bucket's first order with its triangles reordered (gxm_tipsify): of a bucket with solid triangles and others, the solid ones alone. */
+static void write_reordered(int slot, uint32_t material, uint32_t triangles, uint16_t *out)
+{
+    const uint32_t tipsified = sMeshBuckets[slot][material].alpha.solid;
+    uint16_t *first = malloc(triangles * 3u * sizeof *first);
+    first_order(slot, &sGeometry[slot], material, triangles, first);
+    gxm_tipsify(first, tipsified, out);
+    memcpy(out + tipsified * 3u, first + tipsified * 3u, (triangles - tipsified) * 3u * sizeof *first);
+    free(first);
+}
+
+/* Points a draw with indices in its geometry's index block at its bucket reordered when its triangle order cannot show and gxm_reorder has
+ * been at the bucket, else at the bucket's first order, which its first draw writes. A draw whose order shows, of a bucket with solid
+ * triangles and others, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the ring takes every
+ * frame, as a geometry with no index block does. */
 static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, int orderFree)
 {
     Bucket *b = &sMeshBuckets[slot][material];
-    if (b->order == BUCKET_UNDRAWN) {
-        b->order = orderFree || b->alpha.mixed ? BUCKET_REORDERED : BUCKET_AS_RECORDED;
-        if (b->alpha.mixed) {
-            const uint32_t solid = b->alpha.solid * 3u;
-            uint16_t *recorded = malloc(d->indexCount * 2u * sizeof *recorded), *solidFirst = recorded + d->indexCount;
-            as_recorded(slot, g, material, recorded);
-            gxm_solid_first(recorded, d->indexCount / 3u, g->prelit, b->alpha.solid, solidFirst);
-            gxm_tipsify(solidFirst, b->alpha.solid, d->indices);
-            memcpy(d->indices + solid, solidFirst + solid, (d->indexCount - solid) * sizeof *solidFirst);
-            free(recorded);
-        } else if (orderFree) {
-            uint16_t *recorded = malloc(d->indexCount * sizeof *recorded);
-            as_recorded(slot, g, material, recorded);
-            gxm_tipsify(recorded, d->indexCount / 3u, d->indices);
-            free(recorded);
-        } else {
-            as_recorded(slot, g, material, d->indices);
-        }
+    const uint32_t triangles = d->indexCount / 3u;
+    if (b->order.first == NULL) {
+        uint16_t *block = sMeshIndices[slot] + (material == 0 ? 0 : sMeshBucketEnd[slot][material - 1]);
+        first_order(slot, g, material, triangles, block);
+        gxm_bucket_laid(&sReorder, &b->order, block, triangles);
     }
-    if (b->order == BUCKET_AS_RECORDED || orderFree) return;
+    if (orderFree) {
+        if (sReorderAtOnce && b->order.reordered == NULL)
+            gxm_reorder_bucket(&(GxmReorderWait){&b->order, slot, material, triangles}, index_span, write_reordered);
+        d->indices = gxm_order_free_indices(&sReorder, &b->order, slot, material, triangles);
+        return;
+    }
+    d->indices = b->order.first;
+    if (!b->alpha.mixed) return;
     if (b->asRecorded == NULL) {
-        b->asRecorded = pool_alloc(&sIndexPool, d->indexCount * sizeof *d->indices);
+        b->asRecorded = index_span(d->indexCount);
         if (b->asRecorded != NULL) as_recorded(slot, g, material, b->asRecorded);
     }
     if (b->asRecorded != NULL) {
@@ -2946,9 +2972,13 @@ static void asset_free(int slot)
         const unsigned lastUse = 0;
 #endif
         freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshVertices[slot], sMeshIndices[slot], lastUse});
-        for (uint32_t b = 0; b < buckets; b++)
-            if (sMeshBuckets[slot][b].asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, sMeshBuckets[slot][b].asRecorded, lastUse});
+        for (uint32_t b = 0; b < buckets; b++) {
+            const Bucket *k = &sMeshBuckets[slot][b];
+            if (k->asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->asRecorded, lastUse});
+            if (k->order.reordered != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->order.reordered, lastUse});
+        }
     }
+    gxm_reorder_drop(&sReorder, slot);
     sAssetBody[slot] = sAssetGpu[slot] = NULL;
     sMeshVertices[slot] = NULL;
     free(sMeshBucketEnd[slot]);
@@ -3804,27 +3834,29 @@ static void say_mesh_programs(const char *who)
     say("%s: mesh draws per mesh program: %s\n", who, line);
 }
 
-/* The index pool's bytes in use (spans with their headers), and its buckets by the order bucket_indices keeps them in. */
+/* The index pool's bytes in use (spans with their headers), and its buckets by how bucket_indices keeps them. */
 static void say_index_pool(const char *who)
 {
-    size_t used = 0, copies = 0;
+    size_t used = 0, copies = 0, reordered = 0;
     for (int b = 0; b < sIndexPool.count; b++) {
         used += sIndexPool.block[b].size;
         for (const Span *s = sIndexPool.block[b].free; s != NULL; s = s->next) used -= s->size;
     }
+    enum { UNDRAWN, FIRST, REORDERED };
     unsigned count[3] = {0}, copied = 0;
     for (int slot = 0; slot < MAX_ASSETS; slot++) {
         if (sMeshBuckets[slot] == NULL) continue;
         for (uint32_t b = 0; b <= sGeometry[slot].head->materialCount; b++) {
             const Bucket *k = &sMeshBuckets[slot][b];
-            count[k->order]++;
+            count[k->order.reordered != NULL ? REORDERED : k->order.first != NULL ? FIRST : UNDRAWN]++;
+            if (k->order.reordered != NULL) reordered += ((const Span *)((const uint8_t *)k->order.reordered - SPAN_HEADER))->size;
             if (k->asRecorded == NULL) continue;
             copied++;
             copies += ((const Span *)((const uint8_t *)k->asRecorded - SPAN_HEADER))->size;
         }
     }
-    say("%s: index pool: %u bytes in use, %u of them in %u RW-order copies; buckets %u reordered, %u as recorded, %u not drawn\n", who,
-        (unsigned)used, (unsigned)copies, copied, count[BUCKET_REORDERED], count[BUCKET_AS_RECORDED], count[BUCKET_UNDRAWN]);
+    say("%s: index pool: %u bytes in use, %u of them in %u RW-order copies, %u in reordered ones; buckets %u reordered, %u in their first order, "
+        "%u not drawn\n", who, (unsigned)used, (unsigned)copies, copied, (unsigned)reordered, count[REORDERED], count[FIRST], count[UNDRAWN]);
 }
 
 /* ---- The frame ---- */
@@ -5272,6 +5304,7 @@ static SceUID replay_open(const uint8_t *data, size_t size, const char *source)
     sFrameCopy = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, WIDTH * HEIGHT * 4, SCE_GXM_MEMORY_ATTRIB_READ);
     memset(sFrameCopy, 0xff, WIDTH * HEIGHT * 4);
 
+    sReorderAtOnce = P3GXM_REORDER_TRIANGLES > 0;
     if (!read_capture(data, size)) {
         say("p3replay: nothing to replay in %s (%u bytes)\n", source, (unsigned)size);
         return -1;
@@ -5879,6 +5912,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
     sSceneColour = &sLiveColour[back];
     sSceneSync = sLiveSync[back];
     replay_frame(0, sLiveDate, NULL);
+    gxm_reorder(&sReorder, P3GXM_REORDER_TRIANGLES, index_span, write_reordered);
     const DisplayData shown = {sLiveMem[back]};
     const SceUInt64 queued = sceKernelGetProcessTimeWide();
     const int err = sceGxmDisplayQueueAddEntry(sLiveSync[sLiveBuffer], sLiveSync[back], &shown);

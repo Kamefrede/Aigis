@@ -226,4 +226,96 @@ static inline void gxm_tipsify(const uint16_t *triangles, uint32_t count, uint16
     free(vertex);
 }
 
+/* When a bucket is reordered. An area's first frame draws thousands of triangles for the first time, and reordering them there costs that
+ * frame about 125 instructions a triangle. So a bucket is drawn in its first order, and gxm_reorder reorders a bounded number of triangles at
+ * a frame's end, the buckets with the most to gain first. A bucket waits for a second frame that draws it: a geometry the game sends again
+ * every flip has none. The reordered triangles go to a span of their own, so nothing a submitted frame reads is ever written. */
+typedef struct {
+    uint16_t *first;     /* its triangles as first drawn, in the geometry's index block; NULL before its first draw */
+    uint16_t *reordered; /* NULL until gxm_reorder has written it */
+    uint32_t since;      /* the frame of its first draw */
+    uint32_t wanted;     /* this frame's draws that would take it reordered */
+} GxmBucketOrder;
+
+typedef struct {
+    GxmBucketOrder *bucket;
+    int slot;
+    uint32_t material, triangles;
+} GxmReorderWait;
+
+typedef struct {
+    GxmReorderWait *wait; /* the buckets this frame wants reordered, each once */
+    unsigned count, cap;
+    uint32_t frame;
+    uint32_t laid; /* the triangles this frame laid out for their first draw, which cost it about what a reorder does */
+} GxmReorderQueue;
+
+typedef uint16_t *(*GxmIndexSpan)(uint32_t indices);                                  /* NULL when there is no room */
+typedef void (*GxmWriteReordered)(int slot, uint32_t material, uint32_t triangles, uint16_t *out);
+
+/* The bucket's first order is in the index block at `first`. */
+static inline void gxm_bucket_laid(GxmReorderQueue *q, GxmBucketOrder *b, uint16_t *first, uint32_t triangles)
+{
+    b->first = first;
+    b->since = q->frame;
+    q->laid += triangles;
+}
+
+/* The indices of a draw whose triangle order cannot show, of a bucket that is laid. */
+static inline uint16_t *gxm_order_free_indices(GxmReorderQueue *q, GxmBucketOrder *b, int slot, uint32_t material, uint32_t triangles)
+{
+    if (b->reordered != NULL) return b->reordered;
+    if (b->since == q->frame) return b->first;
+    if (b->wanted == 0) {
+        if (q->count == q->cap) {
+            const unsigned cap = q->cap ? q->cap * 2u : 128u;
+            GxmReorderWait *wait = realloc(q->wait, cap * sizeof *wait);
+            if (wait == NULL) return b->first;
+            q->wait = wait;
+            q->cap = cap;
+        }
+        q->wait[q->count++] = (GxmReorderWait){b, slot, material, triangles};
+    }
+    b->wanted++;
+    return b->first;
+}
+
+/* The slot's buckets are about to be freed. */
+static inline void gxm_reorder_drop(GxmReorderQueue *q, int slot)
+{
+    for (unsigned i = 0; i < q->count;)
+        if (q->wait[i].slot == slot) q->wait[i] = q->wait[--q->count];
+        else i++;
+}
+
+static inline int gxm_reorder_bucket(const GxmReorderWait *w, GxmIndexSpan span, GxmWriteReordered write)
+{
+    uint16_t *out = span(w->triangles * 3u);
+    if (out == NULL) return 0;
+    write(w->slot, w->material, w->triangles, out);
+    w->bucket->reordered = out;
+    return 1;
+}
+
+/* Ends a frame: of the buckets it wanted reordered, those that fit in `allowance` triangles less the ones it laid out, by the triangles its
+ * draws would have walked reordered. Later frames take the rest. A bucket over the allowance stays in its first order. */
+static inline void gxm_reorder(GxmReorderQueue *q, uint32_t allowance, GxmIndexSpan span, GxmWriteReordered write)
+{
+    uint32_t left = q->laid < allowance ? allowance - q->laid : 0;
+    for (;;) {
+        const GxmReorderWait *best = NULL;
+        for (unsigned i = 0; i < q->count; i++) {
+            const GxmReorderWait *w = &q->wait[i];
+            if (w->bucket->reordered != NULL || w->triangles > left) continue;
+            if (best == NULL || w->triangles * w->bucket->wanted > best->triangles * best->bucket->wanted) best = w;
+        }
+        if (best == NULL || !gxm_reorder_bucket(best, span, write)) break;
+        left -= best->triangles;
+    }
+    for (unsigned i = 0; i < q->count; i++) q->wait[i].bucket->wanted = 0;
+    q->count = 0;
+    q->laid = 0;
+    q->frame++;
+}
+
 #endif

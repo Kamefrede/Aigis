@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Predicts the GXM back half's GPU ms per frame on a retail Vita (stock clocks) from a frame capture (src/render/packet/p4pkt.h).
 
-    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse main|off|raw|round|floor] [--haze-scale 0|2|4]
+    gpu-model.py CAPTURE [--as-of c0f545a|main] [--top N] [--scale S] [--fuse main|off|raw|round|floor] [--haze-scale 0|2|4] [--entry]
     gpu-model.py --calibrate    refits PARAMS: the menu bench variants, then mesh_instruction_ns on one scene window; prints both fits and the
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
@@ -1768,22 +1768,21 @@ def tipsify(tris, k=VERTEX_CACHE):
     return out
 
 
-def walk_buckets(cap, as_of):
-    """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a bucket's first draw keeps
-    its RW order, or reorders it (tipsify) when its order cannot show (order_free,
-    flat_shadow), its solid triangles first when it has others too; a later draw walks the reordered triangles only when its order cannot show either."""
+def walk_buckets(cap, as_of, entry=False):
+    """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a draw whose order cannot show
+    (order_free, flat_shadow) walks its bucket reordered (tipsify), its solid triangles first when it has others too; any other draw walks
+    RW's order. entry: before any bucket is reordered (indices.h gxm_reorder), as an area's first frame walks them."""
     reordered = {}
     for d in cap.draws:
         if d.kind != MESH or d.tris is None:
             continue
         d.walk = d.tris
-        if as_of != "main":
+        if as_of != "main" or not (order_free(d) or flat_shadow(d)):
             continue
-        free = order_free(d) or flat_shadow(d)
         if id(d.tris) not in reordered:
-            reordered[id(d.tris)] = tipsify(d.mixed[0]) + d.mixed[1] if d.mixed else tipsify(d.tris) if free else None
-        if free and reordered[id(d.tris)] is not None:
-            d.walk = reordered[id(d.tris)]
+            solid, others = d.mixed or (d.tris, [])
+            reordered[id(d.tris)] = (solid if entry else tipsify(solid)) + others
+        d.walk = reordered[id(d.tris)]
 
 
 def haze_draw(d):
@@ -1997,7 +1996,7 @@ MAIN_FUSE = "raw"
 MAIN_HAZE = 4
 
 
-def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=True):
+def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=True, entry=False):
     """The sceGxmDraw calls of each target, in order, as the build issues them. bench: a replay bench variant's switches (gxm.c sBench).
     At main each draw's program is "fp", gxm.c fragment_source's variant with only what the draw uses (Pass.features). fuse: gxm.c
     P3GXM_FUSE's quantisation ("raw", "round" or "floor"), each fused pair one draw (fuse_pairs); None: off. haze: as built with gxm.c
@@ -2018,7 +2017,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         d.haze_under = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
-    walk_buckets(cap, as_of)
+    walk_buckets(cap, as_of, entry)
     cutting = as_of == "main" and not bench
     if cutting:
         cut_pairs(cap)
@@ -2518,9 +2517,9 @@ def klass(p, d):
     return kind + " " + " ".join(feats)
 
 
-def predict(path, as_of, params, scale, fuse="main", haze="main", haze_fused=True):
+def predict(path, as_of, params, scale, fuse="main", haze="main", haze_fused=True, entry=False):
     cap = path if isinstance(path, Capture) else Capture(path)
-    passes = build_passes(cap, as_of, fuse=fuse, haze=haze, haze_fused=haze_fused)
+    passes = build_passes(cap, as_of, fuse=fuse, haze=haze, haze_fused=haze_fused, entry=entry)
     for t, plist in passes.items():
         rasterise(plist, cap.targets[t], scale)
     return cap, passes, cost(cap, passes, params)
@@ -2736,12 +2735,12 @@ def apply_alpha_counts(cap):
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
 
-def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused=True):
+def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused=True, entry=False):
     if fuse == "main":
         fuse = MAIN_FUSE if as_of == "main" else None
     if haze == "main":
         haze = MAIN_HAZE if as_of == "main" else 0
-    cap, passes, c = predict(path, as_of, params, scale, fuse, haze, haze_fused)
+    cap, passes, c = predict(path, as_of, params, scale, fuse, haze, haze_fused, entry)
     v, f, targets = totals(c)
     tw, dc, cf, cm, cp = apply_alpha_counts(cap)
     fused = sum(d.fused for d in cap.draws) // 2
@@ -2805,6 +2804,7 @@ def main():
                     "builds, 4)")
     ap.add_argument("--haze-fused", action=argparse.BooleanOptionalAction, default=True, help="as built with gxm.c P3GXM_HAZE_FUSED: a "
                     "run of fused stamp and layer pairs drawn as a haze group at half size over its bounding box (default: as main builds, on)")
+    ap.add_argument("--entry", action="store_true", help="every mesh bucket in RW's order, as on an area's first frame (gxm.c bucket_indices)")
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
@@ -2816,7 +2816,7 @@ def main():
         table(params, a.scale)
     if a.capture:
         report(a.capture, a.as_of, params, a.scale, a.top, None if a.fuse == "off" else a.fuse,
-               "main" if a.haze_scale is None else a.haze_scale, a.haze_fused)
+               "main" if a.haze_scale is None else a.haze_scale, a.haze_fused, a.entry)
     elif not a.calibrate and not a.table:
         ap.print_usage()
         return 2
