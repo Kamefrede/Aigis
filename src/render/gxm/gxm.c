@@ -25,6 +25,7 @@
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
+#include "im2d.h"
 #include "indices.h"
 
 #include "png.h"
@@ -1142,9 +1143,7 @@ enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
 /* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
 enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK };
 
-typedef struct {
-    float pos[4], col[4], uv[2], fog;
-} ImVertex;
+typedef GxmImVertex ImVertex;
 
 /* A run of a cut draw's triangles (cut_to_cells): its map from UV to its target's pixels and the growth of its cells (gxm_support_map). */
 typedef struct {
@@ -2177,47 +2176,6 @@ static int samples_frame_1to1(const P4PktDrawIm *im, float canvasW, float canvas
     return drawable;
 }
 
-/* Where an Im vertex keeps each attribute keep_attribute_field moves: depth, colour, texture coordinates. */
-static const size_t kVertexAttribute[7] = {offsetof(ImVertex, pos[2]), offsetof(ImVertex, col[0]), offsetof(ImVertex, col[1]), offsetof(ImVertex, col[2]),
-                                           offsetof(ImVertex, col[3]), offsetof(ImVertex, uv[0]),  offsetof(ImVertex, uv[1])};
-static float *vertex_attribute(ImVertex *v, int a) { return (float *)((uint8_t *)v + kVertexAttribute[a]); }
-
-/* The Im2D vertices that gxm_cell_edge moved by shift (canvas pixels) take the depth, colour and texture coordinates their first triangle with an
- * area has where they now lie, so a pixel's attributes stay those at its centre's canvas position and only the coverage moves: a texture
- * sampled where the moved vertex was shifted the HUD's text and sprites by up to a GS pixel. Exact for a draw whose attributes are affine
- * across its triangles (a sprite, a flat or linear fill); a vertex in no triangle with an area keeps its own. */
-static void keep_attribute_field(ImVertex *v, float (*at)[2], float (*shift)[2], uint32_t vertexCount, const uint16_t *order,
-                                 uint32_t count, SceGxmPrimitiveType primitive)
-{
-    ImVertex *before = frame_alloc(vertexCount * sizeof *before);
-    uint8_t *done = frame_calloc(vertexCount, 1);
-    memcpy(before, v, vertexCount * sizeof *before);
-    const uint32_t triangles = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
-    for (uint32_t t = 0; t < triangles; t++) {
-        const uint32_t k[3] = {primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3] : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? order[0] : order[t],
-                               primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 1] : order[t + 1],
-                               primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? order[t * 3 + 2] : order[t + 2]};
-        uint32_t open[3], opens = 0;
-        for (int j = 0; j < 3; j++)
-            if (!done[k[j]]) open[opens++] = k[j];
-        if (opens == 0) continue;
-        const float e1x = at[k[1]][0] - at[k[0]][0], e1y = at[k[1]][1] - at[k[0]][1];
-        const float e2x = at[k[2]][0] - at[k[0]][0], e2y = at[k[2]][1] - at[k[0]][1];
-        const float det = e1x * e2y - e1y * e2x;
-        if (fabsf(det) < 1.0f / 256.0f) continue;
-        /* Unrolled, each attribute's offset is a constant: 0.09 M instructions a flip on date94-1050. */
-#pragma GCC unroll 7
-        for (int a = 0; a < 7; a++) {
-            const float a0 = *vertex_attribute(&before[k[0]], a);
-            const float d1 = *vertex_attribute(&before[k[1]], a) - a0, d2 = *vertex_attribute(&before[k[2]], a) - a0;
-            const float perX = (d1 * e2y - d2 * e1y) / det, perY = (d2 * e1x - d1 * e2x) / det;
-            for (uint32_t o = 0; o < opens; o++)
-                *vertex_attribute(&v[open[o]], a) = *vertex_attribute(&before[open[o]], a) + perX * shift[open[o]][0] + perY * shift[open[o]][1];
-        }
-        done[k[0]] = done[k[1]] = done[k[2]] = 1;
-    }
-}
-
 /* Alpha-support clipping. date94's DistortParticle effect (mdlEffect.c) draws each particle as a pair of Im2D quads over the same pixels:
  * a stamp that writes destination alpha alone (FBMSK 0x00FFFFFF), Ad = As, from a soft blob whose texels are zero over a third of the quad,
  * then a layer blended by that alpha: GS ALPHA 0x54 (Cs - Cd) * Ad + Cd, 0x58 Cs * Ad + Cd or 0x52 Cd - Cs * Ad. Where all four bilinear
@@ -2788,75 +2746,79 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     }
     const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
     uint16_t *order = frame_alloc(count * 2);
-    for (uint32_t i = 0; i < count; i++) {
-        uint32_t index = i;
-        if (im->indexCount > 0 && im->indexSize == 2) {
-            uint16_t narrow;
-            memcpy(&narrow, indices + i * 2, 2);
-            index = narrow;
-        } else if (im->indexCount > 0) {
-            memcpy(&index, indices + i * 4, 4);
+    if (im->indexCount == 0) {
+        for (uint32_t i = 0; i < count; i++) order[i] = (uint16_t)i;
+    } else {
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t index;
+            if (im->indexSize == 2) {
+                uint16_t narrow;
+                memcpy(&narrow, indices + i * 2, 2);
+                index = narrow;
+            } else {
+                memcpy(&index, indices + i * 4, 4);
+            }
+            order[i] = (uint16_t)(index < im->vertexCount ? index : 0);
         }
-        if (index >= im->vertexCount) index = 0;
-        order[i] = (uint16_t)index;
     }
     const int cellEdges = tag == P4PKT_DRAW_IM2D && primitive != SCE_GXM_PRIMITIVE_LINES && ((int)canvasW != pixelsW || (int)canvasH != pixelsH);
-    float (*at)[2] = cellEdges ? frame_alloc(im->vertexCount * sizeof *at) : NULL;
-    float (*shift)[2] = cellEdges ? frame_alloc(im->vertexCount * sizeof *shift) : NULL;
-    ImVertex *out = frame_alloc(im->vertexCount * sizeof *out);
-    for (uint32_t i = 0; i < im->vertexCount; i++) {
-        const float *f = (const float *)(vertices + i * im->vertexSize);
-        if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 */
-            /* As p4gl_im2d.c: the GS's 12.4 position, a vertex on a pixel centre, and the GS Z kept off the far plane. The colour is
-             * RenderWare's byte, alpha too: 255 is the GS's 0x80 (1.0), as p4gl_im2d.c and Im3D below read it, and as RenderWare scales
-             * its own alpha reference (rwcore.c FUN_004d6b90, rwRENDERSTATEALPHATESTFUNCTIONREF: AREF = ref * 128 / 255). Read as a GS
-             * byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %)
-             * hid the battle it fades in over.
-             * On a target larger than the canvas (the main target), each pixel shows the GS pixel its centre lies in, as p4gl_im2d.c's exact
-             * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (gxm_cell_edge), which for an edge along an axis
-             * is the GS's coverage exactly, and keeps the attributes each pixel had (keep_attribute_field). The pixel centre scaled up put a
-             * full-canvas quad 0.75 pixel in, and the frame showed through a one-pixel border on the left and top (date94's banner: 1,503
-             * pixels). A line stays on its GS pixels' centres. */
-            const float gx = gxm_floorf(f[0] * 16.0f) / 16.0f, gy = gxm_floorf(f[1] * 16.0f) / 16.0f;
-            const float x = gx + 0.5f, y = gy + 0.5f;
-            const float depth = (1.0f - gxm_minf(gxm_maxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
-            float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
-            if (cellEdges) {
-                const float ex = gxm_cell_edge(gx, (int)canvasW, pixelsW), ey = gxm_cell_edge(gy, (int)canvasH, pixelsH);
-                p[0] = ex / (float)pixelsW * 2.0f - 1.0f;
-                p[1] = 1.0f - ey / (float)pixelsH * 2.0f;
-                at[i][0] = gx;
-                at[i][1] = gy;
-                shift[i][0] = ex * canvasW / (float)pixelsW - x;
-                shift[i][1] = ey * canvasH / (float)pixelsH - y;
-            }
-            const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, f[11] / 255.0f};
-            memcpy(out[i].pos, p, sizeof p);
-            memcpy(out[i].col, c, sizeof c);
-            out[i].uv[0] = f[4];
-            out[i].uv[1] = f[5];
-            out[i].fog = 1.0f;
-        } else { /* P4ClipVertex: clip space, colour 0..1 */
-            /* The RenderWare vertex byte over 255, alpha too: RW's 255 is the GS's 0x80 (1.0), as p4gl_im3d.c blends and tests it. Read
-             * as a GS byte (doubled), the additive layers of a summon's flash blended at twice their weight and saturated to white. */
-            memcpy(out[i].pos, f, 16);
-            memcpy(out[i].col, f + 4, 16);
-            memcpy(out[i].uv, f + 8, 8);
-            /* While FOGENABLE is on, p4gl_im3d.c fogs Im3D and PTank draws as the meshes are fogged (u[10]): linear in the camera depth w,
-             * from the fog plane to the far plane. */
-            out[i].fog = im->state.fog ? gxm_minf(gxm_maxf((cam->farPlane - f[3]) / gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
-        }
-    }
-    if (cellEdges) keep_attribute_field(out, at, shift, im->vertexCount, order, count, primitive);
     float material[4];
     for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
     float alphaMin = 1.0f;
-    for (uint32_t i = 0; i < im->vertexCount; i++) {
-        out[i].col[0] *= material[0];
-        out[i].col[1] *= material[1];
-        out[i].col[2] *= material[2];
-        out[i].col[3] *= material[3];
-        if (alphaMin >= 0.0f) alphaMin = out[i].col[3] >= 0.0f ? gxm_minf(alphaMin, out[i].col[3]) : -1.0f;
+    /* The colour of an Im2D vertex is RenderWare's byte, alpha too: 255 is the GS's 0x80 (1.0), as p4gl_im2d.c and Im3D below read it, and
+     * as RenderWare scales its own alpha reference (rwcore.c FUN_004d6b90, rwRENDERSTATEALPHATESTFUNCTIONREF: AREF = ref * 128 / 255). Read
+     * as a GS byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %) hid
+     * the battle it fades in over. */
+    ImVertex *out;
+    if (cellEdges) {
+        /* On a target larger than the canvas (the main target), each pixel shows the GS pixel its centre lies in, as p4gl_im2d.c's exact
+         * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (gxm_four_edge), which for an edge along an
+         * axis is the GS's coverage exactly, and keeps the attributes each pixel had (gxm_im2d_field). The pixel centre scaled up put a
+         * full-canvas quad 0.75 pixel in, and the frame showed through a one-pixel border on the left and top (date94's banner: 1,503
+         * pixels). A line stays on its GS pixels' centres. */
+        static GxmCanvas canvas;
+        static float canvasSize[2];
+        if (canvasSize[0] != canvasW || canvasSize[1] != canvasH) {
+            canvas = gxm_canvas(canvasW, canvasH, pixelsW, pixelsH);
+            canvasSize[0] = canvasW;
+            canvasSize[1] = canvasH;
+        }
+        const GxmImShape shape = primitive == SCE_GXM_PRIMITIVE_TRIANGLES ? GXM_IM_LIST : primitive == SCE_GXM_PRIMITIVE_TRIANGLE_FAN ? GXM_IM_FAN : GXM_IM_STRIP;
+        out = frame_alloc(gxm_im2d_room(im->vertexCount) * sizeof *out);
+        void *scratch = frame_alloc(gxm_im2d_scratch(im->vertexCount));
+        alphaMin = gxm_im2d_vertices(out, vertices, im->vertexSize, im->vertexCount, order, count, shape, im->indexCount == 0, &canvas, material, scratch);
+    } else {
+        out = frame_alloc(im->vertexCount * sizeof *out);
+        for (uint32_t i = 0; i < im->vertexCount; i++) {
+            const float *f = (const float *)(vertices + i * im->vertexSize);
+            if (tag == P4PKT_DRAW_IM2D) { /* P4Sky2Vertex: canvas pixels, GS Z (larger is nearer), colour 0..255 */
+                /* As p4gl_im2d.c: the GS's 12.4 position, a vertex on a pixel centre, and the GS Z kept off the far plane. */
+                const float x = gxm_floorf(f[0] * 16.0f) / 16.0f + 0.5f, y = gxm_floorf(f[1] * 16.0f) / 16.0f + 0.5f;
+                const float depth = (1.0f - gxm_minf(gxm_maxf(f[2], 0.0f), 65535.0f) / 65535.0f) * 0.999f;
+                const float p[4] = {x / canvasW * 2.0f - 1.0f, 1.0f - y / canvasH * 2.0f, depth * 2.0f - 1.0f, 1.0f};
+                const float c[4] = {f[8] / 255.0f, f[9] / 255.0f, f[10] / 255.0f, f[11] / 255.0f};
+                memcpy(out[i].pos, p, sizeof p);
+                memcpy(out[i].col, c, sizeof c);
+                out[i].uv[0] = f[4];
+                out[i].uv[1] = f[5];
+                out[i].fog = 1.0f;
+            } else { /* P4ClipVertex: clip space, colour 0..1 */
+                /* The RenderWare vertex byte over 255, alpha too: RW's 255 is the GS's 0x80 (1.0), as p4gl_im3d.c blends and tests it. Read
+                 * as a GS byte (doubled), the additive layers of a summon's flash blended at twice their weight and saturated to white. */
+                memcpy(out[i].pos, f, 16);
+                memcpy(out[i].col, f + 4, 16);
+                memcpy(out[i].uv, f + 8, 8);
+                /* While FOGENABLE is on, p4gl_im3d.c fogs Im3D and PTank draws as the meshes are fogged (u[10]): linear in the camera depth
+                 * w, from the fog plane to the far plane. */
+                out[i].fog =
+                    im->state.fog ? gxm_minf(gxm_maxf((cam->farPlane - f[3]) / gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f), 0.0f), 1.0f) : 1.0f;
+            }
+            out[i].col[0] *= material[0];
+            out[i].col[1] *= material[1];
+            out[i].col[2] *= material[2];
+            out[i].col[3] *= material[3];
+            alphaMin = gxm_alpha_min(alphaMin, out[i].col[3]);
+        }
     }
     Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, 1.0f);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
