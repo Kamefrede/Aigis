@@ -29,6 +29,7 @@
 #include "indices.h"
 
 #include "png.h"
+#include "state.h"
 #include "support.h"
 #define WIDTH 960
 #define HEIGHT 544
@@ -3545,6 +3546,7 @@ static unsigned probe(const char *label)
 static SceGxmVertexProgram *sMeshVp, *sImVp;
 static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sMeshU, *sTex;
+static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
 /* P3GXM_HAZE_LOWRES (haze_scene, draw_haze): the group's program on the haze target and the composite's. */
 static SceGxmFragmentProgram *sHazeFp, *sHazeAddFp, *sHazeCompositeFp;
@@ -3558,7 +3560,7 @@ static struct {
 /* fragment_source's programs, and the uniforms each has (NULL: none). */
 typedef struct {
     Program program;
-    const SceGxmProgramParameter *fogColour, *test, *fix;
+    GxmFragmentParameters uniforms;
     const SceGxmProgramParameter *stampTex; /* fused_source's: the stamp's texture */
 } FragmentVariant;
 static FragmentVariant sFragment[FRAGMENT_VARIANTS];
@@ -3628,13 +3630,13 @@ static void build_fragment_variants(void)
                  test == TEST_KEEP_PASSING ? "-keep-passing" : test == TEST_KEEP_FAILING ? "-keep-failing" : "");
         FragmentVariant *f = &sFragment[v];
         if (!program(name, fragment_source(v), 1, &f->program)) fail("fragment variant", (int)v);
-        f->fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
-        f->test = test != TEST_NONE ? param(f->program.gxp, "test") : NULL;
-        f->fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
+        f->uniforms.fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
+        f->uniforms.test = test != TEST_NONE ? param(f->program.gxp, "test") : NULL;
+        f->uniforms.fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
         if (!(v & FP_TEXTURE)) continue;
         /* draw_pass binds the texture before it picks the program: every textured variant must sample it from the same unit */
         const SceGxmProgramParameter *tex = param(f->program.gxp, "tex");
-        if (sTex == NULL) sTex = tex;
+        if (sTex == NULL && tex != NULL) sTex = tex, sTexUnit = sceGxmProgramParameterGetResourceIndex(tex);
         if (tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) fail("fragment variant's texture unit", (int)v);
     }
 }
@@ -3672,8 +3674,8 @@ static void build_fused(unsigned mode)
         snprintf(name, sizeof name, "fused-%s%s%s%s", modes[mode], v & FP_TEXTURE ? "-tex" : "", v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "");
         FragmentVariant *f = &sFused[mode][v];
         if (!program(name, fused_source(mode, v), 1, &f->program)) fail("fused variant", (int)v);
-        f->fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
-        f->fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
+        f->uniforms.fogColour = v & FP_FOG ? param(f->program.gxp, "fogColour") : NULL;
+        f->uniforms.fix = v & FP_FIX ? param(f->program.gxp, "fix") : NULL;
         f->stampTex = param(f->program.gxp, "stampTex");
         const SceGxmProgramParameter *tex = v & FP_TEXTURE ? param(f->program.gxp, "tex") : NULL;
         if (f->stampTex == NULL || (tex != NULL && sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) ||
@@ -3883,10 +3885,13 @@ static void *ring(SceSize *used, const void *src, SceSize size)
 
 enum { DATE_STENCIL, DATE_NATIVE };
 
+static GxmState sState;
+
 static void set_depth(int test, int write)
 {
-    sceGxmSetFrontDepthFunc(sCtx, test ? SCE_GXM_DEPTH_FUNC_LESS_EQUAL : SCE_GXM_DEPTH_FUNC_ALWAYS);
-    sceGxmSetFrontDepthWriteEnable(sCtx, write ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+    gxm_want_raster(&sState, GXM_RASTER_DEPTH_FUNC | GXM_RASTER_DEPTH_WRITE,
+                    (uint32_t)(test ? SCE_GXM_DEPTH_FUNC_LESS_EQUAL : SCE_GXM_DEPTH_FUNC_ALWAYS) |
+                        (uint32_t)(write ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED));
 }
 
 static unsigned sLimit = ~0u; /* the probe replays only the draws below this index */
@@ -3926,7 +3931,7 @@ static void override_state(unsigned i)
 {
     if (i != sOv.only) return;
     if (sOv.depthAlways) set_depth(0, 0);
-    if (sOv.cull) sceGxmSetCullMode(sCtx, (SceGxmCullMode)(sOv.cull - 1));
+    if (sOv.cull) gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)(sOv.cull - 1));
 }
 
 static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
@@ -3940,15 +3945,11 @@ static SceGxmFragmentProgram *override_fp(unsigned i, const Draw *d)
  * the threshold; the failing half keeps alpha <= the float just below it, so every alpha lands in exactly one half. */
 static void variant_uniforms(const FragmentVariant *v, const Draw *d, int half)
 {
-    if (v->fogColour == NULL && v->test == NULL && v->fix == NULL) return;
-    void *ub;
-    sceGxmReserveFragmentDefaultUniformBuffer(sCtx, &ub);
-    if (v->fogColour != NULL) sceGxmSetUniformDataF(ub, v->fogColour, 0, 4, d->fogColour);
-    if (v->test != NULL) {
-        const float test = half == 0 ? d->alphaThreshold : nextafterf(d->alphaThreshold, -INFINITY);
-        sceGxmSetUniformDataF(ub, v->test, 0, 1, &test);
-    }
-    if (v->fix != NULL) sceGxmSetUniformDataF(ub, v->fix, 0, 1, &d->fix);
+    if (v->uniforms.fogColour == NULL && v->uniforms.test == NULL && v->uniforms.fix == NULL) return;
+    sState.fragmentParameters = &v->uniforms;
+    memcpy(sState.want.fragment, d->fogColour, sizeof d->fogColour);
+    sState.want.fragment[4] = half == 0 ? d->alphaThreshold : nextafterf(d->alphaThreshold, -INFINITY);
+    sState.want.fragment[5] = d->fix;
 }
 
 static void fragment_uniforms(const Draw *d, int half) { variant_uniforms(&sFragment[d->variant[half]], d, half); }
@@ -3977,6 +3978,7 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
 #endif
     sBench.gxmDraws++;
     sBench.fragments += sBench.area;
+    gxm_state_apply(&sState, sCtx);
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
 }
 
@@ -3990,7 +3992,7 @@ static void bench_issue(const Draw *d, const Program *vp, const void *indices)
         const uint8_t mask = half == 1 && d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask;
         const unsigned variant = sBench.fp != 0 ? (unsigned)(sBench.fp - 1) : d->variant[half];
         set_depth(d->depthTest && !sBench.noDepth, half == 0 && d->depthWrite && !sBench.noDepth);
-        sceGxmSetFragmentProgram(sCtx, blended_with(variant, vp, sBench.noBlend ? 0 : d->blend, mask));
+        sState.want.fp = blended_with(variant, vp, sBench.noBlend ? 0 : d->blend, mask);
         if (sBench.fp == 0) fragment_uniforms(d, half);
         gxm_draw(d->primitive, indices, d->indexCount);
     }
@@ -3999,7 +4001,7 @@ static void bench_issue(const Draw *d, const Program *vp, const void *indices)
 /* Draw d with its fragment program: the draw (half 0), or a two-pass test's failing half (1). */
 static void issue_part(const Draw *d, int half, const void *indices, unsigned count)
 {
-    sceGxmSetFragmentProgram(sCtx, d->fp[half]);
+    sState.want.fp = d->fp[half];
     fragment_uniforms(d, half);
     gxm_draw(d->primitive, indices, count);
 }
@@ -4012,10 +4014,10 @@ static void issue_fused(const Draw *layer, const void *stampStream, const SceGxm
                         SceGxmFragmentProgram *fp)
 {
     const FragmentVariant *v = &sFused[sFuse][layer->variant[0]];
-    sceGxmSetVertexProgram(sCtx, sFusedVp);
-    sceGxmSetVertexStream(sCtx, 1, stampStream);
-    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(v->stampTex), stampTexture);
-    sceGxmSetFragmentProgram(sCtx, fp);
+    sState.want.vp = sFusedVp;
+    sState.want.stream[1] = stampStream;
+    gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(v->stampTex), stampTexture);
+    sState.want.fp = fp;
     variant_uniforms(v, layer, 0);
     gxm_draw(layer->primitive, indices, count);
 }
@@ -4025,14 +4027,14 @@ static void issue_fused(const Draw *layer, const void *stampStream, const SceGxm
 static void draw_clear(const Draw *d, const void *indices)
 {
     set_depth(0, d->depthWrite);
-    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
+    sState.want.fp = d->fp[0];
     if (d->mask != SCE_GXM_COLOR_MASK_NONE) {
         gxm_draw(d->primitive, indices, d->indexCount);
         return;
     }
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(d->primitive, indices, d->indexCount);
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
 
 /* One frame, every draw in record order; a group in `skip` is left out (the per-kind split is the difference). */
@@ -4066,9 +4068,7 @@ static void begin_scene(SceGxmRenderTarget *rt, SceGxmSyncObject *sync, SceGxmCo
     const int err = sceGxmBeginScene(sCtx, 0, rt, NULL, NULL, sync, colour, depth);
     if (err < 0) fail("sceGxmBeginScene", err);
     sceGxmSetViewport(sCtx, width / 2.0f, width / 2.0f, height / 2.0f, -(float)height / 2.0f, 0.5f, 0.5f);
-    sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, width - 1, height - 1);
-    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    gxm_state_begin(&sState, sCtx, width, height);
 }
 
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed);
@@ -4142,7 +4142,7 @@ static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4
  * draws nothing. */
 static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, SceSize *used)
 {
-    sceGxmSetFrontStencilRef(sCtx, ref);
+    gxm_want_raster(&sState, GXM_RASTER_REF, (ref) << 8);
     if (box[2] <= box[0] || box[3] <= box[1]) return;
     unsigned width, height;
     target_size(pass, &width, &height);
@@ -4150,13 +4150,14 @@ static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, Sce
     const float y0 = 1.0f - (float)box[3] / (float)height * 2.0f, y1 = 1.0f - (float)box[1] / (float)height * 2.0f;
     const ImVertex quad[4] = {{{x0, y0, 0, 1}, {0}, {0}, 1}, {{x1, y0, 0, 1}, {0}, {0}, 1}, {{x0, y1, 0, 1}, {0}, {0}, 1}, {{x1, y1, 0, 1}, {0}, {0}, 1}};
     static const uint16_t quadIdx[4] = {0, 1, 2, 3};
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, quad, sizeof quad));
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
-    sceGxmSetFragmentProgram(sCtx, sSeedFp);
-    if (ref == 0) sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = ring(used, quad, sizeof quad);
+    sState.want.u = NULL; /* a DATE mesh's, wanted again after its seed */
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    sState.want.fp = sSeedFp;
+    if (ref == 0) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, quadIdx, sizeof quadIdx), 4);
-    if (ref == 0) sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    if (ref == 0) gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 }
 
 /* A stencil value no earlier DATE run or clipped pair of the scene used, from *ref, the last one taken. Past 255 the whole target goes
@@ -4180,17 +4181,17 @@ static void stencil_mark(const Draw *d, unsigned ref, uint8_t keep, SceGxmPrimit
                          uint32_t count)
 {
     set_depth(0, 0);
-    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
-    sceGxmSetFrontStencilRef(sCtx, ref);
-    sceGxmSetFrontStencilFunc(sCtx, keep ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    gxm_want_raster(&sState, GXM_RASTER_REF, (ref) << 8);
+    gxm_want_stencil(&sState, keep ? SCE_GXM_STENCIL_FUNC_EQUAL : SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP,
                               SCE_GXM_STENCIL_OP_REPLACE, SCE_GXM_STENCIL_OP_REPLACE, keep ? keep : 0xff, 0xff);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, vertices);
-    sceGxmSetFragmentProgram(sCtx, d->fp[0]);
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = vertices;
+    sState.want.fp = d->fp[0];
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
     gxm_draw(primitive, order, count);
-    sceGxmSetFrontFragmentProgramEnable(sCtx, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
-    sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
+    gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
 }
 
 /* A stamp's support polygon (clip_to_support) into the stencil as ref. */
@@ -4265,8 +4266,8 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
     unsigned width, height;
     target_size(pass, &width, &height);
     const unsigned ref = next_stencil_ref(pass, stencilRef, used);
-    sceGxmSetFrontStencilRef(sCtx, ref);
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    gxm_want_raster(&sState, GXM_RASTER_REF, (ref) << 8);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
     for (unsigned i = end; i-- > first;) {
         const Draw *d = &sDraws[i];
         if (left_out(i, pass, skip) || !d->restoreAlpha) continue;
@@ -4287,12 +4288,12 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
         }
         if (shownCount == 0) continue;
         const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
-        sceGxmSetVertexProgram(sCtx, d->vp);
-        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-        sceGxmSetVertexStream(sCtx, 0, ring(used, d->vertices, d->vertexBytes));
-        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        sState.want.vp = d->vp;
+        gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+        sState.want.stream[0] = ring(used, d->vertices, d->vertexBytes);
+        gxm_want_texture(&sState, sTexUnit, &d->texture);
         set_depth(d->depthTest, 0);
-        sceGxmSetFragmentProgram(sCtx, d->fill);
+        sState.want.fp = d->fill;
         fragment_uniforms(d, 0);
         for (unsigned g = d->cellRuns; g-- > 0;) {
             if (!shown[g]) continue;
@@ -4707,11 +4708,11 @@ static void batch_haze(unsigned segment, SceSize *used)
 static void issue_haze_batch(const Draw *d, SceGxmFragmentProgram *fp)
 {
     if (d->hazeBatch.corners == 0) return;
-    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, d->hazeBatch.vertices);
-    sceGxmSetFragmentProgram(sCtx, fp);
-    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = d->hazeBatch.vertices;
+    sState.want.fp = fp;
+    gxm_want_texture(&sState, sTexUnit, &d->texture);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, sStripIndices, d->hazeBatch.corners);
 }
 
@@ -4732,9 +4733,9 @@ static void haze_scene(SceSize *used)
     const ImVertex clear[4] = {{{-1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{1, -1, 0, 1}, {0, 0, 0, 1}, {0}, 1},
                                {{-1, 1, 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{1, 1, 0, 1}, {0, 0, 0, 1}, {0}, 1}};
     set_depth(0, 0);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
-    sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = ring(used, clear, sizeof clear);
+    sState.want.fp = blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
     for (unsigned segment = 1; segment <= sSegmentCount; segment++) haze_slot(segment, used);
     const int err = sceGxmEndScene(sCtx, NULL, NULL);
@@ -4749,7 +4750,7 @@ static void haze_slot(unsigned segment, SceSize *used)
     const HazeSegment *s = &sSegments[segment - 1u];
     const unsigned top = HAZE_SLOT_H * (segment - 1u);
     sceGxmSetViewport(sCtx, HAZE_W / 2.0f, HAZE_W / 2.0f, (float)top + HAZE_H / 2.0f, -HAZE_H / 2.0f, 0.5f, 0.5f);
-    sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, top, HAZE_W - 1, top + HAZE_SLOT_H - 1);
+    gxm_want_clip(&sState, 0, top, HAZE_W - 1, top + HAZE_SLOT_H - 1);
     batch_haze(segment, used);
     unsigned ref = 0;
     for (unsigned i = s->first; i < s->end; i++) {
@@ -4758,23 +4759,23 @@ static void haze_slot(unsigned segment, SceSize *used)
         SceGxmFragmentProgram *fp = d->blend == 2 ? sHazeAddFp : sHazeFp;
         if (d->hazeBatch.end != 0) {
             set_depth(0, 0);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             issue_haze_batch(d, fp);
             i = d->hazeBatch.end - 1;
             continue;
         }
         const void *stream = ring(used, d->vertices, d->vertexBytes);
-        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        gxm_want_texture(&sState, sTexUnit, &d->texture);
         if (d->cellRuns == 0) {
             const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
             const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
             if (count == 0) continue;
             set_depth(0, 0);
-            sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-            sceGxmSetVertexProgram(sCtx, sImVp);
-            sceGxmSetVertexStream(sCtx, 0, stream);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
-            sceGxmSetFragmentProgram(sCtx, fp);
+            gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+            sState.want.vp = sImVp;
+            sState.want.stream[0] = stream;
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            sState.want.fp = fp;
             gxm_draw(d->primitive, ring(used, kept, count * 2), count);
             continue;
         }
@@ -4783,10 +4784,10 @@ static void haze_slot(unsigned segment, SceSize *used)
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), 0, used);
             set_depth(0, 0);
-            sceGxmSetVertexProgram(sCtx, sImVp);
-            sceGxmSetVertexStream(sCtx, 0, stream);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
-            sceGxmSetFragmentProgram(sCtx, fp);
+            sState.want.vp = sImVp;
+            sState.want.stream[0] = stream;
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            sState.want.fp = fp;
             gxm_draw(d->primitive, idx + first * 3u, (d->cellRunEnd[g] - first) * 3u);
         }
     }
@@ -4864,7 +4865,7 @@ static void issue_fused_run(unsigned i, unsigned end, SceGxmFragmentProgram *fp,
         base += layer->vertexBytes / sizeof(ImVertex);
     }
     if (count == 0) return;
-    sceGxmSetVertexStream(sCtx, 0, layers);
+    sState.want.stream[0] = layers;
     issue_fused(&sDraws[i], stamps, &sDraws[i - 1].texture, indices, count, fp);
 }
 
@@ -4879,17 +4880,17 @@ static void fused_haze_scene(SceSize *used)
     const ImVertex clear[4] = {{{b[0], b[1], 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{b[2], b[1], 0, 1}, {0, 0, 0, 1}, {0}, 1},
                                {{b[0], b[3], 0, 1}, {0, 0, 0, 1}, {0}, 1}, {{b[2], b[3], 0, 1}, {0, 0, 0, 1}, {0}, 1}};
     set_depth(0, 0);
-    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, clear, sizeof clear));
-    sceGxmSetFragmentProgram(sCtx, blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL));
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = ring(used, clear, sizeof clear);
+    sState.want.fp = blended_with(0, &sImProg, 0, SCE_GXM_COLOR_MASK_ALL);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, ring(used, strip, sizeof strip), 4);
     for (unsigned i = sHazeFirst + 1, end; i < sHazeEnd; i = end) {
         const Draw *d = &sDraws[i];
         end = fused_run_end(i, 0);
-        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+        gxm_want_texture(&sState, sTexUnit, &d->texture);
         issue_fused_run(i, end, fused_haze_fp(d->variant[0]), used);
     }
     const int err = sceGxmEndScene(sCtx, NULL, NULL);
@@ -4962,13 +4963,13 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
     if (segment != 0) corners = segment_composite(segment, z, composite);
     else composite_rectangle(composite, (float)box[0], (float)box[1], (float)box[2], (float)box[3], (float)box[1] / (float)HEIGHT, (float)box[3] / (float)HEIGHT, z);
     set_depth(z > -2.0f, 0);
-    sceGxmSetCullMode(sCtx, SCE_GXM_CULL_NONE);
-    sceGxmSetFrontStencilRef(sCtx, HAZE_BEHIND);
-    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
-    sceGxmSetVertexProgram(sCtx, sImVp);
-    sceGxmSetVertexStream(sCtx, 0, ring(used, composite, corners * sizeof *composite));
-    sceGxmSetFragmentProgram(sCtx, sHazeCompositeFp);
-    sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), segment != 0 ? &sHazeTexture : &sFusedHazeTexture);
+    gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
+    gxm_want_raster(&sState, GXM_RASTER_REF, (HAZE_BEHIND) << 8);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = ring(used, composite, corners * sizeof *composite);
+    sState.want.fp = sHazeCompositeFp;
+    gxm_want_texture(&sState, sTexUnit, segment != 0 ? &sHazeTexture : &sFusedHazeTexture);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLES, sQuadIndices, corners / 4u * 6u);
     unsigned ref = 0, restoreFrom = ~0u, batchEnd = 0;
     for (unsigned i = first; i < last; i++) {
@@ -4978,11 +4979,11 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
             if (d->fused != FUSED_LAYER || P3GXM_HAZE_FUSED == 2) continue;
             const unsigned end = fused_run_end(i, 1);
             set_depth(d->depthTest, 0);
-            sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-            sceGxmSetFrontStencilRef(sCtx, 0);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+            gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+            gxm_want_raster(&sState, GXM_RASTER_REF, (0) << 8);
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
                                       HAZE_BEHIND, 0xff);
-            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+            gxm_want_texture(&sState, sTexUnit, &d->texture);
             issue_fused_run(i, end, fused_with((unsigned)sFuse, d->variant[0], d->blend, d->mask), used);
             i = end - 1;
             continue;
@@ -4992,8 +4993,8 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         if (d->hazeBatch.end != 0) {
             batchEnd = d->hazeBatch.end;
             set_depth(d->depthTest, d->depthWrite);
-            sceGxmSetFrontStencilRef(sCtx, 0);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+            gxm_want_raster(&sState, GXM_RASTER_REF, (0) << 8);
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
                                       HAZE_BEHIND, 0xff);
             issue_haze_batch(d, d->fp[0]);
             continue;
@@ -5008,14 +5009,14 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         }
         const void *stream = ring(used, d->vertices, d->vertexBytes);
         const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
-        sceGxmSetVertexProgram(sCtx, d->vp);
-        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-        sceGxmSetVertexStream(sCtx, 0, stream);
-        sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), &d->texture);
+        sState.want.vp = d->vp;
+        gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+        sState.want.stream[0] = stream;
+        gxm_want_texture(&sState, sTexUnit, &d->texture);
         if (d->cellRuns == 0) {
             set_depth(d->depthTest, d->depthWrite);
-            sceGxmSetFrontStencilRef(sCtx, 0);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+            gxm_want_raster(&sState, GXM_RASTER_REF, (0) << 8);
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
                                       HAZE_BEHIND, 0xff);
             issue(d, 0, idx);
             continue;
@@ -5024,9 +5025,9 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
         for (uint32_t g = 0, from = 0; g < d->cellRuns; from = d->cellRunEnd[g++]) {
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), HAZE_BEHIND, used);
             set_depth(d->depthTest, d->depthWrite);
-            sceGxmSetVertexProgram(sCtx, d->vp);
-            sceGxmSetVertexStream(sCtx, 0, stream);
-            sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+            sState.want.vp = d->vp;
+            sState.want.stream[0] = stream;
+            gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             issue_part(d, 0, idx + from * 3u, (d->cellRunEnd[g] - from) * 3u);
         }
     }
@@ -5078,21 +5079,20 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         /* An Im draw's arrays are CPU memory, copied into the ring; only those copies may reach GXM, in every branch below (DATE too). */
         const void *stream = d->kind == MESH ? d->vertices : ring(&used, d->vertices, d->vertexBytes);
         const void *idx = d->kind == MESH && !d->heapIndices ? d->indices : ring(&used, d->indices, d->indexCount * 2);
-        sceGxmSetVertexProgram(sCtx, d->vp);
-        sceGxmSetCullMode(sCtx, (SceGxmCullMode)d->cull);
-        sceGxmSetVertexStream(sCtx, 0, stream);
+        sState.want.vp = d->vp;
+        gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+        sState.want.stream[0] = stream;
         if (d->kind == MESH) {
-            void *ub;
-            sceGxmReserveVertexDefaultUniformBuffer(sCtx, &ub);
-            sceGxmSetUniformDataF(ub, d->uniforms, 0, 60, d->u);
+            sState.vertexParameter = d->uniforms;
+            sState.want.u = sDraws[i].u; /* not a copy of the draw: it outlives this turn */
             if (d->bones != paletteBones) {
                 palette = ring(&used, d->bones, d->boneCount * 12 * sizeof(float));
                 paletteBones = d->bones;
             }
-            sceGxmSetVertexUniformBuffer(sCtx, 0, palette);
-            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
+            sState.want.palette = palette;
+            gxm_want_texture(&sState, sTexUnit, texture);
         } else {
-            sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sTex), texture);
+            gxm_want_texture(&sState, sTexUnit, texture);
         }
         if (d->date) {
             set_depth(0, 0);
@@ -5105,21 +5105,22 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 run_box(i, pass, skip, box);
                 const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
                 stencil_quad(box, pass, ref, &used);
-                sceGxmSetVertexProgram(sCtx, d->vp);
-                sceGxmSetVertexStream(sCtx, 0, stream);
-                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
+                sState.want.vp = d->vp;
+                sState.want.u = sDraws[i].u;
+                sState.want.stream[0] = stream;
+                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
                 seeded = 1;
             }
             set_depth(1, 0);
             if (dateRoute == DATE_NATIVE) {
-                sceGxmSetFragmentProgram(sCtx, sDateFp);
+                sState.want.fp = sDateFp;
                 gxm_draw(d->primitive, idx, d->indexCount);
             } else {
                 issue(d, 0, idx);
             }
             continue;
         }
-        if (seeded == 0) sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+        if (seeded == 0) gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
         if (d->kind == CLEAR) {
             draw_clear(d, idx);
             continue;
@@ -5128,22 +5129,22 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             set_depth(d->depthTest, d->depthWrite);
             override_state(i);
             if (override_fp(i, d) != NULL) {
-                sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
+                sState.want.fp = override_fp(i, d);
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
             if (fusing && d->fused == FUSED_MASK) continue;
             if (fusing && d->fused == FUSED_FEEDBACK) {
                 const Draw *mask = &sDraws[i - 1];
-                sceGxmSetVertexProgram(sCtx, sFusedVp);
-                sceGxmSetVertexStream(sCtx, 1, ring(&used, mask->vertices, mask->vertexBytes));
-                sceGxmSetFragmentTexture(sCtx, sceGxmProgramParameterGetResourceIndex(sBrightenTex), sBench.texture != NULL ? &sBench.texture[i - 1] : &mask->texture);
-                sceGxmSetFragmentProgram(sCtx, sBrightenFp);
+                sState.want.vp = sFusedVp;
+                sState.want.stream[1] = ring(&used, mask->vertices, mask->vertexBytes);
+                gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sBrightenTex), sBench.texture != NULL ? &sBench.texture[i - 1] : &mask->texture);
+                sState.want.fp = sBrightenFp;
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
             if (d->feedback) {
-                sceGxmSetFragmentProgram(sCtx, sFeedbackFp);
+                sState.want.fp = sFeedbackFp;
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
@@ -5160,10 +5161,10 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 target_size(pass, &width, &height);
                 const unsigned x1 = (box[2] + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u);
                 const unsigned y1 = (box[3] + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u);
-                sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, box[0] & ~(SCE_GXM_TILE_SIZEX - 1u), box[1] & ~(SCE_GXM_TILE_SIZEY - 1u),
+                gxm_want_clip(&sState, box[0] & ~(SCE_GXM_TILE_SIZEX - 1u), box[1] & ~(SCE_GXM_TILE_SIZEY - 1u),
                                     (x1 < width ? x1 : width) - 1u, (y1 < height ? y1 : height) - 1u);
                 issue(d, 0, idx);
-                sceGxmSetRegionClip(sCtx, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, width - 1, height - 1);
+                gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
                 continue;
             }
             /* A pair is cut only when both its draws are drawn: a stamp alone writes Ad = 0 where its support is not, and a layer alone
@@ -5171,9 +5172,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             if (d->clip == CLIP_STAMP && i + 1 < drawn_end() && !left_out(i + 1, pass, skip)) {
                 stencil_support(d, next_stencil_ref(pass, &stencilRef, &used), &used);
                 set_depth(d->depthTest, d->depthWrite);
-                sceGxmSetVertexProgram(sCtx, d->vp);
-                sceGxmSetVertexStream(sCtx, 0, stream);
-                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                sState.want.vp = d->vp;
+                sState.want.stream[0] = stream;
+                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
                 clippedLayer = i + 1;
             }
             /* Each run only over its texture's alpha cells, when no later draw reads the alpha it writes elsewhere (cut_to_cells, alpha_reads). */
@@ -5183,9 +5184,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
                     stencil_cells(d, g, next_stencil_ref(pass, &stencilRef, &used), 0, &used);
                     set_depth(d->depthTest, d->depthWrite);
-                    sceGxmSetVertexProgram(sCtx, d->vp);
-                    sceGxmSetVertexStream(sCtx, 0, stream);
-                    sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                    sState.want.vp = d->vp;
+                    sState.want.stream[0] = stream;
+                    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
                     issue_part(d, 0, (const uint16_t *)idx + first * 3u, (d->cellRunEnd[g] - first) * 3u);
                 }
                 continue;
@@ -5194,7 +5195,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             if (fusing && d->fused == FUSED_STAMP) continue;
             const int cut = d->clip == CLIP_LAYER && clippedLayer == i;
             if (cut)
-                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             /* Its alpha is never read (fuse_pairs), so a cut one has no alpha redraw, and a layer has no test. */
             if (fusing && d->fused == FUSED_LAYER) {
                 issue_fused(d, ring(&used, sDraws[i - 1].vertices, sDraws[i - 1].vertexBytes),
@@ -5204,8 +5205,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             }
             issue(d, 0, idx);
             if (cut && !(everyDraw && d->alphaRewritten)) {
-                sceGxmSetFrontStencilFunc(sCtx, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
-                sceGxmSetFragmentProgram(sCtx, d->fill);
+                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+                sState.want.fp = d->fill;
                 gxm_draw(d->primitive, idx, d->indexCount);
             }
             if (d->testMode == ALPHA_TEST_TWO_PASS) {
@@ -5217,7 +5218,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         set_depth(d->depthTest, d->depthWrite);
         override_state(i);
         if (override_fp(i, d) != NULL) {
-            sceGxmSetFragmentProgram(sCtx, override_fp(i, d));
+            sState.want.fp = override_fp(i, d);
             gxm_draw(d->primitive, idx, d->indexCount);
             continue;
         }
