@@ -474,10 +474,12 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * large as the margin of its threshold (alphatest.h) and moved town-1300 by 11 levels. Reading the colour as float4 and again as half4 from
  * the one TEXCOORD2 is an instruction fewer there, but Vita3K drew it wrong, by up to 194 levels. The fog factor is a half too, which makes
  * the fog 4 for 6: it is within 0..1, so 11 bits move the colour by an eighth of a level at most. With a test it stays a float, and so does
- * FP_SUBTRACT's whole alpha. The variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
+ * FP_SUBTRACT's whole alpha, but for FP_SUBTRACT_SCALED: its vertex program (kImSubtractSource) hands it the alpha times 128, which makes it 4
+ * instructions for 6. The other variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
  * untextured FP_SUBTRACT with fog would take one fewer.
  * FP_PROJECTED takes its texture coordinates over w, and 1 / w, from kProjectedSource (gouraud.h). It comes with a texture and the test alone. */
 enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_PROJECTED = 32, FP_TEST_SHIFT = 6 };
+#define FP_SUBTRACT_SCALED (FP_TEXTURE | FP_SUBTRACT)
 static int fragment_variant_built(unsigned v)
 {
     const unsigned features = v & ((1u << FP_TEST_SHIFT) - 1u);
@@ -493,7 +495,7 @@ static char sFragmentText[FRAGMENT_VARIANTS][640];
 static int shaded_in_halves(unsigned v)
 {
     if (v >> FP_TEST_SHIFT != TEST_NONE) return (v & FP_FOG_ADDED) || (v & (FP_TEXTURE | FP_FIX)) == FP_FIX;
-    return !(v & FP_SUBTRACT);
+    return !(v & FP_SUBTRACT) || v == FP_SUBTRACT_SCALED;
 }
 
 /* The type of the fog factor and the fog colour of a variant whose colours are half floats or not. */
@@ -535,7 +537,8 @@ static const char *fragment_source(unsigned v)
                  textured ? lookup : "", textured ? "float(t.a) * " : "", tested, textured ? "t.rgb * " : "", shade);
     else
         snprintf(body, sizeof body, "    %s4 c = %s;\n%s%s%s", type, textured ? product : "col", tested, shade,
-                 v & FP_SUBTRACT ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
+                 v == FP_SUBTRACT_SCALED ? "    c.a = " GXM_GS_SUBTRACT_ALPHA_SCALED ";\n"
+                 : v & FP_SUBTRACT       ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
     snprintf(sFragmentText[v], sizeof sFragmentText[v], "%s4 main(%s4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n{\n%s    return c;\n}\n", type, floatAlpha ? "float" : type,
              !textured ? "" : v & FP_PROJECTED ? ", float3 uv : TEXCOORD0" : ", float2 uv : TEXCOORD0", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
              textured ? ", uniform sampler2D tex" : "", v & FP_FOG ? fogColour : "", test != TEST_NONE ? ", uniform float test" : "",
@@ -593,9 +596,9 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
  * them 0.74 to 1.26). Its composite costs HAZE_COMPOSITE_NS per pixel, the two stencil resets with it (the median, 1.82). The target's scene
  * costs HAZE_SCENE_NS whatever is on it: its vertex phase (0.62 ms), clear, tile setup and store, 0.70 with one segment and 0.78 with two. */
 #define HAZE_PIXEL_NS 1.0f
-/* The same for layers blended Cd - Cs * As, and what their redraw costs against GXM_HAZE_REDRAW_NS: their program takes 4.75 ns a pixel at full
- * size where the added one takes 1.9. */
-#define HAZE_SUBTRACT_WEIGHT 2.5f
+/* The same for layers blended Cd - Cs * As, and what their redraw costs against GXM_HAZE_REDRAW_NS: their program takes 3.5 ns a pixel at full
+ * size where the added one takes 1.8. */
+#define HAZE_SUBTRACT_WEIGHT 1.9f
 #define HAZE_COMPOSITE_NS 1.8f
 #define HAZE_SCENE_NS 0.8e6f
 /* The most segments of a frame. The full-moon boss's frames have three. */
@@ -873,6 +876,17 @@ static const char kImSource[] =
     "{\n"
     "    oPos = position;\n"
     "    oCol = colour;\n"
+    "    oUv = uv;\n"
+    "    oFog = fog;\n"
+    "}\n";
+
+/* kImSource for FP_SUBTRACT_SCALED's fragments. */
+static const char kImSubtractSource[] =
+    "void main(float4 position, float4 colour, float2 uv, float fog,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = float4(colour.rgb, colour.a * " GXM_SUBTRACT_SCALED_ALPHA ");\n"
     "    oUv = uv;\n"
     "    oFog = fog;\n"
     "}\n";
@@ -4285,8 +4299,8 @@ static unsigned probe(const char *label)
 
 /* ---- Programs ---- */
 
-static SceGxmVertexProgram *sImVp, *sProjectedVp;
-static Program sMeshProg, sImProg, sProjectedProg, sSeedProg, sDateProg, sFeedbackProg;
+static SceGxmVertexProgram *sImVp, *sImSubtractVp, *sProjectedVp;
+static Program sMeshProg, sImProg, sImSubtractProg, sProjectedProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sTex;
 static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
@@ -4581,7 +4595,7 @@ static void build_programs(void)
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
-    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) ||
+    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("im-subtract", kImSubtractSource, 0, &sImSubtractProg) ||
         !program("projected", kProjectedSource, 0, &sProjectedProg)) fail("shaders", 0);
     build_mesh_programs();
     build_fragment_variants();
@@ -4590,6 +4604,7 @@ static void build_programs(void)
         build_dual(DUAL_ADD, fog);
     }
     sImVp = im_vertex_program(&sImProg);
+    sImSubtractVp = im_vertex_program(&sImSubtractProg);
     sProjectedVp = im_vertex_program(&sProjectedProg);
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
@@ -4634,6 +4649,7 @@ static void assign_programs(void)
         const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | (projects_texture(d) ? FP_PROJECTED : 0u) | colours | (d->kind == IM3D && d->blend == 4 ? FP_SUBTRACT : 0u); /* fog and FIX touch RGB alone */
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
+        if (d->variant[0] == FP_SUBTRACT_SCALED) d->vp = sImSubtractVp;
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
             d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
@@ -5802,7 +5818,7 @@ static void issue_haze_batch(const Draw *d, SceGxmFragmentProgram *fp)
 {
     if (d->hazeBatch.corners == 0) return;
     gxm_want_raster(&sState, GXM_RASTER_CULL, SCE_GXM_CULL_NONE);
-    sState.want.vp = sImVp;
+    sState.want.vp = d->vp;
     sState.want.stream[0] = d->hazeBatch.vertices;
     sState.want.fp = fp;
     gxm_want_texture(&sState, sTexUnit, &d->texture);
@@ -5904,7 +5920,7 @@ static void haze_slot(unsigned segment, SceSize *used)
             if (count == 0) continue;
             set_depth(s->depth, 0);
             gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
-            sState.want.vp = sImVp;
+            sState.want.vp = d->vp;
             sState.want.stream[0] = stream;
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             sState.want.fp = fp;
@@ -5916,7 +5932,7 @@ static void haze_slot(unsigned segment, SceSize *used)
             if (d->cellMaps[g].bands == 0) continue;
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), 0, used);
             set_depth(s->depth, 0);
-            sState.want.vp = sImVp;
+            sState.want.vp = d->vp;
             sState.want.stream[0] = stream;
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             sState.want.fp = fp;

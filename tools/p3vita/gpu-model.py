@@ -88,8 +88,10 @@ FLASH_INSTRUCTIONS = 1
 TWICE_INSTRUCTIONS = 2
 # gxm.c kBrightenSource over the same: 4 for 3 (the GXPs)
 BRIGHTEN_INSTRUCTIONS = 1
-# gxm.c FP_SUBTRACT over the variant in floats: the GS's whole alpha under Cd - Cs * As, 6 instructions for 3 (the GXPs)
+# gxm.c FP_SUBTRACT over the variant in floats: the GS's whole alpha under Cd - Cs * As, 6 instructions for 3 (the GXPs), and
+# FP_SUBTRACT_SCALED's, the texture alone, in halves: 4
 SUBTRACT_INSTRUCTIONS = 3
+SUBTRACT_SCALED_INSTRUCTIONS = 1
 # The instructions of the programs gxm.c runs in half floats: in halves, and in floats as the bench measured the textured and the colour
 # program. Read from the GXPs of the Vita's compiler, less the NOPs and PHASes. That one of them costs INSTRUCTION_NS is UNVERIFIED.
 # "fp": the variant's (textured, discard, fog, fix). A variant not named here runs in floats.
@@ -115,7 +117,7 @@ FUSED_NS = 1.12
 # segment's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
 HAZE_PIXEL_NS = 1.0
-HAZE_SUBTRACT_WEIGHT = 2.5  # gxm.c's: a subtracted layer's pixel, and its redraw, against an added one's
+HAZE_SUBTRACT_WEIGHT = 1.9  # gxm.c's: a subtracted layer's pixel, and its redraw, against an added one's
 HAZE_COMPOSITE_NS = 1.8
 HAZE_SCENE_NS = 0.8e6
 HAZE_SEGMENTS = 4
@@ -3263,7 +3265,8 @@ def cost(cap, passes, params):
             d = p.draw
             ns = fragment_ns(p.program, p.blend, params, p.features)
             if p.program == "fp" and p.blend == 4 and d.kind == IM3D and as_main:
-                ns += halves_ns(p.program, p.features) + SUBTRACT_INSTRUCTIONS * INSTRUCTION_NS  # in floats
+                ns += halves_ns(p.program, p.features) + \
+                    (SUBTRACT_SCALED_INSTRUCTIONS if tuple(map(bool, p.features)) == (True, False, False, False) else SUBTRACT_INSTRUCTIONS) * INSTRUCTION_NS
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             joined = p.batch is not None and rows and rows[-1][3].batch == p.batch
             v_ms = (0.0 if joined else params["draw_us"] * 1e-3) + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)

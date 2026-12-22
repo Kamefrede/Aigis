@@ -46,6 +46,11 @@ static inline float gxm_gs_alpha(float a) { return floorf(a * 128.0f + 1.0f / 25
  * to nearest, so at most 255 / 512 of a level more leaves As 0 at nothing and brings the rest to the GS's level or one short of it. The
  * text is both C and Cg: gxm.c puts it in the fragment program. */
 #define GXM_GS_SUBTRACT_ALPHA(a) ((floor((a) * 128.0f + 0.00390625f) + 0.25f) * 0.0078125f)
+/* The same in half floats, from a times 128: GXM_SUBTRACT_SCALED_ALPHA, which the vertex colour already holds. A half of a product just short of
+ * a whole value is that value, so 592 of the 256 x 256 texel and vertex alphas give the step next to the float form's; none under one step
+ * gives any (gxm_subtract_test.c). Cg alone: C has no half. */
+#define GXM_GS_SUBTRACT_ALPHA_SCALED "(floor(c.a) + 0.25h) * 0.0078125h"
+#define GXM_SUBTRACT_SCALED_ALPHA "128.0f"
 #define GXM_TEXT(text) GXM_TEXT_OF(text)
 #define GXM_TEXT_OF(text) #text
 

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../../src/render/gxm/alphatest.h"
 
@@ -15,6 +16,23 @@ static int blend_takes(int cd, int cs, float a)
     const float alpha = (float)GXM_GS_SUBTRACT_ALPHA(a);
     const float left = (float)cd / 255.0f - (float)cs / 255.0f * (alpha > 1.0f ? 1.0f : alpha);
     return cd - (int)floorf((left < 0.0f ? 0.0f : left) * 255.0f + 0.5f);
+}
+
+/* A half float: 11 significant bits, to nearest, ties to even. */
+static double half(double x)
+{
+    if (x == 0.0) return 0.0;
+    int exponent;
+    frexp(x, &exponent);
+    const double ulp = ldexp(1.0, (exponent < -13 ? -13 : exponent) - 11);
+    return nearbyint(x / ulp) * ulp;
+}
+
+/* The alpha of the program in halves (GXM_GS_SUBTRACT_ALPHA_SCALED) from a texel's and a vertex's alpha byte. */
+static double alpha_in_halves(int texel, int vertex)
+{
+    const double product = half(half(texel / 255.0) * half(vertex / 255.0 * 128.0));
+    return half(half(floor(product) + 0.25) * 0.0078125);
 }
 
 int main(void)
@@ -44,6 +62,20 @@ int main(void)
 
     /* The fragment program gets the same arithmetic. */
     assert(strcmp(GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)), "((floor((c.a) * 128.0f + 0.00390625f) + 0.25f) * 0.0078125f)") == 0);
-    printf("gxm_subtract_test: ok, the GS's level at %d of %d\n", exact, all);
+    /* In halves, over every texel and vertex alpha: the same step or the one next to it, and nothing where the float form gives nothing. */
+    int moved = 0, movedDoubled = 0;
+    for (int texel = 0; texel < 256; texel++)
+        for (int vertex = 0; vertex < 256; vertex++) {
+            const float a = (float)texel / 255.0f * ((float)vertex / 255.0f);
+            const int step = (int)floorf((float)GXM_GS_SUBTRACT_ALPHA(a) * 128.0f), inHalves = (int)floor(alpha_in_halves(texel, vertex) * 128.0);
+            assert(abs(inHalves - step) <= 1);
+            assert(step != 0 || alpha_in_halves(texel, vertex) == 0.25 * 0.0078125);
+            moved += inHalves != step;
+            movedDoubled += inHalves != step && (texel % 2 == 0 || texel == 255); /* a texel alpha a doubled CLUT one can have */
+        }
+    assert(moved == 592 && movedDoubled == 282);
+    assert(strcmp(GXM_GS_SUBTRACT_ALPHA_SCALED, "(floor(c.a) + 0.25h) * 0.0078125h") == 0 && strcmp(GXM_SUBTRACT_SCALED_ALPHA, "128.0f") == 0);
+    printf("gxm_subtract_test: ok, the GS's level at %d of %d; in halves %d of 65536 alphas one step off, %d of the CLUTs'\n", exact, all, moved,
+           movedDoubled);
     return 0;
 }
