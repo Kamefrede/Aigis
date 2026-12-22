@@ -25,41 +25,54 @@ int main(void)
 {
     /* The smallest texel alpha equal to the reference: GEQUAL cannot fail, GREATER can. */
     const float texel40 = doubled(0x40);
-    GxmAlphaTest t = gxm_alpha_test(test1(GEQUAL, 0x40, FB_ONLY), 1, texel40);
+    GxmAlphaTest t = gxm_alpha_test(test1(GEQUAL, 0x40, FB_ONLY), 1, texel40, 1.0f);
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
-    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, texel40);
+    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, texel40, 1.0f);
     assert(t.mode == ALPHA_TEST_TWO_PASS && t.onePass == 0);
-    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, doubled(0x41));
+    t = gxm_alpha_test(test1(GREATER, 0x40, FB_ONLY), 1, doubled(0x41), 1.0f);
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
 
     /* An unknown bound keeps the test, whatever the reference. */
-    t = gxm_alpha_test(test1(GEQUAL, 0x00, FB_ONLY), 1, -1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x00, FB_ONLY), 1, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_TWO_PASS && t.onePass == 0);
-    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, -1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_DISCARD);
 
     /* A discard that cannot fail is off; one that can stays. */
-    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, texel40);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, texel40, 1.0f);
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
-    t = gxm_alpha_test(test1(GEQUAL, 0x41, KEEP), 0, texel40);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, KEEP), 0, texel40, 1.0f);
     assert(t.mode == ALPHA_TEST_DISCARD && t.onePass == 0);
 
     /* No depth write with FB_ONLY: both halves write the same, one pass. RGB_ONLY keeps the alpha apart, and a depth write the Z. */
-    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 0, -1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 0, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_MATTER);
-    t = gxm_alpha_test(test1(GEQUAL, 0x41, RGB_ONLY), 0, -1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, RGB_ONLY), 0, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_TWO_PASS && t.failRgbOnly);
-    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 1, -1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x41, FB_ONLY), 1, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_TWO_PASS && !t.failRgbOnly);
 
     /* GS 0x80 is 1.0: GEQUAL 0x80 passes an opaque fragment, GREATER 0x80 passes none (the doubled alpha stops at 1.0). */
-    t = gxm_alpha_test(test1(GEQUAL, 0x80, FB_ONLY), 1, 1.0f);
+    t = gxm_alpha_test(test1(GEQUAL, 0x80, FB_ONLY), 1, 1.0f, 1.0f);
     assert(t.onePass == ONE_PASS_CANNOT_FAIL);
-    t = gxm_alpha_test(test1(GREATER, 0x80, FB_ONLY), 1, 1.0f);
-    assert(t.mode == ALPHA_TEST_TWO_PASS && !(1.0f >= t.threshold));
+    t = gxm_alpha_test(test1(GREATER, 0x80, FB_ONLY), 1, 1.0f, 1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_PASS && t.noDepthWrite && !(1.0f >= t.threshold));
+
+    /* The largest alpha below the reference: every fragment writes its colour and no Z. At the reference it can pass, one step below it
+     * cannot; AFAIL KEEP and RGB_ONLY, which do not write what a passing fragment writes, keep their test. */
+    for (uint32_t ref = 1; ref <= 128u; ref++) {
+        t = gxm_alpha_test(test1(GEQUAL, ref, FB_ONLY), 1, 0.0f, doubled(ref));
+        assert(t.mode == ALPHA_TEST_TWO_PASS && !t.noDepthWrite);
+        t = gxm_alpha_test(test1(GEQUAL, ref, FB_ONLY), 1, 0.0f, doubled(ref - 1u));
+        assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_PASS && t.noDepthWrite);
+        t = gxm_alpha_test(test1(GREATER, ref - 1u, FB_ONLY), 1, 0.0f, doubled(ref - 1u));
+        assert(t.onePass == ONE_PASS_CANNOT_PASS);
+    }
+    assert(gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, 0.0f, 0.0f).mode == ALPHA_TEST_DISCARD);
+    assert(gxm_alpha_test(test1(GEQUAL, 0x40, RGB_ONLY), 1, 0.0f, 0.0f).mode == ALPHA_TEST_TWO_PASS);
 
     /* ATST NEVER with FB_ONLY: no test, no Z. */
-    t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f);
+    t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f, 1.0f);
     assert(t.mode == ALPHA_TEST_OFF && t.noDepthWrite && t.onePass == 0);
 
     /* The threshold splits the whole GS values as the GS compares them, and float error of 1e-5 either side of a value does not move it. */
@@ -67,8 +80,8 @@ int main(void)
         for (uint32_t k = 0; k <= 128u; k++)
             for (int sign = -1; sign <= 1; sign++) {
                 const float a = doubled(k) * (1.0f + (float)sign * 1e-5f);
-                assert((a >= gxm_alpha_test(test1(GEQUAL, ref, KEEP), 1, -1.0f).threshold) == (k >= ref));
-                assert((a >= gxm_alpha_test(test1(GREATER, ref, KEEP), 1, -1.0f).threshold) == (k > ref));
+                assert((a >= gxm_alpha_test(test1(GEQUAL, ref, KEEP), 1, -1.0f, 1.0f).threshold) == (k >= ref));
+                assert((a >= gxm_alpha_test(test1(GREATER, ref, KEEP), 1, -1.0f, 1.0f).threshold) == (k > ref));
             }
 
     /* The GS's alpha of a fragment (gxm_gs_alpha), against GL's p4GsAlpha floored (p4gl_gl.c kGlslGsAlpha, p4gl_im3d.c IM3D_FS_MAIN): a

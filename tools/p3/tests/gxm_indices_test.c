@@ -70,8 +70,56 @@ static void check_tipsify(const uint16_t *tri, uint32_t count, uint32_t vertexCo
     free(want), free(got);
 }
 
+/* A wall as town's: triangles of three alphas each, solid when all three are 255. */
+static void check_solid(void)
+{
+    static uint16_t tri[600 * 3], out[600 * 3];
+    static uint8_t prelit[1800 * 4];
+    const uint8_t alphas[] = {255, 255, 255, 255, 254, 253, 128, 0};
+    uint32_t mixed = 0;
+    for (uint32_t round = 0; round < 4000; round++) {
+        const uint32_t count = 1u + pick(40), vertices = 3u + pick(60), few = round % 4u == 0 ? 4u : 8u;
+        for (uint32_t v = 0; v < vertices; v++) {
+            prelit[v * 4] = prelit[v * 4 + 1] = prelit[v * 4 + 2] = (uint8_t)pick(256);
+            prelit[v * 4 + 3] = alphas[pick(few)];
+        }
+        for (uint32_t i = 0; i < count * 3u; i++) tri[i] = (uint16_t)pick(vertices);
+        const GxmBucketAlpha a = gxm_bucket_alpha(tri, count, prelit);
+        uint32_t solid = 0, least = 255, most = 0, othersMost = 0;
+        for (uint32_t t = 0; t < count; t++) {
+            uint32_t low = 255, high = 0;
+            for (uint32_t k = 0; k < 3; k++) {
+                const uint32_t alpha = prelit[tri[t * 3u + k] * 4u + 3u];
+                if (alpha < low) low = alpha;
+                if (alpha > high) high = alpha;
+            }
+            solid += low == 255;
+            if (low < least) least = low;
+            if (high > most) most = high;
+            if (low < 255 && high > othersMost) othersMost = high;
+        }
+        assert(a.solid == solid && a.least == least && a.most == most && a.mixed == (solid > 0 && solid < count));
+        if (!a.mixed) continue;
+        mixed++;
+        assert(a.othersMost == othersMost);
+        gxm_solid_first(tri, count, prelit, a.solid, out);
+        /* each part holds its triangles, whole and in their order */
+        uint32_t s = 0, o = a.solid;
+        for (uint32_t t = 0; t < count; t++) {
+            const uint16_t *v = tri + t * 3u;
+            const int isSolid = prelit[v[0] * 4u + 3u] == 255 && prelit[v[1] * 4u + 3u] == 255 && prelit[v[2] * 4u + 3u] == 255;
+            assert(memcmp(out + (isSolid ? s++ : o++) * 3u, v, 3 * sizeof *v) == 0);
+        }
+        assert(s == a.solid && o == count);
+    }
+    assert(mixed > 1000);
+    const GxmBucketAlpha none = gxm_bucket_alpha(tri, 7, NULL);
+    assert(none.least == 255 && none.most == 255 && !none.mixed && none.solid == 7);
+}
+
 int main(void)
 {
+    check_solid();
     static uint16_t tri[3000 * 3], list[3000 * 4], out[3000 * 3];
     for (int round = 0; round < 4000; round++) {
         /* A soup of any indices (degenerate triangles too), or a grid, whose vertices are shared as a mesh's are. */

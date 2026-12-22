@@ -93,6 +93,53 @@ static inline int gxm_buckets_in_order(const uint16_t *triangles, uint32_t count
     return 1;
 }
 
+/* A bucket's vertex alphas (255 is 1.0), over the vertices its triangles name. A solid triangle has 255 at all three, so 255 at every
+ * fragment: interpolation stays between the vertices. */
+typedef struct {
+    uint8_t least, most;
+    uint8_t mixed;      /* solid triangles and others: 0 < solid < the bucket's */
+    uint8_t othersMost; /* mixed: the largest alpha of the triangles that are not solid */
+    uint32_t solid;     /* the solid triangles */
+} GxmBucketAlpha;
+
+static inline int gxm_solid(const uint16_t *t, const uint8_t *prelit)
+{
+    return (prelit[t[0] * 4u + 3u] & prelit[t[1] * 4u + 3u] & prelit[t[2] * 4u + 3u]) == 255;
+}
+
+/* The alphas of a bucket of count triangles. prelit: RGBA per vertex, NULL for a geometry without vertex colours, whose alpha is 255. */
+static inline GxmBucketAlpha gxm_bucket_alpha(const uint16_t *triangles, uint32_t count, const uint8_t *prelit)
+{
+    GxmBucketAlpha a = {255, 255, 0, 0, count};
+    if (prelit == NULL || count == 0) return a;
+    a.solid = 0;
+    for (uint32_t t = 0; t < count; t++, triangles += 3) {
+        if (gxm_solid(triangles, prelit)) {
+            a.solid++;
+            continue;
+        }
+        for (uint32_t k = 0; k < 3u; k++) {
+            const uint8_t alpha = prelit[triangles[k] * 4u + 3u];
+            if (alpha < a.least) a.least = alpha;
+            if (alpha > a.othersMost) a.othersMost = alpha;
+        }
+    }
+    a.mixed = a.solid > 0 && a.solid < count;
+    if (a.solid == 0) a.most = a.othersMost;
+    return a;
+}
+
+/* The count triangles with the `solid` solid ones first, each part in its order. */
+static inline void gxm_solid_first(const uint16_t *triangles, uint32_t count, const uint8_t *prelit, uint32_t solid, uint16_t *out)
+{
+    uint16_t *others = out + solid * 3u;
+    for (uint32_t t = 0; t < count; t++, triangles += 3) {
+        uint16_t **to = gxm_solid(triangles, prelit) ? &out : &others;
+        memcpy(*to, triangles, 3 * sizeof *triangles);
+        *to += 3;
+    }
+}
+
 /* Tipsify (Sander, Nehab and Barczak, "Fast Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007): the same triangles in an
  * order a FIFO post-transform cache of GXM_VERTEX_CACHE vertices reuses, in time linear in the triangles and the span of their indices. Over
  * the captures' buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's, as the vertex-cost

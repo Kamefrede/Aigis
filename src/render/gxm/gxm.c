@@ -844,7 +844,6 @@ typedef struct {
     const float *positions, *normals, *uv, *uv2;
     const uint8_t *prelit, *triangles, *skinToBone, *boneIndices;
     const float *boneWeights;
-    float prelitAlphaMin; /* the smallest vertex alpha (lighting leaves alpha alone; 1 without prelit colours), -1 unknown */
 } Geometry;
 
 /* Assets are numbered in stream order; the packet build numbers them across streams for the whole run and releases each when no key
@@ -1219,11 +1218,13 @@ static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, pe
  * bones. */
 static uint8_t *sNamedBones[MAX_ASSETS];
 static uint16_t sNamedBoneCount[MAX_ASSETS];
-/* Per bucket of a geometry with an index block: the order the block keeps its triangles in (bucket_indices), and, for a bucket kept
- * reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first later draw whose order shows. */
+/* Per bucket: its vertex alphas (gxm_bucket_alpha); and, with an index block, the order the block keeps its triangles in (bucket_indices),
+ * and, for a bucket kept reordered, its triangles in RW's order in a span of sIndexPool of their own, made for the first draw whose order
+ * shows. */
 enum { BUCKET_UNDRAWN, BUCKET_AS_RECORDED, BUCKET_REORDERED };
 typedef struct {
     uint8_t order;
+    GxmBucketAlpha alpha;
     uint16_t *asRecorded;
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
@@ -1400,9 +1401,27 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
     return t;
 }
 
+/* The draw's alpha test and blending, by its depth write and the range its fragments' alpha lies in: alphaMin (Draw), and alphaMax. */
+static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
+{
+    if (!d->date) {
+        const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, d->alphaMin, alphaMax);
+        d->testMode = test.mode;
+        d->failRgbOnly = test.failRgbOnly;
+        d->onePass = test.onePass;
+        d->alphaThreshold = test.threshold;
+        if (test.noDepthWrite) d->depthWrite = 0;
+    }
+    /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
+     * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
+     * every texel and vertex gives As 1 and no test drops a fragment. That draw is then opaque, so the GPU's hidden-surface removal can skip
+     * what a later opaque draw hides. */
+    if (d->mask == SCE_GXM_COLOR_MASK_A || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
+}
+
 /* vertexAlphaMin: the smallest alpha the draw's vertex colours give a fragment (doubled, over 255; interpolation stays between the vertices),
- * -1 unknown. */
-static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
+ * -1 unknown. vertexAlphaMax: the largest, 1 when nothing smaller is known. */
+static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, float vertexAlphaMax)
 {
     if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
     Draw *d = &sDraws[sDrawCount++];
@@ -1459,19 +1478,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin)
      * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. The fragment's alpha is the texel's times the
      * vertex colour's (fragment_source; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
     d->alphaMin = textureAlphaMin < 0.0f || vertexAlphaMin < 0.0f ? -1.0f : textureAlphaMin * vertexAlphaMin;
-    if (!d->date) {
-        const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, d->alphaMin);
-        d->testMode = test.mode;
-        d->failRgbOnly = test.failRgbOnly;
-        d->onePass = test.onePass;
-        d->alphaThreshold = test.threshold;
-        if (test.noDepthWrite) d->depthWrite = 0;
-    }
-    /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
-     * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
-     * every texel and vertex gives As 1 and no test drops a fragment. That draw is then opaque, so the GPU's hidden-surface removal can skip
-     * what a later opaque draw hides. */
-    if (d->mask == SCE_GXM_COLOR_MASK_A || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
+    alpha_test(d, s, vertexAlphaMax);
     return d;
 }
 
@@ -1538,9 +1545,7 @@ static void mesh_index_block(int slot, const Geometry *g)
 #else
     uint16_t *block = pool_alloc(&sIndexPool, total * sizeof *block);
 #endif
-    if (block != NULL) {
-        sMeshBuckets[slot] = calloc(buckets, sizeof *sMeshBuckets[slot]);
-    } else {
+    if (block == NULL) {
         static int told;
         if (!told++) say("p3gxm: no room for geometry %u's index block (%u bytes): such geometries bucket their indices every frame\n",
                          (unsigned)(sAssetKey[slot] - 1u), (unsigned)(total * sizeof *block));
@@ -1562,6 +1567,9 @@ static void mesh_index_block(int slot, const Geometry *g)
         for (uint32_t i = 0; i < h->boneCount; i++)
             if (named[i]) sNamedBones[slot][sNamedBoneCount[slot]++] = (uint8_t)i;
     }
+    sMeshBuckets[slot] = calloc(buckets, sizeof *sMeshBuckets[slot]);
+    for (uint32_t b = 0, first = 0; b < buckets; first = end[b++])
+        sMeshBuckets[slot][b].alpha = gxm_bucket_alpha(all + first, (end[b] - first) / 3u, h->prelitBytes ? g->prelit : NULL);
     /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
      * its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull less. */
     float (*box)[6] = malloc(buckets * sizeof *box);
@@ -1634,21 +1642,30 @@ static int order_free(const Draw *d)
 
 /* A DATE draw writes no depth and each pixel takes its first fragment alone (the run's stencil). When every fragment has the same colour,
  * which one came first cannot show: a flat shadow, whose material is black, over opaque texels and one vertex alpha. */
-static int flat_shadow(const Draw *d, const P4PktState *s, float prelitAlphaMin)
+static int flat_shadow(const Draw *d, const P4PktState *s, const GxmBucketAlpha *alpha)
 {
-    return d->date && !d->depthWrite && !d->fog && d->textureOpaque && prelitAlphaMin == 1.0f && (s->materialColour & 0xffffffu) == 0;
+    return d->date && !d->depthWrite && !d->fog && d->textureOpaque && alpha->least == 255 && (s->materialColour & 0xffffffu) == 0;
 }
 
 /* Points a draw with indices in its geometry's index block at its bucket reordered (gxm_tipsify) when its triangle order cannot show, else in
- * RW's order. The bucket's first draw fixes the order the block keeps, and writes it there. A later draw whose
+ * RW's order. The bucket's first draw fixes the order the block keeps, and writes it there; a bucket with solid triangles and others is
+ * always kept reordered, its solid triangles first and the others after them in RW's order, for split_solid. A draw whose
  * order shows, of a bucket kept reordered, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the
  * ring takes every frame, as a geometry with no index block does. Only the DATE draws of the captures need that span. */
 static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, int orderFree)
 {
     Bucket *b = &sMeshBuckets[slot][material];
     if (b->order == BUCKET_UNDRAWN) {
-        b->order = orderFree ? BUCKET_REORDERED : BUCKET_AS_RECORDED;
-        if (orderFree) {
+        b->order = orderFree || b->alpha.mixed ? BUCKET_REORDERED : BUCKET_AS_RECORDED;
+        if (b->alpha.mixed) {
+            const uint32_t solid = b->alpha.solid * 3u;
+            uint16_t *recorded = malloc(d->indexCount * 2u * sizeof *recorded), *solidFirst = recorded + d->indexCount;
+            as_recorded(slot, g, material, recorded);
+            gxm_solid_first(recorded, d->indexCount / 3u, g->prelit, b->alpha.solid, solidFirst);
+            gxm_tipsify(solidFirst, b->alpha.solid, d->indices);
+            memcpy(d->indices + solid, solidFirst + solid, (d->indexCount - solid) * sizeof *solidFirst);
+            free(recorded);
+        } else if (orderFree) {
             uint16_t *recorded = malloc(d->indexCount * sizeof *recorded);
             as_recorded(slot, g, material, recorded);
             gxm_tipsify(recorded, d->indexCount / 3u, d->indices);
@@ -1669,6 +1686,23 @@ static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t materi
     d->indices = malloc(d->indexCount * sizeof *d->indices);
     as_recorded(slot, g, material, d->indices);
     d->heapIndices = 1;
+}
+
+/* A two-pass mesh draw whose bucket holds solid triangles (every fragment's alpha 1) and others becomes two draws: the solid ones opaque,
+ * with no test, so the GPU's hidden-surface removal can skip what they hide and what hides them; then the others, tested by their own
+ * alphas alone. The others keep RW's order. A solid triangle now comes before each of them: one behind it is hidden either way, and one in
+ * front blends over it, where RW's order, with the solid triangle later, blended over what was there before both. */
+static void split_solid(Draw *solid, const P4PktState *s, const GxmBucketAlpha *alpha)
+{
+    if (sDrawCount == MAX_DRAWS) fail("draw count", MAX_DRAWS);
+    Draw *others = &sDraws[sDrawCount++];
+    *others = *solid;
+    solid->indexCount = alpha->solid * 3u;
+    solid->alphaMin = 1.0f;
+    alpha_test(solid, s, 1.0f);
+    others->indices += solid->indexCount;
+    others->indexCount -= solid->indexCount;
+    alpha_test(others, s, (float)alpha->othersMost / 255.0f);
 }
 
 /* RW lights a geometry with rpGEOMETRYLIGHT (0x20) and normals (rpGEOMETRYNORMALS 0x10 and the array), as p4gl_atomic.c geometry_lit. */
@@ -1997,7 +2031,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     asset_used(slot);
 
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
-    Draw *d = new_draw(&m->state, MESH, g->prelitAlphaMin < 0.0f ? -1.0f : g->prelitAlphaMin * materialAlpha);
+    const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
+    Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, (float)alpha->most / 255.0f * materialAlpha);
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
     d->weights = h->boneCount == 0 ? 0u : (uint8_t)sMeshBucketBones[slot][m->materialIndex].weights;
@@ -2008,7 +2043,9 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->heapIndices = sMeshIndices[slot] == NULL;
     d->indexCount = indexCount;
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
-    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, order_free(d) || flat_shadow(d, &m->state, g->prelitAlphaMin));
+    const int split = !d->heapIndices && alpha->mixed && materialAlpha == 1.0f && d->testMode == ALPHA_TEST_TWO_PASS && d->textureOpaque &&
+                      d->blend == 1 && d->depthTest && d->depthWrite;
+    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, split || order_free(d) || flat_shadow(d, &m->state, alpha));
 
     memcpy(d->u, clip, 16 * sizeof(float));
     const float ka = mat ? mat->surface[0] : 1.0f, kd = mat ? mat->surface[2] : 1.0f;
@@ -2046,11 +2083,15 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
             memcpy(sBoxLast, d->box, sizeof sBoxLast);
         }
     }
-    if (mat == NULL) return 1;
+    if (mat == NULL) {
+        if (split) split_solid(d, &m->state, alpha);
+        return 1;
+    }
 
     /* RpMatFX, in p4gl_atomic.c's order: the dual pass (effects 4 and 6), then the environment pass (2). Both draw the same triangles
      * again with no alpha test and no DATE. */
     const Draw base = *d;
+    if (split) split_solid(d, &m->state, alpha);
     float untested; /* the extra passes draw with no alpha test */
     /* Each pass draws right after the base, testing depth. When the base is order-free and discards nothing, every pixel holds the depth of
      * the base's nearest triangle there, so only that triangle passes again: the pass's order cannot show either. */
@@ -2735,7 +2776,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         out[i].col[3] *= material[3];
         if (alphaMin >= 0.0f) alphaMin = out[i].col[3] >= 0.0f ? gxm_minf(alphaMin, out[i].col[3]) : -1.0f;
     }
-    Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin);
+    Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, 1.0f);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
     if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;
@@ -2774,7 +2815,7 @@ static void add_clear(const P4PktClear *c)
         if (c->flags & 2u) before->depthWrite = 1;
         return;
     }
-    Draw *d = new_draw(NULL, CLEAR, -1.0f);
+    Draw *d = new_draw(NULL, CLEAR, -1.0f, 1.0f);
     ImVertex *q = frame_alloc(4 * sizeof *q);
     const float xy[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
     for (int i = 0; i < 4; i++) {
@@ -2924,15 +2965,16 @@ static int asset_claim(uint32_t index)
 /* How the frame's alpha-tested draws are drawn: the failing half drawn again, a plain discard, or once with no test (alphatest.h's reasons). */
 static void say_alpha_tests(const char *who)
 {
-    unsigned twice = 0, discard = 0, cannotFail = 0, cannotMatter = 0;
+    unsigned twice = 0, discard = 0, cannotFail = 0, cannotMatter = 0, cannotPass = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         twice += sDraws[i].testMode == ALPHA_TEST_TWO_PASS;
         discard += sDraws[i].testMode == ALPHA_TEST_DISCARD;
         cannotFail += sDraws[i].onePass == ONE_PASS_CANNOT_FAIL;
         cannotMatter += sDraws[i].onePass == ONE_PASS_CANNOT_MATTER;
+        cannotPass += sDraws[i].onePass == ONE_PASS_CANNOT_PASS;
     }
-    say("%s: alpha test: %u draws drawn twice, %u discard, %u once as it cannot fail, %u once as it cannot matter\n", who, twice, discard, cannotFail,
-        cannotMatter);
+    say("%s: alpha test: %u draws drawn twice, %u discard, %u once as it cannot fail, %u once as it cannot matter, %u once as it cannot pass\n", who,
+        twice, discard, cannotFail, cannotMatter, cannotPass);
 }
 
 static int read_capture(const uint8_t *data, size_t size)
@@ -2997,18 +3039,6 @@ static int read_capture(const uint8_t *data, size_t size)
             out->boneIndices = array;
             array += g->boneIndexBytes;
             out->boneWeights = (const float *)array;
-            out->prelitAlphaMin = g->prelitBytes == 0 ? 1.0f : -1.0f;
-            if (g->prelitBytes != 0 && g->prelitBytes >= g->vertexCount * 4u) {
-                /* the alpha is a colour's top byte, so the least colour has the least alpha */
-                const uint32_t *colour = (const uint32_t *)out->prelit;
-                uint32x4_t low = vdupq_n_u32(~0u);
-                uint32_t i = 0;
-                for (; i + 4u <= g->vertexCount; i += 4u) low = vminq_u32(low, vld1q_u32(colour + i));
-                for (; i < g->vertexCount; i++) low = vminq_u32(low, vld1q_dup_u32(colour + i));
-                const uint32x2_t half = vmin_u32(vget_low_u32(low), vget_high_u32(low));
-                const uint8_t least = (uint8_t)(vget_lane_u32(vpmin_u32(half, half), 0) >> 24);
-                out->prelitAlphaMin = (float)least / 255.0f;
-            }
             first_use(FIRST_GEOMETRY, start);
             sFirst.geometryBytes += chunk->size;
             break;

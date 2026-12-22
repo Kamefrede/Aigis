@@ -235,10 +235,8 @@ class Geometry:
         self.boneWeights = a
         self.data = data
         self.lit = (self.flags & 0x30) == 0x30 and normalBytes != 0  # gxm.c geometry_lit
-        self.prelit_alpha_min = 1.0 if self.prelitBytes == 0 else -1.0
-        if self.prelitBytes != 0 and self.prelitBytes >= self.vertexCount * 4:
-            self.prelit_alpha_min = f32(min(data[self.prelit + i * 4 + 3] for i in range(self.vertexCount)) / 255.0)
         self.buckets = None
+        self.bucket_alphas = {}
         self.bone_bounds = {}  # bone_bounds per bucket, None for every vertex
 
     def bucket(self, material):
@@ -254,6 +252,18 @@ class Geometry:
                 b = mat if 0 <= mat < self.materialCount else self.materialCount
                 self.buckets[b].append((v0, v1, v2))
         return self.buckets[material] if material < len(self.buckets) else []
+
+    def alphas(self, material):
+        """indices.h gxm_bucket_alpha: (the least vertex alpha, the most, the bucket's solid triangles, the others, the others' most). A solid
+        triangle has 255 at its three vertices, so alpha 1 at every fragment."""
+        if material not in self.bucket_alphas:
+            tris = self.bucket(material)
+            alpha = [[self.data[self.prelit + v * 4 + 3] if self.prelitBytes else 255 for v in t] for t in tris]
+            solid = [t for t, a in zip(tris, alpha) if min(a) == 255]
+            others = [t for t, a in zip(tris, alpha) if min(a) < 255]
+            most = max((max(a) for a in alpha if min(a) < 255), default=0)
+            self.bucket_alphas[material] = (min(map(min, alpha)), max(map(max, alpha)), solid, others, most)
+        return self.bucket_alphas[material]
 
     def bucket_box(self, material):
         """gxm.c mesh_index_block: the geometry-space box (lo, hi) of the bucket's vertices."""
@@ -301,10 +311,13 @@ class Draw:
         self.fix = 1.0
         self.test1 = 0
         self.alpha_min = -1.0
+        self.alpha_max = 1.0  # the largest vertex alpha a fragment of a mesh can have, 1 for any other draw
         self.cull = 0         # 0 none, 2 cull GL back faces, 3 cull GL front faces
         self.triangles = []   # screen triangles: (x0, y0, z0, x1, y1, z1, x2, y2, z2), GL winding sign kept by vertex order
         self.indices = 0      # indices the GPU walks per pass
         self.vertices = 0     # distinct vertices the GPU shades per pass (mesh: the bucket's; Im: the vertex count)
+        self.parts = None     # mesh of a bucket with solid triangles and others: split_solid's two draws
+        self.mixed = None     # the same bucket's (solid triangles, others)
         self.tris = None      # mesh: the bucket's triangles (vertex index triples) in RW's order
         self.walk = None      # mesh: the same in the order the GPU walks them (walk_buckets)
         self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
@@ -342,7 +355,7 @@ def gs_alpha(a):
     return math.floor(f32(f32(a * 128.0) + 1.0 / 256.0))
 
 
-def alpha_test_main(test1, depth_write, alpha_min):
+def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
     """alphatest.h gxm_alpha_test, in float32: (mode, onePass, noDepthWrite). mode 0 off, 1 two-pass, 2 discard."""
     margin = f32(2.0 / 255.0 / 16.0)
     if test1 & 1 == 0:
@@ -360,6 +373,8 @@ def alpha_test_main(test1, depth_write, alpha_min):
         one = 1
     elif mode == 1 and not depth_write and afail == 1:
         one = 2
+    elif afail == 1 and alpha_max <= f32((2.0 if least > 128 else f32(level - margin)) - f32(margin / 2.0)):
+        return 0, 3, 1
     return (0 if one else mode), one, 0
 
 
@@ -468,7 +483,7 @@ class Capture:
                 self._add_mesh(body, cam, clip, cur, slot_of, assets, material, palette_cache)
                 material = None
         self.draws = self.recorded = [d for d in self.draws if d.target >= 0]
-        for d in self.recorded:
+        for d in [p for d in self.recorded for p in [d] + (d.parts or [])]:
             d.recorded_depth_write = d.depthWrite  # depth_reads drops the dead ones at main
 
     # -- draws, as gxm.c new_draw / add_im / add_mesh / add_clear build them
@@ -627,6 +642,20 @@ class Capture:
         every = (t & 1) == 0 or (((t >> 1) & 7) == 0 and ((t >> 12) & 3) == 1)
         return (s.alpha1 & 0xFF) == 0x58 and every and s.frameMask == 0
 
+    def _split_solid(self, d, material_alpha, others_most, projected):
+        """gxm.c split_solid: the draw as its solid triangles, then its others, when their bucket has both; None when main draws it whole."""
+        if material_alpha != 1.0 or not d.texture_opaque or d.date or d.blend != 1 or not (d.depthTest and d.depthWrite) or \
+           alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 1:
+            return None
+        parts = []
+        for tris, least, most, what in zip(d.mixed, (1.0, d.alpha_min), (1.0, f32(others_most / 255.0)), ("solid", "others")):
+            idx = [i for t in tris for i in t]
+            p = with_triangles(d, triangles_from(4, idx, projected, self.targets.get(d.target, (WIDTH, HEIGHT)), d.cull), d.label + " " + what)
+            p.tris, p.mixed, p.alpha_min, p.alpha_max = tris, None, least, most
+            p.indices, p.vertices = len(idx), len(set(idx))
+            parts.append(p)
+        return parts
+
     def _add_mesh(self, at, cam, clip, target, slot_of, assets, material, palette_cache):
         data = self.data
         s = State(data, at)
@@ -643,10 +672,12 @@ class Capture:
         if clip is None:
             return
         material_alpha = (s.materialColour >> 24) / 255.0
-        vmin = -1.0 if g.prelit_alpha_min < 0.0 else f32(g.prelit_alpha_min * f32(material_alpha))
+        least, most, solid, others, others_most = g.alphas(material_index)
+        vmin = f32(f32(least / 255.0) * f32(material_alpha))
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
-        d.one_black = g.prelit_alpha_min == 1.0 and s.materialColour & 0xffffff == 0
+        d.alpha_max = f32(f32(most / 255.0) * f32(material_alpha))
+        d.one_black = least == 255 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
         prelit_unlit = g.prelitBytes != 0 and not g.lit
         skin = 0 if g.boneCount == 0 else MV_SKINNED | (bone_bounds(g, material_index)[3] - 1) << MV_WEIGHTS_SHIFT
@@ -670,6 +701,9 @@ class Capture:
         d.tris = tris
         d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
         d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
+        if solid and others:
+            d.mixed = (solid, others)
+            d.parts = self._split_solid(d, material_alpha, others_most, projected)
         self.draws.append(d)
         if material is None:
             return
@@ -1169,7 +1203,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None. The cells
     are those above the draw's dead level (dead_alpha of its largest vertex alpha, `alpha` per vertex), none when every texel is at or under
     it; with any_alpha, those above 0."""
-    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     if prim != 4 or main_blend(d) not in (1, 2, 4) or mode != 0 or (d.depthWrite and not no_depth_write) or d.date or not d.mask_all \
             or r is None:
         return None
@@ -1316,7 +1350,7 @@ def cut_pairs(cap):
     def plain(d):
         if d.kind != IM2D or d.date or d.feedback or d.screen_uv is None or not 0 < len(d.corners) <= CLIP_TRIANGLES:
             return False
-        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
         return mode == 0 and (no_depth_write or not d.depthWrite)
     for a, b in zip(cap.draws, cap.draws[1:]):
         if not (plain(a) and not a.mask_all and plain(b) and b.blend in (5, 6, 7) and a.target == b.target and a.depthTest == b.depthTest
@@ -1352,7 +1386,7 @@ def corner_triangles(d, size):
     stencil cut, each triangle's (missing corner, its diagonal's ends) when every one has its vertices at or beyond three target corners;
     [] for any other draw."""
     if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or not 0 < len(d.triangles) <= 2 or \
-            alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0] != 0:
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0:
         return []
     w, h = size
     out = []
@@ -1373,7 +1407,7 @@ def rect_pixels(d, size):
     """gxm.c rect_pixels (cover.h gxm_rect_pixels): for a draw corner_triangles would take whose two triangles make an axis-aligned
     rectangle, sharing its diagonal vertex for vertex, the pixel box (x0, y0, x1, y1) of the pixels whose centres lie inside it by 1/64 of
     a pixel or more, cut to the target; None for any other draw."""
-    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0] != 0 \
+    if d.kind != IM2D or d.date or d.feedback or d.cut or d.depthTest or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] != 0 \
             or d.im_order is None:
         return None
     prim, idx, pos = d.im_order
@@ -1434,7 +1468,7 @@ def drop_unseen(d):
     (d.seen): one whose three vertices have alpha 0 changes none under blends 1, 2 and 4, one whose three have colour 0 (fog off) none under
     2, 3, 4 and 9."""
     d.seen = None
-    no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[2] if not d.date else 0
+    no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2] if not d.date else 0
     if d.im_list is None or (d.depthWrite and not no_depth_write) or d.date or d.feedback or d.cut:
         return
     by_alpha, by_colour = d.blend in (1, 2, 4), d.blend in (2, 3, 4, 9) and not d.fog
@@ -1508,7 +1542,7 @@ def alpha_reads(cap):
             # gxm.c alpha_reads: an Im2D draw whose alpha a later draw reads is drawn uncut
             d.cells = None
         d.restore = d.cells is not None and not empty
-        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if d.kind != CLEAR else (0, 0, 0)
+        mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
                 and not d.cut and not stamp:
@@ -1615,8 +1649,8 @@ def order_free(d):
     if d.kind != MESH or d.date:
         return False
     if d.extra is not None:
-        return order_free(d.base) and alpha_test_main(d.base.test1, d.base.depthWrite, d.base.alpha_min)[0] == 0
-    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+        return order_free(d.base) and alpha_test_main(d.base.test1, d.base.depthWrite, d.base.alpha_min, d.base.alpha_max)[0] == 0
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     opaque = d.blend == 0 or d.blend == 1 and d.alpha_min >= 1.0
     return opaque and bool(d.depthTest) and bool(d.depthWrite) and not no_depth_write and mode != 1
 
@@ -1673,7 +1707,7 @@ def tipsify(tris, k=VERTEX_CACHE):
 def walk_buckets(cap, as_of):
     """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a bucket's first draw keeps
     its RW order, or reorders it (tipsify) when its order cannot show (order_free,
-    flat_shadow); a later draw walks the reordered triangles only when its order cannot show either."""
+    flat_shadow), its solid triangles first when it has others too; a later draw walks the reordered triangles only when its order cannot show either."""
     reordered = {}
     for d in cap.draws:
         if d.kind != MESH or d.tris is None:
@@ -1683,7 +1717,7 @@ def walk_buckets(cap, as_of):
             continue
         free = order_free(d) or flat_shadow(d)
         if id(d.tris) not in reordered:
-            reordered[id(d.tris)] = tipsify(d.tris) if free else None
+            reordered[id(d.tris)] = tipsify(d.mixed[0]) + d.mixed[1] if d.mixed else tipsify(d.tris) if free else None
         if free and reordered[id(d.tris)] is not None:
             d.walk = reordered[id(d.tris)]
 
@@ -1691,7 +1725,7 @@ def walk_buckets(cap, as_of):
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
     program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has)."""
-    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+    mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     if d.kind != IM3D or d.im_list is None or d.blend != 1 or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
@@ -1836,7 +1870,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         haze = MAIN_HAZE if as_of == "main" else 0
     bench = bench or {}
     features = None
-    cap.draws = [d for d in cap.recorded if not (as_of == "main" and d.culled)]
+    cap.draws = cap.recorded
+    if as_of == "main":
+        cap.draws = [p for d in cap.recorded if not d.culled for p in d.parts or [d]]
     for d in cap.draws:
         d.blend = main_blend(d) if as_of == "main" else d.recorded_blend
         d.depthWrite = d.recorded_depth_write
@@ -1995,7 +2031,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             depth_write = 0 if nodw else d.depthWrite
             program = "uber"
         else:
-            mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min) if not d.date and d.extra is None else (0, 0, 0)
+            mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if not d.date and d.extra is None else (0, 0, 0)
             depth_write = 0 if nodw else d.depthWrite
             program, features = "fp", (d.textured, mode != 0, d.fog, d.fix != 1.0)
         if not d.date:
@@ -2103,7 +2139,7 @@ def main_blend(d):
     Cd with every fragment's As 1 and no test. An RpMatFX pass keeps its own blend."""
     if d.extra is not None or d.kind == CLEAR:
         return d.recorded_blend
-    mode = 0 if d.date else alpha_test_main(d.test1, d.depthWrite, d.alpha_min)[0]
+    mode = 0 if d.date else alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0]
     if d.mask_alpha or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
         return 0
     return d.recorded_blend
@@ -2535,16 +2571,17 @@ def calibrate_scenes(params, scale):
 
 def apply_alpha_counts(cap):
     """Single-pass counts at main, as gxm.c say_alpha_tests prints them (for checking against a replay log)."""
-    twice = discard = cannot_fail = cannot_matter = 0
+    twice = discard = cannot_fail = cannot_matter = cannot_pass = 0
     for d in cap.draws:
         if d.kind == CLEAR or d.date or d.extra:
             continue
-        mode, one, _ = alpha_test_main(d.test1, d.depthWrite, d.alpha_min)
+        mode, one, _ = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
         twice += mode == 1
         discard += mode == 2
         cannot_fail += one == 1
         cannot_matter += one == 2
-    return twice, discard, cannot_fail, cannot_matter
+        cannot_pass += one == 3
+    return twice, discard, cannot_fail, cannot_matter, cannot_pass
 
 
 # ---- Report ------------------------------------------------------------------------------------------------------------------------------
@@ -2556,11 +2593,11 @@ def report(path, as_of, params, scale, top, fuse="main", haze="main", haze_fused
         haze = MAIN_HAZE if as_of == "main" else 0
     cap, passes, c = predict(path, as_of, params, scale, fuse, haze, haze_fused)
     v, f, targets = totals(c)
-    tw, dc, cf, cm = apply_alpha_counts(cap)
+    tw, dc, cf, cm, cp = apply_alpha_counts(cap)
     fused = sum(d.fused for d in cap.draws) // 2
     print(f"{cap.path.name} (flip {cap.flip}) as of {as_of}" + (f", {fused} stamp and layer pairs fused ({fuse})" if fuse else "") +
           (f" with the haze at 1/{haze} size" if haze else "") + ":")
-    print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter")
+    print(f"  alpha test at main: {tw} twice, {dc} discard, {cf} once as it cannot fail, {cm} once as it cannot matter, {cp} once as it cannot pass")
     print(f"  main scene: vertex {v:.1f} ms + fragment {f:.1f} ms = {v + f:.1f} ms (the perf line's gpu at c0f545a)")
     print(f"  target scenes ({len(c) - 1}): {targets:.1f} ms; with them {v + f + targets:.1f} ms (GPU time per frame with frames in flight)")
     rows = [r for t in c for r in c[t][2]]
