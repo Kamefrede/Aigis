@@ -1,0 +1,260 @@
+/* testpair.h: a mesh whose alpha test's failing fragments still write colour (ALPHA_TEST_TWO_PASS, FB_ONLY) in fewer and cheaper passes
+ * than a passing half with depth and a failing half without, each shading every pixel with a discard.
+ *
+ * By triangle: where every texel in reach of a triangle passes, it is one draw with no test, writing depth; where every one fails, one
+ * draw writing none. By group: a run of triangles none of which can hide a later one of the run gives every fragment the depth test it had
+ * from the depth before the run, so its colour is one draw with no test and no depth write, and its depth comes after: the triangles that
+ * pass by the ISP alone, the tested ones by a program that writes no colour. The groups follow the bucket's order, so between groups
+ * nothing changes.
+ *
+ * Triangle T cannot hide the later triangle L, seen from the eye, when L lies wholly on the eye's side of T's plane, or T wholly beyond L's:
+ * where a pixel's ray meets both, L is the nearer. Each is a fact of the geometry but for the side of the plane the eye is on, so four bits
+ * a pair are kept (GxmPairHides) and the frame reads those of its eye. Two triangles of one plane that overlap have none of the four. */
+#ifndef P3_GXM_TESTPAIR_H
+#define P3_GXM_TESTPAIR_H
+
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "alphatest.h"
+
+#define GXM_PAIR_TRIANGLES 256u /* the most a bucket has for its pairs to be kept: 32 KB of bits */
+#define GXM_PAIR_WORDS (GXM_PAIR_TRIANGLES / 32u)
+#define GXM_PAIR_GROUPS 48u /* more and the mesh stays a pair of passes: each group is up to three draws */
+#define GXM_PAIR_DRAW_PIXELS 2048.0f /* a draw more costs the vertex phase 2 us and the render thread as much again: this many pixels' saving */
+#define GXM_PAIR_FLAT 1e-5f /* of the bucket's size: how far off a plane a corner still lies on it */
+
+enum { GXM_PAIR_TESTED, GXM_PAIR_PASSES, GXM_PAIR_FAILS };      /* a triangle's fragments, and a group of one kind alone */
+enum { GXM_PAIR_APART = 3, GXM_PAIR_BOTH };                     /* a group: colour once, then depth; or the two halves */
+enum { GXM_PAIR_NEAR_FRONT, GXM_PAIR_NEAR_BACK, GXM_PAIR_FAR_FRONT, GXM_PAIR_FAR_BACK, GXM_PAIR_FACTS };
+
+typedef struct {
+    uint32_t triangles, words;
+    float (*plane)[4]; /* per triangle, its normal and offset; a normal of 0 has no area */
+    uint32_t *clear;   /* per later triangle, per fact, a bit for each earlier one it shows cannot hide it */
+} GxmPairHides;
+
+typedef struct {
+    uint32_t first, end; /* triangles */
+    uint8_t kind;
+} GxmPairGroup;
+
+/* The least and the most texel alpha a sample at uv within the box of three corners can read, wrapped, filtered or not. */
+static inline void gxm_pair_texels(const uint8_t *alpha, int w, int h, const float *a, const float *b, const float *c, uint8_t range[2])
+{
+    const float *uv[3] = {a, b, c};
+    const int size[2] = {w, h};
+    int from[2], count[2];
+    for (int k = 0; k < 2; k++) {
+        const float lo = fminf(uv[0][k], fminf(uv[1][k], uv[2][k])) * (float)size[k], hi = fmaxf(uv[0][k], fmaxf(uv[1][k], uv[2][k])) * (float)size[k];
+        from[k] = 0;
+        count[k] = size[k];
+        if (!(lo > -1e6f && hi < 1e6f) || hi - lo > (float)size[k]) continue;
+        const int first = (int)floorf(lo - 0.5625f), last = (int)floorf(hi - 0.4375f) + 1;
+        if (last - first + 1 >= size[k]) continue;
+        from[k] = ((first % size[k]) + size[k]) % size[k];
+        count[k] = last - first + 1;
+    }
+    range[0] = 255;
+    range[1] = 0;
+    for (int y = 0; y < count[1]; y++) {
+        const uint8_t *row = alpha + (from[1] + y) % h * w;
+        for (int x = 0; x < count[0]; x++) {
+            const uint8_t texel = row[(from[0] + x) % w];
+            if (texel < range[0]) range[0] = texel;
+            if (texel > range[1]) range[1] = texel;
+        }
+        if (range[0] == 0 && range[1] == 255) return;
+    }
+}
+
+/* What the test does to every fragment whose texel alpha is in range[0] to range[1] and vertex alpha in range[2] to range[3], 0 to 255, its
+ * material's alpha 0 to 1. */
+static inline uint8_t gxm_pair_class(uint32_t test1, const uint8_t range[4], float material)
+{
+    const GxmAlphaTest t = gxm_alpha_test(test1, 1, (float)range[0] / 255.0f * ((float)range[2] / 255.0f * material),
+                                          (float)range[1] / 255.0f * ((float)range[3] / 255.0f * material));
+    return t.onePass == ONE_PASS_CANNOT_FAIL ? GXM_PAIR_PASSES : t.onePass == ONE_PASS_CANNOT_PASS ? GXM_PAIR_FAILS : GXM_PAIR_TESTED;
+}
+
+static inline float gxm_pair_side(const float plane[4], const float *p) { return plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3]; }
+
+/* Two triangles of one plane share no area: a side of one has the other wholly beyond it. */
+static inline int gxm_pair_apart(const float *a[3], const float *b[3], const float normal[3], float flat)
+{
+    for (int turn = 0; turn < 2; turn++) {
+        const float **t = turn ? b : a, **o = turn ? a : b;
+        for (int k = 0; k < 3; k++) {
+            const float *p = t[k], *q = t[(k + 1) % 3], *r = t[(k + 2) % 3];
+            const float d[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+            float n[3] = {d[1] * normal[2] - d[2] * normal[1], d[2] * normal[0] - d[0] * normal[2], d[0] * normal[1] - d[1] * normal[0]};
+            const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (length == 0.0f) return 0;
+            const float own = n[0] * (r[0] - p[0]) + n[1] * (r[1] - p[1]) + n[2] * (r[2] - p[2]), sign = own > 0.0f ? 1.0f : -1.0f;
+            int beyond = 1;
+            for (int c = 0; c < 3; c++)
+                beyond &= sign * (n[0] * (o[c][0] - p[0]) + n[1] * (o[c][1] - p[1]) + n[2] * (o[c][2] - p[2])) <= flat * length;
+            if (beyond) return 1;
+        }
+    }
+    return 0;
+}
+
+/* The facts of a bucket's triangles in the order they are drawn; its arrays are one block at `plane`, freed with free(). triangles 0:
+ * too many, or no memory. */
+static inline GxmPairHides gxm_pair_hides(const uint16_t *index, uint32_t triangles, const float *positions)
+{
+    GxmPairHides h = {0};
+    if (triangles == 0 || triangles > GXM_PAIR_TRIANGLES) return h;
+    const uint32_t words = (triangles + 31u) / 32u;
+    h.plane = calloc(triangles, sizeof *h.plane + GXM_PAIR_FACTS * words * sizeof *h.clear);
+    if (h.plane == NULL) return h;
+    h.clear = (uint32_t *)(h.plane + triangles);
+    h.triangles = triangles;
+    h.words = words;
+    float lo[3], hi[3], size = 0.0f;
+    memcpy(lo, positions + index[0] * 3u, sizeof lo);
+    memcpy(hi, lo, sizeof hi);
+    for (uint32_t i = 0; i < triangles * 3u; i++)
+        for (int c = 0; c < 3; c++) {
+            lo[c] = fminf(lo[c], positions[index[i] * 3u + (uint32_t)c]);
+            hi[c] = fmaxf(hi[c], positions[index[i] * 3u + (uint32_t)c]);
+        }
+    for (int c = 0; c < 3; c++) size = fmaxf(size, hi[c] - lo[c]);
+    const float flat = size * GXM_PAIR_FLAT;
+    for (uint32_t t = 0; t < triangles; t++) {
+        const float *a = positions + index[t * 3u] * 3u, *b = positions + index[t * 3u + 1u] * 3u, *c = positions + index[t * 3u + 2u] * 3u;
+        const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const float n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+        const float length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (length == 0.0f) continue;
+        for (int k = 0; k < 3; k++) h.plane[t][k] = n[k] / length;
+        h.plane[t][3] = -(h.plane[t][0] * a[0] + h.plane[t][1] * a[1] + h.plane[t][2] * a[2]);
+    }
+    for (uint32_t l = 1; l < triangles; l++) {
+        const float *later[3] = {positions + index[l * 3u] * 3u, positions + index[l * 3u + 1u] * 3u, positions + index[l * 3u + 2u] * 3u};
+        uint32_t *clear = h.clear + l * GXM_PAIR_FACTS * words;
+        for (uint32_t t = 0; t < l; t++) {
+            const float *earlier[3] = {positions + index[t * 3u] * 3u, positions + index[t * 3u + 1u] * 3u, positions + index[t * 3u + 2u] * 3u};
+            float least[2] = {INFINITY, INFINITY}, most[2] = {-INFINITY, -INFINITY}; /* L's corners off T's plane, T's off L's */
+            for (int c = 0; c < 3; c++) {
+                const float off[2] = {gxm_pair_side(h.plane[t], later[c]), gxm_pair_side(h.plane[l], earlier[c])};
+                for (int k = 0; k < 2; k++) {
+                    least[k] = fminf(least[k], off[k]);
+                    most[k] = fmaxf(most[k], off[k]);
+                }
+            }
+            const int facts[GXM_PAIR_FACTS] = {least[0] >= -flat, most[0] <= flat, most[1] <= flat, least[1] >= -flat};
+            const int coplanar = (facts[0] && facts[1]) || (facts[2] && facts[3]);
+            if (coplanar && !gxm_pair_apart(earlier, later, h.plane[t], flat)) continue;
+            for (int f = 0; f < GXM_PAIR_FACTS; f++)
+                if (facts[f]) clear[(uint32_t)f * words + t / 32u] |= 1u << (t % 32u);
+        }
+    }
+    return h;
+}
+
+/* The eye of a clip matrix (rows x, y, z, w over a point's x, y, z, 1), where x, y and w are 0; *turn the sign of a triangle's winding on
+ * the screen (counter-clockwise with y up is 1) seen from the front of its plane. 0 for a projection with no eye. */
+static inline int gxm_pair_eye(const float clip[4][4], float eye[3], int *turn)
+{
+    const float *x = clip[0], *y = clip[1], *w = clip[3];
+    const float yw[3] = {y[1] * w[2] - y[2] * w[1], y[2] * w[0] - y[0] * w[2], y[0] * w[1] - y[1] * w[0]};
+    const float wx[3] = {w[1] * x[2] - w[2] * x[1], w[2] * x[0] - w[0] * x[2], w[0] * x[1] - w[1] * x[0]};
+    const float xy[3] = {x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]};
+    const float det = x[0] * yw[0] + x[1] * yw[1] + x[2] * yw[2];
+    const float lengths = sqrtf((x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) * (y[0] * y[0] + y[1] * y[1] + y[2] * y[2]) * (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]));
+    if (!(fabsf(det) > 1e-4f * lengths)) return 0;
+    for (int c = 0; c < 3; c++) eye[c] = -(x[3] * yw[c] + y[3] * wx[c] + w[3] * xy[c]) / det;
+    *turn = det < 0.0f ? 1 : -1;
+    return 1;
+}
+
+/* The bucket's groups for this eye, into group; 0 when more than GXM_PAIR_GROUPS. `kind` is each triangle's class (NULL: all tested), hides
+ * NULL (or eye NULL) when nothing shows what hides what: then only triangles of one class share a group. drawn: the winding, times `turn`,
+ * the culling keeps, 0 both. */
+static inline uint32_t gxm_pair_groups(const GxmPairHides *hides, const uint8_t *kind, uint32_t triangles, const float *eye, int turn, int drawn,
+                                       GxmPairGroup group[GXM_PAIR_GROUPS])
+{
+    const int proven = hides != NULL && hides->triangles == triangles && eye != NULL;
+    uint32_t front[GXM_PAIR_WORDS] = {0}, writes[GXM_PAIR_WORDS] = {0}, count = 0;
+    int open = 1;
+    for (uint32_t t = 0; t < triangles; t++) {
+        const uint8_t own = kind != NULL ? kind[t] : GXM_PAIR_TESTED;
+        int seen = 1, inFront = 0;
+        if (proven) {
+            inFront = gxm_pair_side(hides->plane[t], eye) > 0.0f;
+            if (inFront) front[t / 32u] |= 1u << (t % 32u);
+            const float *n = hides->plane[t];
+            seen = (n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f) && (drawn == 0 || (inFront ? turn : -turn) == drawn);
+        }
+        GxmPairGroup *g = count != 0 ? &group[count - 1u] : NULL;
+        uint32_t hidden = 0;
+        if (seen && proven && g != NULL) {
+            const uint32_t *nearFront = hides->clear + t * GXM_PAIR_FACTS * hides->words, *nearBack = nearFront + hides->words;
+            const uint32_t *far = nearFront + (inFront ? GXM_PAIR_FAR_FRONT : GXM_PAIR_FAR_BACK) * hides->words;
+            for (uint32_t k = 0; k < hides->words; k++)
+                hidden |= writes[k] & ~((front[k] & nearFront[k]) | (~front[k] & nearBack[k]) | far[k]);
+        }
+        const int alike = g != NULL && g->kind == own;
+        const int joins = g != NULL && (!seen || alike || g->kind == GXM_PAIR_BOTH + own || (proven && open && hidden == 0));
+        open &= hidden == 0; /* depth after colour still holds for the group; one of a kind alone does without */
+        if (!joins) {
+            if (count == GXM_PAIR_GROUPS) return 0;
+            g = &group[count++];
+            *g = (GxmPairGroup){t, t, own == GXM_PAIR_TESTED ? (proven ? GXM_PAIR_APART : GXM_PAIR_BOTH) : own};
+            memset(writes, 0, sizeof writes);
+            open = 1;
+        }
+        if (seen && proven && own != g->kind) g->kind = GXM_PAIR_APART;
+        g->end = t + 1u;
+        if (seen && proven && own != GXM_PAIR_FAILS) writes[t / 32u] |= 1u << (t % 32u);
+    }
+    return count;
+}
+
+/* The groups save more than their draws over the pair's two cost: the pixels of the groups that are no pair, a triangle's at most its box's
+ * on a width x height target, against GXM_PAIR_DRAW_PIXELS for each. */
+static inline int gxm_pair_worth(const GxmPairGroup *group, uint32_t groups, const uint8_t *kind, const uint16_t *index, const float *positions,
+                                 const float clip[4][4], float width, float height)
+{
+    uint32_t draws = 0;
+    for (uint32_t k = 0; k < groups; k++) {
+        uint32_t has[3] = {0, 0, 0};
+        for (uint32_t t = group[k].first; t < group[k].end; t++) has[kind[t]] = 1;
+        draws += group[k].kind == GXM_PAIR_BOTH ? 2u : group[k].kind == GXM_PAIR_APART ? 1u + has[GXM_PAIR_PASSES] + has[GXM_PAIR_TESTED] : 1u;
+    }
+    if (draws <= 2u) return 1;
+    const float needs = (float)(draws - 2u) * GXM_PAIR_DRAW_PIXELS;
+    float area = 0.0f;
+    for (uint32_t k = 0; k < groups; k++) {
+        if (group[k].kind == GXM_PAIR_BOTH) continue;
+        for (uint32_t t = group[k].first; t < group[k].end; t++) {
+            float at[3][2], lo[2] = {width, height}, hi[2] = {0.0f, 0.0f};
+            int behind = 0;
+            for (uint32_t c = 0; c < 3u; c++) {
+                const float *p = positions + index[t * 3u + c] * 3u;
+                float v[4];
+                for (int r = 0; r < 4; r++) v[r] = clip[r][0] * p[0] + clip[r][1] * p[1] + clip[r][2] * p[2] + clip[r][3];
+                behind |= !(v[3] > 0.0f) || v[2] < -v[3];
+                if (behind) break;
+                at[c][0] = (v[0] / v[3] + 1.0f) * 0.5f * width;
+                at[c][1] = (1.0f - v[1] / v[3]) * 0.5f * height;
+                for (int a = 0; a < 2; a++) {
+                    lo[a] = fminf(lo[a], at[c][a]);
+                    hi[a] = fmaxf(hi[a], at[c][a]);
+                }
+            }
+            if (behind) continue;
+            const float box = fmaxf(fminf(hi[0], width) - fmaxf(lo[0], 0.0f), 0.0f) * fmaxf(fminf(hi[1], height) - fmaxf(lo[1], 0.0f), 0.0f);
+            const float whole = 0.5f * fabsf((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1]));
+            area += fminf(whole, box);
+            if (area >= needs) return 1;
+        }
+    }
+    return 0;
+}
+
+#endif

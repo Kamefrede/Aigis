@@ -313,6 +313,8 @@ class Geometry:
         self.bucket_alphas = {}
         self.bone_bounds = {}  # bone_bounds per bucket, None for every vertex
         self.fog_bends = {}
+        self.pairs = {}  # split_pair's classes and facts
+        self.uvs = self.positions + positionBytes + normalBytes if uvBytes else None
         self.normals = self.positions + positionBytes if normalBytes else None
 
     def bucket(self, material):
@@ -494,6 +496,7 @@ class Draw:
         self.map = None       # gxm.c Draw.map: the triangles (clip positions, UVs) of an Im3D draw showing a camera texture whose edge has alpha 0
         self.map_box = None   # gxm.c Draw.mapBox, once no later draw reads its alpha
         self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
+        self.pair_source = None  # mesh: what split_pair reads: (geometry, bones, clip, raster, wrapped, material alpha, UVs as recorded)
         self.ray_source = self.ray_cut = None  # mesh: what cut_rays reads; its (screen triangles, index triples) when cut
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
@@ -915,6 +918,9 @@ class Capture:
         d.vertices = len(set(idx))
         d.tris = tris
         d.ray_source = (g, projected, assets.get(slot_of(s.texture)) if d.textured else None, material)
+        uv_moves = struct.unpack_from("<6f", data, material + 24) if material is not None else (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        d.pair_source = (g, bones, clip, assets.get(slot_of(s.texture)) if d.textured else None, s.addressU < 2 and s.addressV < 2, material_alpha,
+                         uv_moves == (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
         d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
         d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
         if solid and others:
@@ -2317,6 +2323,233 @@ def walk_buckets(cap, as_of, entry=False):
         d.walk = reordered[id(d.tris)]
 
 
+# ---- A two-pass test by triangle (testpair.h, gxm.c test_pairs) ------------------------------------------------------------------------------
+
+PAIR_TRIANGLES = 256
+PAIR_GROUPS = 48
+PAIR_DRAW_PIXELS = 2048.0
+PAIR_FLAT = 1e-5
+PAIR_TESTED, PAIR_PASSES, PAIR_FAILS, PAIR_APART, PAIR_BOTH = range(5)
+
+
+def texel_alphas(data, r):
+    """gxm.c alpha_plane: (width, rows of doubled texel alphas) of a P8 or P4 raster with alpha facts, else None."""
+    if not hasattr(r, "texel_alphas"):
+        r.texel_alphas = None
+        depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+        if r.has_texture and not r.target and not r.frame and depth in (4, 8) and r.width % 16 == 0:
+            alpha = []
+            for i in range(256 if depth == 8 else 16):
+                src = ((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i
+                alpha.append(min(255, 2 * data[r.palette + src * 4 + 3]) if data[r.palette + src * 4 + 3] < 128 else 255)
+            table = bytes(alpha) if depth == 8 else None
+            rows = []
+            for y in range(r.height):
+                row = data[r.pixels + y * r.stride:r.pixels + y * r.stride + (r.width if depth == 8 else r.width // 2)]
+                rows.append(bytes(row).translate(table) if table else bytes(alpha[k] for b in row for k in (b & 15, b >> 4)))
+            r.texel_alphas = rows
+    return r.texel_alphas
+
+
+def pair_texels(rows, corners):
+    """testpair.h gxm_pair_texels."""
+    spans = []
+    for k, size in ((0, len(rows[0])), (1, len(rows))):
+        lo, hi = min(c[k] for c in corners) * size, max(c[k] for c in corners) * size
+        first, last = 0, size - 1
+        if -1e6 < lo and hi < 1e6 and hi - lo <= size:
+            a, b = math.floor(lo - 0.5625), math.floor(hi - 0.4375) + 1
+            if b - a + 1 < size:
+                first, last = a % size, a % size + b - a
+        spans.append((first, last + 1))
+    (x0, x1), (y0, y1) = spans
+    least, most = 255, 0
+    for y in range(y0, y1):
+        row = rows[y % len(rows)]
+        part = (row + row)[x0:x1]
+        least, most = min(least, min(part)), max(most, max(part))
+        if least == 0 and most == 255:
+            break
+    return least, most
+
+
+def pair_apart(a, b, normal, flat):
+    """testpair.h gxm_pair_apart."""
+    for t, o in ((a, b), (b, a)):
+        for k in range(3):
+            p, q, r = t[k], t[(k + 1) % 3], t[(k + 2) % 3]
+            d = [q[c] - p[c] for c in range(3)]
+            n = (d[1] * normal[2] - d[2] * normal[1], d[2] * normal[0] - d[0] * normal[2], d[0] * normal[1] - d[1] * normal[0])
+            length = math.sqrt(sum(c * c for c in n))
+            if length == 0.0:
+                return False
+            sign = 1.0 if sum(n[c] * (r[c] - p[c]) for c in range(3)) > 0.0 else -1.0
+            if all(sign * sum(n[c] * (v[c] - p[c]) for c in range(3)) <= flat * length for v in o):
+                return True
+    return False
+
+
+def pair_hides(tris, pos):
+    """testpair.h gxm_pair_hides: (planes, per later triangle its four facts as bit masks of earlier ones), or None."""
+    if not 0 < len(tris) <= PAIR_TRIANGLES:
+        return None
+    used = [pos[v] for t in tris for v in t]
+    flat = max(max(p[c] for p in used) - min(p[c] for p in used) for c in range(3)) * PAIR_FLAT
+    planes = []
+    for t in tris:
+        a, b, c = (pos[v] for v in t)
+        u, v = [b[k] - a[k] for k in range(3)], [c[k] - a[k] for k in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        length = math.sqrt(sum(k * k for k in n))
+        n = tuple(k / length for k in n) if length else (0.0, 0.0, 0.0)
+        planes.append(n + (-sum(n[k] * a[k] for k in range(3)),))
+    clear = []
+    for l, tl in enumerate(tris):
+        later, (lx, ly, lz, lw) = [pos[v] for v in tl], planes[l]
+        facts = [0, 0, 0, 0]
+        for e in range(l):
+            (nx, ny, nz, nw), earlier = planes[e], [pos[v] for v in tris[e]]
+            off = [nx * p[0] + ny * p[1] + nz * p[2] + nw for p in later]
+            back = [lx * p[0] + ly * p[1] + lz * p[2] + lw for p in earlier]
+            has = (min(off) >= -flat, max(off) <= flat, max(back) <= flat, min(back) >= -flat)
+            if (has[0] and has[1] or has[2] and has[3]) and not pair_apart(earlier, later, planes[e], flat):
+                continue
+            for f in range(4):
+                facts[f] |= has[f] << e
+        clear.append(facts)
+    return planes, clear
+
+
+def pair_eye(clip):
+    """testpair.h gxm_pair_eye: (eye, turn) of geometry-to-clip rows, or None."""
+    x, y, w = clip[0], clip[1], clip[3]
+
+    def cross(a, b):
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    yw, wx, xy = cross(y, w), cross(w, x), cross(x, y)
+    det = sum(x[c] * yw[c] for c in range(3))
+    if not abs(det) > 1e-4 * math.sqrt(sum(c * c for c in x[:3]) * sum(c * c for c in y[:3]) * sum(c * c for c in w[:3])):
+        return None
+    return [-(x[3] * yw[c] + y[3] * wx[c] + w[3] * xy[c]) / det for c in range(3)], 1 if det < 0.0 else -1
+
+
+def pair_groups(hides, kinds, eye, turn, drawn):
+    """testpair.h gxm_pair_groups: [first, end, kind] of each group, or None when more than PAIR_GROUPS."""
+    groups, front, writes, is_open = [], 0, 0, True
+    for t, own in enumerate(kinds):
+        seen, in_front, hidden = True, False, 0
+        if hides:
+            n = hides[0][t]
+            in_front = n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2] + n[3] > 0.0
+            front |= in_front << t
+            seen = any(n[:3]) and (drawn == 0 or (turn if in_front else -turn) == drawn)
+            if seen and groups:
+                facts = hides[1][t]
+                hidden = writes & ~(front & facts[0] | ~front & facts[1] | facts[2 if in_front else 3])
+        g = groups[-1] if groups else None
+        joins = g is not None and (not seen or g[2] == own or g[2] == PAIR_BOTH + own or bool(hides) and is_open and not hidden)
+        is_open = is_open and not hidden
+        if not joins:
+            if len(groups) == PAIR_GROUPS:
+                return None
+            g = [t, t, (PAIR_APART if hides else PAIR_BOTH) if own == PAIR_TESTED else own]
+            groups.append(g)
+            writes, is_open = 0, True
+        if seen and hides and own != g[2]:
+            g[2] = PAIR_APART
+        g[1] = t + 1
+        if seen and hides and own != PAIR_FAILS:
+            writes |= 1 << t
+    return groups
+
+
+def pair_worth(cap, d, groups, kinds):
+    """testpair.h gxm_pair_worth."""
+    draws = sum(2 if kind == PAIR_BOTH else 1 + len({PAIR_PASSES, PAIR_TESTED} & set(kinds[first:end])) if kind == PAIR_APART else 1
+                for first, end, kind in groups)
+    projected, (w, h) = d.ray_source[1], cap.targets[d.target]
+    area = 0.0
+    for first, end, kind in groups:
+        for t in d.tris[first:end] if draws > 2 and kind != PAIR_BOTH else ():
+            v = [projected[k] for k in t]
+            if any(p[3] <= 0.0 or p[2] < -p[3] for p in v):
+                continue
+            x, y = [(p[0] / p[3] + 1.0) * 0.5 * w for p in v], [(1.0 - p[1] / p[3]) * 0.5 * h for p in v]
+            box = max(min(max(x), w) - max(min(x), 0.0), 0.0) * max(min(max(y), h) - max(min(y), 0.0), 0.0)
+            area += min(box, 0.5 * abs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])))
+    return area >= (draws - 2) * PAIR_DRAW_PIXELS
+
+
+def split_pair(cap, d):
+    """gxm.c test_pairs: (groups, each triangle's class) of a two-pass mesh draw, or None: its two halves whole."""
+    if d.kind != MESH or d.date or d.pair_source is None or d.extra is not None or d.ray_cut or not (d.depthTest and d.depthWrite) or \
+            d.test1 >> 12 & 3 != 1:
+        return None
+    g, bones, clip, raster, wraps, material_alpha, plain_uv = d.pair_source
+    tris = d.tris
+    data = cap.data
+    key = (tuple(tris[0]), len(tris), d.texture, d.test1, wraps, plain_uv, material_alpha)
+    kept = g.pairs.get(key)
+    if kept is None:
+        rows = None if d.texture_opaque or raster is None or g.uvs is None or not plain_uv else texel_alphas(data, raster)
+        kinds = [PAIR_TESTED] * len(tris)
+        for k, t in enumerate(tris):
+            vertex = [data[g.prelit + v * 4 + 3] if g.prelitBytes else 255 for v in t]
+            texel = 255 if d.texture_opaque else 0, 255
+            if rows is not None:
+                uv = [struct.unpack_from("<2f", data, g.uvs + v * 8) for v in t]
+                if wraps or all(0.0 <= c <= 1.0 for p in uv for c in p):
+                    texel = pair_texels(rows, uv)
+            least, most = (f32(f32(texel[n] / 255.0) * f32(f32(end(vertex) / 255.0) * f32(material_alpha))) for n, end in ((0, min), (1, max)))
+            one = alpha_test_main(d.test1, 1, least, most)[1]
+            kinds[k] = PAIR_PASSES if one == 1 else PAIR_FAILS if one == 3 else PAIR_TESTED
+        hides = None
+        if g.boneCount == 0:
+            hides = pair_hides(tris, [struct.unpack_from("<3f", data, g.positions + v * 12) for v in range(g.vertexCount)])
+        kept = g.pairs[key] = (kinds, hides)
+    kinds, hides = kept
+    eye = None
+    if hides:
+        rows = [[sum(c[k] * bones[0][k][j] for k in range(3)) + (c[3] if j == 3 else 0.0) for j in range(4)] for c in clip]
+        eye = pair_eye(rows)
+    groups = pair_groups(hides if eye else None, kinds, *(eye or (None, 0)), {0: 0, 2: 1, 3: -1}[d.cull])
+    if groups is None or len(groups) == 1 and groups[0][2] == PAIR_BOTH:
+        return None
+    if g.boneCount and len(groups) > 1 or not g.boneCount and not pair_worth(cap, d, groups, kinds):
+        return None
+    return groups, kinds
+
+
+def pair_passes(cap, d, groups, kinds, program, blend, features):
+    """gxm.c issue_pairs: each group's draws."""
+    _, projected, _, _ = d.ray_source
+    size = cap.targets[d.target]
+
+    def part(first, end, kind=None):
+        tris = [d.tris[t] for t in range(first, end) if kind is None or kinds[t] == kind]
+        idx = [v for t in tris for v in t]
+        p = with_triangles(d, triangles_from(4, idx, projected, size, d.cull))
+        p.tris = p.walk = tris
+        p.indices, p.vertices = len(idx), len(set(idx))
+        return p if tris else None
+    untested = (features[0], False) + tuple(features[2:])
+    out = []
+    for first, end, kind in groups:
+        whole = part(first, end)
+        if kind == PAIR_BOTH:
+            out += [Pass(whole, program, blend, 1, 1, features=features), Pass(whole, program, blend, 1, 0, second=True, features=features)]
+            continue
+        out.append(Pass(whole, program, blend, 1, int(kind == PAIR_PASSES), features=untested))
+        if kind != PAIR_APART:
+            continue
+        passing, tested = part(first, end, PAIR_PASSES), part(first, end, PAIR_TESTED)
+        if passing:
+            out.append(Pass(passing, "none", 0, 1, 1))
+        if tested:
+            out.append(Pass(tested, program, 0, 1, 1, features=features))  # the passing half's own program
+    return out
+
+
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
     program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd. No
@@ -2938,6 +3171,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             program = f"dual-{d.dual}"
         elif d.fog_added and program == "fp" and not bench and as_of == "main":
             program = "fog-added"
+        pair = split_pair(cap, d) if cutting and mode == 1 and program in ("fp", "fog-added") else None
+        if pair:
+            out += pair_passes(cap, d, *pair, program, blend, features)
+            continue
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")

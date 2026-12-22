@@ -40,6 +40,7 @@
 #include "raycut.h"
 #include "state.h"
 #include "support.h"
+#include "testpair.h"
 #define WIDTH 960
 #define HEIGHT 544
 #define DATA_DIR "ux0:data/p3replay"
@@ -1450,6 +1451,13 @@ typedef struct {
     uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
                              * (alpha_reads): drawn only over mapBox */
     uint16_t mapBox[4];     /* x0, y0, x1, y1 (ends exclusive) in whole tiles, holding every pixel with UV in 0..1; empty: no pixel */
+    GxmPairGroup *pairGroup; /* MESH, a two-pass test: how its triangles are drawn (test_pairs), or NULL: the two halves whole */
+    uint8_t pairGroups;
+    const uint8_t *pairKind;   /* its triangles' classes */
+    const uint16_t *pairIndex; /* its indices, in cached memory */
+    uint32_t test1;
+    SceGxmFragmentProgram *pairFp[2]; /* its colour with no test, and the test alone writing no colour */
+    uint8_t pairVariant[2];
     HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
@@ -1472,6 +1480,27 @@ static GxmBucketBones *sMeshBucketBones[MAX_ASSETS]; /* per skinned geometry, pe
  * bones. */
 static uint8_t *sNamedBones[MAX_ASSETS];
 static uint16_t sNamedBoneCount[MAX_ASSETS];
+/* A bucket's triangles under its alpha test (testpair.h) as its two-pass draw draws them (split_solid's others alone), each one's class by
+ * the texture's alphas and the vertices'. */
+typedef struct {
+    uint32_t test1, texture, wraps, moved, triangles;
+    GxmPairHides hides; /* a rigid geometry's */
+    uint16_t *index;
+    uint8_t (*range)[4]; /* the least and the most texel alpha of each, then vertex alpha */
+    uint8_t *kind;       /* its class at the material's alpha `material` */
+    float material;
+} TestPair;
+
+static void test_pair_free(TestPair *p)
+{
+    if (p == NULL) return;
+    free(p->hides.plane);
+    free(p->index);
+    free(p->range);
+    free(p->kind);
+    free(p);
+}
+
 /* Per bucket: its vertex alphas (gxm_bucket_alpha); and, with an index block, its triangles as bucket_indices keeps them, first and
  * reordered; and, for a bucket with solid triangles and others, its triangles in RW's order in a span of sIndexPool of their own, made for
  * the first draw whose order shows. */
@@ -1481,6 +1510,7 @@ typedef struct {
     GxmFogBend fogBend; /* a rigid geometry's */
     float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1 */
     uint16_t *asRecorded;
+    TestPair *pair;     /* a two-pass test's (test_pairs), made at its first draw */
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
 /* The triangles a live frame may reorder: about 0.78 M instructions, 4.7 ms at 6 ms per million, over bossfine-2819's steady 4.2 M of the
@@ -1681,6 +1711,7 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
 /* The draw's alpha test and blending, by its depth write and the range its fragments' alpha lies in: alphaMin (Draw), and alphaMax. */
 static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
 {
+    d->test1 = s->test1;
     if (!d->date) {
         const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, d->alphaMin, alphaMax);
         d->testMode = test.mode;
@@ -3675,6 +3706,7 @@ static void asset_free(int slot)
         freed_add(&sFreed[sFrameContext], (Freed){sAssetGpu[slot], sMeshVertices[slot], sMeshIndices[slot], lastUse});
         for (uint32_t b = 0; b < buckets; b++) {
             const Bucket *k = &sMeshBuckets[slot][b];
+            test_pair_free(k->pair);
             if (k->asRecorded != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->asRecorded, lastUse});
             if (k->order.reordered != NULL) freed_add(&sFreed[sFrameContext], (Freed){NULL, NULL, k->order.reordered, lastUse});
         }
@@ -3740,6 +3772,102 @@ static int asset_claim(uint32_t index)
     sAssetKey[slot] = index + 1u;
     index_put(index, slot);
     return slot;
+}
+
+/* The draw's triangles, their classes and what hides what (testpair.h), made at its bucket's first two-pass draw and again when its texture
+ * or test changes. NULL: no memory. */
+static TestPair *test_pair(const Draw *d)
+{
+    static const float asRecorded[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+    const uint32_t moved = memcmp(d->u + 52, asRecorded, sizeof asRecorded) != 0 || d->u[58] > 0.5f; /* its texels change by the frame */
+    const Geometry *g = &sGeometry[d->geometry];
+    Bucket *b = &sMeshBuckets[d->geometry][d->bucket];
+    const uint32_t triangles = d->indexCount / 3u;
+    const uint32_t wraps = sceGxmTextureGetUAddrMode(&d->texture) == SCE_GXM_TEXTURE_ADDR_REPEAT && sceGxmTextureGetVAddrMode(&d->texture) == SCE_GXM_TEXTURE_ADDR_REPEAT;
+    TestPair *p = b->pair;
+    if (p != NULL && p->test1 == d->test1 && p->texture == d->cutTexture && p->wraps == wraps && p->moved == moved && p->triangles == triangles)
+        return p;
+    test_pair_free(p);
+    b->pair = p = calloc(1, sizeof *p);
+    if (p == NULL) return NULL;
+    p->test1 = d->test1;
+    p->texture = d->cutTexture;
+    p->wraps = wraps;
+    p->moved = moved;
+    p->triangles = triangles;
+    p->index = malloc(triangles * 3u * sizeof *p->index);
+    p->range = malloc(triangles * sizeof *p->range);
+    p->kind = malloc(triangles);
+    p->material = -1.0f;
+    if (p->index == NULL || p->range == NULL || p->kind == NULL) {
+        test_pair_free(p);
+        return b->pair = NULL;
+    }
+    memcpy(p->index, d->indices, triangles * 3u * sizeof *p->index);
+    if (g->head->boneCount == 0) p->hides = gxm_pair_hides(p->index, triangles, g->positions);
+
+    const int bare = !textured(&d->texture), slot = bare ? -1 : asset_slot(d->cutTexture);
+    const uint8_t *alpha = d->textureOpaque || moved || slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || g->head->uvBytes == 0 ? NULL : alpha_plane(slot);
+    const int w = (int)sceGxmTextureGetWidth(&d->texture), h = (int)sceGxmTextureGetHeight(&d->texture);
+    for (uint32_t t = 0; t < triangles; t++) {
+        uint8_t *range = p->range[t];
+        range[0] = d->textureOpaque ? 255 : 0; /* a texel it knows nothing of */
+        range[1] = range[2] = 255;
+        range[3] = 0;
+        int inside = 1;
+        const float *uv[3] = {NULL, NULL, NULL};
+        for (uint32_t c = 0; c < 3; c++) {
+            const uint32_t v = p->index[t * 3u + c];
+            const uint8_t a = g->head->prelitBytes != 0 ? g->prelit[v * 4u + 3u] : 255;
+            if (a < range[2]) range[2] = a;
+            if (a > range[3]) range[3] = a;
+            if (alpha == NULL) continue;
+            uv[c] = g->uv + v * 2u;
+            inside &= uv[c][0] >= 0.0f && uv[c][0] <= 1.0f && uv[c][1] >= 0.0f && uv[c][1] <= 1.0f;
+        }
+        if (alpha != NULL && (wraps || inside)) gxm_pair_texels(alpha, w, h, uv[0], uv[1], uv[2], range);
+    }
+    return p;
+}
+
+/* Draws each mesh of a two-pass test whose failing half writes colour alone by its triangles' groups (testpair.h), where they are few. */
+static unsigned test_pairs(void)
+{
+    unsigned taken = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        Draw *d = &sDraws[i];
+        if (d->kind != MESH || d->testMode != ALPHA_TEST_TWO_PASS || d->failRgbOnly || d->date || d->rays || d->heapIndices || !d->depthTest || !d->depthWrite)
+            continue;
+        TestPair *p = test_pair(d);
+        if (p == NULL) continue;
+        if (p->material != d->u[39]) {
+            p->material = d->u[39];
+            for (uint32_t t = 0; t < p->triangles; t++) p->kind[t] = gxm_pair_class(d->test1, p->range[t], p->material);
+        }
+        float clip[4][4], eye[3];
+        int turn = 0;
+        geometry_to_clip(d, clip);
+        const int proven = p->hides.triangles != 0 && gxm_pair_eye(clip, eye, &turn);
+        const int drawn = d->cull == SCE_GXM_CULL_NONE ? 0 : d->cull == SCE_GXM_CULL_CW ? 1 : -1;
+        GxmPairGroup group[GXM_PAIR_GROUPS];
+        const uint32_t groups = gxm_pair_groups(proven ? &p->hides : NULL, p->kind, p->triangles, proven ? eye : NULL, turn, drawn, group);
+        if (groups == 0 || (groups == 1 && group[0].kind == GXM_PAIR_BOTH)) continue;
+        unsigned width, height;
+        target_size(d->pass, &width, &height);
+        if (sGeometry[d->geometry].head->boneCount == 0 ? !gxm_pair_worth(group, groups, p->kind, p->index, sGeometry[d->geometry].positions, clip, (float)width, (float)height)
+                                                        : groups > 1) /* a skinned mesh's pixels are few and not known here */
+            continue;
+        uint8_t *kinds = frame_alloc(p->triangles); /* the bucket may draw again at another material alpha */
+        d->pairGroup = kinds != NULL ? frame_alloc(groups * sizeof *group) : NULL;
+        if (d->pairGroup == NULL) continue;
+        memcpy(kinds, p->kind, p->triangles);
+        memcpy(d->pairGroup, group, groups * sizeof *group);
+        d->pairGroups = (uint8_t)groups;
+        d->pairKind = kinds;
+        d->pairIndex = p->index;
+        taken++;
+    }
+    return taken;
 }
 
 /* How the frame's alpha-tested draws are drawn: the failing half drawn again, a plain discard, or once with no test (alphatest.h's reasons). */
@@ -3942,6 +4070,8 @@ static int read_capture(const uint8_t *data, size_t size)
     depth_reads();
     if (!sLive) say_alpha_tests("p3replay");
     alpha_reads();
+    const unsigned byGroup = test_pairs();
+    if (!sLive) say("p3replay: alpha test: %u meshes drawn twice by their triangles' groups\n", byGroup);
     fuse_pairs();
     fold_flashes();
     fold_again();
@@ -4653,6 +4783,12 @@ static void assign_programs(void)
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
             d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
+        if (d->pairGroup != NULL) { /* the depth's program is the passing half's own: another may round an alpha across the threshold */
+            d->pairVariant[0] = (uint8_t)features;
+            d->pairVariant[1] = d->variant[0];
+            d->pairFp[0] = blended_with(d->pairVariant[0], vp, d->blend, d->mask);
+            d->pairFp[1] = blended_with(d->pairVariant[1], vp, 0, SCE_GXM_COLOR_MASK_NONE);
+        }
         /* The layer's As: the texel's alpha times the vertex colour's (fog and FIX touch RGB alone), the vertex colour's when every texel's is 1. */
         if (d->clip == CLIP_LAYER) d->fill = blended_with(d->textureOpaque ? 0u : FP_TEXTURE, vp, 0, SCE_GXM_COLOR_MASK_A);
         /* The cut draw's own program writing alpha alone, blending off: the alpha it writes, whatever the blend. */
@@ -4895,6 +5031,52 @@ static void issue_part(const Draw *d, int half, const void *indices, unsigned co
 }
 
 static void issue(const Draw *d, int half, const void *indices) { issue_part(d, half, indices, d->indexCount); }
+
+/* The indices of a group's triangles of one class, in the ring. */
+static const uint16_t *pair_indices(const Draw *d, const GxmPairGroup *g, uint8_t kind, uint32_t *count, SceSize *used)
+{
+    uint32_t n = 0;
+    for (uint32_t t = g->first; t < g->end; t++) n += d->pairKind[t] == kind;
+    *count = n * 3u;
+    if (n == 0) return NULL;
+    uint16_t *const out = ring_reserve(used, *count * sizeof *out);
+    for (uint32_t t = g->first, k = 0; t < g->end; t++)
+        if (d->pairKind[t] == kind) memcpy(out + k++ * 3u, d->pairIndex + t * 3u, 3u * sizeof *out);
+    return out;
+}
+
+/* A two-pass test's mesh by its triangles' groups (testpair.h), in its order. */
+static void issue_pairs(const Draw *d, const uint16_t *indices, SceSize *used)
+{
+    for (unsigned k = 0; k < d->pairGroups; k++) {
+        const GxmPairGroup *g = &d->pairGroup[k];
+        const uint16_t *own = indices + g->first * 3u;
+        const uint32_t count = (g->end - g->first) * 3u;
+        set_depth(1, g->kind == GXM_PAIR_PASSES || g->kind == GXM_PAIR_BOTH);
+        if (g->kind == GXM_PAIR_BOTH) {
+            issue_part(d, 0, own, count);
+            set_depth(1, 0);
+            issue_part(d, 1, own, count);
+            continue;
+        }
+        sState.want.fp = d->pairFp[0];
+        variant_uniforms(&sFragment[d->pairVariant[0]], d, 0);
+        gxm_draw(d->primitive, own, count);
+        if (g->kind != GXM_PAIR_APART) continue;
+        set_depth(1, 1);
+        uint32_t passing, tested;
+        const uint16_t *pass = pair_indices(d, g, GXM_PAIR_PASSES, &passing, used), *test = pair_indices(d, g, GXM_PAIR_TESTED, &tested, used);
+        if (passing != 0) {
+            gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+            gxm_draw(d->primitive, pass, passing);
+            gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+        }
+        if (tested == 0) continue;
+        sState.want.fp = d->pairFp[1];
+        variant_uniforms(&sFragment[d->pairVariant[1]], d, 0);
+        gxm_draw(d->primitive, test, tested);
+    }
+}
 
 /* A fused pair (fuse_pairs) as one draw: the layer's vertices (stream 0, set) and the stamp's (stream 1, in the ring) through the same
  * indices, the layer's texture (bound) and the stamp's, fused_source's program for the P3GXM_FUSE mode in use. */
@@ -6555,6 +6737,10 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         }
         if (d->dual) {
             issue_dual(d, idx);
+            continue;
+        }
+        if (d->pairGroup != NULL && everyDraw) {
+            issue_pairs(d, idx, &used);
             continue;
         }
         issue(d, 0, idx);
