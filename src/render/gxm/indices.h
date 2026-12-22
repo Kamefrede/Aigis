@@ -227,7 +227,7 @@ static inline void gxm_tipsify(const uint16_t *triangles, uint32_t count, uint16
 }
 
 /* When a bucket is reordered. An area's first frame draws thousands of triangles for the first time, and reordering them there costs that
- * frame about 125 instructions a triangle. So a bucket is drawn in its first order, and gxm_reorder reorders a bounded number of triangles at
+ * frame about 195 instructions a triangle. So a bucket is drawn in its first order, and gxm_reorder reorders a bounded number of triangles at
  * a frame's end, the buckets with the most to gain first. A bucket waits for a second frame that draws it: a geometry the game sends again
  * every flip has none. The reordered triangles go to a span of their own, so nothing a submitted frame reads is ever written. */
 typedef struct {

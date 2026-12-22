@@ -1248,10 +1248,10 @@ typedef struct {
     uint16_t *asRecorded;
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
-/* The triangles a live frame may reorder: about 0.76 M instructions, 4.6 ms at 6 ms per million, over the heaviest steady frame's 4.27 M
- * (bossfine-2819) of the 5.5 M a frame has. 0 keeps every bucket in its first order. */
+/* The triangles a live frame may reorder: about 0.78 M instructions, 4.7 ms at 6 ms per million, over bossfine-2819's steady 4.2 M of the
+ * 5.5 M a frame has. 0 keeps every bucket in its first order. */
 #ifndef P3GXM_REORDER_TRIANGLES
-#define P3GXM_REORDER_TRIANGLES 6000u
+#define P3GXM_REORDER_TRIANGLES 4000u
 #endif
 static GxmReorderQueue sReorder;
 static int sReorderAtOnce; /* the replay and the bench read a frame once and draw it many times: they reorder at a bucket's first draw */
@@ -1660,7 +1660,7 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
  * A draw that tests and writes depth in one pass outside DATE, writing each fragment's colour as it is (opaque, or "over" with every
  * fragment's alpha 1), leaves each pixel its nearest fragment, whatever came first. At equal depth LESS_EQUAL keeps the later one: no two
  * triangles of such a draw tie at a pixel in the 10 captures, and 35 of their 4.8 M pixels tie within one D24 step, so the order is let go
- * there too. */
+ * there too: a few such pixels change when gxm_reorder reaches their bucket. */
 static int order_free(const Draw *d)
 {
     const int opaque = d->blend == 0 || (d->blend == 1 && d->alphaMin >= 1.0f);
