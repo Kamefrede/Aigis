@@ -64,8 +64,54 @@ static Fragment cast(const float *eye, const float *ray, const float (*pos)[3], 
     return (Fragment){(float)s[2], value >= threshold, 1};
 }
 
+/* gxm_pair_pixels against the same in doubles: a triangle's area on the target, or its box's where that is less. */
+static double pixels_wanted(const float clip[4][4], const float *const corner[3], double width, double height)
+{
+    double at[3][2], lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
+    for (int c = 0; c < 3; c++) {
+        double v[4];
+        for (int r = 0; r < 4; r++) v[r] = (double)clip[r][0] * corner[c][0] + (double)clip[r][1] * corner[c][1] + (double)clip[r][2] * corner[c][2] + clip[r][3];
+        if (v[3] <= 0.0 || v[2] < -v[3]) return 0.0;
+        at[c][0] = (v[0] / v[3] + 1.0) * 0.5 * width, at[c][1] = (1.0 - v[1] / v[3]) * 0.5 * height;
+        for (int a = 0; a < 2; a++) lo[a] = fmin(lo[a], at[c][a]), hi[a] = fmax(hi[a], at[c][a]);
+    }
+    const double box = fmax(fmin(hi[0], width) - fmax(lo[0], 0.0), 0.0) * fmax(fmin(hi[1], height) - fmax(lo[1], 0.0), 0.0);
+    return fmin(box, 0.5 * fabs((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1])));
+}
+
+static void pixels(void)
+{
+    unsigned some = 0, none = 0;
+    for (int n = 0; n < 200000; n++) {
+        float clip[4][4], p[3][3];
+        for (int r = 0; r < 4; r++)
+            for (int k = 0; k < 4; k++) clip[r][k] = 2.0f * unit() - 1.0f + (r == 3 && k == 3 ? 1.5f : 0.0f);
+        for (int c = 0; c < 3; c++)
+            for (int k = 0; k < 3; k++) p[c][k] = 2.0f * unit() - 1.0f;
+        const float *const corner[3] = {p[0], p[1], p[2]};
+#ifdef __ARM_NEON
+        float32x4_t seen[4];
+        for (int k = 0; k < 4; k++) seen[k] = vld1q_f32((const float[4]){clip[0][k], clip[1][k], clip[2][k], clip[3][k]});
+#else
+        const float (*seen)[4] = clip;
+#endif
+        const double wanted = pixels_wanted(clip, corner, 960, 544), got = gxm_pair_pixels(seen, corner, 960, 544);
+        int edge = 0; /* a corner so near the eye or the near plane that rounding decides */
+        for (int c = 0; c < 3; c++) {
+            const float w = clip[3][0] * p[c][0] + clip[3][1] * p[c][1] + clip[3][2] * p[c][2] + clip[3][3];
+            const float z = clip[2][0] * p[c][0] + clip[2][1] * p[c][1] + clip[2][2] * p[c][2] + clip[2][3];
+            edge |= fabsf(w) < 0.01f || fabsf(z + w) < 1e-4f;
+        }
+        if (edge) continue;
+        assert(fabs(got - wanted) <= 0.02 + 1e-3 * wanted);
+        some += wanted > 0.0, none += wanted == 0.0;
+    }
+    assert(some > 10000 && none > 10000);
+}
+
 int main(void)
 {
+    pixels();
     unsigned rays = 0, hits = 0, apart = 0, single = 0, many = 0, one = 0, tooMany = 0;
     for (int n = 0; n < 6000; n++) {
         static float pos[TRIANGLES * 3][3], uv[TRIANGLES * 3][2];

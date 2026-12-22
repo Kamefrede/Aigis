@@ -121,6 +121,8 @@ HALVES(u8, uint8x16_t, uint8x8_t)
         return r;                                                                                                                                    \
     }
 #define SUM(a, b) ((a) + (b))
+PAIRWISE(vpmin, f32, float32x2_t, LEAST)
+PAIRWISE(vpmax, f32, float32x2_t, MOST)
 PAIRWISE(vpmin, u8, uint8x8_t, LEAST)
 PAIRWISE(vpmax, u8, uint8x8_t, MOST)
 PAIRWISE(vpmin, u16, uint16x4_t, LEAST)
@@ -156,7 +158,12 @@ NEON int32x4_t vreinterpretq_s32_f32(float32x4_t v) { return (int32x4_t)v; }
 NEON float32x2_t vreinterpret_f32_u32(uint32x2_t v) { return (float32x2_t)v; }
 NEON uint32x2_t vreinterpret_u32_f32(float32x2_t v) { return (uint32x2_t)v; }
 NEON int32x2_t vreinterpret_s32_u32(uint32x2_t v) { return (int32x2_t)v; }
+NEON uint8x8_t vreinterpret_u8_u32(uint32x2_t v) { return (uint8x8_t)v; }
 NEON uint64x1_t vreinterpret_u64_u32(uint32x2_t v) { return (uint64x1_t)v; }
+
+/* The estimate is within 2^-8, as the Vita's, so code that leaves its Newton steps out shows. */
+NEON float32x4_t vrecpeq_f32(float32x4_t v) { EACH(float32x4_t, (1.0f / v[i]) * (1.0f + 1.0f / 512.0f)); }
+NEON float32x4_t vrecpsq_f32(float32x4_t a, float32x4_t b) { EACH(float32x4_t, 2.0f - a[i] * b[i]); }
 
 NEON uint32x2_t vshl_u32(uint32x2_t v, int32x2_t by) { EACH(uint32x2_t, by[i] >= 32 || by[i] <= -32 ? 0u : by[i] >= 0 ? v[i] << by[i] : v[i] >> -by[i]); }
 NEON uint8x8_t vqadd_u8(uint8x8_t a, uint8x8_t b) { EACH(uint8x8_t, (uint8_t)LEAST(a[i] + b[i], 255)); }

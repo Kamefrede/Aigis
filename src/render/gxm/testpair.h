@@ -207,6 +207,10 @@ static inline uint32_t gxm_pair_groups(const GxmPairHides *hides, const uint8_t 
             seen = (n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f) && (drawn == 0 || (inFront ? turn : -turn) == drawn);
         }
         GxmPairGroup *g = count != 0 ? &group[count - 1u] : NULL;
+        if (!seen && g != NULL) { /* it draws no pixel, so it goes with any group */
+            g->end = t + 1u;
+            continue;
+        }
         uint32_t hidden = 0;
         if (seen && proven && g != NULL) {
             const uint32_t *nearFront = hides->clear + t * GXM_PAIR_FACTS * hides->words, *nearBack = nearFront + hides->words;
@@ -215,7 +219,7 @@ static inline uint32_t gxm_pair_groups(const GxmPairHides *hides, const uint8_t 
                 hidden |= writes[k] & ~((front[k] & nearFront[k]) | (~front[k] & nearBack[k]) | far[k]);
         }
         const int alike = g != NULL && g->kind == own;
-        const int joins = g != NULL && (!seen || alike || g->kind == GXM_PAIR_BOTH + own || (proven && open && hidden == 0));
+        const int joins = g != NULL && (alike || g->kind == GXM_PAIR_BOTH + own || (proven && open && hidden == 0));
         open &= hidden == 0; /* depth after colour still holds for the group; one of a kind alone does without */
         if (!joins) {
             if (count == GXM_PAIR_GROUPS) return 0;
@@ -231,6 +235,59 @@ static inline uint32_t gxm_pair_groups(const GxmPairHides *hides, const uint8_t 
     return count;
 }
 
+#ifdef __ARM_NEON
+/* The pixels of a width x height target the triangle covers, at most: its area, or its box's on the target; 0 for one that reaches behind
+ * the near plane. column: the clip matrix's. The corners go together, corner 2 twice, over reciprocals two Newton steps close. */
+static inline float gxm_pair_pixels(const float32x4_t column[4], const float *const corner[3], float width, float height)
+{
+    float32x4_t v[3];
+    for (int c = 0; c < 3; c++) {
+        const float32x2_t xy = vld1_f32(corner[c]), z = vld1_dup_f32(corner[c] + 2);
+        v[c] = vaddq_f32(vmlaq_lane_f32(vmlaq_lane_f32(vmulq_lane_f32(column[0], xy, 0), column[1], xy, 1), column[2], z, 0), column[3]);
+    }
+    const float32x4x2_t even = vzipq_f32(v[0], v[2]), odd = vzipq_f32(v[1], v[2]);
+    const float32x4x2_t xy = vzipq_f32(even.val[0], odd.val[0]), zw = vzipq_f32(even.val[1], odd.val[1]);
+    const float32x4_t w = zw.val[1];
+    const uint32x4_t shown = vandq_u32(vcgtq_f32(w, vdupq_n_f32(0.0f)), vcgeq_f32(vaddq_f32(zw.val[0], w), vdupq_n_f32(0.0f)));
+    const uint32x2_t all = vand_u32(vget_low_u32(shown), vget_high_u32(shown));
+    if ((vget_lane_u32(all, 0) & vget_lane_u32(all, 1)) == 0) return 0.0f;
+    float32x4_t over = vrecpeq_f32(w);
+    over = vmulq_f32(over, vrecpsq_f32(w, over));
+    over = vmulq_f32(over, vrecpsq_f32(w, over));
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t x = vmulq_n_f32(vaddq_f32(vmulq_f32(xy.val[0], over), one), 0.5f * width);
+    const float32x4_t y = vmulq_n_f32(vsubq_f32(one, vmulq_f32(xy.val[1], over)), 0.5f * height);
+    const float32x2_t x01 = vget_low_f32(x), x22 = vget_high_f32(x), y01 = vget_low_f32(y), y22 = vget_high_f32(y);
+    const float32x2_t size = vld1_f32((const float[2]){width, height}), none = vdup_n_f32(0.0f);
+    const float32x2_t low = vpmin_f32(vmin_f32(x01, x22), vmin_f32(y01, y22)), high = vpmax_f32(vmax_f32(x01, x22), vmax_f32(y01, y22));
+    const float32x2_t side = vmax_f32(vsub_f32(vmin_f32(high, size), vmax_f32(low, none)), none);
+    const float32x2_t dx = vsub_f32(x01, x22), dy = vsub_f32(y01, y22); /* corners 0 and 1 from corner 2 */
+    const float whole = 0.5f * fabsf(vget_lane_f32(dx, 0) * vget_lane_f32(dy, 1) - vget_lane_f32(dx, 1) * vget_lane_f32(dy, 0));
+    const float box = vget_lane_f32(side, 0) * vget_lane_f32(side, 1);
+    return whole < box ? whole : box;
+}
+#else
+static inline float gxm_pair_pixels(const float clip[4][4], const float *const corner[3], float width, float height)
+{
+    float at[3][2], lo[2] = {width, height}, hi[2] = {0.0f, 0.0f};
+    for (uint32_t c = 0; c < 3u; c++) {
+        const float *p = corner[c];
+        float v[4];
+        for (int r = 0; r < 4; r++) v[r] = clip[r][0] * p[0] + clip[r][1] * p[1] + clip[r][2] * p[2] + clip[r][3];
+        if (!(v[3] > 0.0f) || v[2] < -v[3]) return 0.0f;
+        at[c][0] = (v[0] / v[3] + 1.0f) * 0.5f * width;
+        at[c][1] = (1.0f - v[1] / v[3]) * 0.5f * height;
+        for (int a = 0; a < 2; a++) {
+            lo[a] = gxm_minf(lo[a], at[c][a]);
+            hi[a] = gxm_maxf(hi[a], at[c][a]);
+        }
+    }
+    const float box = gxm_maxf(gxm_minf(hi[0], width) - gxm_maxf(lo[0], 0.0f), 0.0f) * gxm_maxf(gxm_minf(hi[1], height) - gxm_maxf(lo[1], 0.0f), 0.0f);
+    const float whole = 0.5f * fabsf((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1]));
+    return gxm_minf(whole, box);
+}
+#endif
+
 /* The groups save more than their draws over the pair's two cost: the pixels of the groups that are no pair, a triangle's at most its box's
  * on a width x height target, against GXM_PAIR_DRAW_PIXELS for each. */
 static inline int gxm_pair_worth(const GxmPairGroup *group, uint32_t groups, const uint8_t *kind, const uint16_t *index, const float *positions,
@@ -245,28 +302,18 @@ static inline int gxm_pair_worth(const GxmPairGroup *group, uint32_t groups, con
     if (draws <= 2u) return 1;
     const float needs = (float)(draws - 2u) * GXM_PAIR_DRAW_PIXELS;
     float area = 0.0f;
+#ifdef __ARM_NEON
+    float32x4_t seen[4];
+    for (int c = 0; c < 4; c++) seen[c] = vld1q_f32((const float[4]){clip[0][c], clip[1][c], clip[2][c], clip[3][c]});
+#else
+    const float (*seen)[4] = clip;
+#endif
     for (uint32_t k = 0; k < groups; k++) {
         if (group[k].kind == GXM_PAIR_BOTH) continue;
         for (uint32_t t = group[k].first; t < group[k].end; t++) {
-            float at[3][2], lo[2] = {width, height}, hi[2] = {0.0f, 0.0f};
-            int behind = 0;
-            for (uint32_t c = 0; c < 3u; c++) {
-                const float *p = positions + index[t * 3u + c] * 3u;
-                float v[4];
-                for (int r = 0; r < 4; r++) v[r] = clip[r][0] * p[0] + clip[r][1] * p[1] + clip[r][2] * p[2] + clip[r][3];
-                behind |= !(v[3] > 0.0f) || v[2] < -v[3];
-                if (behind) break;
-                at[c][0] = (v[0] / v[3] + 1.0f) * 0.5f * width;
-                at[c][1] = (1.0f - v[1] / v[3]) * 0.5f * height;
-                for (int a = 0; a < 2; a++) {
-                    lo[a] = gxm_minf(lo[a], at[c][a]);
-                    hi[a] = gxm_maxf(hi[a], at[c][a]);
-                }
-            }
-            if (behind) continue;
-            const float box = gxm_maxf(gxm_minf(hi[0], width) - gxm_maxf(lo[0], 0.0f), 0.0f) * gxm_maxf(gxm_minf(hi[1], height) - gxm_maxf(lo[1], 0.0f), 0.0f);
-            const float whole = 0.5f * fabsf((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1]));
-            area += gxm_minf(whole, box);
+            const uint16_t *own = index + t * 3u;
+            const float *const corner[3] = {positions + own[0] * 3u, positions + own[1] * 3u, positions + own[2] * 3u};
+            area += gxm_pair_pixels(seen, corner, width, height);
             if (area >= needs) return 1;
         }
     }
