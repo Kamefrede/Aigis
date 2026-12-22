@@ -143,7 +143,12 @@ DUAL_INSTRUCTIONS = 3
 def program_instructions(d, as_of):
     if as_of == "c0f545a" or d.mesh_switches is None:
         return GENERIC_INSTRUCTIONS[as_of]
-    return MESH_INSTRUCTIONS[d.mesh_switches & ~MV_UV2] + (DUAL_VERTEX_INSTRUCTIONS if as_of == "main" and d.dual else 0)
+    switches = d.mesh_switches & ~MV_UV2
+    if d.mask_alpha:  # gxm.c assign_mesh_program: no colour where none is written, nor lighting under a black material
+        switches &= ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG)
+    elif d.black and not d.dual:
+        switches &= ~(MV_LIT | MV_PRELIT_SCALE)
+    return MESH_INSTRUCTIONS[switches] + (DUAL_VERTEX_INSTRUCTIONS if as_of == "main" and d.dual else 0)
 
 
 # ---- The capture -------------------------------------------------------------------------------------------------------------------------
@@ -338,6 +343,7 @@ class Draw:
         self.box = None       # DATE, and an Im draw blended by Ad: gxm.c Draw.box, the pixels (x0, y0, x1, y1) holding every fragment
         #                       it can draw
         self.texture_opaque = False
+        self.black = False      # mesh: the material is black
         self.one_black = False  # mesh: the material is black and every vertex alpha is 255
         self.screen_uv = self.corners = self.support = None  # Im2D: gxm.c clip_to_support's inputs
         self.cut = None       # gxm.c Draw.clip: "stamp" or "layer" of a pair cut to the stamp's alpha support
@@ -695,6 +701,7 @@ class Capture:
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
         d.alpha_max = f32(f32(most / 255.0) * f32(material_alpha))
+        d.black = s.materialColour & 0xffffff == 0
         d.one_black = least == 255 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
         prelit_unlit = g.prelitBytes != 0 and not g.lit
@@ -2341,7 +2348,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         else:
             mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if not d.date and d.extra is None else (0, 0, 0)
             depth_write = 0 if nodw else d.depthWrite
-            program, features = "fp", (d.textured, mode != 0, d.fog, d.fix != 1.0)
+            program, features = "fp", (d.textured, mode != 0, d.fog and not d.mask_alpha, d.fix != 1.0 and not d.mask_alpha)
         if not d.date:
             seeded[d.target] = False
         if d.date:

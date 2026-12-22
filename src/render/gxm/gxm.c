@@ -3998,7 +3998,9 @@ static void build_programs(void)
     if (sHazeLowres) build_haze();
 }
 
-/* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source). */
+/* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source), less what cannot show: a draw writing
+ * alpha alone needs no colour, and a black material (a flat shadow) makes any vertex colour black. The vertex alpha is the prelit one
+ * times the material's in every program. */
 static void assign_mesh_program(Draw *d)
 {
     if (d->rays) {
@@ -4011,9 +4013,12 @@ static void assign_mesh_program(Draw *d)
         d->uniforms = sMeshU;
         return;
     }
-    const unsigned lit = d->u[19] > 0.5f ? MV_LIT : 0u;
+    const int alphaAlone = d->mask == SCE_GXM_COLOR_MASK_A;
+    const int black = d->u[36] == 0.0f && d->u[37] == 0.0f && d->u[38] == 0.0f;
+    const int coloured = d->dual || (!alphaAlone && !black); /* the dual programs all light or scale */
+    const unsigned lit = coloured && d->u[19] > 0.5f ? MV_LIT : 0u;
     const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
-    const unsigned s = skin | lit | (!lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (d->u[42] > 0.5f ? MV_FOG : 0u) |
+    const unsigned s = skin | lit | (coloured && !lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (!alphaAlone && d->u[42] > 0.5f ? MV_FOG : 0u) |
                        (d->u[58] > 0.5f ? MV_UV2 : 0u) | (d->dual ? MV_DUAL : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;
@@ -4028,7 +4033,8 @@ static void assign_programs(void)
         const Program *vp = d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
         if (d->kind == MESH) assign_mesh_program(d);
         else d->vp = sImVp;
-        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
+        const unsigned colours = d->mask == SCE_GXM_COLOR_MASK_A ? 0u : (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
+        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | colours; /* fog and FIX touch RGB alone */
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
