@@ -370,7 +370,7 @@ static inline void p4_vu0_ftoi(int dst, unsigned mask, int s)
 /* Packed single-precision versions (src/vu0.c, P4PC_VU0_SIMD): every call of the lane-by-lane helpers above goes to these instead, one packed operation and
  * one bit-level fix-up for four lanes, with the same result bits in the EE float mode (the comment there has the argument; tests/vu0_helpers_test.c the
  * proof). The helpers above stay defined (tests and the P4PC_VU0_SIMD=0 path use them); only their names are redirected. The declarations are out of
- * line so that no vector code reaches the mirrored units. */
+ * line so that no vector code reaches the mirrored units; the Vita's take the inline ones of vu0_neon.h. */
 #if defined(__SSE2__) || defined(__aarch64__) || (defined(P4PC_NATIVE_FLOAT) && defined(__ARM_NEON))
 extern int p4pc_vu0_simd;
 void p4pc_vu0_simd_init(int on);
@@ -386,6 +386,20 @@ void p4_vu0_opmsub_s(int dst, int s, int t);
 void p4_vu0_itof_s(int dst, unsigned mask, int s);
 void p4_vu0_ftoi_s(int dst, unsigned mask, int s);
 #if !defined(P4_VU0_NO_REDIRECT) && !defined(P4PC_VU0_COUNT) /* (the counting build keeps the lane-by-lane helpers: nothing of this tree calls the packed ones; the P4 library's own header does) */
+#if defined(__vita__) && defined(__clang__) && defined(P4PC_NATIVE_FLOAT)
+#include "p4pc/vu0_neon.h"
+#define p4_vu0_mul p4_vu0_mul_n
+#define p4_vu0_add p4_vu0_add_n
+#define p4_vu0_sub p4_vu0_sub_n
+#define p4_vu0_madd p4_vu0_madd_n
+#define p4_vu0_msub p4_vu0_msub_n
+#define p4_vu0_mulq p4_vu0_mulq_n
+#define p4_vu0_move p4_vu0_move_n
+#define p4_vu0_opmula p4_vu0_opmula_n
+#define p4_vu0_opmsub p4_vu0_opmsub_n
+#define p4_vu0_itof p4_vu0_itof_n
+#define p4_vu0_ftoi p4_vu0_ftoi_n
+#else
 #define p4_vu0_mul(...) p4_vu0_mul_s(__VA_ARGS__)
 #define p4_vu0_add(...) p4_vu0_add_s(__VA_ARGS__)
 #define p4_vu0_sub(...) p4_vu0_sub_s(__VA_ARGS__)
@@ -397,6 +411,7 @@ void p4_vu0_ftoi_s(int dst, unsigned mask, int s);
 #define p4_vu0_opmsub(...) p4_vu0_opmsub_s(__VA_ARGS__)
 #define p4_vu0_itof(...) p4_vu0_itof_s(__VA_ARGS__)
 #define p4_vu0_ftoi(...) p4_vu0_ftoi_s(__VA_ARGS__)
+#endif
 #endif
 #endif
 

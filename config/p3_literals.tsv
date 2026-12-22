@@ -14,6 +14,7 @@ include/p4pc/gmem.h	007d2cf0	p3	twin:007690f0
 include/p4pc/hostpath.h	0010ffff	const	largest Unicode scalar value
 include/p4pc/rtanim_half.h	007ff000	const	float exponent mask
 include/p4pc/rtanim_half.h	00800000	const	float implicit bit
+include/p4pc/vu0_neon.h	00800000	const	smallest normal float
 overrides/00100220.c	00100220	p3	fn:00100220
 overrides/0045f930.c	007ce72c	p3	own:0045f930
 overrides/004606b0.c	007ce72c	p3	own:004606b0
