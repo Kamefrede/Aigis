@@ -20,6 +20,7 @@
 # P3VITA_DISPLAY (the run's Xvfb display, default :93 for a Linux run and :97 for --vita; give parallel runs one each) and the
 # variables of vita3k-headless.sh (P3VITA_VITA3K: its root, default $P3VITA_CACHE/vita3k). P3VITA_SCENARIO_ENV adds NAME=VALUE lines, space separated, to a
 # --vita run's env.txt (P3VITA_DIAG and the like, docs/platform/diagnostics.md).
+# P3VITA_SCENARIO_LIMIT: the seconds after which a run is killed, default 600 (rooftop needs more in Vita3K on a busy PC).
 set -euo pipefail
 # Bash reads a script as it runs it: an edit to this file during a 10-minute run used to resume it mid-line ("log: unbound variable").
 # The braces make bash read the whole script first.
@@ -33,7 +34,7 @@ saves="${P3VITA_SAVES:-$cache/saves}"
 refs="${P3VITA_SCENARIO_REF:-$cache/scenario-ref}"
 runs="${P3VITA_SCENARIO_RUNS:-$cache/work/scenarios}"
 iso="${P3VITA_ISO:?set P3VITA_ISO to the retail ISO}"
-limit=600
+limit="${P3VITA_SCENARIO_LIMIT:-600}"
 
 # NAME|SAVE (a directory of $saves, - for none)|what the scene is. The route is tools/p3/routes/scenario-NAME.route.
 scenarios=(
