@@ -1,8 +1,8 @@
 /* Whether the names are the same. The arrays' names start alike ("per3modelMatColor", "per3TrnsWall"), so the fifth to eighth bytes are
  * compared before the whole: a name aligned to eight can be read that far whatever its length. */
-static inline u32 K_Clump_IsUsrDataName(const char* candidate, const char* name, u32 length)
+static inline u32 K_Clump_IsUsrDataName(const char* candidate, const char* name, u32 isLong)
 {
-    if (length >= 7 && ((u32)(uintptr_t)candidate & 7) == 0)
+    if (isLong && ((u32)(uintptr_t)candidate & 7) == 0)
     {
         u32 middle;
         u32 wanted;
@@ -23,17 +23,18 @@ static inline __attribute__((always_inline)) RpUserDataArray* K_Clump_FindMatUsr
 {
     s32 count = RpMaterialGetUserDataArrayCount(material);
     RpUserDataArray* userData;
-    u32 length;
+    u32 isLong;
 
     if (count <= 0)
     {
         return NULL;
     }
     userData = RpMaterialGetUserDataArray(material, 0);
-    length = __builtin_strlen(name);
+    /* seven characters or more; the compiler resolves it for a literal, which strlen is not in this build */
+    isLong = name[0] != 0 && name[1] != 0 && name[2] != 0 && name[3] != 0 && name[4] != 0 && name[5] != 0 && name[6] != 0;
     for (; count > 0; count--, userData++)
     {
-        if (K_Clump_IsUsrDataName(userData->name, name, length))
+        if (K_Clump_IsUsrDataName(userData->name, name, isLong))
         {
             return userData;
         }
