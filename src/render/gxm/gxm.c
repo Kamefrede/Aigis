@@ -614,6 +614,22 @@ static const char *fused_source(unsigned mode, unsigned v)
     return sFusedText[mode][v];
 }
 
+/* A mesh with an RpMatFX dual texture blended over its own (add_mesh, Draw.dual) as one draw. As two, the base leaves Cb = Tb * V, and the
+ * dual pass, over the same triangles and vertex colour V, leaves (Cs - Cb) * As + Cb with Cs = Td * V and As = Td.a * V.a, and As in the
+ * alpha: lerp(Tb, Td, As) * V. Fog moves both colours toward one fog colour by one factor, so it can follow. The one draw rounds to a byte
+ * once where the two do twice: a pixel may differ by one level. Every such mesh of the captures has fog and is lit or has a scaled prelit
+ * colour, so those are the programs built: this one and two vertex programs (MV_DUAL). */
+static const char kDualSource[] =
+    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, float2 dualUv : TEXCOORD3, float fog : TEXCOORD1, uniform sampler2D tex,\n"
+    "            uniform sampler2D dualTex, uniform float4 fogColour) : COLOR\n"
+    "{\n"
+    "    float4 d = tex2D(dualTex, dualUv);\n"
+    "    float4 c;\n"
+    "    c.a = d.a * col.a;\n"
+    "    c.rgb = lerp(fogColour.rgb, lerp(tex2D(tex, uv).rgb, d.rgb, c.a) * col.rgb, fog);\n"
+    "    return c;\n"
+    "}\n";
+
 /* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
  * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
@@ -695,12 +711,13 @@ static const char *mesh_source(unsigned v)
  * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). Lighting replaces the colour the prelit scale
  * makes, so no program has both. The environment pass (u[14].w) stays on the generic program: its own program moved one date94-1583 pixel
  * by 1 (vertex-cost research, 04e3942). Every program writes the generic program's outputs, so the fragment programs, patched against the
- * generic program, serve them all. */
-enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MESH_PROGRAMS = 128 };
+ * generic program, serve them all. A rigid program with MV_DUAL also writes the second UV set, moved by the dual texture's transform
+ * (u[11] and u[12].xy, which only the environment pass reads otherwise), for kDualSource. */
+enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MV_DUAL = 128, MESH_PROGRAMS = 256 };
 /* A skinned program's weight slots, 1 to 4, held as the slots - 1 in the two bits from MV_WEIGHTS_SHIFT. */
 static unsigned mesh_weights(unsigned s)
 {
-    return (s >> MV_WEIGHTS_SHIFT) + 1u;
+    return (s >> MV_WEIGHTS_SHIFT & 3u) + 1u;
 }
 
 static char sMeshProgramText[2048];
@@ -726,8 +743,8 @@ static const char *mesh_program_source(unsigned s)
                  s & MV_LIT ? "    float3 sn = float3(dot(palette.m[0].xyz, normal), dot(palette.m[1].xyz, normal), dot(palette.m[2].xyz, normal));\n" : "");
     snprintf(sMeshProgramText, sizeof sMeshProgramText,
              "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
-             "void main(float3 position%s, float2 %s, float4 prelit%s, uniform float4 u[15],\n"
-             "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1)\n"
+             "void main(float3 position%s, float2 %s, float4 prelit%s%s, uniform float4 u[15],\n"
+             "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oFog : TEXCOORD1%s)\n"
              "{\n"
              "    float4 g = float4(position, 1.0f);\n"
              "%s"
@@ -740,14 +757,17 @@ static const char *mesh_program_source(unsigned s)
              "    float2 t = %s;\n"
              "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n"
              "    oFog = %s;\n"
+             "%s"
              "}\n",
-             s & MV_SKINNED ? 3 * MAX_BONES : 3, normal, s & MV_UV2 ? "uv2" : "uv", s & MV_SKINNED ? ", float4 boneIndex, float4 boneWeight" : "", skin,
+             s & MV_SKINNED ? 3 * MAX_BONES : 3, normal, s & MV_UV2 ? "uv2" : "uv", s & MV_SKINNED ? ", float4 boneIndex, float4 boneWeight" : "",
+             s & MV_DUAL ? ", float2 uv2" : "", s & MV_DUAL ? ", float2 out oDualUv : TEXCOORD3" : "", skin,
              s & MV_LIT ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
                           "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
                         : "",
              s & MV_PRELIT_SCALE ? "    c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n" : "",
              s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv",
-             s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f");
+             s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
+             s & MV_DUAL ? "    oDualUv = u[11].xy * uv2.x + u[11].zw * uv2.y + u[12].xy;\n" : "");
     return sMeshProgramText;
 }
 
@@ -1202,6 +1222,8 @@ typedef struct {
     uint8_t feedback; /* an Im2D draw sampling the frame raster 1:1, drawn by the native colour read (kFeedbackSource) */
     float alphaThreshold; /* a fragment passes the alpha test when its alpha >= this */
     SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
+    uint8_t dual;        /* MESH: dualTexture blended over texture in the one draw (kDualSource) */
+    SceGxmTexture dualTexture;
     uint8_t fog;         /* rwRENDERSTATEFOGENABLE: fog factors below 1, or a fog colour; off: factor 1, colour 0 */
     uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
     SceGxmFragmentProgram *fp[2];
@@ -1884,6 +1906,9 @@ static void uv_transform(Draw *d, const float uv[3][2])
     d->u[57] = uv[2][1];
 }
 
+/* 1 when the texture is not the white one a draw without a texture has. */
+static int textured(const SceGxmTexture *t) { return sceGxmTextureGetData(t) != sceGxmTextureGetData(&sWhite); }
+
 /* A second pass of a mesh draw over the same vertices, indices and bones, in its own state. */
 static Draw *extra_pass(const Draw *base)
 {
@@ -2197,9 +2222,18 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         /* RwBlendFunction pairs: SRCALPHA (5) over INVSRCALPHA (6) or ONE (2); the game's walls use these two. */
         const int over = mat->dualSrcBlend == 5u && mat->dualDstBlend == 6u, add = mat->dualSrcBlend == 5u && mat->dualDstBlend == 2u;
         if (!over && !add) say("p3replay: dual blend %u %u drawn as SRCALPHA, ONE\n", (unsigned)mat->dualSrcBlend, (unsigned)mat->dualDstBlend);
-        Draw *p = extra_pass(&base);
         const uint32_t sampler = sDualSampler ? mat->dualSampler : 2u | 1u << 8 | 1u << 12;
-        p->texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
+        const SceGxmTexture texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
+        /* One draw: both passes shade the base's nearest fragment alone, with the same vertex colour. */
+        const int programBuilt = d->weights == 0 && d->fog && (d->u[19] > 0.5f || d->u[43] > 0.5f);
+        if (over && passesOrderFree && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
+            d->dual = 1;
+            d->dualTexture = texture;
+            memcpy(&d->u[44], mat->dualUv, 6 * sizeof(float));
+            return 1;
+        }
+        Draw *p = extra_pass(&base);
+        p->texture = texture;
         p->blend = over ? 1 : 2;
         p->depthWrite = 0;
         uv_transform(p, mat->dualUv);
@@ -3728,6 +3762,9 @@ static FragmentVariant sFused[FUSE_MODES][FUSED_VARIANTS];
 static Program sFusedVertexProg;
 static SceGxmVertexProgram *sFusedVp;
 static Program sBrightenProg;
+/* kDualSource's program; stampTex is the dual texture. */
+static FragmentVariant sDual;
+static SceGxmFragmentProgram *sDualFp;
 static SceGxmFragmentProgram *sBrightenFp;
 static const SceGxmProgramParameter *sBrightenTex;
 
@@ -3798,6 +3835,19 @@ static void build_fragment_variants(void)
         if (sTex == NULL && tex != NULL) sTex = tex, sTexUnit = sceGxmProgramParameterGetResourceIndex(tex);
         if (tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sceGxmProgramParameterGetResourceIndex(sTex)) fail("fragment variant's texture unit", (int)v);
     }
+}
+
+static void build_dual(void)
+{
+    if (!program("dual", kDualSource, 1, &sDual.program)) fail("dual shader", 0);
+    sDual.uniforms.fogColour = param(sDual.program.gxp, "fogColour");
+    sDual.stampTex = param(sDual.program.gxp, "dualTex");
+    const SceGxmProgramParameter *tex = param(sDual.program.gxp, "tex");
+    if (sDual.stampTex == NULL || tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sTexUnit ||
+        sceGxmProgramParameterGetResourceIndex(sDual.stampTex) == sTexUnit)
+        fail("dual program's texture units", 0);
+    const SceGxmBlendInfo opaque = blend_info(0, SCE_GXM_COLOR_MASK_ALL);
+    sDualFp = fragment_program(&sDual.program, &sMeshPrograms[MV_DUAL | MV_LIT | MV_FOG].program, &opaque);
 }
 
 /* fused_source's programs for one P3GXM_FUSE mode, every layer variant (a layer has no test), and once their vertex program. The stamp's
@@ -3877,10 +3927,11 @@ static void build_mesh_programs(void)
     for (unsigned s = 0; s < MESH_PROGRAMS; s++) {
         if ((s & MV_LIT) && (s & MV_PRELIT_SCALE)) continue;
         if (!(s & MV_SKINNED) && mesh_weights(s) != 1u) continue;
+        if ((s & MV_DUAL) && ((s & (MV_SKINNED | MV_UV2)) || !(s & MV_FOG) || !(s & (MV_LIT | MV_PRELIT_SCALE)))) continue;
         char name[48], weights[2] = {0};
         if ((s & MV_SKINNED) && mesh_weights(s) < 4u) weights[0] = (char)('0' + mesh_weights(s));
-        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
-                 s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "");
+        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
+                 s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "", s & MV_DUAL ? "-dual" : "");
         if (!program(name, mesh_program_source(s), 0, &sMeshPrograms[s].program)) fail("mesh program", (int)s);
         sMeshPrograms[s].vp = mesh_vertex_program(&sMeshPrograms[s].program);
         sMeshPrograms[s].u = param(sMeshPrograms[s].program.gxp, "u");
@@ -3920,6 +3971,7 @@ static void build_programs(void)
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg)) fail("shaders", 0);
     build_mesh_programs();
     build_fragment_variants();
+    build_dual();
     SceGxmVertexAttribute im[4];
     attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
     attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
@@ -3954,7 +4006,7 @@ static void assign_mesh_program(Draw *d)
     const unsigned lit = d->u[19] > 0.5f ? MV_LIT : 0u;
     const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
     const unsigned s = skin | lit | (!lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (d->u[42] > 0.5f ? MV_FOG : 0u) |
-                       (d->u[58] > 0.5f ? MV_UV2 : 0u);
+                       (d->u[58] > 0.5f ? MV_UV2 : 0u) | (d->dual ? MV_DUAL : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;
 }
@@ -3963,13 +4015,12 @@ static void assign_mesh_program(Draw *d)
  * masked as it draws. A clear has the white texture, no fog, FIX 1 and no test: the vertex colour alone. */
 static void assign_programs(void)
 {
-    const void *white = sceGxmTextureGetData(&sWhite);
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         const Program *vp = d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
         if (d->kind == MESH) assign_mesh_program(d);
         else d->vp = sImVp;
-        const unsigned features = (sceGxmTextureGetData(&d->texture) != white ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
+        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
@@ -4155,6 +4206,15 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
     sceGxmDraw(sCtx, primitive, SCE_GXM_INDEX_FORMAT_U16, indices, count);
 }
 
+/* A mesh with its dual texture (Draw.dual), whose vertex program assign_mesh_program chose. */
+static void issue_dual(const Draw *d, const void *indices)
+{
+    gxm_want_texture(&sState, sceGxmProgramParameterGetResourceIndex(sDual.stampTex), &d->dualTexture);
+    sState.want.fp = sDualFp;
+    variant_uniforms(&sDual, d, 0);
+    gxm_draw(d->primitive, indices, d->indexCount);
+}
+
 static int bench_draws_differ(void) { return sBench.fp != 0 || sBench.noBlend || sBench.oneTestPass || sBench.noDepth; }
 
 /* A draw under the bench's switches: its program (or the bench's), its blend (or none), the alpha test's failing half (or not). */
@@ -4165,6 +4225,10 @@ static void bench_issue(const Draw *d, const Program *vp, const void *indices)
         const uint8_t mask = half == 1 && d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask;
         const unsigned variant = sBench.fp != 0 ? (unsigned)(sBench.fp - 1) : d->variant[half];
         set_depth(d->depthTest && !sBench.noDepth, half == 0 && d->depthWrite && !sBench.noDepth);
+        if (d->dual && sBench.fp == 0) {
+            issue_dual(d, indices);
+            continue;
+        }
         sState.want.fp = blended_with(variant, vp, sBench.noBlend ? 0 : d->blend, mask);
         if (sBench.fp == 0) fragment_uniforms(d, half);
         gxm_draw(d->primitive, indices, d->indexCount);
@@ -5470,6 +5534,10 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         }
         if (bench_draws_differ()) {
             bench_issue(d, &sMeshProg, idx);
+            continue;
+        }
+        if (d->dual) {
+            issue_dual(d, idx);
             continue;
         }
         issue(d, 0, idx);

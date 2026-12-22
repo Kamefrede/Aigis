@@ -134,10 +134,16 @@ MESH_INSTRUCTIONS.update({MV_SKINNED | (slots - 1) << MV_WEIGHTS_SHIFT | switche
                           for switches, count in zip((0, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_LIT | MV_FOG, MV_PRELIT_SCALE | MV_FOG), counts)})
 
 
+# gxm.c MV_DUAL's second UV transform, over the program's without it (UNVERIFIED)
+DUAL_VERTEX_INSTRUCTIONS = 4
+# gxm.c kDualSource over the base's variant and the second texture read: the lerp's two vector instructions and the alpha's product (UNVERIFIED)
+DUAL_INSTRUCTIONS = 3
+
+
 def program_instructions(d, as_of):
     if as_of == "c0f545a" or d.mesh_switches is None:
         return GENERIC_INSTRUCTIONS[as_of]
-    return MESH_INSTRUCTIONS[d.mesh_switches & ~MV_UV2]
+    return MESH_INSTRUCTIONS[d.mesh_switches & ~MV_UV2] + (DUAL_VERTEX_INSTRUCTIONS if as_of == "main" and d.dual else 0)
 
 
 # ---- The capture -------------------------------------------------------------------------------------------------------------------------
@@ -325,6 +331,7 @@ class Draw:
         self.tris = None      # mesh: the bucket's triangles (vertex index triples) in RW's order
         self.walk = None      # mesh: the same in the order the GPU walks them (walk_buckets)
         self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
+        self.dual = False     # gxm.c Draw.dual: main draws its dual pass with it (dual_joins)
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
@@ -1844,6 +1851,13 @@ def order_free(d):
     return opaque and bool(d.depthTest) and bool(d.depthWrite) and not no_depth_write and mode != 1
 
 
+def dual_joins(base, p):
+    """gxm.c add_mesh: the dual pass blended over (SRCALPHA, INVSRCALPHA) a rigid, opaque, untested base is drawn by the base's program, where
+    it has fog and is lit or has a scaled prelit colour."""
+    return (p.extra == "dual" and p.recorded_blend == 1 and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
+            base.fog and bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
+
+
 def flat_shadow(d):
     """gxm.c flat_shadow: a DATE draw whose fragments all have one colour, so the first at a pixel is as good as any."""
     return d.date and d.extra is None and not d.depthWrite and not d.fog and d.texture_opaque and d.one_black
@@ -2142,6 +2156,9 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         d.haze_under = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
+    for d in cap.draws:
+        if d.extra == "dual":
+            d.base.dual = as_of == "main" and dual_joins(d.base, d)
     walk_buckets(cap, as_of, entry)
     cutting = as_of == "main" and not bench
     if cutting:
@@ -2312,6 +2329,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 seeded[d.target] = True
             out.append(Pass(d, program, d.blend, 1, 0, features=features))
             continue
+        if as_of == "main" and not bench and d.extra == "dual" and d.base.dual:
+            continue
         if fusing and d.brightened:
             if d.feedback:
                 out.append(Pass(d, "fp", 1, 0, 0, features=(True, False, False, False)))
@@ -2396,6 +2415,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 out.append(Pass(run, program, blend, depth_test, dw, features=features))
             out[-1].draw.indices, out[-1].draw.vertices = d.indices, d.vertices
             continue
+        if d.dual and program == "fp" and not bench and d.extra is None:
+            program = "dual"
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
@@ -2566,6 +2587,8 @@ def fragment_ns(program, blend, params, features=None):
         if fix:
             ns += fogfix * 0.25
         return ns
+    if program == "dual":
+        return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
         return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
