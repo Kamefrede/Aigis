@@ -62,6 +62,10 @@ static inline float gxm_gouraud_bend(const GxmImVertex *a, const GxmImVertex *b,
  * from its end in front, so two triangles that share it are cut at the same point. */
 static inline int gxm_gouraud_near(const GxmImVertex *a, const GxmImVertex *b, const GxmImVertex *c, GxmImVertex out[GXM_GOURAUD_CORNERS])
 {
+    if (a->pos[2] + a->pos[3] >= 0.0f && b->pos[2] + b->pos[3] >= 0.0f && c->pos[2] + c->pos[3] >= 0.0f) {
+        out[0] = *a, out[1] = *b, out[2] = *c;
+        return 3;
+    }
     const GxmImVertex *corner[4] = {a, b, c, a};
     GxmImVertex kept[4];
     int count = 0;

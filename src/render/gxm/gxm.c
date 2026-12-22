@@ -3124,6 +3124,15 @@ static void geometry_to_clip(const Draw *d, float clip[4][4])
     }
 }
 
+/* A byte over 255, from a table: the beams' corners take 12,000 a frame in a busy fight, and a division is 14 cycles or more. */
+static float byte_share(uint8_t byte)
+{
+    static float share[256];
+    if (share[255] == 0.0f)
+        for (int i = 0; i < 256; i++) share[i] = (float)i / 255.0f;
+    return share[byte];
+}
+
 /* A vertex of d's geometry as the mesh program makes it (mesh_program_source), its colour times the material's. */
 static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4][4], uint32_t v)
 {
@@ -3131,7 +3140,7 @@ static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4
     const float *p = g->positions + v * 3u, *uv = g->uv + v * 2u, *u = d->u;
     ImVertex out = {.fog = 1.0f};
     float colour[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    for (int c = 0; c < 4 && h->prelitBytes != 0; c++) colour[c] = (float)g->prelit[v * 4u + (uint32_t)c] / 255.0f;
+    for (int c = 0; c < 4 && h->prelitBytes != 0; c++) colour[c] = byte_share(g->prelit[v * 4u + (uint32_t)c]);
     for (int c = 0; c < 3 && h->prelitBytes == 0 && !geometry_lit(h); c++) colour[c] = 1.0f;
     if (u[43] > 0.5f) /* MV_PRELIT_SCALE */
         for (int c = 0; c < 3; c++) colour[c] = gxm_minf((float)((g->prelit[v * 4u + (uint32_t)c] * 255 + 64) >> 7), 255.0f) / 255.0f;
@@ -3192,7 +3201,8 @@ static uint32_t bent_corners(const Draw *d, ImVertex **corners)
             v[k] = known[place];
         }
         const int made = gxm_gouraud_near(&v[0], &v[1], &v[2], out + count);
-        for (int k = 0; k < made; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
+        for (int k = 0; k < made && bend <= GXM_GOURAUD_BEND_MOST; k += 3) /* one triangle is enough */
+            bend = gxm_maxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
         count += (uint32_t)made;
     }
     if (bend <= GXM_GOURAUD_BEND_MOST) return 0;
