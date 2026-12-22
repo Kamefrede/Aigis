@@ -85,6 +85,10 @@ FLASH_INSTRUCTIONS = 1
 # gxm.c FP_SUBTRACT: the GS's whole alpha under Cd - Cs * As, a multiply-add, a floor and a multiply-add (UNVERIFIED)
 SUBTRACT_INSTRUCTIONS = 3
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
+# What the fused pass costs beyond its texture read and instructions: fusing saved 1.81 ms on hardware over date94-1370's 2.14 M fused
+# fragments and 0.18 ms over the ramp's 0.52 M, where the model saves 4.01 and 0.96 (the replay app's fusion probe,
+# hw-session-midpoint/fusion-probe).
+FUSED_NS = 1.12
 # gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its draws cover (a cut one
 # inside its cells) and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
 # weighs (HAZE_PIXEL_NS); the most segments a frame takes; the height of a composite's rows; the stencil bit the composite marks, which a
@@ -120,6 +124,7 @@ PARAMS = {
     "mesh_instruction_ns": 1.80,
     # what dropping the discard (and its compare) saves a fragment, a variant with no test against its tested one; 0 models "saves nothing"
     "discard_ns": DISCARD_NS_GUESS,
+    "fused_ns": 0.0,           # per shaded fragment of a fused pair, over its texture read and instructions (--fused-ns)
 }
 
 # The SGX's post-transform vertex cache, modelled as a FIFO of this many vertices per sceGxmDraw (UNVERIFIED: the vertex-cost research,
@@ -2696,7 +2701,7 @@ def fragment_ns(program, blend, params, features=None):
         return fragment_ns("fused-raw", blend, params, features) + FLASH_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):
         # gxm.c fused_source: the layer's variant, one more texture read and multiply, and the quantisation's instructions (UNVERIFIED)
-        return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS
+        return fragment_ns("fp", blend, params, features) + tex + FUSE_INSTRUCTIONS[program[6:]] * INSTRUCTION_NS + params["fused_ns"]
     if program == "none":
         # fragment program disabled: depth and stencil in the ISP only (the floor variant puts the ISP's share near 0; UNVERIFIED)
         return 0.0
@@ -2886,7 +2891,7 @@ def fit_bench(scale, verbose=True):
     empty_f = measured["limit-0-empty-scene"][0] - measured["limit-0-empty-scene"][1]
     params = {"frame_ms": fx[0] + empty_f, "uber_blend": fx[1], "blend": fx[2], "tex_blend": fx[3], "col_blend": fx[4], "isp": 0.0,
               "vertex0_ms": vx[0], "draw_us": vx[1], "bin_ms": vx[2], "mesh_shade_ns": 0.0, "mesh_instruction_ns": 0.0,
-              "discard_ns": DISCARD_NS_GUESS}
+              "discard_ns": DISCARD_NS_GUESS, "fused_ns": PARAMS["fused_ns"]}
     if verbose:
         print("menu bench fit (menu-520 as f960ea2/c0f545a drew it; fragment = gpu - vertex):")
         print(f"  {'variant':38} {'passes':>6} {'shaded M':>9} {'gpu ms':>7} {'model':>7} {'err':>6}   {'vertex':>6} {'model':>6}")
@@ -3068,10 +3073,13 @@ def main():
     ap.add_argument("--scale", type=int, default=2, help="one depth sample per SCALE x SCALE pixels (default 2)")
     ap.add_argument("--calibrate", action="store_true", help="refit on the menu bench and the scene windows, and print both fits")
     ap.add_argument("--table", action="store_true", help="every calibration capture: measured, model at c0f545a and main, top classes")
+    ap.add_argument("--fused-ns", type=float, nargs="?", const=FUSED_NS, default=0.0, help="ns a fused pair's fragment costs over its texture "
+                    f"read and instructions (without a number: {FUSED_NS}, measured by the replay app's fusion probe; default: 0)")
     a = ap.parse_args()
     params = dict(PARAMS)
     if a.calibrate:
         params = calibrate_scenes(fit_bench(a.scale), a.scale)
+    params["fused_ns"] = a.fused_ns
     if a.table:
         table(params, a.scale)
     if a.capture:
