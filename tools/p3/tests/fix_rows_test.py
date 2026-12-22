@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Host tests of two text fixes against the text they replace, taken from the row files themselves:
+"""Host tests of three text fixes against the text they replace, taken from the row files themselves:
 
   config/mirror_fixes.txt   H_ChkMem_RwMalloc tests the two debug sizes before the task's name (rwmalloc_sizes_test.c)
+  config/mirror_fixes.txt   H_Malloc searches its table in one pass (h_malloc_scan_test.c)
   config/p4rw_fixes.txt     _rwFreeListAllocReal finds the first clear bit of an entry map by words and clz (freelist_scan_test.c)
 
 Run (from the repository root): python3 tools/p3/tests/fix_rows_test.py [--mirror-fixes FILE] [--p4rw-fixes FILE]
@@ -36,6 +37,18 @@ def rwmalloc(mirror_fixes, out):
     (out / "port.inc").write_text(fixed.replace("H_ChkMem_RwMalloc", "port_malloc"))
 
 
+def h_malloc(mirror_fixes, out):
+    source = (ROOT / "decomp/src/Kernel/h_malloc.c").read_text(encoding="utf-8", errors="surrogateescape").replace("\r\n", "\n")
+    fixed = source
+    for old, new in rows(mirror_fixes, "src/Kernel/h_malloc.c"):
+        assert fixed.count(old) == 1, "a row of h_malloc.c does not match once"
+        fixed = fixed.replace(old, new)
+    assert fixed != source, "no row changes h_malloc.c"
+    for name, text in (("retail", source), ("port", fixed)):
+        parts = [re.search(rf"^[^\n]*\b{f}\([^;]*?\)\n{{.*?^}}\n", text, re.S | re.M).group(0) for f in ("hHeapFindOverlap", "hHeapClaim", "H_Malloc")]
+        (out / f"{name}.inc").write_text(re.sub(r"\b(hHeapFindOverlap|hHeapClaim|H_Malloc)\b", rf"{name}_\1", "\n".join(parts)))
+
+
 def freelist(p4rw_fixes, out):
     found = [r for r in rows(p4rw_fixes, "src/renderware/plcore/bamemory.c")]
     assert len(found) == 2, "expected the two rows of _rwFreeListAllocReal"
@@ -54,7 +67,8 @@ def main():
     ap.add_argument("--p4rw-fixes", default=ROOT / "config/p4rw_fixes.txt")
     args = ap.parse_args()
     failed = False
-    for test, prepare, table in (("rwmalloc_sizes_test", rwmalloc, args.mirror_fixes), ("freelist_scan_test", freelist, args.p4rw_fixes)):
+    for test, prepare, table in (("rwmalloc_sizes_test", rwmalloc, args.mirror_fixes), ("h_malloc_scan_test", h_malloc, args.mirror_fixes),
+                                 ("freelist_scan_test", freelist, args.p4rw_fixes)):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder)
             prepare(table, out)
