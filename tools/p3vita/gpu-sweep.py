@@ -36,8 +36,9 @@ def model(path):
         d.index = n
     cap, passes, c = gm.predict(cap, "main", dict(gm.PARAMS), 2, gm.MAIN_FUSE, gm.MAIN_HAZE)
     count = len(cap.draws)
-    group = gm.find_haze(cap, gm.MAIN_HAZE) or gm.find_fused_haze(cap)
-    group = group[:2] if group else None
+    segments = gm.find_haze(cap, gm.MAIN_HAZE)
+    fused = None if segments else gm.find_fused_haze(cap)
+    group = (segments[0].members[0], segments[-1].members[-1] + 1) if segments else fused[:2] if fused else None
     ms, base = [0.0] * (count + 1), [0.0] * (count + 1)
     for t, (vert, frag, rows) in c.items():
         owners = [getattr(r[3].draw, "index", None) for r in rows]

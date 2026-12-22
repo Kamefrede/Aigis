@@ -46,8 +46,8 @@ reach it, less each run inside the outline of a run drawn before it and farther 
 fuses (the layer writes every channel, its alpha is never read, both draws have the same primitive, indices and positions) is one draw of
 the layer's program plus the stamp's texture read and the quantisation's instructions (FUSE_INSTRUCTIONS, UNVERIFIED), inside the stamp's
 stencil cut when the pair is cut.
-`--haze-scale N` draws main as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE=N (4 by default, as main builds; 0: full size): the haze group (find_haze: a run of haze draws whose
-cut pixels save more than the quarter costs (HAZE_PIXEL_NS), whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of its area) on a target 1/N the frame's
+`--haze-scale N` draws main as built with gxm.c P3GXM_HAZE_LOWRES and P3GXM_HAZE_SCALE=N (4 by default, as main builds; 0: full size): the haze segments (find_haze: runs of haze draws
+that each save more than their composite costs, whose texels span at least the target's scale in pixels over all but HAZE_FINE_SHARE of their area) on a target 1/N the frame's
 width and height, untested, in its own scene (its clear, each run inside its cells, every
 fragment shaded); in the main scene the composite at the group's farthest depth, depth-tested, then the group's draws as main draws them
 where the composite was not drawn (Pass.under), and the group's alpha written again where read.
@@ -81,12 +81,16 @@ COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
-# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a group saves at a quarter per pixel its cut draws cover inside
-# their cells and what the quarter costs whatever the group, which gxm.c find_haze weighs (HAZE_PIXEL_NS); the stencil bit the composite
-# marks, which a group's runs of cells stay under (HAZE_BEHIND)
+# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its cut draws cover inside
+# their cells and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
+# weighs (HAZE_PIXEL_NS); the most segments a frame takes; the height of a composite's rows; the stencil bit the composite marks, which a
+# segment's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
-HAZE_PIXEL_NS = 0.52
-HAZE_FIXED_NS = 2.43e6
+HAZE_PIXEL_NS = 2.1
+HAZE_COMPOSITE_NS = 3.1
+HAZE_SCENE_NS = 1.0e6
+HAZE_SEGMENTS = 4
+HAZE_ROW = 32
 HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
@@ -1761,11 +1765,14 @@ def walk_buckets(cap, as_of):
 
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
-    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has)."""
+    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or a cut one blended Cs * As + Cd
+    whose alpha no later draw reads."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
-    if d.kind != IM3D or d.im_list is None or d.blend != 1 or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
+    if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
+    if d.blend == 2:
+        return d.cells is not None and not d.restore
     if d.cells is not None:
         return True
     idx, pos = d.im_list[0], d.im_list[1]
@@ -1780,29 +1787,94 @@ def haze_area(d, scale):
     return sum(a for _, a in d.texel_spans), sum(a for s, a in d.texel_spans if s < scale)
 
 
+class Segment:
+    """gxm.c HazeSegment: the draws of one composite (indices into cap.draws), their farthest depth, and the composite's rectangles, one a
+    row of HAZE_ROW pixels, each as wide as the segment's cells there."""
+
+    def __init__(self):
+        self.members, self.gap = [], False
+        self.pixels = self.area = self.fine = 0.0
+        self.runs = 0
+        self.rows = {}
+
+    def composite(self):
+        return [(x0, y * HAZE_ROW, x1, min(HEIGHT, (y + 1) * HAZE_ROW)) for y, (x0, x1) in sorted(self.rows.items())]
+
+    def composite_pixels(self):
+        return sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in self.composite())
+
+    def saves_ns(self):
+        """gxm.c segment_saves: what the segment saves of the frame, the haze target's scene left out."""
+        return self.pixels * HAZE_PIXEL_NS - self.composite_pixels() * HAZE_COMPOSITE_NS
+
+    def add(self, cap, n):
+        """gxm.c segment_add"""
+        d = cap.draws[n]
+        self.members.append(n)
+        a, f = haze_area(d, MAIN_HAZE)
+        self.area, self.fine = self.area + a, self.fine + f
+        if d.cells is None:
+            boxes = [[(t[k], t[k + 1]) for t in d.triangles for k in (0, 3, 6)]]
+        else:
+            boxes = [[p for q in disjoint for p in q] for _, _, disjoint in d.cells if disjoint]
+            self.runs += len(boxes)
+        whole = shown = 0.0
+        for points in boxes:
+            x0, x1 = min(p[0] for p in points), max(p[0] for p in points)
+            y0, y1 = min(p[1] for p in points), max(p[1] for p in points)
+            whole += (x1 - x0) * (y1 - y0)
+            x0, x1 = max(0.0, x0 - MAIN_HAZE), min(float(WIDTH), x1 + MAIN_HAZE)
+            y0, y1 = max(0.0, y0 - MAIN_HAZE), min(float(HEIGHT), y1 + MAIN_HAZE)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            shown += (x1 - x0) * (y1 - y0)
+            for y in range(int(y0) // HAZE_ROW, math.ceil(y1 / HAZE_ROW)):
+                a, b = self.rows.get(y, (x0, x1))
+                self.rows[y] = (min(a, x0), max(b, x1))
+        if d.cells is not None and whole > 0.0:
+            self.pixels += d.cut_pixels * min(1.0, shown / whole)
+
+
+def additive_mesh(d):
+    """gxm.c adds_only: a mesh that only adds to the frame, and writes no depth: it commutes with an additive layer."""
+    return d.kind == MESH and d.blend == 2 and not d.date and \
+        alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] == 0 and \
+        (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2])
+
+
 def find_haze(cap, scale):
-    """gxm.c find_haze at a haze target 1/scale the frame's size: (first, end) in cap.draws of the first run of main-target haze_draw draws
-    whose cut draws' pixels inside their cells (cut_pixels) save more than the quarter costs (HAZE_PIXEL_NS), with at most HAZE_FINE_SHARE of its area finer than the target
-    (haze_area) and fewer runs of cells than HAZE_BEHIND; draws of other targets leave the run whole. None when there is none."""
-    first = end = count = runs = 0
-    pixels = area = fine = 0.0
-    for n, d in enumerate(cap.draws + [None]):
-        if d is not None and d.target != 0:
+    """gxm.c find_im3d_haze: the main target's runs of haze_draw draws that each save more than their composite costs, when together they
+    save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area) and fewer
+    runs of cells than HAZE_BEHIND. An additive layer joins the run before it over draws that only add (additive_mesh); one finer than the
+    target stays at full size, such a draw itself. Draws of other targets leave a run whole. [] when there is none."""
+    segments, now = [], None
+
+    def close():
+        if now is not None and len(segments) < HAZE_SEGMENTS and now.runs < HAZE_BEHIND and now.fine <= now.area * HAZE_FINE_SHARE and \
+                now.saves_ns() > 0.0:
+            segments.append(now)
+
+    for n, d in enumerate(cap.draws):
+        if d.target != 0:
             continue
-        if d is not None and haze_draw(d):
-            if count == 0:
-                first = n
-            count += 1
-            end = n + 1
-            pixels += d.cut_pixels if d.cells is not None else 0.0
-            runs += len(d.cells) if d.cells is not None and d.cells[0][1] else 0
+        if haze_draw(d):
             a, f = haze_area(d, scale)
-            area, fine = area + a, fine + f
-            continue
-        if count and pixels * HAZE_PIXEL_NS >= HAZE_FIXED_NS and fine <= area * HAZE_FINE_SHARE and runs < HAZE_BEHIND:
-            return first, end
-        count, runs, pixels, area, fine = 0, 0, 0.0, 0.0, 0.0
-    return None
+            if d.blend == 2 and f > a * HAZE_FINE_SHARE:
+                if now is not None:
+                    now.gap = True
+                continue
+            if now is None or now.gap and d.blend != 2:
+                close()
+                now = Segment()
+            now.add(cap, n)
+        elif now is not None:
+            if additive_mesh(d):
+                now.gap = True
+            else:
+                close()
+                now = None
+    close()
+    return segments if sum(g.saves_ns() for g in segments) > HAZE_SCENE_NS else []
 
 
 # gxm.c P3GXM_HAZE_FUSED: the fused group's target scale; what half size saves per pixel of its layers, and costs per pixel of its box and
@@ -1871,7 +1943,7 @@ def add_batched(out, d, before, scale, **state):
     when that batches too and has d's texture, else into a new one in `out` (Pass's arguments in state); on a target 1/scale the frame's."""
     cells = [q for _, _, disjoint in d.cells for q in disjoint]
     triangles = [shrunk(t, scale) for run, _, disjoint in d.cells for q in disjoint for t in split_by_polygon(run, q)[0]]
-    if before is None or not batches(before) or before.texture != d.texture:
+    if before is None or not batches(before) or before.texture != d.texture or before.blend != d.blend:
         out.append(Pass(with_triangles(d, [], d.label + " (haze batch)"), "fp", **state))
         out[-1].draw.indices = out[-1].draw.vertices = 0
     batch = out[-1].draw
@@ -1881,8 +1953,8 @@ def add_batched(out, d, before, scale, **state):
 
 
 def haze_depth(group):
-    """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of the group's haze draws, which no fragment of theirs passes."""
-    return max(p[2] / p[3] * 0.5 + 0.5 for d in group if d.target == 0 and haze_draw(d) for p in (d.im_list[1][k] for k in d.im_list[0])
+    """gxm.c haze_depth: the largest depth (z / w * 0.5 + 0.5) of any vertex of a segment's draws, which no fragment of theirs passes."""
+    return max(p[2] / p[3] * 0.5 + 0.5 for d in group for p in (d.im_list[1][k] for k in d.im_list[0])
                if p[3] > 0.0)
 
 
@@ -1913,6 +1985,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
     for d in cap.draws:
         d.blend = main_blend(d) if as_of == "main" else d.recorded_blend
         d.depthWrite = d.recorded_depth_write
+        d.haze_under = None
     passes = {t: [] for t in cap.targets}
     seeded = {t: False for t in cap.targets}
     walk_buckets(cap, as_of)
@@ -1922,11 +1995,13 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         fuse_pairs(cap)
     fusing = cutting and fuse is not None
     outside = None   # the cut stamp's triangles outside its support polygon: the layer after it is drawn there again for alpha
-    group = find_haze(cap, haze) if cutting and haze else None
-    fused_group = find_fused_haze(cap) if group is None and fusing and haze and haze_fused else None
+    segments = find_haze(cap, haze) if cutting and haze else []
+    segment_of = {n: g for g in segments for n in g.members}
+    fused_group = find_fused_haze(cap) if not segments and fusing and haze and haze_fused else None
+    cap.haze_scenes = max(1, len(segments))  # the haze target's height in segments
     if fused_group is not None:
-        group, haze = fused_group[:2], FUSED_HAZE_SCALE
-    if group is not None:
+        haze = FUSED_HAZE_SCALE
+    if segments or fused_group is not None:
         cap.targets[HAZE] = (WIDTH // haze, HEIGHT // haze)
         passes[HAZE] = []
     restoring = {t: [] for t in cap.targets}  # per target, the run of cut draws whose alpha restore_alpha writes again after its last
@@ -1952,25 +2027,27 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 passes[t].append(Pass(run, "fp", 0, c.depthTest, 0, features=(c.textured, False, c.fog, c.fix != 1.0), once=once))
         restoring[t] = []
 
-    def haze_passes(group):
-        """gxm.c draw_haze: on the haze target, a clear, then the batches (add_batched), any other draw's runs each inside its cells (the
-        stencil marks first), untested; on the main
-        target, the composite at the group's farthest depth (haze_depth), depth-tested; the group's draws then follow as main draws them,
-        left out where the composite was drawn (Pass.under)."""
+    def haze_passes(segment):
+        """gxm.c draw_haze: on the haze target (a clear before the first segment), the batches (add_batched), any other draw's runs each inside
+        its cells (the stencil marks first), untested; on the main target, the composite over the segment's rows at its farthest depth
+        (haze_depth), depth-tested; the segment's draws then follow as main draws them, left out where the composite was drawn
+        (Pass.under). The model leaves a member after a gap where it was recorded; its cost is the same."""
         hz = passes[HAZE]
         clear = Draw(CLEAR, HAZE)
         clear.triangles = quad_triangles(cap.targets[HAZE], 1.0)
         clear.indices = clear.vertices = 4
         clear.label = "haze target clear"
-        hz.append(Pass(clear, "colour", 0, 0, 0))
+        if segment is segments[0]:
+            hz.append(Pass(clear, "colour", 0, 0, 0))
         tex = (True, False, False, False)
-        under = haze_depth(cap.draws[group[0]:group[1]])
-        before = None
-        for c in cap.draws[group[0]:group[1]]:
-            if c.target != 0:
-                continue
+        under = haze_depth(cap.draws[n] for n in segment.members)
+        before = previous = None
+        for n in segment.members:
+            c = cap.draws[n]
             c.haze_under = under
             c.batch_after, before = before, c
+            c.after_gap = previous is not None and any(e.target == 0 for e in cap.draws[previous + 1:n])
+            previous = n
             if batches(c):
                 add_batched(hz, c, c.batch_after, haze, blend=1, depth_test=0, depth_write=0, features=tex)
                 continue
@@ -1991,15 +2068,16 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
             hz[-1].draw.indices, hz[-1].draw.vertices = c.indices, c.vertices
         composite = Draw(IM2D, 0)
-        composite.triangles = quad_triangles((WIDTH, HEIGHT), under)
-        composite.indices = composite.vertices = 4
+        rows = segment.composite()
+        composite.triangles = [t for row in rows for t in box_triangles(row, under)]
+        composite.indices, composite.vertices = 6 * len(rows), 4 * len(rows)
         composite.textured = True
         composite.mask_all = False
         composite.label = "haze composite"
         # the stencil to 0 before the composite and again after the group (gxm.c stencil_quad), the ISP alone
         for label in ("haze stencil reset", "haze stencil reset after the group"):
             reset = Draw(SEED, 0)
-            reset.triangles = quad_triangles((WIDTH, HEIGHT), 0.5)
+            reset.triangles = box_triangles((min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3]), 0.5) if rows else []
             reset.indices = reset.vertices = 4
             reset.label = label
             passes[0].append(Pass(reset, "none", 0, 0, 0))
@@ -2047,11 +2125,12 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if bench.get("no_clears") and d.kind == CLEAR:
             continue
         out = passes[d.target]
-        in_fused_group = fused_group is not None and group[0] <= n < group[1]
-        if fused_group is not None and n == group[0]:
+        in_fused_group = fused_group is not None and fused_group[0] <= n < fused_group[1]
+        segment = segment_of.get(n)
+        if fused_group is not None and n == fused_group[0]:
             fused_haze_passes(*fused_group)
-        elif group is not None and n == group[0]:
-            haze_passes(group)
+        elif segment is not None and n == segment.members[0]:
+            haze_passes(segment)
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
         if d.kind == CLEAR and as_of == "main":
@@ -2146,8 +2225,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             # texel is above the draw's dead level
             if not d.cells[0][1]:
                 continue
-            if group is not None and fused_group is None and group[0] <= n < group[1] and batches(cap.draws[n]):
-                add_batched(out, d, d.batch_after, 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
+            if segment is not None and batches(cap.draws[n]):
+                add_batched(out, d, None if d.after_gap else d.batch_after, 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
                 continue
             for triangles, drawn, disjoint in d.cells:
                 stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],
@@ -2391,7 +2470,7 @@ def cost(cap, passes, params):
         # gxm.c draw_haze: the haze target's scene, its tile setup and store by its area
         vert, frag, rows = out[HAZE]
         w, h = cap.targets[HAZE]
-        out[HAZE] = (vert, frag + params["frame_ms"] * (w * h / (WIDTH * HEIGHT) - 1.0), rows)
+        out[HAZE] = (vert, frag + params["frame_ms"] * (w * h * cap.haze_scenes / (WIDTH * HEIGHT) - 1.0), rows)
     return out
 
 
