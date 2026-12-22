@@ -99,6 +99,7 @@ static void check_solid(void)
             if (low < 255 && high > othersMost) othersMost = high;
         }
         assert(a.solid == solid && a.least == least && a.most == most && a.mixed == (solid > 0 && solid < count));
+        assert(gxm_reorderable(&a, count) == (solid > 0 ? solid : count));
         if (!a.mixed) continue;
         mixed++;
         assert(a.othersMost == othersMost);
@@ -114,6 +115,9 @@ static void check_solid(void)
     }
     assert(mixed > 1000);
     const GxmBucketAlpha none = gxm_bucket_alpha(tri, 7, NULL);
+    const uint8_t faded[12] = {[3] = 90, [7] = 200, [11] = 254};
+    const GxmBucketAlpha noSolid = gxm_bucket_alpha((const uint16_t[6]){0, 1, 2, 2, 1, 0}, 2, faded);
+    assert(noSolid.solid == 0 && !noSolid.mixed && gxm_reorderable(&noSolid, 2) == 2 && gxm_reorderable(&none, 7) == 7);
     assert(none.least == 255 && none.most == 255 && !none.mixed && none.solid == 7);
 }
 

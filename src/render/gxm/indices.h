@@ -130,6 +130,10 @@ static inline GxmBucketAlpha gxm_bucket_alpha(const uint16_t *triangles, uint32_
     return a;
 }
 
+/* Of a bucket's count triangles, those gxm_tipsify may reorder, from the first on (gxm_solid_first): the solid ones of a bucket that has
+ * others too, else all. A bucket with none solid is not mixed, and is reordered whole. */
+static inline uint32_t gxm_reorderable(const GxmBucketAlpha *a, uint32_t count) { return a->mixed ? a->solid : count; }
+
 /* The count triangles with the `solid` solid ones first, each part in its order. */
 static inline void gxm_solid_first(const uint16_t *triangles, uint32_t count, const uint8_t *prelit, uint32_t solid, uint16_t *out)
 {

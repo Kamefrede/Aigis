@@ -1690,10 +1690,10 @@ static void first_order(int slot, const Geometry *g, uint32_t material, uint32_t
 
 static uint16_t *index_span(uint32_t indices) { return pool_alloc(&sIndexPool, indices * sizeof(uint16_t)); }
 
-/* The bucket's first order with its triangles reordered (gxm_tipsify): of a bucket with solid triangles and others, the solid ones alone. */
+/* The bucket's first order with its triangles reordered (gxm_tipsify), as far as gxm_reorderable goes. */
 static void write_reordered(int slot, uint32_t material, uint32_t triangles, uint16_t *out)
 {
-    const uint32_t tipsified = sMeshBuckets[slot][material].alpha.solid;
+    const uint32_t tipsified = gxm_reorderable(&sMeshBuckets[slot][material].alpha, triangles);
     uint16_t *first = malloc(triangles * 3u * sizeof *first);
     first_order(slot, &sGeometry[slot], material, triangles, first);
     gxm_tipsify(first, tipsified, out);
