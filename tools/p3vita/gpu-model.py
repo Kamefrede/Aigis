@@ -128,12 +128,15 @@ HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_ADD_FINE_SCALE, HAZE_ADD_FINE_SHARE = 3, 1.0 / 8.0  # an additive layer's own, for texels that span fewer than SCALE pixels
 SEED_PART_PIXELS = 16384
 HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
-# hazedepth.h: what the redraw of an additive segment costs per on-screen pixel of its layers nearer than its farthest; what a solid's depth on
-# the haze target costs, a draw and an index; the least gain the route is taken for
+# hazedepth.h: what the solids' depth can save of a segment (a pixel of the layers nearer than its farthest, less a solid's draw and index) and the
+# least it is taken for; the frame's cost with the smoke redrawn, fitted on this model (gxm_haze_frame_ns), and the line from which a frame is
+# heavy. A capture is one frame: the hold over live frames (gxm_haze_soft) is not modelled.
 HAZE_REDRAW_NS = 1.0
 HAZE_SOLID_NS = 2.0e3
 HAZE_INDEX_NS = 25.0
-HAZE_DEPTH_LEAST_NS = 2.0e6
+HAZE_DEPTH_LEAST_NS = 1.0e6
+HAZE_HEAVY_NS = 26.0e6
+HAZE_TILE = 32
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -497,6 +500,7 @@ class Draw:
         self.map_box = None   # gxm.c Draw.mapBox, once no later draw reads its alpha
         self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
         self.pair_source = None  # mesh: what split_pair reads: (geometry, bones, clip, raster, wrapped, material alpha, UVs as recorded)
+        self.solid_source = None  # mesh: what its bounds are placed by (haze_solid_in): (geometry, bones, clip, bucket)
         self.ray_source = self.ray_cut = None  # mesh: what cut_rays reads; its (screen triangles, index triples) when cut
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
@@ -908,6 +912,7 @@ class Capture:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
             if g.boneCount == 0:
                 d.box = cut_to_bucket_box(d.box, g.bucket_box(material_index), bones[0], clip, self.targets.get(target, (WIDTH, HEIGHT)))
+        d.solid_source = (g, bones, clip, material_index)
         d.reach = lambda size, g=g, bones=bones, clip=clip, material=material_index: mesh_reach(g, bones, clip, size, material)
         edge = self.pass_raster.get(target)
         if edge is not None and getattr(edge, "edge_clear", False) and d.alpha_max != 0.0:
@@ -2574,14 +2579,6 @@ def haze_area(d, scale):
     return sum(a for _, a in d.texel_spans), sum(a for s, a in d.texel_spans if s < scale)
 
 
-def reaches(triangles, box):
-    """1 when the box around the screen triangles overlaps the box x0, y0, x1, y1."""
-    if not triangles:
-        return False
-    xs, ys = [t[k] for t in triangles for k in (0, 3, 6)], [t[k] for t in triangles for k in (1, 4, 7)]
-    return min(xs) < box[2] and max(xs) > box[0] and min(ys) < box[3] and max(ys) > box[1]
-
-
 class Segment:
     """gxm.c HazeSegment: the draws of one composite (indices into cap.draws), their farthest depth, and the composite's rectangles, one a
     row of HAZE_ROW pixels, each as wide as the segment's cells there."""
@@ -2594,12 +2591,24 @@ class Segment:
         self.rows = {}
         self.solids = None  # gxm.c HazeSegment.depth: the solids whose depth its layers meet on the haze target; None: redrawn at full size
 
-    def choose_depth(self, cap):
-        """gxm.c segment_choose_depth: the solids no farther than the layers, when the segment only adds or only subtracts and their depth costs less than its redraw (hazedepth.h
-        gxm_haze_depth_pays). A mesh is looked for in the box by its triangles', where gxm.c takes its bucket's bounds."""
+    def find_solids(self, cap):
+        """gxm.c haze_solids_from and gxm_haze_solid: the solids drawn since the last clear of the depth, light rays with their place not looked at."""
+        solids = []
+        for d in cap.draws[:self.members[0]]:
+            mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
+            if d.target != 0 or d.date or not d.depthWrite or no_depth_write:
+                continue
+            if d.kind == CLEAR:
+                solids = []
+            elif mode == 0:
+                solids.append(d)
+        return solids
+
+    def depth_gain(self, cap):
+        """gxm.c segment_depth_gain: what the solids' depth can save of the segment, 0 unless it only adds or only subtracts; and the solids."""
         layers = [cap.draws[n] for n in self.members]
         if any(d.blend == 1 for d in layers):
-            return
+            return 0.0, []
         far, nearer, area = haze_depth(layers), 0.0, 0.0
         for d in layers:
             idx, pos = d.im_list[0], d.im_list[1]
@@ -2610,18 +2619,35 @@ class Segment:
                 nearer += size if a[2] / a[3] * 0.5 + 0.5 < far else 0.0
         rows = self.composite()
         box = (min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3])
-        solids = []
-        for d in cap.draws[:self.members[0]]:
-            mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
-            if d.target != 0 or d.date or not d.depthWrite or no_depth_write:
-                continue
-            if d.kind == CLEAR:
-                solids = []
-            elif mode == 0 and (d.kind != MESH or reaches(d.triangles, box) and min(t[k] for t in d.triangles for k in (2, 5, 8)) < far):
-                solids.append(d)
+        solids = [d for d in self.find_solids(cap) if haze_solid_in(d, box, 2.0 * far - 1.0)]
         gain = self.pixels * nearer / area * self.weight() * HAZE_REDRAW_NS if area else 0.0
-        if gain - len(solids) * HAZE_SOLID_NS - sum(d.indices for d in solids) * HAZE_INDEX_NS >= HAZE_DEPTH_LEAST_NS:
-            self.solids = solids
+        return gain - len(solids) * HAZE_SOLID_NS - sum(d.indices for d in solids) * HAZE_INDEX_NS, solids
+
+    def redrawn(self, cap):
+        """gxm.c haze_redrawn: the pixels of the layers drawn again after the composite, by the chance in each tile that a solid is nearer than the
+        farthest layer, a subtracted one's by its weight."""
+        layers = [cap.draws[n] for n in self.members]
+        far = 2.0 * haze_depth(layers) - 1.0
+        far_w = max(d.im_list[1][k][3] for d in layers for k in d.im_list[0])
+        tiles = {}
+        for solid in self.find_solids(cap):
+            boxes, share = nearer_boxes(solid, far, far_w)
+            for tile in {(x, y) for b in boxes for x0, y0, x1, y1 in [haze_tiles(b)] for y in range(y0, y1) for x in range(x0, x1)}:
+                tiles[tile] = 1.0 - (1.0 - tiles.get(tile, 0.0)) * (1.0 - share)
+        again = 0.0
+        for d in layers:
+            every = sum(triangle_area(t) for t in d.triangles)
+            share = d.cut_pixels / every if d.cells is not None and every else 1.0
+            for t in d.triangles:
+                b = (min(t[0::3]), min(t[1::3]), max(t[0::3]), max(t[1::3]))
+                size = (b[2] - b[0]) * (b[3] - b[1])
+                if min(t[2::3]) * 2.0 - 1.0 >= far or size <= 0.0:
+                    continue
+                x0, y0, x1, y1 = haze_tiles(b)
+                hit = sum(tiles.get((x, y), 0.0) * (min(b[2], (x + 1) * HAZE_TILE) - max(b[0], x * HAZE_TILE)) *
+                          (min(b[3], (y + 1) * HAZE_TILE) - max(b[1], y * HAZE_TILE)) for y in range(y0, y1) for x in range(x0, x1))
+                again += hit * triangle_area(t) / size * share
+        return again * self.weight()
 
     def composite(self):
         return [(x0, y * HAZE_ROW, x1, min(HEIGHT, (y + 1) * HAZE_ROW)) for y, (x0, x1) in sorted(self.rows.items())]
@@ -2672,6 +2698,105 @@ class Segment:
         return whole, (x1 - x0) * (y1 - y0)
 
 
+def haze_tiles(box):
+    """hazedepth.h gxm_haze_tiles_of"""
+    clamp = [min(max(box[k] / HAZE_TILE, 0.0), (WIDTH // HAZE_TILE, HEIGHT // HAZE_TILE)[k % 2]) for k in range(4)]
+    return math.floor(clamp[0]), math.floor(clamp[1]), math.ceil(clamp[2]), math.ceil(clamp[3])
+
+
+def haze_solid_in(d, box, far):
+    """gxm.c haze_solid_in: the solid's bounds reach the box nearer than far (clip z / w)."""
+    if d.kind != MESH or d.ray_cut:
+        return True
+    g, bones, clip, material = d.solid_source
+    w, h = (box[2] - box[0]) / WIDTH, (box[3] - box[1]) / HEIGHT
+    x, y = (box[0] + box[2]) / WIDTH - 1.0, 1.0 - (box[1] + box[3]) / HEIGHT
+    views = ([[(clip[0][k] - x * clip[3][k]) / w for k in range(4)], [(clip[1][k] - y * clip[3][k]) / h for k in range(4)], clip[2], clip[3]],
+             [[clip[2][k] - far * clip[3][k] + clip[3][k] for k in range(4)], [0.0] * 4, clip[2], clip[3]])
+    if g.boneCount == 0:
+        return not any(box_outside(g.bucket_box(material), bones[0], view) for view in views)
+    return not any(spheres_outside(bone_bounds(g, material), bones, view) for view in views)
+
+
+def nearer_boxes(d, far, far_w):
+    """gxm.c haze_tiles_solid: the boxes in pixels where the solid can be nearer than far, and gxm_haze_nearer_share."""
+    if not haze_solid_in(d, (0, 0, WIDTH, HEIGHT), far):
+        return [], 0.0
+    if d.kind != MESH or d.ray_cut:
+        return [d.reach((WIDTH, HEIGHT))], 1.0
+    g, bones, clip, material = d.solid_source
+    back = [clip[0], clip[1], clip[2], [-v for v in clip[3]]]
+    if g.boneCount == 0:
+        bounds = g.bucket_box(material)
+        boxes = box_nearer(bounds, bones[0], clip, far)
+        nearest, farthest = -box_farthest(bounds, bones[0], back), box_farthest(bounds, bones[0], clip)
+    else:
+        bounds = bone_bounds(g, material)
+        boxes = [d.reach((WIDTH, HEIGHT))]
+        nearest, farthest = -spheres_farthest(bounds, bones, back), spheres_farthest(bounds, bones, clip)
+    if not nearest > 0.0:
+        return boxes, 0.0
+    return boxes, min(max((far_w - nearest) / (farthest - nearest), 0.0), 1.0) if farthest > nearest else 1.0
+
+
+def box_nearer(bounds, rows, clip, far):
+    """hazedepth.h gxm_haze_nearer_boxes: the pixel box of what each face of the bounds shows on the screen nearer than far."""
+    corners = []
+    for c in range(8):
+        p = [bounds[c >> k & 1][k] for k in range(3)]
+        world = [sum(rows[r][k] * p[k] for k in range(3)) + rows[r][3] for r in range(3)]
+        corners.append([sum(row[k] * world[k] for k in range(3)) + row[3] for row in clip])
+    boxes = []
+    for face in ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)):
+        poly = [corners[k] for k in face]
+        for plane in ((0, 0, 1, 1), (0, 0, -1, far), (1, 0, 0, 1), (-1, 0, 0, 1), (0, 1, 0, 1), (0, -1, 0, 1)):
+            side = [sum(q * v for q, v in zip(plane, p)) for p in poly]
+            kept = []
+            for i, p in enumerate(poly):
+                j = (i + 1) % len(poly)
+                if side[i] >= 0.0:
+                    kept.append(p)
+                if (side[i] >= 0.0) != (side[j] >= 0.0):
+                    kept.append([a + side[i] / (side[i] - side[j]) * (b - a) for a, b in zip(p, poly[j])])
+            poly = kept
+        if len(poly) > 2 and all(p[3] > 0.0 for p in poly):
+            xs, ys = [(p[0] / p[3] + 1.0) * 0.5 * WIDTH for p in poly], [(1.0 - p[1] / p[3]) * 0.5 * HEIGHT for p in poly]
+            boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    return boxes
+
+
+def haze_frame_ns(cap, segments):
+    """gxm.c haze_frame_ns (hazedepth.h gxm_haze_frame_ns): the frame's GPU cost with every segment redrawn, from what gxm.c knows of its draws."""
+    inside = {n for g in segments for n in g.members}
+    meshes = im = boxes = 0.0
+    for n, d in enumerate(cap.draws):
+        if d.kind == CLEAR or n in inside or d.folded or d.extra == "dual" and dual_joins(d.base, d):
+            continue
+        meshes += d.kind == MESH
+        if d.target != 0 or d.blend == 0:
+            continue
+        if d.kind == MESH and not d.ray_cut:
+            b = d.reach((WIDTH, HEIGHT))
+            boxes += max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+        else:
+            kept = d.ray_cut[0] if d.ray_cut else d.seen if d.seen is not None else d.triangles
+            seen = sum(triangle_area([min(max(v, 0.0), (WIDTH, HEIGHT)[k % 3]) if k % 3 < 2 else v for k, v in enumerate(t)]) for t in kept)
+            whole = sum(triangle_area(t) for t in kept)
+            im += d.cut_pixels * seen / whole if d.cells is not None and whole else seen
+    return 2.24e6 + meshes * 27.0e3 + im * 2.31 + boxes * 0.714 + sum(g.composite_pixels() for g in segments) * 3.26 + \
+        sum(g.pixels for g in segments) * 0.309 + sum(g.redrawn(cap) for g in segments) * 1.056
+
+
+def choose_depths(cap, segments):
+    """gxm.c segments_choose_depth: the solids' depth where it pays, in a frame that is heavy with its smoke redrawn (gxm_haze_soft)."""
+    gains = [g.depth_gain(cap) for g in segments]
+    if max((gain for gain, _ in gains), default=0.0) < HAZE_DEPTH_LEAST_NS or haze_frame_ns(cap, segments) < HAZE_HEAVY_NS:
+        return
+    for g, (gain, solids) in zip(segments, gains):
+        if gain >= HAZE_DEPTH_LEAST_NS:
+            g.solids = solids
+
+
 def one_way_mesh(d, blend):
     """gxm.c one_way_mesh: a mesh that only adds to the frame (blend 2), or only subtracts (4), and writes no depth: it commutes with a layer
     of the same blend."""
@@ -2718,8 +2843,7 @@ def find_haze(cap, scale):
     close()
     if sum(g.saves_ns() for g in segments) <= HAZE_SCENE_NS:
         return []
-    for g in segments:
-        g.choose_depth(cap)
+    choose_depths(cap, segments)
     return segments
 
 

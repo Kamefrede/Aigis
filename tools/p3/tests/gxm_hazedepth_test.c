@@ -56,13 +56,42 @@ int main(void)
     /* A solid behind every layer hides none, wherever it is on the screen; one before or across the farthest layer may. */
     assert(behind(11.0f, 10.0f) && behind(500.0f, 10.0f) && !behind(9.0f, 10.0f) && !behind(1.0f, 10.0f) && !behind(10.05f, 10.0f));
 
-    /* l-kyoto-1710: 16.7 M pixels nearer than the farthest layer, 116 solids of 62,000 indices. The largest other additive segment, date94-1546's,
-     * has 0.55 M pixels, fight4-5040's 0.73 M. Neither pays, even with no solid. */
-    assert(gxm_haze_depth_pays(16.7e6f, 116, 62000));
-    assert(!gxm_haze_depth_pays(0.74e6f, 0, 0) && !gxm_haze_depth_pays(0.0f, 0, 0));
-    /* The gain is held against 2 ms, the draws and their indices against the gain. */
-    assert(gxm_haze_depth_pays(2.1e6f, 0, 0) && !gxm_haze_depth_pays(1.9e6f, 0, 0));
-    assert(gxm_haze_depth_pays(3.4e6f, 100, 20000) && !gxm_haze_depth_pays(3.4e6f, 800, 0) && !gxm_haze_depth_pays(3.4e6f, 0, 60000));
+    /* A pixel of the nearer layers is a gain, a solid's draw and its indices a cost. */
+    assert(gxm_haze_depth_gain(16.7e6f, 116, 62000) > 14.0e6f && gxm_haze_depth_gain(16.7e6f, 116, 62000) < 15.0e6f);
+    assert(gxm_haze_depth_gain(3.4e6f, 1500, 0) < 1.0e6f && gxm_haze_depth_gain(3.4e6f, 0, 100000) < 1.0e6f);
+
+    /* A floor 0.6 to 100 ahead, 1 below the eye: with a layer at 10 its nearer part shows only under the row 27 pixels below the middle. */
+    const float clip[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1, 0, 0, 1, 0}, still[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    const float lo[3] = {-50, -1, 0.6f}, hi[3] = {50, -1, 100}, farLo[3] = {-50, -1, 11}, off[3] = {60, -1, 1}, offHi[3] = {70, 1, 5};
+    float box[6][4];
+    int count = gxm_haze_nearer_boxes(lo, hi, still, clip, 0.9f, 960, 544, box);
+    assert(count > 0);
+    for (int i = 0; i < count; i++) assert(box[i][1] > 299.0f && box[i][1] < 545.0f && box[i][3] < 544.5f && box[i][0] > -0.5f && box[i][2] < 960.5f);
+    assert(gxm_haze_nearer_boxes(farLo, hi, still, clip, 0.9f, 960, 544, box) == 0 && gxm_haze_nearer_boxes(off, offHi, still, clip, 0.9f, 960, 544, box) == 0);
+
+    /* Bounds across the farthest layer count by their share before it; bounds around the camera not at all. */
+    assert(gxm_haze_nearer_share(5, 15, 10) == 0.5f && gxm_haze_nearer_share(5, 15, 20) == 1.0f && gxm_haze_nearer_share(5, 15, 4) == 0.0f);
+    assert(gxm_haze_nearer_share(-1, 15, 10) == 0.0f && gxm_haze_nearer_share(5, 5, 10) == 1.0f);
+
+    /* Two solids of a half each in the top left tile leave a quarter; a solid's own faces count once. */
+    GxmHazeTiles tiles = {0};
+    const float corner[2][4] = {{0, 0, 32, 32}, {0, 0, 20, 20}}, layer[4] = {-32, 0, 32, 32}, wide[4] = {0, 0, 64, 32};
+    gxm_haze_tiles_add(&tiles, corner, 2, 0.5f);
+    assert(gxm_haze_redrawn(&tiles, corner[0], 1024) == 512.0f);
+    gxm_haze_tiles_add(&tiles, corner, 1, 0.5f);
+    assert(gxm_haze_redrawn(&tiles, corner[0], 1024) == 768.0f && gxm_haze_redrawn(&tiles, wide, 2048) == 768.0f && gxm_haze_redrawn(&tiles, layer, 2048) == 768.0f);
+
+    /* gxm.c's own counts: l-kyoto-1710 is heavy with its smoke redrawn, e-yukari-3659 is not. */
+    const GxmHazeFrame kyoto = {188, 1.52e6f, 5.94e6f, 0.52e6f, 17.09e6f, 16.99e6f}, yukari = {70, 2.08e6f, 6.37e6f, 1.04e6f, 4.57e6f, 0.85e6f};
+    GxmHazeHold one = {0}, two = {0};
+    assert(gxm_haze_soft(&one, gxm_haze_frame_ns(&kyoto)) && !gxm_haze_soft(&two, gxm_haze_frame_ns(&yukari)));
+
+    /* Once soft, a frame just under the line stays soft; so does one far under it, until enough have come in a row. */
+    for (int i = 0; i < 100; i++) assert(gxm_haze_soft(&one, 25.0e6f));
+    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 20.0e6f));
+    assert(gxm_haze_soft(&one, 25.0e6f));
+    for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 20.0e6f));
+    assert(!gxm_haze_soft(&one, 20.0e6f) && !gxm_haze_soft(&one, 25.0e6f));
     printf("gxm_hazedepth_test: ok\n");
     return 0;
 }
