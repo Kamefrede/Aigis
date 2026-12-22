@@ -1,10 +1,10 @@
-/* The port's material user data lookups (overrides/001a6400.c, 001a64f0.c, 001a7910.c) and its strcmp (src/platform/ee_bytes.c) against
+/* The port's material user data lookups (overrides/001a6400.c, 001a64f0.c, 001a7370.c, 001a7910.c) and its strcmp (src/platform/ee_bytes.c) against
  * retail's: random materials with up to six arrays, some without data (a removed array), of every format, with repeated, short and
  * unaligned names, must give the same values, colours and added arrays. The retail side is the decompilation's own C, copied below.
  *
  * Build and run (from the repository root):
  *   clang -m32 -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude tools/p3/tests/material_user_data_test.c -o material_user_data_test && ./material_user_data_test
- * -DGET_INT_FILE='"path"', -DHAS_DATA_FILE, -DCOLOR_FILE or -DBYTES_FILE tests another version of a file: a broken one must fail.
+ * -DGET_INT_FILE='"path"', -DHAS_DATA_FILE, -DCOLLECT_FILE, -DCOLOR_FILE or -DBYTES_FILE tests another version of a file: a broken one must fail.
  * Exit 0 = passes, 1 = a check failed. */
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +17,9 @@
 #endif
 #ifndef HAS_DATA_FILE
 #define HAS_DATA_FILE "../../../overrides/001a64f0.c"
+#endif
+#ifndef COLLECT_FILE
+#define COLLECT_FILE "../../../overrides/001a7370.c"
 #endif
 #ifndef COLOR_FILE
 #define COLOR_FILE "../../../overrides/001a7910.c"
@@ -100,9 +103,28 @@ static void retail_color_scale(RpAtomic *atomic, const f32 *tint)
     }
 }
 
+/* the decomp's table and, as retail reads one word past it for a kind it does not hold, the word after */
+static const u32 sClumpKindRank[11] = {0, 1, 7, 8, 5, 6, 9, 2, 4, 3, 0x1234};
+static void retail_collect(const RpMaterial *material, u32 *state)
+{
+    s32 kind = retail_get_int(material, "per3MatAlpha"), best = 0, rank = 0;
+    if (retail_has_data(material, "per3TrnsWall")) {
+        if (kind < 2) kind = 2;
+        state[2] = 1;
+    }
+    while (best < 10 && state[0] != sClumpKindRank[best]) best++;
+    while (rank < 10 && (u32)kind != sClumpKindRank[rank]) rank++;
+    if (best < rank) state[0] = sClumpKindRank[rank];
+    if (retail_has_data(material, "per3FogDisable") == 1) state[1] = 1;
+}
+
 #define strcmp func_00524128
 #include GET_INT_FILE
 #include HAS_DATA_FILE
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
+#include COLLECT_FILE
+#pragma clang diagnostic pop
 #include COLOR_FILE
 #undef strcmp
 
@@ -115,7 +137,7 @@ static void fail(const char *what, u32 round)
     exit(1);
 }
 
-static const char *const texts[] = {"per3modelMatColor", "per3modelMatColo", "per3modelMatColor2", "per3MatAlpha", "per3TrnsWall", "per", ""};
+static const char *const texts[] = {"per3modelMatColor", "per3modelMatColo", "per3modelMatColor2", "per3MatAlpha", "per3TrnsWall", "per3FogDisable", "per3MatAlph", "per3TrnsWal", "per3FogDisabled", "per3", "per", ""};
 enum { TEXTS = sizeof texts / sizeof texts[0] };
 static char names[TEXTS][4][32] __attribute__((aligned(4)));
 
@@ -127,7 +149,7 @@ static void random_material(RpMaterial *material)
     material->numElements = (s32)rnd(7);
     for (s32 i = 0; i < material->numElements; i++) {
         const u32 shift = rnd(4) == 0 ? rnd(4) : 0;
-        material->values[i] = (s32)(rnd(1u << 24) | rnd(256) << 24);
+        material->values[i] = rnd(2) ? (s32)rnd(12) - 1 : (s32)(rnd(1u << 24) | rnd(256) << 24);
         material->arrays[i] = (RpUserDataArray){names[rnd(TEXTS)][shift] + shift, rnd(3) ? rpINTUSERDATA : (RpUserDataFormat)rnd(4), 1, rnd(8) ? &material->values[i] : NULL};
     }
 }
@@ -162,6 +184,8 @@ static void test_materials(void)
     for (u32 round = 0; round < MATERIAL_ROUNDS; round++) {
         const u32 count = rnd(MAX_MATERIALS + 1);
         int skip = 0;
+        u32 retail_state[3] = {rnd(11), 0, 0}, port_state[3];
+        memcpy(port_state, retail_state, sizeof port_state);
         for (u32 m = 0; m < count; m++) {
             random_material(&retail[m]);
             copy_material(&port[m], &retail[m]);
@@ -172,6 +196,10 @@ static void test_materials(void)
             found += has;
             if (K_Clump_MatUsrDataHasData(&port[m], name) != has) fail("HasData", round);
             if (!reads_null(&retail[m], name) && K_Clump_MatUsrDataGetInt(&port[m], name) != retail_get_int(&retail[m], name)) fail("GetInt", round);
+            if (!reads_null(&retail[m], "per3MatAlpha")) {
+                retail_collect(&retail[m], retail_state);
+                if (K_Clump_CollectMaterialFlags(&port[m], port_state) != &port[m] || memcmp(retail_state, port_state, sizeof port_state)) fail("CollectMaterialFlags", round);
+            }
             skip |= reads_null(&retail[m], color_name);
         }
         if (skip) continue;
