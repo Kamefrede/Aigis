@@ -88,6 +88,7 @@ ARITHMETIC(q, u8, uint8x16_t)
     NEON T vmvn##q##_##suffix(T a) { return ~a; }
 BITS(, u32, uint32x2_t)
 BITS(q, u32, uint32x4_t)
+BITS(q, u8, uint8x16_t)
 
 #define COMPARE(q, suffix, T, M)                                                                                                                     \
     NEON M vceq##q##_##suffix(T a, T b) { return (M)(a == b); }                                                                                      \
@@ -101,6 +102,7 @@ COMPARE(, s32, int32x2_t, uint32x2_t)
 COMPARE(q, s32, int32x4_t, uint32x4_t)
 COMPARE(, u32, uint32x2_t, uint32x2_t)
 COMPARE(q, u32, uint32x4_t, uint32x4_t)
+COMPARE(q, u8, uint8x16_t, uint8x16_t)
 NEON uint32x4_t vcagtq_f32(float32x4_t a, float32x4_t b) { EACH(uint32x4_t, fabsf(a[i]) > fabsf(b[i]) ? ~0u : 0u); }
 
 #define HALVES(suffix, T, H)                                                                                                                         \
@@ -144,6 +146,9 @@ NEON float32x2_t vrev64_f32(float32x2_t v) { return (float32x2_t){v[1], v[0]}; }
 NEON float32x4_t vrev64q_f32(float32x4_t v) { return (float32x4_t){v[1], v[0], v[3], v[2]}; }
 NEON float32x2_t vext_f32(float32x2_t a, float32x2_t b, int n) { EACH(float32x2_t, i + (unsigned)n < 2u ? a[i + (unsigned)n] : b[i + (unsigned)n - 2u]); }
 NEON float32x4_t vextq_f32(float32x4_t a, float32x4_t b, int n) { EACH(float32x4_t, i + (unsigned)n < 4u ? a[i + (unsigned)n] : b[i + (unsigned)n - 4u]); }
+NEON float32x2x2_t vld2_f32(const float *p) { return (float32x2x2_t){{{p[0], p[2]}, {p[1], p[3]}}}; }
+NEON uint32x4_t vreinterpretq_u32_u8(uint8x16_t v) { return (uint32x4_t)v; }
+NEON uint8x16_t vshrq_n_u8(uint8x16_t v, int n) { EACH(uint8x16_t, (uint8_t)(v[i] >> n)); }
 NEON float32x2x2_t vtrn_f32(float32x2_t a, float32x2_t b) { return (float32x2x2_t){{{a[0], b[0]}, {a[1], b[1]}}}; }
 NEON float32x4x2_t vzipq_f32(float32x4_t a, float32x4_t b) { return (float32x4x2_t){{{a[0], b[0], a[1], b[1]}, {a[2], b[2], a[3], b[3]}}}; }
 NEON float32x2_t vbsl_f32(uint32x2_t m, float32x2_t a, float32x2_t b) { return (float32x2_t)((m & (uint32x2_t)a) | (~m & (uint32x2_t)b)); }

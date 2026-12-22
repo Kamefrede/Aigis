@@ -39,6 +39,7 @@
 #include "png.h"
 #include "quadcut.h"
 #include "raycut.h"
+#include "sprites.h"
 #include "state.h"
 #include "support.h"
 #include "testpair.h"
@@ -1316,9 +1317,14 @@ static const uint8_t *alpha_plane(int slot)
     uint8_t *copy = raster_copy(slot);
     const uint8_t *palette = copy, *texels = copy + 1024;
     uint8_t *plane = malloc(texelCount);
-    for (size_t k = 0; k < texelCount; k++) {
-        const uint8_t entry = p8 ? texels[k] : k % 2 == 0 ? texels[k / 2] & 15u : texels[k / 2] >> 4;
-        plane[k] = palette[entry * 4 + 3];
+    uint8_t alpha[256];
+    for (int k = 0; k < (p8 ? 256 : 16); k++) alpha[k] = palette[k * 4 + 3];
+    if (p8) {
+        for (size_t k = 0; k < texelCount; k++) plane[k] = alpha[texels[k]];
+    } else {
+        uint16_t both[256]; /* a byte's two texels */
+        for (int k = 0; k < 256; k++) both[k] = (uint16_t)(alpha[k & 15] | alpha[k >> 4] << 8);
+        for (size_t k = 0; k < texelCount / 2u; k++) memcpy(plane + k * 2u, &both[texels[k]], 2);
     }
     free(copy);
     return sAlphaPlane[slot] = plane;
@@ -1444,6 +1450,8 @@ typedef struct {
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
     uint8_t quadCut;        /* MESH: its vertices and indices are its quad's cut to what shows (cut_quad) */
     uint8_t projected;      /* rays: its vertices are on the screen already, for its colour to go straight across it (gouraud.h) */
+    uint8_t sprites;        /* Im3D: a list of sprites (gxm_sprites_read): six indices and four vertices each, two triangles a run once cut */
+    GxmSprite *placed;      /* sprites: each on its target, by its vertices' number over 4; NULL until something asks (place_sprites) */
     uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
                              * (alpha_reads): drawn only over mapBox */
     uint16_t mapBox[4];     /* x0, y0, x1, y1 (ends exclusive) in whole tiles, holding every pixel with UV in 0..1; empty: no pixel */
@@ -2724,6 +2732,62 @@ static const GxmSupportBand *dead_bands(int slot, int dead, int texW, int texH, 
     return levels->band[dead];
 }
 
+/* The sprites of d on its target, worked out once a frame. */
+static const GxmSprite *place_sprites(Draw *d)
+{
+    if (d->placed != NULL) return d->placed;
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    const uint32_t sprites = d->vertexBytes / (GXM_SPRITE_CORNERS * sizeof(ImVertex));
+    const ImVertex *v = d->vertices;
+    GxmSprite *placed = frame_alloc(sprites * sizeof *placed);
+    for (uint32_t s = 0; s < sprites; s++) placed[s] = gxm_sprite_place(&v[s * GXM_SPRITE_CORNERS], (float)width, (float)height);
+    return d->placed = placed;
+}
+
+/* cut_to_cells for a list of sprites: each is a run. */
+static void cut_sprites(Draw *d, int slot, int anyAlpha)
+{
+    const uint32_t sprites = d->indexCount / GXM_SPRITE_INDICES;
+    const ImVertex *v = d->vertices;
+    const GxmSprite *placed = place_sprites(d);
+    int32_t alpha[CUT_TRIANGLES / 2], largest = 0;
+    float covered = 0.0f;
+    for (uint32_t s = 0; s < sprites; s++) {
+        covered += placed[s].twice[0] * 0.5f;
+        covered += placed[s].twice[1] * 0.5f;
+        int32_t bits = 0;
+        if (!anyAlpha) memcpy(&bits, &v[s * GXM_SPRITE_CORNERS].col[3], sizeof bits);
+        alpha[s] = bits > 0 ? bits : 0;
+        if (bits > largest) largest = bits;
+    }
+    const int dead = anyAlpha ? 0 : bits_dead(largest);
+    const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
+    uint32_t bands;
+    float area;
+    dead_bands(slot, dead, texW, texH, &bands, &area);
+    if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
+    d->cutPixels = covered * area;
+    CellMap *maps = frame_alloc(sprites * sizeof *maps);
+    uint8_t *runEnd = frame_alloc(sprites);
+    int32_t lastAlpha = largest;
+    int lastDead = dead;
+    for (uint32_t s = 0; s < sprites; s++) {
+        CellMap *m = &maps[s];
+        if (!gxm_sprite_map(&placed[s], 0.5f, m->map, &m->growU, &m->growV)) return;
+        m->area = placed[s].twice[0] * 0.5f + placed[s].twice[1] * 0.5f;
+        gxm_sprite_box(&placed[s], m->box);
+        if (alpha[s] != lastAlpha) lastAlpha = alpha[s], lastDead = bits_dead(lastAlpha);
+        float share;
+        m->cells = dead_bands(slot, lastDead, texW, texH, &m->bands, &share);
+        if (m->bands * 4u > QUAD_CORNERS) return;
+        runEnd[s] = (uint8_t)(s * 2u + 2u);
+    }
+    d->cellMaps = maps;
+    d->cellRuns = (uint8_t)sprites;
+    d->cellRunEnd = runEnd;
+}
+
 /* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
  * alphatest.h gxm_gs_alpha, as p4gl_im3d.c floors it): 0 wherever the texture's sample alpha times the vertex alpha is under one step, so
@@ -2751,6 +2815,10 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     if (triangles == 0 || triangles > CUT_TRIANGLES) return;
     alpha_facts(slot);
     if (sBandCount[slot] == 0) return;
+    if (d->sprites) {
+        cut_sprites(d, slot, anyAlpha);
+        return;
+    }
     const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
     const ImVertex *v = d->vertices;
     int32_t alpha[CUT_TRIANGLES], largest = 0;
@@ -2976,6 +3044,28 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     a->rects.count = 0;
 }
 
+/* drop_unseen for a list of sprites, each of one colour. */
+static void drop_unseen_sprites(Draw *d, int byAlpha, int byColour)
+{
+    const ImVertex *v = d->vertices;
+    uint16_t *seen = NULL;
+    uint32_t count = 0;
+    for (uint32_t at = 0; at < d->indexCount; at += GXM_SPRITE_INDICES) {
+        const float *c = v[d->indices[at]].col;
+        if ((byAlpha && c[3] == 0.0f) || (byColour && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f)) {
+            if (seen != NULL) continue;
+            seen = frame_alloc(d->indexCount * sizeof *seen);
+            memcpy(seen, d->indices, at * sizeof *seen);
+            count = at;
+        } else if (seen != NULL) {
+            memcpy(seen + count, d->indices + at, GXM_SPRITE_INDICES * sizeof *seen);
+            count += GXM_SPRITE_INDICES;
+        }
+    }
+    d->seen = seen;
+    d->seenCount = count;
+}
+
 /* Leaves out (Draw.seen) the triangles of an Im triangle list that write only an alpha, when no later draw reads its alpha and it writes no
  * depth: under a blend weighing the source by As ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As), a triangle whose three vertices have
  * alpha 0 has As 0 at every fragment, whatever the texel; under Cs * As + Cd, Cd - Cs * As, Cs + Cd and Cd - Cs, one whose three vertices
@@ -3010,6 +3100,10 @@ static void drop_unseen(Draw *d)
         return;
     }
     if (d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES) return;
+    if (d->sprites) {
+        drop_unseen_sprites(d, byAlpha, byColour);
+        return;
+    }
     uint16_t *seen = frame_alloc(d->indexCount * sizeof *seen);
     uint32_t count = 0;
     for (uint32_t t = 0; t + 3u <= d->indexCount; t += 3u) {
@@ -3698,8 +3792,25 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         return 0;
     }
     const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
+    float material[4];
+    for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
+    float alphaMin = 1.0f;
+    uint32_t vertexCount = im->vertexCount;
     uint16_t *order = frame_alloc(count * 2);
-    if (im->indexCount == 0) {
+    ImVertex *out = NULL;
+    int sprites = 0;
+    if (tag == P4PKT_DRAW_IM3D && primitive == SCE_GXM_PRIMITIVE_TRIANGLES && im->indexSize == 4 && im->indexCount % GXM_SPRITE_INDICES == 0 &&
+        im->vertexSize == GXM_SPRITE_FLOATS * sizeof(float)) {
+        const uint32_t each = count / GXM_SPRITE_INDICES;
+        const GxmSpriteFog fog = {cam->farPlane, im->state.fog ? gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f) : 0.0f};
+        ImVertex *own = each * GXM_SPRITE_CORNERS <= vertexCount ? frame_alloc(each * GXM_SPRITE_CORNERS * sizeof *own) : NULL;
+        sprites = own != NULL && gxm_sprites_read(own, order, (const float *)(const void *)vertices, vertexCount, (const uint32_t *)(const void *)indices, each,
+                                                  gxm_four_load(material), fog, &alphaMin);
+        if (sprites) out = own, vertexCount = each * GXM_SPRITE_CORNERS;
+        else alphaMin = 1.0f;
+    }
+    if (sprites) {
+    } else if (im->indexCount == 0) {
         for (uint32_t i = 0; i < count; i++) order[i] = (uint16_t)i;
     } else {
         for (uint32_t i = 0; i < count; i++) {
@@ -3715,15 +3826,12 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         }
     }
     const int cellEdges = tag == P4PKT_DRAW_IM2D && primitive != SCE_GXM_PRIMITIVE_LINES && ((int)canvasW != pixelsW || (int)canvasH != pixelsH);
-    float material[4];
-    for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
-    float alphaMin = 1.0f;
     /* The colour of an Im2D vertex is RenderWare's byte, alpha too: 255 is the GS's 0x80 (1.0), as p4gl_im2d.c and Im3D below read it, and
      * as RenderWare scales its own alpha reference (rwcore.c FUN_004d6b90, rwRENDERSTATEALPHATESTFUNCTIONREF: AREF = ref * 128 / 255). Read
      * as a GS byte, every vertex alpha below 128 blended at twice its weight, and date94's "PLAYER ADVANTAGE!" banner (alpha 153, 60 %) hid
      * the battle it fades in over. */
-    ImVertex *out;
-    if (cellEdges) {
+    if (sprites) {
+    } else if (cellEdges) {
         /* On a target larger than the canvas (the main target), each pixel shows the GS pixel its centre lies in, as p4gl_im2d.c's exact
          * rectangles draw it: a triangle's vertex moves to the pixel edge of its GS pixel edge (gxm_four_edge), which for an edge along an
          * axis is the GS's coverage exactly, and keeps the attributes each pixel had (gxm_im2d_field). The pixel centre scaled up put a
@@ -3774,14 +3882,15 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         }
     }
     /* The HUD slides its panels in from beyond the screen: most frames of a fight draw 10 to 13 there. */
-    if (primitive != SCE_GXM_PRIMITIVE_LINES && gxm_clip_outside(out, sizeof *out, im->vertexCount)) return 0;
+    if (primitive != SCE_GXM_PRIMITIVE_LINES && gxm_clip_outside(out, sizeof *out, vertexCount)) return 0;
     Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, 1.0f);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
     if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;
     d->indices = order;
     d->vertices = out;
-    d->vertexBytes = im->vertexCount * sizeof *out;
+    d->sprites = (uint8_t)sprites;
+    d->vertexBytes = vertexCount * sizeof *out;
     d->indexCount = count;
     d->primitive = primitive;
     if (d->date || reads_dest_alpha(d)) im_box(d);
@@ -5109,7 +5218,6 @@ typedef struct {
     unsigned first, solidEnd, end, count, runs;
     float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
-    uint32_t rowsReached;     /* a bit each row that is not empty */
     float redrawnMost;        /* no more of its pixels are drawn again than these (haze_redrawn) */
     int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
     float far;                /* its farthest layer's depth (haze_depth) */
@@ -5634,14 +5742,16 @@ static inline ImVertex *write_corners(ImVertex *out, const GxmCellClip *clip, fl
     const float32x4x2_t xy = vzipq_f32(x, y), uv = vzipq_f32(u, v);
     const float32x2_t position[4] = {vget_low_f32(xy.val[0]), vget_high_f32(xy.val[0]), vget_low_f32(xy.val[1]), vget_high_f32(xy.val[1])};
     const float32x2_t texture[4] = {vget_low_f32(uv.val[0]), vget_high_f32(uv.val[0]), vget_low_f32(uv.val[1]), vget_high_f32(uv.val[1])};
+    float *to = out->pos;
 #pragma GCC unroll 4
-    for (int k = 0; k < 4; k++, out++) {
-        vst1q_f32(out->pos, vcombine_f32(position[k], zw));
-        vst1q_f32(out->col, colour);
-        vst1_f32(out->uv, texture[k]);
-        out->fog = 1.0f;
+    for (int k = 0; k < 4; k++) {
+        vst1_f32(to, position[k]), to = gxm_moved(to + 2);
+        vst1_f32(to, zw), to = gxm_moved(to + 2);
+        vst1q_f32(to, colour), to = gxm_moved(to + 4);
+        vst1_f32(to, texture[k]), to = gxm_moved(to + 2);
+        *to = 1.0f, to = gxm_moved(to + 1);
     }
-    return out;
+    return out + 4;
 }
 
 /* A cell from its low corner (u0, v0) and its high one (u1, v1): the u and the v of its corners (u0, v0), (u1, v0), (u1, v1), (u0, v1). */
@@ -5750,6 +5860,7 @@ static int haze_draw(const Draw *d)
         return 0;
     if (d->cellRuns != 0) return d->blend != 2 || !d->restoreAlpha;
     if (!d->alphaUnread) return 0;
+    if (d->sprites) return 1;
     const ImVertex *v = d->vertices;
     for (uint32_t i = 0; i < triangle_count(d->primitive, d->indexCount); i++) {
         uint32_t corner[3];
@@ -5773,6 +5884,18 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
         for (const CellMap *m = d->cellMaps, *end = m + d->cellRuns; m < end; m++) {
             all += m->area;
             if (gxm_haze_fine(m->map[1] * overW, m->map[2] * overH, m->map[4] * overW, m->map[5] * overH, (float)fineScale)) *fine += m->area;
+        }
+        return all;
+    }
+    if (d->sprites) {
+        const float overW = 1.0f / texW, overH = 1.0f / texH;
+        for (const GxmSprite *s = d->placed, *end = s + d->indexCount / GXM_SPRITE_INDICES; s < end; s++) {
+            for (int t = 0; t < 2; t++) {
+                float slope[4];
+                gxm_sprite_slopes(s, t, slope);
+                all += s->twice[t] * 0.5f;
+                if (gxm_haze_fine(slope[0] * overW, slope[1] * overH, slope[2] * overW, slope[3] * overH, (float)fineScale)) *fine += s->twice[t] * 0.5f;
+            }
         }
         return all;
     }
@@ -5867,24 +5990,16 @@ static int find_haze(void)
 
 static HazeSegment sIm3dBest; /* P3GXM_HAZE_LOWRES: the frame's segment of most pixels, taken or not: the replay's and the live diagnosis's line */
 
+static GxmRows sSegmentRows; /* the open segment's rows, HazeSegment.row once close_segment has them */
+_Static_assert(HAZE_ROWS <= GXM_ROWS_MOST, "a row each");
+
 /* Widens the composite's rows to the box x0 to x1, y0 to y1 (pixels) and the target's filter around it; returns the box's area on screen. */
-static float segment_reach(HazeSegment *s, float x0, float y0, float x1, float y1)
+static float segment_reach(float x0, float y0, float x1, float y1)
 {
     x0 = gxm_maxf(0.0f, x0 - (float)P3GXM_HAZE_SCALE), y0 = gxm_maxf(0.0f, y0 - (float)P3GXM_HAZE_SCALE);
     x1 = gxm_minf((float)WIDTH, x1 + (float)P3GXM_HAZE_SCALE), y1 = gxm_minf((float)HEIGHT, y1 + (float)P3GXM_HAZE_SCALE);
     if (x1 <= x0 || y1 <= y0) return 0.0f;
-    const float32x2_t across = vset_lane_f32(x1, vdup_n_f32(x0), 1);
-    const uint32x2_t isFirst = vset_lane_u32(0u, vdup_n_u32(~0u), 1);
-    for (int r = (int)y0 / HAZE_ROW; r < HAZE_ROWS && (float)(r * HAZE_ROW) < y1; r++) {
-        float *row = s->row[r];
-        float32x2_t ends = across;
-        if (s->rowsReached >> r & 1u) {
-            const float32x2_t before = vld1_f32(row);
-            ends = vbsl_f32(isFirst, vmin_f32(before, across), vmax_f32(before, across));
-        }
-        s->rowsReached |= 1u << r;
-        vst1_f32(row, ends);
-    }
+    gxm_rows_widen(&sSegmentRows, (int)y0 / HAZE_ROW, ((int)gxm_ceilf(y1) + HAZE_ROW - 1) / HAZE_ROW, x0, x1);
     return (x1 - x0) * (y1 - y0);
 }
 
@@ -5912,7 +6027,20 @@ static void segment_add_whole(HazeSegment *s, const Draw *d)
 {
     const ImVertex *v = d->vertices;
     const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
-    const uint32_t triangles = triangle_count(d->primitive, d->seen != NULL ? d->seenCount : d->indexCount);
+    const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
+    if (d->sprites) {
+        for (uint32_t at = 0; at < count; at += GXM_SPRITE_INDICES) {
+            const GxmSprite *sprite = &d->placed[kept[at] / GXM_SPRITE_CORNERS];
+            for (int t = 0; t < 2; t++) {
+                if (sprite->twice[t] == 0.0f) continue;
+                float box[4];
+                gxm_sprite_half_box(sprite, t, box);
+                s->pixels += sprite->twice[t] * 0.5f * gxm_minf(1.0f, segment_reach(box[0], box[1], box[2], box[3]) / ((box[2] - box[0]) * (box[3] - box[1])));
+            }
+        }
+        return;
+    }
+    const uint32_t triangles = triangle_count(d->primitive, count);
     for (uint32_t i = 0; i < triangles; i++) {
         uint32_t corner[3];
         triangle_at(d->primitive, kept, i, corner);
@@ -5926,7 +6054,7 @@ static void segment_add_whole(HazeSegment *s, const Draw *d)
         const float y0 = gxm_minf(y[0], gxm_minf(y[1], y[2])), y1 = gxm_maxf(y[0], gxm_maxf(y[1], y[2]));
         const float area = fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) * 0.5f;
         if (area == 0.0f) continue;
-        s->pixels += area * gxm_minf(1.0f, segment_reach(s, x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0)));
+        s->pixels += area * gxm_minf(1.0f, segment_reach(x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0)));
     }
 }
 
@@ -5947,7 +6075,7 @@ static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
         float box[4];
         run_cells_box(&d->cellMaps[g], box);
         whole += (box[2] - box[0]) * (box[3] - box[1]);
-        shown += segment_reach(s, box[0], box[1], box[2], box[3]);
+        shown += segment_reach(box[0], box[1], box[2], box[3]);
     }
     if (whole > 0.0f) s->pixels += d->cutPixels * gxm_minf(1.0f, shown / whole);
 }
@@ -5965,7 +6093,8 @@ static float segment_saves(const HazeSegment *s)
 /* Takes the segment sSegments[sSegmentCount] when it passes its own tests, else frees its draws. Returns what it saves. */
 static float close_segment(void)
 {
-    const HazeSegment *s = &sSegments[sSegmentCount];
+    HazeSegment *s = &sSegments[sSegmentCount];
+    gxm_rows_spans(&sSegmentRows, HAZE_ROWS, s->row);
     if (s->pixels >= sIm3dBest.pixels) sIm3dBest = *s;
     const float saves = segment_saves(s);
     if (saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE)) {
@@ -6060,6 +6189,15 @@ static float nearer_pixels(unsigned segment)
             if (run_depth(d, g) < s->far) nearer += area;
         }
         if (d->cellRuns != 0) continue;
+        if (d->sprites) {
+            const ImVertex *v = d->vertices;
+            for (const GxmSprite *p = d->placed, *end = p + d->indexCount / GXM_SPRITE_INDICES; p < end; p++, v += GXM_SPRITE_CORNERS) {
+                const float area = (p->twice[0] + p->twice[1]) * 0.5f;
+                all += area;
+                if (v->pos[2] / v->pos[3] < s->far) nearer += area;
+            }
+            continue;
+        }
         const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
         for (uint32_t k = 0; k < triangles; k++) {
             uint32_t corner[3];
@@ -6143,6 +6281,18 @@ static void haze_layers_draw(GxmHazeLayers *layers, const Draw *d, float far)
         return;
     }
     const ImVertex *v = d->vertices;
+    if (d->sprites) {
+        for (const GxmSprite *p = d->placed, *end = p + d->indexCount / GXM_SPRITE_INDICES; p < end; p++, v += GXM_SPRITE_CORNERS) {
+            if (!(v->pos[2] / v->pos[3] < far)) continue;
+            float box[2][4];
+            gxm_sprite_half_box(p, 0, box[0]);
+            gxm_sprite_half_box(p, 1, box[1]);
+            const int one = memcmp(box[0], box[1], sizeof box[0]) == 0;
+            gxm_haze_layers_add(layers, box[0], (p->twice[0] + (one ? p->twice[1] : 0.0f)) * 0.5f);
+            if (!one) gxm_haze_layers_add(layers, box[1], p->twice[1] * 0.5f);
+        }
+        return;
+    }
     const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     float w = 0.0f, over = 0.0f; /* a sprite's corners share w */
     float last[4] = {0}, pixels = 0.0f; /* a sprite's two triangles fill one box */
@@ -6330,6 +6480,7 @@ static int find_im3d_haze(void)
         if (d->pass != 0 || sSegmentCount == HAZE_SEGMENTS) continue;
         float fine = 0.0f;
         const int layer = haze_draw(d);
+        if (layer && d->sprites) place_sprites(d);
         const float area = layer ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
         const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_ADD_FINE_SHARE);
         const HazeSegment *open = &sSegments[sSegmentCount];
@@ -6339,7 +6490,10 @@ static int find_im3d_haze(void)
         if (does & GXM_HAZE_ENDS) saves += close_segment();
         if (!(does & GXM_HAZE_JOINS) || sSegmentCount == HAZE_SEGMENTS) continue;
         HazeSegment *s = &sSegments[sSegmentCount];
-        if (!wasOpen || (does & GXM_HAZE_ENDS)) *s = (HazeSegment){.first = i};
+        if (!wasOpen || (does & GXM_HAZE_ENDS)) {
+            *s = (HazeSegment){.first = i};
+            gxm_rows_clear(&sSegmentRows);
+        }
         d->segment = (uint8_t)(sSegmentCount + 1u);
         s->end = i + 1;
         if (!run.gap) s->solidEnd = i + 1;
@@ -6368,7 +6522,7 @@ static float haze_depth(unsigned segment, unsigned first, unsigned end)
         const Draw *d = &sDraws[i];
         if (d->pass != 0 || d->segment != segment || !d->depthTest) continue;
         const ImVertex *v = d->vertices;
-        for (uint32_t k = 0; k < d->indexCount; k++) {
+        for (uint32_t k = 0; k < d->indexCount; k += d->sprites ? GXM_SPRITE_INDICES : 1u) {
             const float *p = v[d->indices[k]].pos;
             if (p[2] == z && p[3] == w) continue;
             z = p[2], w = p[3];
@@ -6420,6 +6574,7 @@ static int flat_sprite(const Draw *d, uint32_t g)
 static int batches(const Draw *d)
 {
     if (d->cellRuns == 0 || d->cull != SCE_GXM_CULL_NONE) return 0;
+    if (d->sprites) return 1;
     for (uint32_t g = 0; g < d->cellRuns; g++)
         if (!flat_sprite(d, g)) return 0;
     return 1;

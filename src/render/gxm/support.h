@@ -61,6 +61,47 @@ static inline int gxm_dead_alpha(float vertexAlpha)
     return dead;
 }
 
+/* The longest run of texel values that are all dead, first to first + span: a block of texels inside it needs no look at the palette. */
+typedef struct { uint8_t first, span, known; } GxmDeadValues;
+
+static inline GxmDeadValues gxm_dead_values(const uint8_t *palette, int depth, int dead)
+{
+    GxmDeadValues longest = {0, 0, 0};
+    const int values = depth == 8 ? 256 : 16;
+    for (int first = 0; first < values;) {
+        int end = first;
+        while (end < values && palette[end * 4 + 3] <= dead) end++;
+        if (end - first > longest.span + (longest.known ? 1 : 0)) longest = (GxmDeadValues){(uint8_t)first, (uint8_t)(end - first - 1), 1};
+        first = end + 1;
+    }
+    return longest;
+}
+
+/* How many of a row's texels from x up (or, back, from x down) are dead for sure, by whole blocks. */
+static inline int gxm_dead_blocks(const uint8_t *row, int depth, int w, GxmDeadValues dead, int x, int back)
+{
+    int count = 0;
+#ifdef __ARM_NEON
+    if (!dead.known) return 0;
+    const uint8x16_t first = vdupq_n_u8(dead.first), span = vdupq_n_u8(dead.span), low = vdupq_n_u8(15);
+    const int block = depth == 8 ? 16 : 32;
+    if (depth != 8 && ((back ? x + 1 : x) & 1)) return 0;
+    for (; back ? x - count - block + 1 >= 0 : x + count + block <= w; count += block) {
+        const int at = back ? x - count - block + 1 : x + count;
+        const uint8x16_t texels = vld1q_u8(row + (depth == 8 ? at : at / 2));
+        uint8x16_t alive;
+        if (depth == 8) alive = vcgtq_u8(vsubq_u8(texels, first), span);
+        else alive = vorrq_u8(vcgtq_u8(vsubq_u8(vandq_u8(texels, low), first), span), vcgtq_u8(vsubq_u8(vshrq_n_u8(texels, 4), first), span));
+        const uint32x4_t words = vreinterpretq_u32_u8(alive);
+        const uint32x2_t half = vorr_u32(vget_low_u32(words), vget_high_u32(words));
+        if (vget_lane_u32(vpmax_u32(half, half), 0) != 0) break;
+    }
+#else
+    (void)row, (void)depth, (void)w, (void)dead, (void)x, (void)back;
+#endif
+    return count;
+}
+
 /* The sample cells of a P8 or P4 texture (palette entries RGBA, as GXM reads them; texels rows of w or w / 2 bytes, a P4 byte's low nibble
  * first) where some texel with alpha above dead can reach a sample. Sample cell (cx, cy): the samples with floor(s) = cx and floor(t) = cy, at u * w in
  * [cx + 0.5, cx + 1.5]. A cell's rows are cy and cy + 1, and past an edge both the wrapped row and the clamped one; its columns any of the
@@ -70,13 +111,14 @@ static inline void gxm_alpha_cells(const uint8_t *palette, const uint8_t *texels
 {
     const int rowBytes = depth == 8 ? w : w / 2;
     int *first = malloc((size_t)(h + h) * sizeof *first), *last = first + h;
+    const GxmDeadValues values = gxm_dead_values(palette, depth, dead);
     for (int y = 0; y < h; y++) {
         const uint8_t *row = texels + y * rowBytes;
 #define GXM_SUPPORT_ALPHA(x) palette[(depth == 8 ? row[x] : (x) % 2 == 0 ? row[(x) / 2] & 15u : row[(x) / 2] >> 4) * 4 + 3]
-        int x = 0;
+        int x = gxm_dead_blocks(row, depth, w, values, 0, 0);
         while (x < w && GXM_SUPPORT_ALPHA(x) <= dead) x++;
         first[y] = x;
-        x = w - 1;
+        x = first[y] == w ? w - 1 : w - 1 - gxm_dead_blocks(row, depth, w, values, w - 1, 1);
         while (x >= first[y] && GXM_SUPPORT_ALPHA(x) <= dead) x--;
         last[y] = first[y] == w ? -1 : x;
 #undef GXM_SUPPORT_ALPHA
@@ -362,29 +404,58 @@ static inline GxmFour gxm_cell_y(const GxmCellClip *c, GxmFour u, GxmFour v)
     return gxm_four_sub(gxm_four(1.0f, 1.0f, 1.0f, 1.0f), gxm_over_half_height(pixels, c->half));
 }
 
+/* at, as an address the compiler knows nothing of: a run of loads or stores that each move one register on. GCC would give each its own address
+ * register, 14 for a band's four corners, and spill the rest. */
+static inline float *gxm_moved(float *at)
+{
+    __asm__("" : "+r"(at));
+    return at;
+}
+static inline const float *gxm_moved_on(const float *at)
+{
+    __asm__("" : "+r"(at));
+    return at;
+}
+
 /* Two floats, and a mask for each. */
 #ifdef __ARM_NEON
 typedef float32x2_t GxmTwo;
 typedef uint32x2_t GxmMask;
 static inline GxmTwo gxm_two(float a, float b) { return vset_lane_f32(b, vdup_n_f32(a), 1); }
 static inline GxmTwo gxm_two_load(const float *at) { return vld1_f32(at); }
+static inline void gxm_two_store(float *at, GxmTwo a) { vst1_f32(at, a); }
 static inline GxmTwo gxm_two_add(GxmTwo a, GxmTwo b) { return vadd_f32(a, b); }
 static inline GxmTwo gxm_two_sub(GxmTwo a, GxmTwo b) { return vsub_f32(a, b); }
 static inline GxmTwo gxm_two_min(GxmTwo a, GxmTwo b) { return vmin_f32(a, b); }
 static inline GxmTwo gxm_two_max(GxmTwo a, GxmTwo b) { return vmax_f32(a, b); }
-/* By the bits of b - a as an integer (im2d.h gxm_four_less). */
-static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return vcgt_s32(vreinterpret_s32_f32(vsub_f32(b, a)), vdup_n_s32(0)); }
-static inline GxmTwo gxm_two_pick(GxmMask m, GxmTwo a, GxmTwo b) { return vbsl_f32(m, a, b); }
-/* (a0, b0), (a1, b1), (a1, b0) and (a0, a1, b0, b1). */
+/* (a0, b0), (a1, b1) and (a0, a1, b0, b1). */
 static inline GxmTwo gxm_two_firsts(GxmTwo a, GxmTwo b) { return vtrn_f32(a, b).val[0]; }
 static inline GxmTwo gxm_two_seconds(GxmTwo a, GxmTwo b) { return vtrn_f32(a, b).val[1]; }
-static inline GxmTwo gxm_two_inner(GxmTwo a, GxmTwo b) { return vext_f32(a, b, 1); }
+/* a's lane 0, or 1, twice. */
+static inline GxmTwo gxm_two_first(GxmTwo a) { return vdup_lane_f32(a, 0); }
+static inline GxmTwo gxm_two_second(GxmTwo a) { return vdup_lane_f32(a, 1); }
+/* at[0] and at[2], then at[1] and at[3]. */
+static inline void gxm_two_split(const float *at, GxmTwo *evens, GxmTwo *odds)
+{
+    const float32x2x2_t both = vld2_f32(at);
+    *evens = both.val[0], *odds = both.val[1];
+}
+/* Whether a's lane 0 is less than b's, and b's lane 1 less than a's: by the bits of the difference, its sign turned in lane 1. */
+static inline GxmMask gxm_two_outside(GxmTwo a, GxmTwo b)
+{
+    const uint32x2_t turn = vset_lane_u32(1u << 31, vdup_n_u32(0), 1);
+    return vcgt_s32(vreinterpret_s32_u32(veor_u32(vreinterpret_u32_f32(vsub_f32(b, a)), turn)), vdup_n_s32(0));
+}
+/* a where the mask is set, or is not, else 0. */
+static inline GxmTwo gxm_two_where(GxmMask m, GxmTwo a) { return vreinterpret_f32_u32(vand_u32(vreinterpret_u32_f32(a), m)); }
+static inline GxmTwo gxm_two_unless(GxmMask m, GxmTwo a) { return vreinterpret_f32_u32(vbic_u32(vreinterpret_u32_f32(a), m)); }
 static inline GxmFour gxm_two_beside(GxmTwo a, GxmTwo b) { return vcombine_f32(a, b); }
 #else
 typedef struct { float at[2]; } GxmTwo;
 typedef struct { int at[2]; } GxmMask;
 static inline GxmTwo gxm_two(float a, float b) { return (GxmTwo){{a, b}}; }
 static inline GxmTwo gxm_two_load(const float *at) { return gxm_two(at[0], at[1]); }
+static inline void gxm_two_store(float *at, GxmTwo a) { at[0] = a.at[0], at[1] = a.at[1]; }
 static inline GxmTwo gxm_two_add(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0] + b.at[0], a.at[1] + b.at[1]); }
 static inline GxmTwo gxm_two_sub(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0] - b.at[0], a.at[1] - b.at[1]); }
 static inline GxmMask gxm_two_less(GxmTwo a, GxmTwo b) { return (GxmMask){{a.at[0] < b.at[0], a.at[1] < b.at[1]}}; }
@@ -393,7 +464,12 @@ static inline GxmTwo gxm_two_min(GxmTwo a, GxmTwo b) { return gxm_two_pick(gxm_t
 static inline GxmTwo gxm_two_max(GxmTwo a, GxmTwo b) { return gxm_two_pick(gxm_two_less(a, b), b, a); }
 static inline GxmTwo gxm_two_firsts(GxmTwo a, GxmTwo b) { return gxm_two(a.at[0], b.at[0]); }
 static inline GxmTwo gxm_two_seconds(GxmTwo a, GxmTwo b) { return gxm_two(a.at[1], b.at[1]); }
-static inline GxmTwo gxm_two_inner(GxmTwo a, GxmTwo b) { return gxm_two(a.at[1], b.at[0]); }
+static inline GxmTwo gxm_two_first(GxmTwo a) { return gxm_two(a.at[0], a.at[0]); }
+static inline GxmTwo gxm_two_second(GxmTwo a) { return gxm_two(a.at[1], a.at[1]); }
+static inline void gxm_two_split(const float *at, GxmTwo *evens, GxmTwo *odds) { *evens = gxm_two(at[0], at[2]), *odds = gxm_two(at[1], at[3]); }
+static inline GxmMask gxm_two_outside(GxmTwo a, GxmTwo b) { return (GxmMask){{a.at[0] < b.at[0], b.at[1] < a.at[1]}}; }
+static inline GxmTwo gxm_two_where(GxmMask m, GxmTwo a) { return gxm_two(m.at[0] ? a.at[0] : 0.0f, m.at[1] ? a.at[1] : 0.0f); }
+static inline GxmTwo gxm_two_unless(GxmMask m, GxmTwo a) { return gxm_two(m.at[0] ? 0.0f : a.at[0], m.at[1] ? 0.0f : a.at[1]); }
 static inline GxmFour gxm_two_beside(GxmTwo a, GxmTwo b) { return gxm_four(a.at[0], a.at[1], b.at[0], b.at[1]); }
 #endif
 
@@ -412,9 +488,9 @@ typedef struct {
 
 static inline void gxm_strip_take(GxmStrip *s, const GxmSupportBand *band)
 {
-    const GxmTwo low = gxm_two_load(&band->u0), high = gxm_two_load(&band->u1);
-    s->u = gxm_two_min(gxm_two_max(gxm_two_add(gxm_two_firsts(low, high), s->growU), gxm_two(0.0f, 0.0f)), gxm_two(1.0f, 1.0f));
-    s->v = gxm_two_seconds(low, high);
+    GxmTwo u;
+    gxm_two_split(&band->u0, &u, &s->v);
+    s->u = gxm_two_min(gxm_two_max(gxm_two_add(u, s->growU), gxm_two(0.0f, 0.0f)), gxm_two(1.0f, 1.0f));
 }
 
 /* The band's v0 and v1 grown, for the layer's first and last edge. */
@@ -438,14 +514,12 @@ static inline GxmStrip gxm_strip_open(const GxmSupportBand *first, float growU, 
 /* The bottom edge of the band last taken and the top edge of `next`. */
 static inline void gxm_strip_between(GxmStrip *s, const GxmSupportBand *next, GxmFour *u, GxmFour *v)
 {
-    const GxmTwo aboveU = s->u, bottom = gxm_two_seconds(s->v, s->v);
+    const GxmTwo aboveU = s->u, bottom = gxm_two_second(s->v);
     gxm_strip_take(s, next);
-    const GxmTwo top = gxm_two_firsts(s->v, s->v), none = gxm_two(0.0f, 0.0f);
-    /* at u0 and at u1, whether the band above reaches farther out */
-    const GxmTwo leftRightAbove = gxm_two_firsts(aboveU, gxm_two_inner(s->u, s->u)), leftRightBelow = gxm_two_firsts(s->u, gxm_two_inner(aboveU, aboveU));
-    const GxmMask wider = gxm_two_less(leftRightAbove, leftRightBelow);
+    const GxmTwo top = gxm_two_first(s->v);
+    const GxmMask wider = gxm_two_outside(aboveU, s->u); /* at u0 and at u1, whether the band above reaches farther out */
     *u = gxm_two_beside(aboveU, s->u);
-    *v = gxm_two_beside(gxm_two_sub(bottom, gxm_two_pick(wider, none, s->seam)), gxm_two_add(top, gxm_two_pick(wider, s->seam, none)));
+    *v = gxm_two_beside(gxm_two_sub(bottom, gxm_two_unless(wider, s->seam)), gxm_two_add(top, gxm_two_where(wider, s->seam)));
 }
 
 static inline void gxm_strip_close(const GxmStrip *s, GxmFour *u, GxmFour *v)
