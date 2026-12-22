@@ -22,6 +22,7 @@
 
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
+#include "camera.h"
 #include "cover.h"
 #include "gpuslow.h"
 #include "gxm.h"
@@ -870,28 +871,6 @@ static const char kFlashSource[] =
     "    c.a = flash.a;\n"
     "    return c;\n"
     "}\n";
-
-/* World to clip, as p4gl_camera_object_matrix builds it for a perspective camera (GL clip depth; camera +x is the screen's left). The layout
- * model scale and the half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
-static void camera_matrix(const P4PktCamera *cam, float rows[16])
-{
-    const float *l = cam->frameLtm;
-    const float n = cam->nearPlane, f = cam->farPlane;
-    const float a = -1.0f / cam->viewWindow[0], b = 1.0f / cam->viewWindow[1];
-    const float bigA = (f + n) / (f - n), bigB = -2.0f * f * n / (f - n);
-    float view[3][4];
-
-    for (int j = 0; j < 3; j++) {
-        for (int i = 0; i < 3; i++) view[j][i] = l[j * 4 + i];
-        view[j][3] = -(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2]);
-    }
-    for (int col = 0; col < 4; col++) {
-        rows[col] = a * view[0][col];
-        rows[4 + col] = b * view[1][col];
-        rows[8 + col] = bigA * view[2][col] + (col == 3 ? bigB : 0.0f);
-        rows[12 + col] = view[2][col];
-    }
-}
 
 /* RW matrices are row-vector (right, up, at, pos rows of four words; the fourth word is not a float). The bone is a then b (v * a * b),
  * written as the three rows of a column-vector matrix, as the mesh program reads them. */
@@ -3438,7 +3417,7 @@ static int read_capture(const uint8_t *data, size_t size)
         }
         case P4PKT_CAMERA:
             memcpy(&camera, body, sizeof camera);
-            camera_matrix(&camera, clip);
+            gxm_camera_matrix(&camera, clip);
             break;
         case P4PKT_TARGET_BEGIN: {
             /* A camera-texture target: its draws become their own scene on the raster's surface. One the back half has no surface for

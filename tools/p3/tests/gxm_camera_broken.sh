@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# gxm_camera_broken.sh: gxm_camera_test must fail for camera.h with any one of these wrong. Run from the repository's root.
+set -euo pipefail
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# name @ the text @ what replaces its first match
+variants=(
+  "a parallel camera divides by depth@cam->projection == 2u@0"
+  "depth not centred@-(f + n) / (f - n);@0.0f;"
+  "w is the depth@rows[12 + col] = col == 3 ? 1.0f : 0.0f;@rows[12 + col] = view[2][col];"
+)
+check() {
+    local dir="$work/$1" name from to
+    IFS=@ read -r name from to <<<"$2"
+    mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
+    cp src/render/gxm/camera.h "$dir/src/render/gxm/"
+    cp tools/p3/tests/gxm_camera_test.c "$dir/tools/p3/tests/"
+    FROM=$from TO=$to python3 - "$dir/src/render/gxm/camera.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
+import os, sys
+text = open(sys.argv[1]).read()
+if os.environ['FROM'] not in text: sys.exit(1)
+open(sys.argv[1], 'w').write(text.replace(os.environ['FROM'], os.environ['TO'], 1))
+P
+    cc -std=c11 -O2 -w -Isrc/render/packet "$dir/tools/p3/tests/gxm_camera_test.c" -lm -o "$dir/test" || { echo "NOT BUILT: $name"; return 1; }
+    if timeout 60 "$dir/test" >"$dir/out" 2>&1; then echo "NOT CAUGHT: $name"; return 1; fi
+    echo "caught: $name"
+}
+pids=() failed=0
+for i in "${!variants[@]}"; do check "$i" "${variants[$i]}" & pids+=($!); done
+for p in "${pids[@]}"; do wait "$p" || failed=1; done
+exit $failed

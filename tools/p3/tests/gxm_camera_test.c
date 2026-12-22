@@ -1,0 +1,76 @@
+/* gxm_camera_test: camera.h against p4gl_camera_object_matrix's formula, written out per point.
+ *   cc -std=c11 -O2 -Isrc/render/packet tools/p3/tests/gxm_camera_test.c -lm -o /tmp/t && /tmp/t */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../../../src/render/gxm/camera.h"
+
+static int failures;
+
+static void near_to(const char *what, float got, float want)
+{
+    if (fabsf(got - want) <= 1e-4f * (1.0f + fabsf(want))) return;
+    printf("%s: %g, not %g\n", what, got, want);
+    failures++;
+}
+
+/* A camera at (10, 20, 30), turned a quarter: right is world z, up world y, at world -x. The fourth words are not floats. */
+static P4PktCamera camera(uint32_t projection)
+{
+    P4PktCamera c = {.projection = projection, .viewWindow = {2.0f, 4.0f}, .nearPlane = 1.0f, .farPlane = 101.0f};
+    const float ltm[16] = {0, 0, 1, NAN, 0, 1, 0, NAN, -1, 0, 0, NAN, 10, 20, 30, NAN};
+    memcpy(c.frameLtm, ltm, sizeof ltm);
+    return c;
+}
+
+/* The clip coordinates of the point x right, y up and z ahead of the camera. */
+static void place(const P4PktCamera *cam, float x, float y, float z, float out[4])
+{
+    float rows[16];
+    const float world[3] = {10.0f - z, 20.0f + y, 30.0f + x};
+    gxm_camera_matrix(cam, rows);
+    for (int r = 0; r < 4; r++) out[r] = rows[r * 4] * world[0] + rows[r * 4 + 1] * world[1] + rows[r * 4 + 2] * world[2] + rows[r * 4 + 3];
+}
+
+static const float kPoints[][3] = {{0, 0, 1}, {0, 0, 101}, {2, 4, 51}, {-2, -4, 7}, {1, -3, 80}};
+#define POINTS (sizeof kPoints / sizeof *kPoints)
+
+static void parallel(void)
+{
+    P4PktCamera cam = camera(2u);
+    cam.viewOffset[0] = 9.0f; /* p4rw_camera.c moves perspective cameras alone */
+    for (unsigned i = 0; i < POINTS; i++) {
+        const float *p = kPoints[i];
+        float c[4];
+        place(&cam, p[0], p[1], p[2], c);
+        near_to("parallel x", c[0], -p[0] / 2.0f);
+        near_to("parallel y", c[1], p[1] / 4.0f);
+        near_to("parallel z", c[2], 2.0f * (p[2] - 1.0f) / 100.0f - 1.0f);
+        near_to("parallel w", c[3], 1.0f);
+    }
+}
+
+static void perspective(float offsetX, float offsetY)
+{
+    P4PktCamera cam = camera(1u);
+    cam.viewOffset[0] = offsetX;
+    cam.viewOffset[1] = offsetY;
+    for (unsigned i = 0; i < POINTS; i++) {
+        const float *p = kPoints[i];
+        float c[4];
+        place(&cam, p[0], p[1], p[2], c);
+        near_to("perspective x", c[0], (-p[0] + offsetX * (p[2] - 1.0f)) / 2.0f);
+        near_to("perspective y", c[1], (p[1] + offsetY * (p[2] - 1.0f)) / 4.0f);
+        near_to("perspective z", c[2], (102.0f * p[2] - 202.0f) / 100.0f);
+        near_to("perspective w", c[3], p[2]);
+    }
+}
+
+int main(void)
+{
+    parallel();
+    perspective(0.0f, 0.0f);
+    printf(failures ? "gxm_camera_test: %d failed\n" : "gxm_camera_test: ok\n", failures);
+    return failures != 0;
+}

@@ -1,0 +1,44 @@
+/* The recorded camera, as gxm.c reads it from the packet stream. Apart from gxm.c so that a host test reaches it
+ * (tools/p3/tests/gxm_camera_test.c). */
+#ifndef P3_GXM_CAMERA_H
+#define P3_GXM_CAMERA_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "p4pkt.h"
+
+/* World to clip, as p4gl_camera_object_matrix builds it (GL clip depth; camera +x is the screen's left). The layout model scale and the
+ * half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
+static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
+{
+    const float *l = cam->frameLtm;
+    const float n = cam->nearPlane, f = cam->farPlane;
+    const float a = -1.0f / cam->viewWindow[0], b = 1.0f / cam->viewWindow[1];
+    float view[3][4];
+
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) view[j][i] = l[j * 4 + i];
+        view[j][3] = -(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2]);
+    }
+    for (int col = 0; col < 4; col++) {
+        rows[col] = a * view[0][col];
+        rows[4 + col] = b * view[1][col];
+    }
+    if (cam->projection == 2u) {
+        /* Parallel (the field's shadow cameras): no division by depth, w is 1 and depth is linear between the planes. */
+        const float scale = 2.0f / (f - n), shift = -(f + n) / (f - n);
+        for (int col = 0; col < 4; col++) {
+            rows[8 + col] = scale * view[2][col] + (col == 3 ? shift : 0.0f);
+            rows[12 + col] = col == 3 ? 1.0f : 0.0f;
+        }
+        return;
+    }
+    const float bigA = (f + n) / (f - n), bigB = -2.0f * f * n / (f - n);
+    for (int col = 0; col < 4; col++) {
+        rows[8 + col] = bigA * view[2][col] + (col == 3 ? bigB : 0.0f);
+        rows[12 + col] = view[2][col];
+    }
+}
+
+#endif

@@ -299,14 +299,17 @@ class Geometry:
 
 
 def camera_matrix(cam):
-    """gxm.c camera_matrix: world to clip rows."""
+    """camera.h gxm_camera_matrix: world to clip rows."""
     l, (vw0, vw1), n, f = cam["ltm"], cam["viewWindow"], cam["near"], cam["far"]
     a, b = -1.0 / vw0, 1.0 / vw1
-    big_a, big_b = (f + n) / (f - n), -2.0 * f * n / (f - n)
     view = [[l[j * 4 + i] for i in range(3)] + [-(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2])] for j in range(3)]
-    rows = [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
+    if cam["projection"] == 2:
+        scale, shift = 2.0 / (f - n), -(f + n) / (f - n)
+        return [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
+                [scale * view[2][c] + (shift if c == 3 else 0.0) for c in range(4)], [0.0, 0.0, 0.0, 1.0]]
+    big_a, big_b = (f + n) / (f - n), -2.0 * f * n / (f - n)
+    return [[a * view[0][c] for c in range(4)], [b * view[1][c] for c in range(4)],
             [big_a * view[2][c] + (big_b if c == 3 else 0.0) for c in range(4)], [view[2][c] for c in range(4)]]
-    return rows
 
 
 def bone_rows(a, b):
@@ -486,7 +489,7 @@ class Capture:
                     assets.pop(s, None)
             elif tag == 6:
                 v = struct.unpack_from("<2I16f2f2f3f", data, body)
-                cam = {"ltm": v[2:18], "viewWindow": v[18:20], "near": v[22], "far": v[23], "fogPlane": v[24]}
+                cam = {"projection": v[1], "ltm": v[2:18], "viewWindow": v[18:20], "near": v[22], "far": v[23], "fogPlane": v[24]}
                 clip = camera_matrix(cam)
             elif tag == 3:
                 raster = struct.unpack_from("<I", data, body)[0]
