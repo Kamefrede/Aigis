@@ -1,0 +1,27 @@
+# From dorm-6-9-evening (the lounge after the 6/8 operation) the day loop (lib/sleep_day.route) to 7/6 (Mo, day 92), the last evening before the full moon of 7/7, and its sign-in sheet:
+# Save slot 1 (overwrite Yes). Fixture `dorm-7-6-evening`: a party with no levelling, for lib/debug_rounds.route.
+include lib/load_slot1.route
+label loop
+goto done if day=92
+include lib/sleep_day.route
+goto loop
+label done
+assert field=f007_002 control
+assert date=7/6
+hold down 10
+hold right 3
+spam cross every=40 until choice_ready timeout=1500        # "What will you do?" Save / Go back to your room / Do nothing
+press cross                                                # Save
+sleep 150
+shot sv-slots
+press cross                                                # slot 1
+sleep 80
+shot sv-overwrite
+press left                                                 # the cursor starts on No
+press cross
+sleep 200
+shot sv-saved
+press cross                                                # "Save successful."
+wait control timeout=600
+shot sv-end
+exit 0
