@@ -5,6 +5,9 @@
                                                intervals (by the model) halved until N stops (default 64)
     gpu-sweep.py table CAPTURE BENCH_LOG       per group: measured ms (the GPU time of the frame up to the group's last draw, less up to
                                                its first) against the model's, and the whole frame's
+    gpu-sweep.py floats CAPTURE                the instructions the frame's fragments take more with every program in floats (the bench's
+                                               queued-floats) than in the shipped halves, in millions, by HALF_INSTRUCTIONS and the
+                                               fragments the model shades
 
 A stop N draws the frame as it ships up to draw N (fused, the haze group at its size), so measured(N) - measured(M) is the GPU time of
 draws M..N-1 there. The model's time of a draw is its passes' (gpu-model.py cost); a pass of no draw of the capture (a DATE seed, a
@@ -170,6 +173,31 @@ def table(path, log):
     return 0
 
 
+# From the GXPs, in halves and in floats (2b75411). gxm.c FP_FOG_ADDED with an alpha test; without one it is in halves in both.
+FOG_ADDED_TESTED_INSTRUCTIONS = (6, 7)
+TWICE_INSTRUCTIONS = (5, 6)  # gxm.c kTwiceSource
+
+
+def more_in_floats(p):
+    """The instructions a fragment of a pass takes more in floats. The layers blended Cd - Cs * As are in floats as shipped."""
+    if p.program == "fp" and p.blend == 4 and p.draw.kind == gm.IM3D:
+        return 0
+    if p.program == "fog-added":
+        halves, floats = FOG_ADDED_TESTED_INSTRUCTIONS if p.features[1] else (0, 0)
+    elif p.program == "twice":
+        halves, floats = TWICE_INSTRUCTIONS
+    else:
+        table = gm.HALF_INSTRUCTIONS.get("fused-raw" if p.program == "flash" else p.program, {})
+        halves, floats = table.get(tuple(map(bool, p.features or ())), (0, 0))
+    return floats - halves
+
+
+def floats(path):
+    _, passes, _ = gm.predict(path, "main", dict(gm.PARAMS), 2, gm.MAIN_FUSE, gm.MAIN_HAZE)
+    more = sum(p.shaded * more_in_floats(p) for plist in passes.values() for p in plist)
+    print(f"in floats: {more / 1e6:.3f} M instructions more")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -179,7 +207,12 @@ def main():
     t = sub.add_parser("table")
     t.add_argument("capture")
     t.add_argument("log")
+    f = sub.add_parser("floats")
+    f.add_argument("capture")
     a = ap.parse_args()
+    if a.mode == "floats":
+        floats(a.capture)
+        return 0
     if a.mode == "stops":
         print(" ".join(str(s) for s in stops(a.capture, a.max)))
         return 0

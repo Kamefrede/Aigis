@@ -11,6 +11,7 @@ set(VITA_VERSION "01.00")
 
 set(GXM ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/render/gxm)
 add_executable(p3replay main.c ${GXM}/gxm.c ${GXM}/png.c)
+target_compile_definitions(p3replay PRIVATE P3GXM_BENCH=1)
 target_compile_options(p3replay PRIVATE -std=gnu17 -O2 -Wall -Wextra -I${CMAKE_CURRENT_SOURCE_DIR}/../../../src/render/packet -I${GXM})
 # -q keeps relocations (the loader may place the ELF anywhere); __sce_headroom as cmake/vita-flags.cmake explains.
 target_link_options(p3replay PRIVATE -Wl,-q -Wl,--defsym,__sce_headroom=0x2000)

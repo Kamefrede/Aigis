@@ -4065,8 +4065,37 @@ typedef struct {
 
 static unsigned sProgramsRegistered, sProgramBytes, sFragmentProgramsMade;
 
+#if P3GXM_BENCH
+static int sInFloats; /* the programs built now are the bench's in floats (draw_in_floats) */
+
+/* A fragment program's text with its half floats as floats, as 2b75411 had every program but the fog added with no alpha test. */
+static const char *in_floats(const char *source)
+{
+    static char text[2048];
+    if (strstr(source, "fogAdded") != NULL && strstr(source, "discard") == NULL) return source;
+    size_t n = 0;
+    while (*source != '\0' && n + 6 < sizeof text) {
+        if (strncmp(source, "half", 4) == 0) {
+            memcpy(text + n, "float", 5);
+            n += 5;
+            source += 4;
+        } else {
+            const int suffix = *source == 'h' && n > 0 && text[n - 1] >= '0' && text[n - 1] <= '9';
+            text[n++] = suffix ? 'f' : *source;
+            source++;
+        }
+    }
+    if (*source != '\0') fail("in_floats: a program's text is too long", (int)n);
+    text[n] = '\0';
+    return text;
+}
+#endif
+
 static int program(const char *name, const char *source, int fragment, Program *out)
 {
+#if P3GXM_BENCH
+    if (sInFloats && fragment) source = in_floats(source);
+#endif
     out->gxp = shader(name, source, fragment);
     if (out->gxp == NULL) return 0;
     const int err = sceGxmShaderPatcherRegisterProgram(sPatcher, out->gxp, &out->id);
@@ -4291,10 +4320,10 @@ static const Program *program_before(const Draw *d)
     return fog_added(d) ? added_fog_program() : d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
 }
 
+static SceGxmFragmentProgram *sBlended[FRAGMENT_VARIANTS][3][BLENDS][16];
 static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, uint8_t blend, uint8_t mask)
 {
-    static SceGxmFragmentProgram *cache[FRAGMENT_VARIANTS][3][BLENDS][16];
-    SceGxmFragmentProgram **at = &cache[variant][vp == &sMeshProg ? 1 : vp == added_fog_program() ? 2 : 0][blend % BLENDS][mask & 15u];
+    SceGxmFragmentProgram **at = &sBlended[variant][vp == &sMeshProg ? 1 : vp == added_fog_program() ? 2 : 0][blend % BLENDS][mask & 15u];
     const SceGxmBlendInfo info = blend_info(blend, mask);
     if (*at == NULL) *at = fragment_program(&sFragment[variant].program, vp, &info);
     return *at;
@@ -4302,11 +4331,11 @@ static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, 
 
 /* A fused pair's program, blended as its layer is with the source alpha, which holds the stamp's, in place of the destination's:
  * Cd - Cs * Ad, (Cs - Cd) * Ad + Cd and Cs * Ad + Cd (Draw.blend 5, 6, 7) become 4, 1 and 2. */
+static SceGxmFragmentProgram *sFusedBlended[FUSE_MODES][FUSED_VARIANTS][3];
 static SceGxmFragmentProgram *fused_with(unsigned mode, unsigned variant, uint8_t blend, uint8_t mask)
 {
-    static SceGxmFragmentProgram *cache[FUSE_MODES][FUSED_VARIANTS][3];
     const uint8_t bySource = blend == 5 ? 4 : blend == 6 ? 1 : 2;
-    SceGxmFragmentProgram **at = &cache[mode][variant][blend - 5];
+    SceGxmFragmentProgram **at = &sFusedBlended[mode][variant][blend - 5];
     const SceGxmBlendInfo info = blend_info(bySource, mask);
     if (*at == NULL) *at = fragment_program(&sFused[mode][variant].program, &sFusedVertexProg, &info);
     return *at;
@@ -4486,11 +4515,11 @@ static const SceGxmBlendInfo kHazeLayer = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND
                                            SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
 
 /* P3GXM_HAZE_FUSED: a fused layer variant's program with the haze target's blend. */
+static SceGxmFragmentProgram *sFusedHaze[FUSED_VARIANTS];
 static SceGxmFragmentProgram *fused_haze_fp(unsigned variant)
 {
-    static SceGxmFragmentProgram *cache[FUSED_VARIANTS];
-    if (cache[variant] == NULL) cache[variant] = fragment_program(&sFused[sFuse][variant].program, &sFusedVertexProg, &kHazeLayer);
-    return cache[variant];
+    if (sFusedHaze[variant] == NULL) sFusedHaze[variant] = fragment_program(&sFused[sFuse][variant].program, &sFusedVertexProg, &kHazeLayer);
+    return sFusedHaze[variant];
 }
 
 static void build_haze(void)
@@ -4723,9 +4752,23 @@ static struct {
     const SceGxmTexture *texture; /* per draw index, in place of Draw.texture; NULL: as recorded */
     int fp;                       /* every draw's fragment program, a variant with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes;
+    int mapsApart;                /* a scene for each shadow map */
+    int hazeFull, hazeNoDepth;    /* the haze at full size; no segment drawn against the solids' depth */
+    int twin;                     /* fp drawn by one program (0), or by it and its twin in turn (TWIN_RECORDED, TWIN_EVERY_DRAW) */
     unsigned scenes;              /* this frame's scenes */
+    unsigned programs;            /* this frame's changes of the fragment program from one draw to the next, and the last one */
+    const SceGxmFragmentProgram *lastProgram;
     double fragments, area;       /* this frame's covered pixels (sum of triangle areas, not clipped), and the current draw's */
 } sBench;
+/* The switches inside code the game runs too: the replay app alone is built with them (its CMakeLists.txt). */
+#if P3GXM_BENCH
+#define BENCH_ASKS(name) sBench.name
+#else
+#define BENCH_ASKS(name) 0
+#endif
+enum { TWIN_NONE, TWIN_RECORDED, TWIN_EVERY_DRAW };
+/* sFragment's place, one no draw takes, for the textured program built a second time: the same instructions at another address. */
+#define FP_TWIN (FP_TEXTURE | FP_FIX | FP_SUBTRACT)
 static float sDrawArea[MAX_DRAWS];
 
 /* The bench and P3VITA_DIAG=gpu: the sceGxmDraw calls, and all the calls to the context (state, uniforms, draws, scenes, the flip), summed
@@ -4749,6 +4792,8 @@ static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigne
         sGxmCount.draws++;
         sGxmCount.calls += gxm_state_apply(&sState, sCtx) + 1u;
         sBench.fragments += sBench.area;
+        sBench.programs += sState.want.fp != sBench.lastProgram;
+        sBench.lastProgram = sState.want.fp;
     } else {
         gxm_state_apply(&sState, sCtx);
     }
@@ -4770,10 +4815,14 @@ static int bench_draws_differ(void) { return sBench.fp != 0 || sBench.noBlend ||
 /* A draw under the bench's switches: its program (or the bench's), its blend (or none), the alpha test's failing half (or not). */
 static void bench_issue(const Draw *d, const Program *vp, const void *indices)
 {
+    static const SceGxmFragmentProgram *recorded;
+    static int twin;
+    if (sBench.twin == TWIN_EVERY_DRAW || (sBench.twin == TWIN_RECORDED && d->fp[0] != recorded)) twin = !twin;
+    recorded = d->fp[0];
     const int passes = d->testMode == ALPHA_TEST_TWO_PASS && !sBench.oneTestPass ? 2 : 1;
     for (int half = 0; half < passes; half++) {
         const uint8_t mask = half == 1 && d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask;
-        const unsigned variant = sBench.fp != 0 ? (unsigned)(sBench.fp - 1) : d->variant[half];
+        const unsigned variant = sBench.twin && twin ? FP_TWIN : sBench.fp != 0 ? (unsigned)(sBench.fp - 1) : d->variant[half];
         set_depth(d->depthTest && !sBench.noDepth, half == 0 && d->depthWrite && !sBench.noDepth);
         if (d->dual && sBench.fp == 0) {
             issue_dual(d, indices);
@@ -4952,7 +5001,7 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
     for (unsigned i = 0, joined; i < count; i += joined) {
         const int slot = sPassSlot[drawn[i]];
         int top;
-        joined = gxm_maps_joined(&maps[i], count - i, &top);
+        joined = BENCH_ASKS(mapsApart) ? 1u : gxm_maps_joined(&maps[i], count - i, &top);
         sBench.scenes++;
         targets++;
         if (joined > 1) begin_scene(render_target(GXM_MAP_SIZE, GXM_MAP_SIZE * joined), NULL, &sMapSurface[top][joined - 1], GXM_MAP_SIZE, GXM_MAP_SIZE * joined, &sDepth);
@@ -4966,7 +5015,7 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
         const int err = sceGxmEndScene(sCtx, NULL, NULL);
         if (err < 0) fail("sceGxmEndScene (target)", err);
     }
-    const int haze = sHazeLowres && asRecorded && find_haze() && sHazeFirst < sStop;
+    const int haze = sHazeLowres && !BENCH_ASKS(hazeFull) && asRecorded && find_haze() && sHazeFirst < sStop;
     if (!haze) sHazeFirst = sHazeEnd = 0;
     if (haze) haze_scene(&used);
     sBench.scenes++;
@@ -5467,6 +5516,7 @@ static void segment_choose_depth(unsigned segment)
 {
     HazeSegment *s = &sSegments[segment - 1u];
     s->depth = 0;
+    if (BENCH_ASKS(hazeNoDepth)) return;
     for (unsigned i = s->first; i < s->end; i++)
         if (sDraws[i].segment == segment && sDraws[i].blend != 2) return;
     const float nearer = nearer_pixels(segment);
@@ -7376,7 +7426,88 @@ typedef struct {
     int fp;      /* a fragment variant (fragment_source) with no uniforms, plus 1; 0: as recorded */
     int noBlend, oneTestPass, noDepth, noTargetScenes, present;
     int swizzled; /* texel_layout's textures drawn from their swizzled copies */
+    unsigned ask; /* the P3GXM_BENCH_ group that asks for it; 0: any of them */
+    int queued;   /* behind bench_queue's scene */
+    int floats, mapsApart, hazeFull, hazeNoDepth, twin;
 } BenchVariant;
+
+#if P3GXM_BENCH
+/* The programs of the frame in floats, or the shipped ones again. What build_programs made of half floats is swapped as a whole with the other
+ * set, built at the first call, and the draws are given their programs anew. */
+static void draw_in_floats(int floats)
+{
+    static const struct {
+        void *at;
+        size_t size;
+    } made[] = {{sFragment, sizeof sFragment}, {sBlended, sizeof sBlended}, {sFused, sizeof sFused}, {sFusedBlended, sizeof sFusedBlended},
+                {sFusedHaze, sizeof sFusedHaze}, {sDual, sizeof sDual}, {sDualFp, sizeof sDualFp}, {&sFlash, sizeof sFlash},
+                {&sFlashFp, sizeof sFlashFp}, {&sTwiceProg, sizeof sTwiceProg}, {&sTwiceFp, sizeof sTwiceFp}, {&sHazeFp, sizeof sHazeFp},
+                {&sHazeAddFp, sizeof sHazeAddFp}, {&sHazeCompositeFp, sizeof sHazeCompositeFp}, {&sHazeSumFp, sizeof sHazeSumFp},
+                {&sHazeSubtractFp, sizeof sHazeSubtractFp}};
+    enum { MADE = sizeof made / sizeof *made };
+    static void *other[MADE];
+    if (floats == sInFloats) return;
+    sInFloats = floats;
+    const int build = other[0] == NULL;
+    for (unsigned k = 0; k < MADE; k++) {
+        void *shown = malloc(made[k].size);
+        if (shown == NULL) fail("draw_in_floats: no memory", (int)made[k].size);
+        memcpy(shown, made[k].at, made[k].size);
+        if (build) memset(made[k].at, 0, made[k].size);
+        else memcpy(made[k].at, other[k], made[k].size);
+        free(other[k]);
+        other[k] = shown;
+    }
+    if (build) {
+        build_fragment_variants();
+        for (int fog = 0; fog < 2; fog++) {
+            build_dual(DUAL_OVER, fog);
+            build_dual(DUAL_ADD, fog);
+        }
+        if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
+        if (sHazeLowres) build_haze();
+        say_programs("p3replay: bench floats");
+    }
+    assign_programs();
+}
+
+static void build_twin(void)
+{
+    if (!program("fp-tex-twin", fragment_source(FP_TEXTURE), 1, &sFragment[FP_TWIN].program)) fail("the textured program's twin", 0);
+}
+
+/* A scene that keeps the GPU's fragment work busy for longer than the CPU takes to issue a frame, on a surface nothing reads. The bench's `gpu`
+ * starts at the end of the frame's last scene, by when the GPU may have drawn the scenes before it; behind this one the frame's scenes follow
+ * each other with no gap, so `wall` between two queued variants differs by what the GPU spends more. */
+#define QUEUE_LAYERS 40
+static void bench_queue(void)
+{
+    static ImVertex *corner;
+    static uint16_t *strip;
+    static SceGxmFragmentProgram *layerFp; /* kept from the first call: the same whatever the variant swaps */
+    if (corner == NULL) {
+        layerFp = blended_with(FP_TEXTURE, &sImProg, 1, SCE_GXM_COLOR_MASK_ALL);
+        corner = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4096, SCE_GXM_MEMORY_ATTRIB_READ);
+        strip = (uint16_t *)(corner + 4);
+        for (unsigned k = 0; k < 4; k++) {
+            corner[k] = (ImVertex){{k & 1u ? 1.0f : -1.0f, k & 2u ? 1.0f : -1.0f, 0, 1}, {1, 1, 1, 0.5f}, {0}, 1};
+            strip[k] = (uint16_t)k;
+        }
+    }
+    begin_scene(sTarget, NULL, &sLiveColour[0], WIDTH, HEIGHT, &sDepth);
+    set_depth(0, 0);
+    sState.want.vp = sImVp;
+    sState.want.stream[0] = corner;
+    gxm_want_texture(&sState, sTexUnit, &sWhite);
+    sState.want.fp = layerFp;
+    for (unsigned layer = 0; layer < QUEUE_LAYERS; layer++) {
+        gxm_state_apply(&sState, sCtx);
+        sceGxmDraw(sCtx, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, strip, 4);
+    }
+    const int err = sceGxmEndScene(sCtx, NULL, NULL);
+    if (err < 0) fail("sceGxmEndScene (the queue)", err);
+}
+#endif
 
 static double percentile95(double *v, int n)
 {
@@ -7396,6 +7527,13 @@ static void bench_variant(const BenchVariant *v)
     sBench.oneTestPass = v->oneTestPass;
     sBench.noDepth = v->noDepth;
     sBench.noTargetScenes = v->noTargetScenes;
+    sBench.mapsApart = v->mapsApart;
+    sBench.hazeFull = v->hazeFull;
+    sBench.hazeNoDepth = v->hazeNoDepth;
+    sBench.twin = v->twin;
+#if P3GXM_BENCH
+    draw_in_floats(v->floats);
+#endif
     texel_layout(v->swizzled);
 
     unsigned front = 0, gxmDraws = 0, scenes = 0;
@@ -7406,7 +7544,11 @@ static void bench_variant(const BenchVariant *v)
         const unsigned back = front ^ 1u;
         sSceneColour = v->present ? &sLiveColour[back] : &sColour;
         sSceneSync = v->present ? sLiveSync[back] : NULL;
-        sGxmCount.draws = sBench.scenes = 0;
+#if P3GXM_BENCH
+        if (v->queued) bench_queue();
+#endif
+        sGxmCount.draws = sBench.scenes = sBench.programs = 0;
+        sBench.lastProgram = NULL;
         sBench.fragments = 0;
         replay_frame(0, DATE_STENCIL, f < BENCH_WARMUP ? &warmup : &times);
         gxmDraws = sGxmCount.draws;
@@ -7435,9 +7577,9 @@ static void bench_variant(const BenchVariant *v)
         issued += times.issueMs[i];
     }
     const double n = times.count;
-    say("bench %s: draws %u scenes %u fragments %.2fM gpu %.3f/%.3f ms vertex %.3f ms issue %.3f/%.3f ms wall %.3f/%.3f ms frames %d missed %d\n",
+    say("bench %s: draws %u scenes %u fragments %.2fM gpu %.3f/%.3f ms vertex %.3f ms issue %.3f/%.3f ms wall %.3f/%.3f ms frames %d missed %d programs %u\n",
         v->name, gxmDraws, scenes, fragments / 1e6, gpu / n, percentile95(times.gpuMs, times.count), vertex / n, issued / n,
-        percentile95(times.issueMs, times.count), wall / n, percentile95(times.wallMs, times.count), times.count, times.missed);
+        percentile95(times.issueMs, times.count), wall / n, percentile95(times.wallMs, times.count), times.count, times.missed, sBench.programs);
 }
 
 /* A sweep stop as the frame can be cut there: a stop inside the haze group moves to its end (the group is one scene and one composite),
@@ -7450,7 +7592,41 @@ static unsigned sweep_stop(unsigned stop)
     return stop;
 }
 
-int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount)
+#if P3GXM_BENCH
+/* The variants bench.txt asks for by group, each behind bench_queue's scene, and what each leaves of the shipped picture. */
+static void bench_asked(unsigned asks)
+{
+    const BenchVariant variants[] = {
+        {.name = "queued-empty-scene", .limit = 0, .queued = 1},
+        {.name = "queued-full", .limit = ~0u, .queued = 1},
+        {.name = "queued-floats", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_FLOATS, .floats = 1},
+        {.name = "queued-maps-apart", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_MAPS, .mapsApart = 1},
+        {.name = "queued-maps-out", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_MAPS, .noTargetScenes = 1},
+        {.name = "queued-haze-no-depth", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_HAZE, .hazeNoDepth = 1},
+        {.name = "queued-haze-full-size", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_HAZE, .hazeFull = 1},
+        {.name = "queued-one-program", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_PROGRAMS, .fp = FP_TEXTURE + 1, .oneTestPass = 1},
+        {.name = "queued-programs-as-recorded", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_PROGRAMS, .fp = FP_TEXTURE + 1, .oneTestPass = 1,
+         .twin = TWIN_RECORDED},
+        {.name = "queued-programs-every-draw", .limit = ~0u, .queued = 1, .ask = P3GXM_BENCH_PROGRAMS, .fp = FP_TEXTURE + 1, .oneTestPass = 1,
+         .twin = TWIN_EVERY_DRAW},
+        {.name = "queued-full-again", .limit = ~0u, .queued = 1},
+    };
+    if (asks & P3GXM_BENCH_PROGRAMS) build_twin();
+    uint32_t *shipped = malloc(WIDTH * HEIGHT * 4);
+    if (shipped == NULL) fail("bench_asked: no memory", 0);
+    for (unsigned v = 0; v < sizeof variants / sizeof *variants; v++) {
+        if (variants[v].ask != 0 && !(variants[v].ask & asks)) continue;
+        bench_variant(&variants[v]);
+        if (variants[v].limit == 0) continue;
+        if (strcmp(variants[v].name, "queued-full") == 0) memcpy(shipped, sColourMem, WIDTH * HEIGHT * 4);
+        else surface_diff(shipped, sColourMem, variants[v].name);
+    }
+    free(shipped);
+    draw_in_floats(0);
+}
+#endif
+
+int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount, unsigned asks)
 {
     const SceUID thread = replay_open(data, size, source);
     if (thread < 0) return 1;
@@ -7489,6 +7665,11 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsi
     };
     const SceUInt64 start = sceKernelGetProcessTimeWide();
     for (unsigned v = 0; v < sizeof variants / sizeof *variants; v++) bench_variant(&variants[v]);
+#if P3GXM_BENCH
+    if (asks != 0) bench_asked(asks);
+#else
+    (void)asks;
+#endif
     sLimit = ~0u;
     sSkipKind = 0;
     memset(&sBench, 0, sizeof sBench);

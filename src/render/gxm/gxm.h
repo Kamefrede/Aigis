@@ -19,8 +19,15 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source);
 /* The GPU cost bench: replays one flip's stream 30 times per variant (each switches one mechanism off or swaps it) and prints one
  * "bench NAME:" line per variant: GPU, CPU issue and wall times, draws, scenes and covered pixels. Then the sweep: per stop (ascending
  * draw indices), the frame as shipped up to that draw, a "bench upto-N:" line (N the stop as the frame can be cut there; tools/p3vita/
- * gpu-sweep.py). 1 when the stream held nothing. */
-int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount);
+ * gpu-sweep.py). asks: the groups of further variants, "bench queued-NAME:" lines, that a P3GXM_BENCH build (the replay app's) adds. 1 when
+ * the stream held nothing. */
+enum {
+    P3GXM_BENCH_FLOATS = 1,   /* every program in floats, against the shipped halves */
+    P3GXM_BENCH_MAPS = 2,     /* the shadow maps in a scene each, and none of them */
+    P3GXM_BENCH_HAZE = 4,     /* the haze without the solids' depth, and at full size */
+    P3GXM_BENCH_PROGRAMS = 8, /* one fragment program for every draw, against as many changes of it as recorded, and one at every draw */
+};
+int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount, unsigned asks);
 /* The fusion probe (tools/p3vita/fusion-probe/): draws one flip's stream with each stamp and layer pair as two draws and fused in each
  * P3GXM_FUSE mode, and compares the surfaces word for word; one "fusion SOURCE:" line. Call once per stream, in one process. Returns the
  * modes whose surface equals the unfused one (bit 1 << mode: 1 raw, 2 round, 3 floor), -1 when the stream held nothing or the unfused

@@ -146,6 +146,10 @@ and it ends by its route, a crash or vita-agent's own timeout.
 `tools/p3vita/hw-suite/finish-session.sh OUT` is the whole session in one command: the replay bench, every scene's route, the opening movie, the
 load and audio runs, then `OUT/report.md` with one answer per question. Each run may take 270 s, but for the rooftop route, which may take 900 s: no
 save lies between 4/7 evening and its fight on 4/9.
+Some captures also run the bench's queued variants (`bench queued-NAME:`, asked for by a word in bench.txt): every program in floats, each
+shadow map in a scene of its own, the steam by its other routes, and a program change at every draw. Section 11 of the report turns them into
+what an instruction, a small scene, a haze route and a program change cost. Each is the wall time between two variants, both issued behind
+a long scene: the bench's `gpu` starts when the CPU has issued the frame, and misses the scenes the GPU has drawn by then.
 
 `tools/p3vita/hw-suite/fake-agent/vita-agent` stands in for the console: `FAKE_VITA_ROOT=$(mktemp -d)
 VITA_AGENT_USE=tools/p3vita/hw-suite/fake-agent tools/p3vita/run-vita-hw.sh OUT ROUTE` runs with generated logs, to test hardware code
