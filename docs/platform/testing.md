@@ -143,6 +143,10 @@ agents' runs, each need their own display, for example `P3VITA_DISPLAY=:94 tools
 and the evidence it collects. A crash is a result, not a failure: the dump path is in `run.json`. A run never uses `screen capture` (#43),
 and it ends by its route, a crash or vita-agent's own timeout.
 
+`tools/p3vita/hw-suite/finish-session.sh OUT` is the whole session in one command: the replay bench, every scene's route, the opening movie, the
+load and audio runs, then `OUT/report.md` with one answer per question. Each run may take 270 s, but for the rooftop route, which may take 900 s: no
+save lies between 4/7 evening and its fight on 4/9.
+
 `tools/p3vita/hw-suite/fake-agent/vita-agent` stands in for the console: `FAKE_VITA_ROOT=$(mktemp -d)
 VITA_AGENT_USE=tools/p3vita/hw-suite/fake-agent tools/p3vita/run-vita-hw.sh OUT ROUTE` runs with generated logs, to test hardware code
 without a Vita.
