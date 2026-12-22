@@ -59,7 +59,7 @@ int main(void)
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_PASS && t.noDepthWrite && !(1.0f >= t.threshold));
 
     /* The largest alpha below the reference: every fragment writes its colour and no Z. At the reference it can pass, one step below it
-     * cannot; AFAIL KEEP and RGB_ONLY, which do not write what a passing fragment writes, keep their test. */
+     * cannot. RGB_ONLY is drawn once the same way, writing RGB alone (failRgbOnly); AFAIL KEEP keeps its test. */
     for (uint32_t ref = 1; ref <= 128u; ref++) {
         t = gxm_alpha_test(test1(GEQUAL, ref, FB_ONLY), 1, 0.0f, doubled(ref));
         assert(t.mode == ALPHA_TEST_TWO_PASS && !t.noDepthWrite);
@@ -69,7 +69,10 @@ int main(void)
         assert(t.onePass == ONE_PASS_CANNOT_PASS);
     }
     assert(gxm_alpha_test(test1(GEQUAL, 0x40, KEEP), 1, 0.0f, 0.0f).mode == ALPHA_TEST_DISCARD);
-    assert(gxm_alpha_test(test1(GEQUAL, 0x40, RGB_ONLY), 1, 0.0f, 0.0f).mode == ALPHA_TEST_TWO_PASS);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, RGB_ONLY), 1, 0.0f, doubled(0x3f));
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_PASS && t.failRgbOnly && t.noDepthWrite);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, RGB_ONLY), 1, 0.0f, doubled(0x40));
+    assert(t.mode == ALPHA_TEST_TWO_PASS && t.failRgbOnly);
 
     /* ATST NEVER with FB_ONLY: no test, no Z. */
     t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f, 1.0f);

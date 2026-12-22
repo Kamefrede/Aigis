@@ -157,8 +157,7 @@ PARAMS = {
 # claude/vertex-cost-research 04e3942, fitted 16 on the hardware windows better than 8; the size is not documented).
 VERTEX_CACHE = 16
 # Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a, whose
-# every mesh pass ran it, and at main, where the environment pass runs it; every other pass runs gxm.c mesh_program_source's program for
-# its switches (the second UV set costs nothing). A skinned program sums its bucket's weight slots, 1 to 4, kept as the slots - 1 from
+# every mesh pass ran it; at main every pass runs gxm.c mesh_program_source's program for its switches (the second UV set costs nothing). A skinned program sums its bucket's weight slots, 1 to 4, kept as the slots - 1 from
 # MV_WEIGHTS_SHIFT (GxmBucketBones.weights).
 GENERIC_INSTRUCTIONS = {"c0f545a": 94, "main": 111}
 MV_SKINNED, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_UV2, MV_WEIGHTS_SHIFT = 1, 2, 4, 8, 16, 5
@@ -177,6 +176,9 @@ DUAL_VERTEX_INSTRUCTIONS = 4
 DUAL_INSTRUCTIONS = {(1, False): 3, (1, True): 3, (2, False): 2, (2, True): 1}
 # gxm.c MV_FOG_ADDED over the program with MV_FOG, lit and with the prelit scale (the GXPs' primary instructions: 35 for 30, 29 for 25)
 MV_FOG_ADDED = 256
+# gxm.c MV_ENV, by weight slots (0: rigid), without and with fog (the GXPs' primary instructions)
+MV_ENV = 512
+ENV_INSTRUCTIONS = {0: (14, 19), 1: (24, 29), 2: (34, 39), 3: (46, 51), 4: (55, 60)}
 FOG_ADDED_VERTEX_INSTRUCTIONS = {MV_LIT: 5, MV_PRELIT_SCALE: 4}
 # gxm.c FP_FOG_ADDED, the instructions it saves of the variant with FP_FOG in floats: 2 for 6, and with an alpha test 7 for 10 (the GXPs). The
 # second colour costs nothing here: the program without a test interpolates into 6 registers and the one with it into 10, where the fog per
@@ -189,6 +191,9 @@ FOG_BEND_MOST = 1.0  # fog.h GXM_FOG_BEND_MOST
 def program_instructions(d, as_of):
     if as_of == "c0f545a" or d.mesh_switches is None:
         return GENERIC_INSTRUCTIONS[as_of]
+    if d.mesh_switches & MV_ENV:
+        slots = 1 + (d.mesh_switches >> MV_WEIGHTS_SHIFT & 3) if d.mesh_switches & MV_SKINNED else 0
+        return ENV_INSTRUCTIONS[slots][bool(d.mesh_switches & MV_FOG) and not d.mask_alpha]
     switches = d.mesh_switches & ~(MV_UV2 | (MV_FOG_ADDED if d.dual else 0))
     if d.mask_alpha:  # gxm.c assign_mesh_program: no colour where none is written, nor lighting under a black material
         switches &= ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG | MV_FOG_ADDED)
@@ -447,8 +452,10 @@ class Draw:
         self.mixed = None     # the same bucket's (solid triangles, others)
         self.tris = None      # mesh: the bucket's triangles (vertex index triples) in RW's order
         self.walk = None      # mesh: the same in the order the GPU walks them (walk_buckets)
-        self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program (the environment pass)
+        self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program
         self.dual = 0         # gxm.c Draw.dual: the blend (1 over, 2 add) of the dual pass main draws with it (dual_joins), 0: none
+        self.rgb_alone = False  # a mesh whose every fragment fails its test with RGB_ONLY: no alpha, no depth
+        self.extra_alpha = -1.0  # an environment pass: its texture's smallest alpha
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
         self.label = ""
@@ -511,7 +518,7 @@ def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
         one = 1
     elif mode == 1 and not depth_write and afail == 1:
         one = 2
-    elif afail == 1 and alpha_max <= f32((2.0 if least > 128 else f32(level - margin)) - f32(margin / 2.0)):
+    elif afail != 0 and alpha_max <= f32((2.0 if least > 128 else f32(level - margin)) - f32(margin / 2.0)):
         return 0, 3, 1
     return (0 if one else mode), one, 0
 
@@ -852,6 +859,9 @@ class Capture:
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
         d.alpha_max = f32(f32(most / 255.0) * f32(material_alpha))
+        if d.mask_all and not d.date and s.test1 >> 12 & 3 == 3 and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 3:
+            d.mask_all = False  # gxm.c alpha_test: every fragment fails with RGB_ONLY
+            d.rgb_alone = True
         d.black = s.materialColour & 0xffffff == 0
         d.one_black = least == 255 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
@@ -886,6 +896,8 @@ class Capture:
                 d.mesh_switches |= MV_FOG_ADDED
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
+            if g.boneCount == 0:
+                d.box = cut_to_bucket_box(d.box, g.bucket_box(material_index), bones[0], clip, self.targets.get(target, (WIDTH, HEIGHT)))
         edge = self.pass_raster.get(target)
         if edge is not None and getattr(edge, "edge_clear", False) and d.alpha_max != 0.0:
             x0, y0, x1, y1 = mesh_box(g, bones, clip, self.targets[target])
@@ -925,8 +937,8 @@ class Capture:
             p = extra_pass(base, "env")
             p.blend = 3
             p.recorded_blend = p.blend
-            p.mesh_switches = None
-            _, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
+            p.mesh_switches = base.mesh_switches & ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG_ADDED) | MV_ENV
+            p.extra_alpha, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
             self.draws.append(p)
 
 
@@ -939,6 +951,8 @@ def extra_pass(base, what):
     p.alpha_min = 1.0
     p.base = base
     p.fog_added = False
+    if base.rgb_alone:
+        p.mask_all, p.rgb_alone = True, False
     p.label = base.label + " +" + what
     return p
 
@@ -1065,6 +1079,25 @@ def box_outside(box, rows, clip):
                 if not side * at[a] - at[2] > slack:
                     outside.discard((a, side))
     return bool(outside)
+
+
+def cut_to_bucket_box(box, bucket, rows, clip, size):
+    """gxm.c cut_to_bucket_box: a rigid mesh draw's box cut to its bucket's corners as seen (cover.h gxm_box_seen)."""
+    lo, hi = bucket
+    seen = []
+    for c in range(8):
+        g = [hi[k] if c >> k & 1 else lo[k] for k in range(3)]
+        world = [rows[r][3] + sum(rows[r][k] * g[k] for k in range(3)) for r in range(3)]
+        bulk = [abs(rows[r][3]) + sum(abs(rows[r][k] * g[k]) for k in range(3)) for r in range(3)]
+        x, y, w = ((row[3] + sum(row[k] * world[k] for k in range(3)), 1e-5 * (abs(row[3]) + sum(abs(row[k]) * bulk[k] for k in range(3))))
+                   for row in (clip[0], clip[1], clip[3]))
+        if not w[0] - w[1] > 1e-6:
+            return box
+        ends = (w[0] - w[1], w[0] + w[1])
+        seen.append([f((v[0] + s * v[1]) / e for e in ends) for f, s in ((min, -1), (max, 1)) for v in (x, y)])
+    own = clip_box((min(s[0] for s in seen), max(s[2] for s in seen)), (min(s[1] for s in seen), max(s[3] for s in seen)), (1.0, 1.0), size)
+    cut = (max(box[0], own[0]), max(box[1], own[1]), min(box[2], own[2]), min(box[3], own[3]))
+    return cut if cut[2] > cut[0] and cut[3] > cut[1] else (0, 0, 0, 0)
 
 
 def box_farthest(box, rows, clip):
@@ -2191,6 +2224,11 @@ def dual_joins(base, p):
             bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
 
 
+def adds_in_any_order(d):
+    """indices.h gxm_adds_in_any_order, for the environment pass."""
+    return d.extra == "env" and not d.depthWrite and d.extra_alpha >= 1.0
+
+
 def flat_shadow(d):
     """gxm.c flat_shadow: a DATE draw whose fragments all have one colour, so the first at a pixel is as good as any."""
     return d.date and d.extra is None and not d.depthWrite and not d.fog and d.texture_opaque and d.one_black
@@ -2249,7 +2287,7 @@ def walk_buckets(cap, as_of, entry=False):
         if d.kind != MESH or d.tris is None:
             continue
         d.walk = d.tris
-        if as_of != "main" or not (order_free(d) or flat_shadow(d)):
+        if as_of != "main" or not (order_free(d) or flat_shadow(d) or adds_in_any_order(d)):
             continue
         if id(d.tris) not in reordered:
             solid, others = d.mixed or (d.tris, [])

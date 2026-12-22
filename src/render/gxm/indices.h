@@ -323,4 +323,9 @@ static inline void gxm_reorder(GxmReorderQueue *q, uint32_t allowance, GxmIndexS
     q->frame++;
 }
 
+/* 1 when a draw blended ONE, ONE leaves the same pixels whatever order its triangles come in: it writes no depth, so whether a fragment shows
+ * is not the others' doing; each byte sum stops at 255, which makes it the same in any order; and the alpha the last fragment leaves is every
+ * fragment's (alphaMin, the least one can have). */
+static inline int gxm_adds_in_any_order(int depthWrite, float alphaMin) { return !depthWrite && alphaMin >= 1.0f; }
+
 #endif

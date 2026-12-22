@@ -9,8 +9,8 @@
  * A two-pass test (AFAIL FB_ONLY or RGB_ONLY) needs one pass when its second pass cannot change a pixel:
  * - cannot fail: the smallest alpha any fragment can have (alphaMin, the caller's bound: the texture's smallest texel alpha times the smallest
  *   vertex alpha) passes, with half the margin to spare, so the float error of the GPU's product stays above the threshold;
- * - cannot pass: the draw fails with FB_ONLY and the largest alpha any fragment can have (alphaMax) is below the threshold, with as much to
- *   spare, so every fragment writes its colour and none its depth;
+ * - cannot pass: the draw fails with FB_ONLY or RGB_ONLY and the largest alpha any fragment can have (alphaMax) is below the threshold, with
+ *   as much to spare, so every fragment writes what a failing one does and none its depth (a persona fading in or out, all of it at once);
  * - cannot matter: the draw writes no depth and fails with FB_ONLY, so a failing fragment writes what a passing one writes.
  * A plain discard (AFAIL KEEP) that cannot fail is off. alphaMin below 0 is unknown and keeps the test. */
 #ifndef P3_GXM_ALPHATEST_H
@@ -30,7 +30,7 @@ enum { ONE_PASS_CANNOT_FAIL = 1, ONE_PASS_CANNOT_MATTER, ONE_PASS_CANNOT_PASS };
 
 typedef struct {
     uint8_t mode;         /* ALPHA_TEST_* */
-    uint8_t failRgbOnly;  /* TWO_PASS: the failing half writes RGB only (RGB_ONLY) */
+    uint8_t failRgbOnly;  /* the failing half, or with CANNOT_PASS the draw, writes RGB only (RGB_ONLY) */
     uint8_t noDepthWrite; /* ATST NEVER with FB_ONLY, or CANNOT_PASS: colour for every fragment, no Z */
     uint8_t onePass;      /* ONE_PASS_*: why the test is off though TEST_1 has one; 0 otherwise */
     float threshold;      /* a fragment passes when its alpha >= threshold */
@@ -68,7 +68,7 @@ static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float 
         t.onePass = ONE_PASS_CANNOT_FAIL;
     } else if (t.mode == ALPHA_TEST_TWO_PASS && !depthWrite && afail == 1u) {
         t.onePass = ONE_PASS_CANNOT_MATTER;
-    } else if (afail == 1u && alphaMax <= t.threshold - ALPHA_TEST_MARGIN / 2.0f) {
+    } else if (afail != 0u && alphaMax <= t.threshold - ALPHA_TEST_MARGIN / 2.0f) {
         t.onePass = ONE_PASS_CANNOT_PASS;
         t.noDepthWrite = 1;
     }

@@ -779,24 +779,31 @@ static const char *mesh_source(unsigned v)
  * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
  * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
  * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). Lighting replaces the colour the prelit scale
- * makes, so no program has both. The environment pass (u[14].w) stays on the generic program: its own program moved one date94-1583 pixel
- * by 1 (vertex-cost research, 04e3942). Every program writes the generic program's outputs, so the fragment programs, patched against the
+ * makes, so no program has both. A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, one colour
+ * and the fog. Another order of the compiler's own moved one date94-1583 pixel by 1 (vertex-cost research, 04e3942). Every program writes the generic program's outputs, so the fragment programs, patched against the
  * generic program, serve them all. A rigid program with MV_DUAL also writes the second UV set, moved by the dual texture's transform
  * (u[11] and u[12].xy, which only the environment pass reads otherwise), for kDualSource. A rigid program with MV_FOG_ADDED writes its colour
  * times the fog factor, and in the factor's place the fog colour (u[5].w, u[6].w and u[7].w) times what the factor leaves of 1. Its outputs
  * are not the generic program's, so its fragment programs are patched against it (added_fog_program). */
-enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MV_DUAL = 128, MV_FOG_ADDED = 256, MESH_PROGRAMS = 512 };
+enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MV_DUAL = 128, MV_FOG_ADDED = 256, MV_ENV = 512, MESH_PROGRAMS = 1024 };
 /* A skinned program's weight slots, 1 to 4, held as the slots - 1 in the two bits from MV_WEIGHTS_SHIFT. */
 static unsigned mesh_weights(unsigned s)
 {
     return (s >> MV_WEIGHTS_SHIFT & 3u) + 1u;
 }
 
-static char sMeshProgramText[2048];
+static char sMeshProgramText[4096];
+
+/* The vertex colour and texture coordinates of an environment pass, and of any other draw. */
+static const char kEnvironmentOutputs[] =
+    "    float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
+    "    oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
+    "    oCol = float4(u[14].www, 1.0f);\n";
 
 static const char *mesh_program_source(unsigned s)
 {
-    const char *normal = s & MV_LIT ? ", float3 normal" : "";
+    const int normals = (s & (MV_LIT | MV_ENV)) != 0;
+    const char *normal = normals ? ", float3 normal" : "";
     char skin[768];
     if (s & MV_SKINNED)
         snprintf(skin, sizeof skin,
@@ -807,12 +814,21 @@ static const char *mesh_program_source(unsigned s)
                  "        sp += w * float3(dot(palette.m[b], g), dot(palette.m[b + 1], g), dot(palette.m[b + 2], g));\n"
                  "%s"
                  "    }\n",
-                 mesh_weights(s), s & MV_LIT ? "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n" : "");
+                 mesh_weights(s), normals ? "        sn += w * float3(dot(palette.m[b].xyz, normal), dot(palette.m[b + 1].xyz, normal), dot(palette.m[b + 2].xyz, normal));\n" : "");
     else
         snprintf(skin, sizeof skin,
                  "    float3 sp = float3(dot(palette.m[0], g), dot(palette.m[1], g), dot(palette.m[2], g));\n"
                  "%s",
-                 s & MV_LIT ? "    float3 sn = float3(dot(palette.m[0].xyz, normal), dot(palette.m[1].xyz, normal), dot(palette.m[2].xyz, normal));\n" : "");
+                 normals ? "    float3 sn = float3(dot(palette.m[0].xyz, normal), dot(palette.m[1].xyz, normal), dot(palette.m[2].xyz, normal));\n" : "");
+    char outputs[512];
+    snprintf(outputs, sizeof outputs,
+             "    float4 c = prelit;\n"
+             "%s%s"
+             "    oCol = c * u[9];\n"
+             "    float2 t = %s;\n"
+             "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n",
+             s & MV_PRELIT_SCALE ? "    c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n" : "",
+             s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv");
     snprintf(sMeshProgramText, sizeof sMeshProgramText,
              "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
              "void main(float3 position%s, float2 %s, float4 prelit%s%s, uniform float4 u[15],\n"
@@ -823,11 +839,7 @@ static const char *mesh_program_source(unsigned s)
              "    float4 p = float4(sp, 1.0f);\n"
              "    oPos = float4(dot(u[0], p), dot(u[1], p), dot(u[2], p), dot(u[3], p));\n"
              "%s"
-             "    float4 c = prelit;\n"
-             "%s%s"
-             "    oCol = c * u[9];\n"
-             "    float2 t = %s;\n"
-             "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n"
+             "%s"
              "    float fog = %s;\n"
              "%s"
              "%s"
@@ -837,8 +849,7 @@ static const char *mesh_program_source(unsigned s)
              s & MV_LIT ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
                           "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
                         : "",
-             s & MV_PRELIT_SCALE ? "    c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n" : "",
-             s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv",
+             s & MV_ENV ? kEnvironmentOutputs : outputs,
              s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
              s & MV_FOG_ADDED ? "    oCol.rgb = oCol.rgb * fog;\n"
                                 "    oFog = float3(u[5].w, u[6].w, u[7].w) * (1.0f - fog);\n"
@@ -1656,6 +1667,7 @@ static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
         d->onePass = test.onePass;
         d->alphaThreshold = test.threshold;
         if (test.noDepthWrite) d->depthWrite = 0;
+        if (test.onePass == ONE_PASS_CANNOT_PASS && test.failRgbOnly) d->mask &= (uint8_t)~SCE_GXM_COLOR_MASK_A;
     }
     /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
      * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
@@ -2070,6 +2082,7 @@ static Draw *extra_pass(const Draw *base)
     Draw *p = &sDraws[sDrawCount++];
     *p = *base;
     p->fix = 1.0f;
+    if (base->onePass == ONE_PASS_CANNOT_PASS && base->failRgbOnly) p->mask |= SCE_GXM_COLOR_MASK_A; /* it was the test's */
     p->testMode = 0;
     p->onePass = 0;
     p->date = 0;
@@ -2249,6 +2262,23 @@ static void mesh_box(Draw *d, const GxmBucketBones *b)
     clip_box(d, x[0], x[1], x[2]);
 }
 
+/* Cuts a rigid mesh draw's box to its bucket's own: its geometry's one sphere reaches far past a long flat mesh (the October arena's
+ * shadows: 944 x 309 pixels for a mesh on 305 x 223), and a DATE seed shades every pixel of the box. */
+static void cut_to_bucket_box(Draw *d, const float bucket[6])
+{
+    float seen[4];
+    if (!gxm_box_seen(bucket, bucket + 3, d->bones, d->u, seen)) return;
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    const uint16_t box[4] = {box_edge(seen[0], (float)width, -1.0f), box_edge(-seen[3], (float)height, -1.0f), /* the viewport flips y */
+                             box_edge(seen[2], (float)width, 1.0f), box_edge(-seen[1], (float)height, 1.0f)};
+    for (int k = 0; k < 2; k++) {
+        if (box[k] > d->box[k]) d->box[k] = box[k];
+        if (box[k + 2] < d->box[k + 2]) d->box[k + 2] = box[k + 2];
+    }
+    if (d->box[2] <= d->box[0] || d->box[3] <= d->box[1]) memset(d->box, 0, sizeof d->box);
+}
+
 /* The last boxed mesh draw's palette, clip rows and box: an atomic's material draws share a palette (add_mesh), and under one camera a box.
  * Reset with the palette, per stream. */
 static const float *sBoxBones;
@@ -2378,6 +2408,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
             memcpy(sBoxClip, d->u, sizeof sBoxClip);
             memcpy(sBoxLast, d->box, sizeof sBoxLast);
         }
+        if (h->boneCount == 0) cut_to_bucket_box(d, sMeshBucketBox[slot][m->materialIndex]);
     }
     if (onTarget && !d->noAlpha) {
         unsigned width, height;
@@ -2429,7 +2460,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->blend = 3;
         p->u[59] = 0.5f * mat->envCoefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
         p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
-        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
+        p->depthWrite = m->state.zWrite; /* the base's test may have left the base none */
+        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree || gxm_adds_in_any_order(p->depthWrite, untested));
     }
     return 1;
 }
@@ -4246,9 +4278,9 @@ static unsigned probe(const char *label)
 
 /* ---- Programs ---- */
 
-static SceGxmVertexProgram *sMeshVp, *sImVp, *sProjectedVp;
+static SceGxmVertexProgram *sImVp, *sProjectedVp;
 static Program sMeshProg, sImProg, sProjectedProg, sSeedProg, sDateProg, sFeedbackProg;
-static const SceGxmProgramParameter *sMeshU, *sTex;
+static const SceGxmProgramParameter *sTex;
 static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
 /* P3GXM_HAZE_LOWRES (haze_scene, draw_haze): the group's program on the haze target and the composite's. */
@@ -4499,10 +4531,11 @@ static void build_mesh_programs(void)
         if (!(s & MV_SKINNED) && mesh_weights(s) != 1u) continue;
         if ((s & MV_DUAL) && ((s & (MV_SKINNED | MV_UV2)) || !(s & (MV_LIT | MV_PRELIT_SCALE)))) continue;
         if ((s & MV_FOG_ADDED) && ((s & (MV_SKINNED | MV_UV2 | MV_DUAL)) || !(s & MV_FOG) || !(s & (MV_LIT | MV_PRELIT_SCALE)))) continue;
-        char name[48], weights[2] = {0};
+        if ((s & MV_ENV) && (s & (MV_LIT | MV_PRELIT_SCALE | MV_UV2 | MV_DUAL | MV_FOG_ADDED))) continue;
+        char name[64], weights[2] = {0};
         if ((s & MV_SKINNED) && mesh_weights(s) < 4u) weights[0] = (char)('0' + mesh_weights(s));
-        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
-                 s & MV_FOG_ADDED ? "-fog-added" : s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "", s & MV_DUAL ? "-dual" : "");
+        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
+                 s & MV_FOG_ADDED ? "-fog-added" : s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "", s & MV_DUAL ? "-dual" : "", s & MV_ENV ? "-env" : "");
         if (!program(name, mesh_program_source(s), 0, &sMeshPrograms[s].program)) fail("mesh program", (int)s);
         sMeshPrograms[s].vp = mesh_vertex_program(&sMeshPrograms[s].program);
         sMeshPrograms[s].u = param(sMeshPrograms[s].program.gxp, "u");
@@ -4549,10 +4582,8 @@ static void build_programs(void)
         build_dual(DUAL_OVER, fog);
         build_dual(DUAL_ADD, fog);
     }
-    sMeshVp = mesh_vertex_program(&sMeshProg);
     sImVp = im_vertex_program(&sImProg);
     sProjectedVp = im_vertex_program(&sProjectedProg);
-    sMeshU = param(sMeshProg.gxp, "u");
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
     if (!program("feedback", kFeedbackSource, 1, &sFeedbackProg)) fail("feedback shader", 0);
@@ -4571,17 +4602,13 @@ static void assign_mesh_program(Draw *d)
         d->uniforms = NULL;
         return;
     }
-    if (d->u[59] > 0.0f) {
-        d->vp = sMeshVp;
-        d->uniforms = sMeshU;
-        return;
-    }
     const int alphaAlone = d->mask == SCE_GXM_COLOR_MASK_A;
     const int black = d->u[36] == 0.0f && d->u[37] == 0.0f && d->u[38] == 0.0f;
     const int coloured = d->dual || (!alphaAlone && !black); /* the dual programs all light or scale */
     const unsigned lit = coloured && d->u[19] > 0.5f ? MV_LIT : 0u;
     const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
-    const unsigned s = skin | lit | (coloured && !lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) | (!alphaAlone && d->u[42] > 0.5f ? MV_FOG : 0u) |
+    const unsigned fog = !alphaAlone && d->u[42] > 0.5f ? MV_FOG : 0u;
+    const unsigned s = d->u[59] > 0.0f ? skin | fog | MV_ENV : skin | lit | fog | (coloured && !lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) |
                        (d->u[58] > 0.5f ? MV_UV2 : 0u) | (d->dual ? MV_DUAL : 0u) | (fog_added(d) ? MV_FOG_ADDED : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;

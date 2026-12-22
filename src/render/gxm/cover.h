@@ -311,6 +311,45 @@ static inline int gxm_box_outside(const float lo[3], const float hi[3], const fl
     return outside != 0u;
 }
 
+/* Bounds on x / w and y / w (seen: least x, least y, most x, most y) of every point of the box [lo, hi], placed and seen as in
+ * gxm_box_outside and with its allowance for the rounding: with every w above 0 the view keeps lines lines, so the box's points stay within
+ * its corners. 0 when a corner may be at or behind the eye. */
+static inline int gxm_box_seen(const float lo[3], const float hi[3], const float rows[12], const float clip[16], float seen[4])
+{
+    seen[0] = seen[1] = INFINITY;
+    seen[2] = seen[3] = -INFINITY;
+    for (unsigned c = 0; c < 8u; c++) {
+        const float g[3] = {(c & 1u) ? hi[0] : lo[0], (c & 2u) ? hi[1] : lo[1], (c & 4u) ? hi[2] : lo[2]};
+        float world[3], size[3];
+        for (int r = 0; r < 3; r++) {
+            world[r] = rows[r * 4 + 3];
+            size[r] = fabsf(rows[r * 4 + 3]);
+            for (int k = 0; k < 3; k++) {
+                world[r] += rows[r * 4 + k] * g[k];
+                size[r] += fabsf(rows[r * 4 + k] * g[k]);
+            }
+        }
+        float least[3], most[3];
+        const int axis[3] = {0, 1, 3};
+        for (int a = 0; a < 3; a++) {
+            const float *row = clip + axis[a] * 4;
+            float at = row[3], magnitude = fabsf(row[3]);
+            for (int k = 0; k < 3; k++) {
+                at += row[k] * world[k];
+                magnitude += fabsf(row[k]) * size[k];
+            }
+            least[a] = at - 1e-5f * magnitude;
+            most[a] = at + 1e-5f * magnitude;
+        }
+        if (!(least[2] > 1e-6f)) return 0;
+        for (int a = 0; a < 2; a++) {
+            seen[a] = gxm_minf(seen[a], gxm_minf(least[a] / least[2], least[a] / most[2]));
+            seen[a + 2] = gxm_maxf(seen[a + 2], gxm_maxf(most[a] / least[2], most[a] / most[2]));
+        }
+    }
+    return isfinite(seen[0] + seen[1] + seen[2] + seen[3]);
+}
+
 /* The largest clip w of any point of the box [lo, hi], placed and seen as in gxm_box_outside and with its allowance for the rounding: a bound
  * from above on the w the vertex program gives a vertex in it. */
 static inline float gxm_box_farthest(const float lo[3], const float hi[3], const float rows[12], const float clip[16])
