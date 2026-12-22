@@ -1,9 +1,9 @@
 /* The GXM context state gxm.c's draws ask for, sent only where it differs from what the context holds. A setter records what is wanted and
  * gxm_state_apply, before each sceGxmDraw, sends the differences, so a value set and set back between two draws costs no call. Include
  * psp2/gxm.h first (the host test, tools/p3/tests/gxm_state_test.c, has its own).
- * What it relies on, as Vita3K's SceGxm.cpp has it: setting a program leaves the textures, streams and uniform buffers as they are, and a
- * reserved default uniform buffer serves every draw until the next reserve. A kept reserve is only ever used with the program it was
- * reserved for. A scene starts from nothing known (gxm_state_begin). */
+ * What it relies on: setting a program leaves the textures, streams and uniform buffers as they are, and a reserved default uniform buffer
+ * serves every draw until the next reserve, as long as the program is the same. vitaGL, which runs on hardware, draws on the second. A kept
+ * reserve is only ever used with the program it was reserved for. A scene starts from nothing known (gxm_state_begin). */
 #ifndef P3_GXM_STATE_H
 #define P3_GXM_STATE_H
 
