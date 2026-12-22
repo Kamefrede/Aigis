@@ -63,6 +63,14 @@ static inline float gxm_haze_depth_gain(float nearerPixels, uint32_t solids, uin
     return nearerPixels * GXM_HAZE_REDRAW_NS - (float)solids * GXM_HAZE_SOLID_NS - (float)indices * GXM_HAZE_INDEX_NS;
 }
 
+/* A texel spans fewer than `pixels` pixels along some direction, by the map from texels to pixels [m00 m01; m10 m11]: its smaller singular value is
+ * under it. That value's square is the lesser root of t^2 - squares t + det^2, which t = pixels^2 is past where this is below 0, or past both roots. */
+static inline int gxm_haze_fine(float m00, float m01, float m10, float m11, float pixels)
+{
+    const float squares = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, det = m00 * m11 - m01 * m10, t = pixels * pixels;
+    return (t - squares) * t + det * det < 0.0f || t * 2.0f > squares;
+}
+
 /* Where the scene stands nearer than a segment's farthest layer, by tiles of the target: the chance of it, from the bounds of the solids. Only
  * there does the composite's depth test fail and the layers have to be drawn again. */
 #define GXM_HAZE_TILE 32
@@ -89,37 +97,71 @@ static inline float gxm_haze_nearer_share(float nearest, float farthest, float l
     return gxm_minf(gxm_maxf((layer - nearest) / (farthest - nearest), 0.0f), 1.0f);
 }
 
-/* A solid that is nearer with this chance, somewhere in each tile one of its boxes reaches. */
-static inline void gxm_haze_tiles_add(GxmHazeTiles *t, const float (*box)[4], int count, float share)
+/* A segment's layers by tile: the pixels they draw in each once gxm_haze_layers_sum has run, and until then each tile's step from the tiles left of it
+ * and above it, so a box costs the same whatever it covers. The last row and column take the steps past the target. */
+typedef struct { float pixels[GXM_HAZE_TILES_Y + 2][GXM_HAZE_TILES_X + 2]; } GxmHazeLayers;
+
+/* The steps of how much of each tile the span from `from` to `to`, on the target, covers: at tile[0], the next, tile[1] and the next. */
+static inline void gxm_haze_span(float from, float to, int tile[2], float step[4])
+{
+    tile[0] = (int)(from / (float)GXM_HAZE_TILE), tile[1] = (int)(to / (float)GXM_HAZE_TILE);
+    step[1] = from - (float)(tile[0] * GXM_HAZE_TILE), step[0] = (float)GXM_HAZE_TILE - step[1];
+    step[3] = -(to - (float)(tile[1] * GXM_HAZE_TILE)), step[2] = -(float)GXM_HAZE_TILE - step[3];
+}
+
+/* Adds a layer's pixels, spread evenly over its box: those on the target. */
+static inline void gxm_haze_layers_add(GxmHazeLayers *l, const float box[4], float pixels)
+{
+    const float area = (box[2] - box[0]) * (box[3] - box[1]);
+    const float x0 = gxm_maxf(box[0], 0.0f), x1 = gxm_minf(box[2], (float)(GXM_HAZE_TILES_X * GXM_HAZE_TILE));
+    const float y0 = gxm_maxf(box[1], 0.0f), y1 = gxm_minf(box[3], (float)(GXM_HAZE_TILES_Y * GXM_HAZE_TILE));
+    if (!(area > 0.0f) || !(x1 > x0) || !(y1 > y0)) return;
+    int column[2], row[2];
+    float across[4], down[4];
+    gxm_haze_span(x0, x1, column, across);
+    gxm_haze_span(y0, y1, row, down);
+    const float each = pixels / area;
+    for (int k = 0; k < 4; k++) {
+        float *at = l->pixels[row[k >> 1] + (k & 1)], *left = at + column[0], *right = at + column[1];
+        const float high = down[k] * each;
+        left[0] += high * across[0], left[1] += high * across[1];
+        right[0] += high * across[2], right[1] += high * across[3];
+    }
+}
+
+static inline void gxm_haze_layers_sum(GxmHazeLayers *l)
+{
+    float above[GXM_HAZE_TILES_X] = {0};
+    for (int y = 0; y < GXM_HAZE_TILES_Y; y++) {
+        float row = 0.0f;
+        for (int x = 0; x < GXM_HAZE_TILES_X; x++) {
+            row += l->pixels[y][x];
+            l->pixels[y][x] = above[x] += row;
+        }
+    }
+}
+
+/* A solid that is nearer with this chance, somewhere in each tile one of its boxes reaches. Returns how many more of the layers' pixels are drawn again
+ * for it. */
+static inline float gxm_haze_tiles_add(GxmHazeTiles *t, const GxmHazeLayers *l, const float (*box)[4], int count, float share)
 {
     uint32_t reached[GXM_HAZE_TILES_Y] = {0};
     for (int i = 0; i < count; i++) {
         int in[4];
         gxm_haze_tiles_of(box[i], in);
-        for (int y = in[1]; y < in[3]; y++)
-            for (int x = in[0]; x < in[2]; x++) reached[y] |= 1u << x;
+        if (in[2] <= in[0]) continue;
+        const uint32_t across = (1u << in[2]) - (1u << in[0]);
+        for (int y = in[1]; y < in[3]; y++) reached[y] |= across;
     }
-    for (int y = 0; y < GXM_HAZE_TILES_Y; y++)
-        for (int x = 0; x < GXM_HAZE_TILES_X; x++)
-            if (reached[y] >> x & 1u) t->nearer[y][x] = 1.0f - (1.0f - t->nearer[y][x]) * (1.0f - share);
-}
-
-/* The pixels of a box, spread evenly over it, that are drawn again: those on the target, each by its tile's chance. */
-static inline float gxm_haze_redrawn(const GxmHazeTiles *t, const float box[4], float pixels)
-{
-    const float area = (box[2] - box[0]) * (box[3] - box[1]);
-    if (!(area > 0.0f)) return 0.0f;
-    int in[4];
-    gxm_haze_tiles_of(box, in);
     float again = 0.0f;
-    for (int y = in[1]; y < in[3]; y++) {
-        const float top = (float)(y * GXM_HAZE_TILE), high = gxm_minf(box[3], top + (float)GXM_HAZE_TILE) - gxm_maxf(box[1], top);
-        for (int x = in[0]; x < in[2]; x++) {
-            const float left = (float)(x * GXM_HAZE_TILE);
-            again += t->nearer[y][x] * high * (gxm_minf(box[2], left + (float)GXM_HAZE_TILE) - gxm_maxf(box[0], left));
+    for (int y = 0; y < GXM_HAZE_TILES_Y; y++)
+        for (uint32_t left = reached[y]; left != 0; left &= left - 1u) {
+            const int x = __builtin_ctz(left);
+            const float more = (1.0f - t->nearer[y][x]) * share;
+            t->nearer[y][x] += more;
+            again += more * l->pixels[y][x];
         }
-    }
-    return again * pixels / area;
+    return again;
 }
 
 /* The boxes in pixels of a width x height target of what each face of the box [lo, hi], placed by rows and seen through clip as in

@@ -50,13 +50,14 @@ static inline int gxm_support_corner(int su, int sv) { return su > 0 ? (sv < 0 ?
  * does. */
 static inline int gxm_dead_alpha(float vertexAlpha)
 {
-    /* The alpha of level + 1 grows with the level (vertexAlpha >= 0), so the levels at 0 are a prefix: halve to its end. */
-    int dead = 0, live = 255;
-    while (dead < live) {
-        const int level = (dead + live) / 2;
-        if (gxm_gs_alpha((float)(level + 1) / 255.0f * vertexAlpha + 1.0f / 16.0f / 128.0f) == 0.0f) dead = level + 1;
-        else live = level;
-    }
+    /* gxm_gs_alpha is 0 under one step. The alpha of level + 1 grows with the level (vertexAlpha >= 0), so the levels at 0 are a prefix: its end by
+     * a division, and from there to where the comparison itself turns. */
+    #define GXM_DEAD_LEVEL(level) (((float)((level) + 1) / 255.0f * vertexAlpha + 1.0f / 16.0f / 128.0f) * 128.0f + 1.0f / 256.0f < 1.0f)
+    const float end = (1.0f - 1.0f / 256.0f - 1.0f / 16.0f) / 128.0f * 255.0f;
+    int dead = vertexAlpha * 255.0f > end ? (int)(end / vertexAlpha) : 255;
+    while (dead < 255 && GXM_DEAD_LEVEL(dead)) dead++;
+    while (dead > 0 && !GXM_DEAD_LEVEL(dead - 1)) dead--;
+    #undef GXM_DEAD_LEVEL
     return dead;
 }
 

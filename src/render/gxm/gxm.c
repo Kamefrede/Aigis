@@ -1371,6 +1371,7 @@ typedef struct {
     float map[6], growU, growV;
     const GxmSupportBand *cells;
     uint32_t bands;
+    float area, box[4]; /* its triangles' area in pixels, and the box that holds them */
 } CellMap;
 
 /* Draws of the haze group as one draw (batch_haze): those before `end`, their cells in the ring, `corners` vertices. end 0: none, the draw on
@@ -2682,11 +2683,23 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * draw (the guardian's haze: 62 sprites, 124 triangles); the GL recorder of the captures records the layers its exact blend splits it into. */
 #define CUT_TRIANGLES 255
 
-/* The dead level (support.h gxm_dead_alpha) of the triangles at indices: that of their largest vertex alpha. */
-static int run_dead(const ImVertex *v, const uint16_t *indices, uint32_t triangles)
+/* The largest vertex alpha of a triangle, as its bits: those of floats from 0 up are in the floats' order. */
+static int32_t largest_alpha(const ImVertex *v, const uint16_t corner[3])
 {
-    float alpha = 0.0f;
-    for (uint32_t i = 0; i < triangles * 3u; i++) alpha = gxm_maxf(alpha, v[indices[i]].col[3]);
+    int32_t largest = 0;
+    for (int k = 0; k < 3; k++) {
+        int32_t bits;
+        memcpy(&bits, &v[corner[k]].col[3], sizeof bits);
+        if (bits > largest) largest = bits;
+    }
+    return largest;
+}
+
+/* The dead level (support.h gxm_dead_alpha) of the triangles whose largest vertex alpha has these bits. */
+static int bits_dead(int32_t bits)
+{
+    float alpha;
+    memcpy(&alpha, &bits, sizeof alpha);
     return gxm_dead_alpha(alpha);
 }
 
@@ -2740,14 +2753,20 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     if (sBandCount[slot] == 0) return;
     const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
     const ImVertex *v = d->vertices;
-    const int dead = anyAlpha ? 0 : run_dead(v, d->indices, triangles);
+    int32_t alpha[CUT_TRIANGLES], largest = 0;
+    if (!anyAlpha)
+        for (uint32_t t = 0; t < triangles; t++) {
+            alpha[t] = largest_alpha(v, corner[t]);
+            if (alpha[t] > largest) largest = alpha[t];
+        }
+    const int dead = anyAlpha ? 0 : bits_dead(largest);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
     uint32_t bands;
     float area;
     dead_bands(slot, dead, texW, texH, &bands, &area);
     float screen[CUT_TRIANGLES * 3][2], uv[CUT_TRIANGLES * 3][2];
     uint16_t local[CUT_TRIANGLES][3];
-    float covered = 0.0f;
+    float covered = 0.0f, covers[CUT_TRIANGLES];
     for (uint32_t t = 0; t < triangles; t++) {
         for (int k = 0; k < 3; k++) {
             const ImVertex *p = &v[corner[t][k]];
@@ -2759,7 +2778,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
             uv[at][1] = p->uv[1];
             local[t][k] = (uint16_t)at;
         }
-        covered += fabsf(gxm_support_cross(screen[t * 3], screen[t * 3 + 1], screen[t * 3 + 2])) * 0.5f;
+        covers[t] = fabsf(gxm_support_cross(screen[t * 3], screen[t * 3 + 1], screen[t * 3 + 2])) * 0.5f;
+        covered += covers[t];
     }
     if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
     d->cutPixels = covered * area;
@@ -2770,9 +2790,9 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         for (end = first + 1; end < triangles; end++) {
             const uint16_t *a = corner[end - 1], *b = corner[end];
             int shared = 0;
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    shared |= a[i] == b[j] || (d->kind == IM2D && memcmp(v[a[i]].pos, v[b[j]].pos, sizeof v->pos) == 0 &&
+            for (int i = 0; i < 3 && !shared; i++)
+                for (int j = 0; j < 3 && !shared; j++)
+                    shared = a[i] == b[j] || (d->kind == IM2D && memcmp(v[a[i]].pos, v[b[j]].pos, sizeof v->pos) == 0 &&
                                                memcmp(v[a[i]].uv, v[b[j]].uv, sizeof v->uv) == 0);
             if (!shared || v[b[0]].pos[3] != v[a[0]].pos[3]) break;
         }
@@ -2780,8 +2800,22 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         if (!gxm_support_map(texW, texH, (const float (*)[2])screen, (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first),
                              0.5f, m->map, &m->growU, &m->growV))
             return;
+        int32_t runLargest = 0;
+        float32x2_t low = vld1_f32(screen[first * 3u]), high = low;
+        m->area = 0.0f;
+        for (uint32_t t = first; t < end; t++) {
+            if (!anyAlpha && alpha[t] > runLargest) runLargest = alpha[t];
+            m->area += covers[t];
+#pragma GCC unroll 3
+            for (uint32_t k = 0; k < 3u; k++) {
+                const float32x2_t at = vld1_f32(screen[t * 3u + k]);
+                low = vmin_f32(low, at), high = vmax_f32(high, at);
+            }
+        }
+        vst1_f32(m->box, low);
+        vst1_f32(m->box + 2, high);
         float share;
-        m->cells = dead_bands(slot, anyAlpha ? 0 : run_dead(v, d->indices + first * 3u, end - first), texW, texH, &m->bands, &share);
+        m->cells = dead_bands(slot, anyAlpha ? 0 : runLargest == largest ? dead : bits_dead(runLargest), texW, texH, &m->bands, &share);
         if (m->bands * 4u > QUAD_CORNERS) return;
         runEnd[runs++] = (uint8_t)end;
     }
@@ -5075,6 +5109,7 @@ typedef struct {
     unsigned first, solidEnd, end, count, runs;
     float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
+    uint32_t rowsReached;     /* a bit each row that is not empty */
     float redrawnMost;        /* no more of its pixels are drawn again than these (haze_redrawn) */
     int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
     float far;                /* its farthest layer's depth (haze_depth) */
@@ -5732,8 +5767,16 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
 {
     const ImVertex *v = d->vertices;
     const float texW = (float)sceGxmTextureGetWidth(&d->texture), texH = (float)sceGxmTextureGetHeight(&d->texture);
-    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     float all = 0.0f;
+    if (d->cellRuns != 0) { /* a run's triangles share its map */
+        const float overW = 1.0f / texW, overH = 1.0f / texH;
+        for (const CellMap *m = d->cellMaps, *end = m + d->cellRuns; m < end; m++) {
+            all += m->area;
+            if (gxm_haze_fine(m->map[1] * overW, m->map[2] * overH, m->map[4] * overW, m->map[5] * overH, (float)fineScale)) *fine += m->area;
+        }
+        return all;
+    }
+    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
     for (uint32_t i = 0; i < triangles; i++) {
         uint32_t corner[3];
         triangle_at(d->primitive, d->indices, i, corner);
@@ -5752,9 +5795,7 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
         if (texels == 0.0f) continue;
         const float m00 = (ex * tv - fx * sv) / texels, m01 = (fx * su - ex * tu) / texels;
         const float m10 = (ey * tv - fy * sv) / texels, m11 = (fy * su - ey * tu) / texels;
-        const float squares = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, scale = fabsf(m00 * m11 - m01 * m10);
-        const float largest = sqrtf((squares + sqrtf(gxm_maxf(0.0f, squares * squares - 4.0f * scale * scale))) * 0.5f);
-        if (largest == 0.0f || scale / largest < (float)fineScale) *fine += area;
+        if (gxm_haze_fine(m00, m01, m10, m11, (float)fineScale)) *fine += area;
     }
     return all;
 }
@@ -5832,11 +5873,17 @@ static float segment_reach(HazeSegment *s, float x0, float y0, float x1, float y
     x0 = gxm_maxf(0.0f, x0 - (float)P3GXM_HAZE_SCALE), y0 = gxm_maxf(0.0f, y0 - (float)P3GXM_HAZE_SCALE);
     x1 = gxm_minf((float)WIDTH, x1 + (float)P3GXM_HAZE_SCALE), y1 = gxm_minf((float)HEIGHT, y1 + (float)P3GXM_HAZE_SCALE);
     if (x1 <= x0 || y1 <= y0) return 0.0f;
+    const float32x2_t across = vset_lane_f32(x1, vdup_n_f32(x0), 1);
+    const uint32x2_t isFirst = vset_lane_u32(0u, vdup_n_u32(~0u), 1);
     for (int r = (int)y0 / HAZE_ROW; r < HAZE_ROWS && (float)(r * HAZE_ROW) < y1; r++) {
         float *row = s->row[r];
-        const int empty = row[1] <= row[0];
-        row[0] = empty ? x0 : gxm_minf(row[0], x0);
-        row[1] = empty ? x1 : gxm_maxf(row[1], x1);
+        float32x2_t ends = across;
+        if (s->rowsReached >> r & 1u) {
+            const float32x2_t before = vld1_f32(row);
+            ends = vbsl_f32(isFirst, vmin_f32(before, across), vmax_f32(before, across));
+        }
+        s->rowsReached |= 1u << r;
+        vst1_f32(row, ends);
     }
     return (x1 - x0) * (y1 - y0);
 }
@@ -5844,11 +5891,14 @@ static float segment_reach(HazeSegment *s, float x0, float y0, float x1, float y
 /* The box in pixels of the rectangle of UV that holds a run's cells, of which it has some. */
 static void run_cells_box(const CellMap *m, float box[4])
 {
-    GxmSupportBand uv = m->cells[0];
+    float32x4_t least = vld1q_f32(&m->cells[0].u0), most = least;
     for (uint32_t k = 1; k < m->bands; k++) {
-        uv.u0 = gxm_minf(uv.u0, m->cells[k].u0), uv.v0 = gxm_minf(uv.v0, m->cells[k].v0);
-        uv.u1 = gxm_maxf(uv.u1, m->cells[k].u1), uv.v1 = gxm_maxf(uv.v1, m->cells[k].v1);
+        const float32x4_t band = vld1q_f32(&m->cells[k].u0);
+        least = vminq_f32(least, band), most = vmaxq_f32(most, band);
     }
+    GxmSupportBand uv;
+    vst1_f32(&uv.u0, vget_low_f32(least));
+    vst1_f32(&uv.u1, vget_high_f32(most));
     const float u0 = uv.u0 - m->growU, u1 = uv.u1 + m->growU, v0 = uv.v0 - m->growV, v1 = uv.v1 + m->growV;
     for (int k = 0; k < 2; k++) {
         const float at = m->map[k * 3], u = m->map[k * 3 + 1], v = m->map[k * 3 + 2];
@@ -5987,6 +6037,14 @@ static int haze_solid_in(unsigned i, unsigned segment)
     return found;
 }
 
+/* The depth (clip z / w) of a cut draw's run: its triangles share w, and so do a sprite's z. */
+static float run_depth(const Draw *d, uint32_t g)
+{
+    const ImVertex *v = d->vertices;
+    const float *p = v[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]].pos;
+    return p[2] / p[3];
+}
+
 /* The on-screen pixels of a segment's layers nearer than its farthest one: its pixels by their share of the triangles' area. */
 static float nearer_pixels(unsigned segment)
 {
@@ -5996,6 +6054,12 @@ static float nearer_pixels(unsigned segment)
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
+        for (uint32_t g = 0; g < d->cellRuns; g++) {
+            const float area = d->cellMaps[g].area;
+            all += area;
+            if (run_depth(d, g) < s->far) nearer += area;
+        }
+        if (d->cellRuns != 0) continue;
         const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
         for (uint32_t k = 0; k < triangles; k++) {
             uint32_t corner[3];
@@ -6004,7 +6068,7 @@ static float nearer_pixels(unsigned segment)
             const float *a = v[corner[0]].pos, *b = v[corner[1]].pos, *c = v[corner[2]].pos;
             if (a[2] != z || a[3] != w) {
                 z = a[2], w = a[3];
-                scale = 1.0f / (w * w);
+                scale = 0.125f * (float)WIDTH * (float)HEIGHT / (w * w);
                 isNearer = z / w < s->far;
             }
             const float area = fabsf((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) * scale;
@@ -6024,84 +6088,103 @@ static float haze_farthest(unsigned segment)
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
         const ImVertex *v = d->vertices;
-        for (uint32_t k = 0; k < d->indexCount; k++) far = gxm_maxf(far, v[d->indices[k]].pos[3]);
+        for (uint32_t g = 0; g < d->cellRuns; g++) far = gxm_maxf(far, v[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]].pos[3]);
+        for (uint32_t k = d->cellRuns != 0 ? d->indexCount : 0u; k < d->indexCount; k++) far = gxm_maxf(far, v[d->indices[k]].pos[3]);
     }
     return far;
 }
 
 /* Adds what solid d hides of the layers no farther than far (clip z / w) and farW (clip w) to the tiles: nothing when it lies wholly behind them. An Im
- * draw's place is not looked at but for its box. */
-static void haze_tiles_solid(GxmHazeTiles *tiles, Draw *d, float far, float farW)
+ * draw's place is not looked at but for its box. Returns the layers' pixels drawn again for it (gxm_haze_tiles_add). */
+static float haze_tiles_solid(GxmHazeTiles *tiles, const GxmHazeLayers *layers, Draw *d, float far, float farW)
 {
     float box[6][4];
-    if (d->kind == MESH && !d->rays && d->weights == 0) {
-        const float *b = sMeshBucketBox[d->geometry][d->bucket];
-        float back[16];
+    float back[16]; /* the view with clip w negated: its farthest is the nearest */
+    if (d->kind == MESH && !d->rays) {
         memcpy(back, d->u, sizeof back);
         for (int k = 12; k < 16; k++) back[k] = -back[k];
-        const int count = gxm_haze_nearer_boxes(b, b + 3, d->bones, d->u, far, (float)WIDTH, (float)HEIGHT, box);
-        if (count > 0)
-            gxm_haze_tiles_add(tiles, (const float (*)[4])box, count, gxm_haze_nearer_share(-gxm_box_farthest(b, b + 3, d->bones, back), gxm_box_farthest(b, b + 3, d->bones, d->u), farW));
-        return;
     }
-    const uint16_t whole[4] = {0, 0, WIDTH, HEIGHT};
-    float view[16];
-    if (d->kind == MESH && !d->rays) {
-        gxm_haze_view(d->u, whole, (float)WIDTH, (float)HEIGHT, view);
-        if (mesh_outside(d, view)) return;
-        gxm_haze_behind_view(d->u, far, view);
-        if (mesh_outside(d, view)) return;
+    if (d->kind == MESH && !d->rays && d->weights == 0) {
+        const float *b = sMeshBucketBox[d->geometry][d->bucket];
+        const float share = gxm_haze_nearer_share(-gxm_box_farthest(b, b + 3, d->bones, back), gxm_box_farthest(b, b + 3, d->bones, d->u), farW);
+        if (share == 0.0f) return 0.0f;
+        const int count = gxm_haze_nearer_boxes(b, b + 3, d->bones, d->u, far, (float)WIDTH, (float)HEIGHT, box);
+        return gxm_haze_tiles_add(tiles, layers, (const float (*)[4])box, count, share);
     }
     float share = 1.0f;
+    if (d->kind == MESH && !d->rays) {
+        const GxmBucketBones *b = &sMeshBucketBones[d->geometry][d->bucket];
+        share = gxm_haze_nearer_share(-gxm_spheres_farthest(b, d->bones, back), gxm_spheres_farthest(b, d->bones, d->u), farW);
+        if (share == 0.0f) return 0.0f;
+        const uint16_t whole[4] = {0, 0, WIDTH, HEIGHT};
+        float view[16];
+        gxm_haze_view(d->u, whole, (float)WIDTH, (float)HEIGHT, view);
+        if (mesh_outside(d, view)) return 0.0f;
+        gxm_haze_behind_view(d->u, far, view);
+        if (mesh_outside(d, view)) return 0.0f;
+    }
     uint16_t kept[4];
     memcpy(kept, d->box, sizeof kept);
     if (d->kind != MESH || !d->rays) reach_box(d);
-    if (d->kind == MESH && !d->rays) {
-        const GxmBucketBones *b = &sMeshBucketBones[d->geometry][d->bucket];
-        float back[16];
-        memcpy(back, d->u, sizeof back);
-        for (int k = 12; k < 16; k++) back[k] = -back[k];
-        share = gxm_haze_nearer_share(-gxm_spheres_farthest(b, d->bones, back), gxm_spheres_farthest(b, d->bones, d->u), farW);
-    }
     for (int k = 0; k < 4; k++) box[0][k] = (float)d->box[k];
     memcpy(d->box, kept, sizeof kept);
-    gxm_haze_tiles_add(tiles, (const float (*)[4])box, 1, share);
+    return gxm_haze_tiles_add(tiles, layers, (const float (*)[4])box, 1, share);
 }
 
-/* The on-screen pixels of a segment's layers the main target draws again after its composite: those nearer than its farthest one, where the scene is. */
-static float haze_redrawn(unsigned segment)
+/* Adds draw d's layers nearer than far to the tiles, a cut one's by its cells' share. */
+static void haze_layers_draw(GxmHazeLayers *layers, const Draw *d, float far)
+{
+    if (d->cellRuns != 0) {
+        float all = 0.0f;
+        for (uint32_t g = 0; g < d->cellRuns; g++) all += d->cellMaps[g].area;
+        const float share = all > 0.0f ? d->cutPixels / all : 0.0f;
+        for (uint32_t g = 0; g < d->cellRuns; g++)
+            if (run_depth(d, g) < far) gxm_haze_layers_add(layers, d->cellMaps[g].box, d->cellMaps[g].area * share);
+        return;
+    }
+    const ImVertex *v = d->vertices;
+    const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
+    float w = 0.0f, over = 0.0f; /* a sprite's corners share w */
+    float last[4] = {0}, pixels = 0.0f; /* a sprite's two triangles fill one box */
+    float clipZ = 0.0f, depth = 0.0f;
+    for (uint32_t k = 0; k < triangles; k++) {
+        uint32_t corner[3];
+        triangle_at(d->primitive, d->indices, k, corner);
+        float x[3], y[3], z = INFINITY;
+        for (int c = 0; c < 3; c++) {
+            const float *p = v[corner[c]].pos;
+            if (p[2] != clipZ || p[3] != w) clipZ = p[2], w = p[3], over = 1.0f / w, depth = clipZ / w; /* as haze_depth's: the farthest is not nearer */
+            x[c] = (p[0] * over + 1.0f) * 0.5f * (float)WIDTH;
+            y[c] = (1.0f - p[1] * over) * 0.5f * (float)HEIGHT;
+            z = gxm_minf(z, depth);
+        }
+        if (!(z < far)) continue;
+        const float box[4] = {gxm_minf(x[0], gxm_minf(x[1], x[2])), gxm_minf(y[0], gxm_minf(y[1], y[2])), gxm_maxf(x[0], gxm_maxf(x[1], x[2])), gxm_maxf(y[0], gxm_maxf(y[1], y[2]))};
+        if (box[0] != last[0] || box[1] != last[1] || box[2] != last[2] || box[3] != last[3]) {
+            gxm_haze_layers_add(layers, last, pixels);
+            memcpy(last, box, sizeof last);
+            pixels = 0.0f;
+        }
+        pixels += fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) * 0.5f;
+    }
+    gxm_haze_layers_add(layers, last, pixels);
+}
+
+/* Adds to the frame the on-screen pixels of a segment's layers the main target draws again after its composite: those nearer than its farthest one, where the
+ * scene is. Each solid only adds to them, so it stops at the first that takes the frame's cost past `line`. */
+static void haze_redrawn(GxmHazeFrame *f, unsigned segment, float line)
 {
     static GxmHazeTiles tiles;
+    static GxmHazeLayers layers;
     const HazeSegment *s = &sSegments[segment - 1u];
-    const float far = s->far, farW = haze_farthest(segment);
+    const float far = s->far, farW = haze_farthest(segment), weight = haze_weight(s);
     memset(&tiles, 0, sizeof tiles);
-    for (unsigned i = s->solidsFrom; i < s->first; i++)
-        if (haze_solid_kind(&sDraws[i]) == GXM_HAZE_SOLID) haze_tiles_solid(&tiles, &sDraws[i], far, farW);
-    float again = 0.0f;
-    for (unsigned i = s->first; i < s->end; i++) {
-        const Draw *d = &sDraws[i];
-        if (d->segment != segment) continue;
-        float redrawn = 0.0f, all = 0.0f;
-        const uint32_t triangles = triangle_count(d->primitive, d->indexCount);
-        for (uint32_t k = 0; k < triangles; k++) {
-            uint32_t corner[3];
-            triangle_at(d->primitive, d->indices, k, corner);
-            const ImVertex *v = d->vertices;
-            float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, x[3], y[3], z = INFINITY;
-            for (int c = 0; c < 3; c++) {
-                const float *p = v[corner[c]].pos;
-                x[c] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH;
-                y[c] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
-                z = gxm_minf(z, p[2] / p[3]);
-                box[0] = gxm_minf(box[0], x[c]), box[1] = gxm_minf(box[1], y[c]), box[2] = gxm_maxf(box[2], x[c]), box[3] = gxm_maxf(box[3], y[c]);
-            }
-            const float area = fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) * 0.5f;
-            all += area;
-            if (z < far) redrawn += gxm_haze_redrawn(&tiles, box, area);
-        }
-        again += d->cellRuns != 0 && all > 0.0f ? redrawn * d->cutPixels / all : redrawn;
-    }
-    return again * haze_weight(s);
+    memset(&layers, 0, sizeof layers);
+    for (unsigned i = s->first; i < s->end; i++)
+        if (sDraws[i].segment == segment) haze_layers_draw(&layers, &sDraws[i], far);
+    gxm_haze_layers_sum(&layers);
+    for (unsigned i = s->solidsFrom; i < s->first && gxm_haze_frame_ns(f) <= line; i++)
+        if (haze_solid_kind(&sDraws[i]) == GXM_HAZE_SOLID) f->redrawn += haze_tiles_solid(&tiles, &layers, &sDraws[i], far, farW) * weight;
 }
 
 /* An Im draw's, or a mesh of light rays', on-screen pixels: a cut one's inside its cells, the triangles that change a colour alone when they are known. */
@@ -6171,7 +6254,7 @@ static float haze_frame_ns(float line)
     GxmHazeFrame most = f;
     most.redrawn = redrawnMost * 1.001f; /* the sums' rounding */
     if (gxm_haze_frame_ns(&most) < line) return gxm_haze_frame_ns(&most);
-    for (unsigned segment = 1; segment <= sSegmentCount && gxm_haze_frame_ns(&f) <= line; segment++) f.redrawn += haze_redrawn(segment);
+    for (unsigned segment = 1; segment <= sSegmentCount && gxm_haze_frame_ns(&f) <= line; segment++) haze_redrawn(&f, segment, line);
     return gxm_haze_frame_ns(&f);
 }
 

@@ -1,7 +1,9 @@
 /* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_hazedepth_test.c -lm -o gxm_hazedepth_test && ./gxm_hazedepth_test
  * hazedepth.h: a segment's solids, the view of its box and the gate. gxm_hazedepth_broken.sh breaks each. */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "../../../src/render/gxm/cover.h"
 #include "../../../src/render/gxm/hazedepth.h"
 
@@ -35,6 +37,59 @@ static int behind(float z, float layer)
     float view[16];
     gxm_haze_behind_view(clip, 1.0f - 1.0f / layer, view);
     return gxm_box_outside(lo, hi, rows, view);
+}
+
+/* The pixels of one layer drawn again behind `times` solids of a half each, as the sum of what each adds. */
+static float redrawn(const float (*solid)[4], int count, int times, const float box[4], float pixels)
+{
+    GxmHazeTiles tiles = {0};
+    GxmHazeLayers layers = {0};
+    gxm_haze_layers_add(&layers, box, pixels);
+    gxm_haze_layers_sum(&layers);
+    float again = 0.0f;
+    for (int i = 0; i < times; i++) again += gxm_haze_tiles_add(&tiles, &layers, solid, count, 0.5f);
+    return again;
+}
+
+static float between(float least, float most) { return least + (most - least) * (float)rand() / (float)RAND_MAX; }
+
+/* Each tile holds of random layers what their boxes cover of it, worked out tile by tile. */
+static void layers_by_tile(void)
+{
+    GxmHazeLayers layers = {0};
+    static double want[GXM_HAZE_TILES_Y][GXM_HAZE_TILES_X];
+    double all = 0;
+    for (int i = 0; i < 400; i++) {
+        const float x = between(-900, 1100), y = between(-600, 700), pixels = between(1, 1000);
+        const float size = i % 3 == 0 ? 20.0f : 1500.0f, box[4] = {x, y, x + between(1, size), i % 5 == 0 ? 544.0f : y + between(1, size)};
+        gxm_haze_layers_add(&layers, box, pixels);
+        const double area = ((double)box[2] - box[0]) * ((double)box[3] - box[1]);
+        if (area <= 0) continue;
+        for (int r = 0; r < GXM_HAZE_TILES_Y; r++)
+            for (int c = 0; c < GXM_HAZE_TILES_X; c++) {
+                const double across = fmin(box[2], c * 32 + 32) - fmax(box[0], c * 32), down = fmin(box[3], r * 32 + 32) - fmax(box[1], r * 32);
+                if (across > 0 && down > 0) want[r][c] += pixels * across * down / area, all += pixels * across * down / area;
+            }
+    }
+    gxm_haze_layers_sum(&layers);
+    for (int r = 0; r < GXM_HAZE_TILES_Y; r++)
+        for (int c = 0; c < GXM_HAZE_TILES_X; c++) assert(fabs(layers.pixels[r][c] - want[r][c]) < all * 1e-5);
+}
+
+/* gxm_haze_fine against the smaller singular value itself. */
+static void fine_by_values(void)
+{
+    int fine = 0;
+    for (int i = 0; i < 100000; i++) {
+        const float m[4] = {between(-9, 9), between(-9, 9), between(-9, 9), between(-9, 9)};
+        const double squares = (double)m[0] * m[0] + (double)m[1] * m[1] + (double)m[2] * m[2] + (double)m[3] * m[3], det = (double)m[0] * m[3] - (double)m[1] * m[2];
+        const double least = sqrt(fmax(0, (squares - sqrt(fmax(0, squares * squares - 4 * det * det))) / 2)), pixels = 2 + i % 3;
+        if (fabs(least - pixels) < 1e-3) continue;
+        assert(gxm_haze_fine(m[0], m[1], m[2], m[3], (float)pixels) == (least < pixels));
+        fine += least < pixels;
+    }
+    assert(fine > 10000 && fine < 90000);
+    assert(gxm_haze_fine(0, 0, 0, 0, 4) && gxm_haze_fine(1, 0, 0, 1, 4) && !gxm_haze_fine(5, 0, 0, -5, 4));
 }
 
 int main(void)
@@ -74,12 +129,11 @@ int main(void)
     assert(gxm_haze_nearer_share(-1, 15, 10) == 0.0f && gxm_haze_nearer_share(5, 5, 10) == 1.0f);
 
     /* Two solids of a half each in the top left tile leave a quarter; a solid's own faces count once. */
-    GxmHazeTiles tiles = {0};
     const float corner[2][4] = {{0, 0, 32, 32}, {0, 0, 20, 20}}, layer[4] = {-32, 0, 32, 32}, wide[4] = {0, 0, 64, 32};
-    gxm_haze_tiles_add(&tiles, corner, 2, 0.5f);
-    assert(gxm_haze_redrawn(&tiles, corner[0], 1024) == 512.0f);
-    gxm_haze_tiles_add(&tiles, corner, 1, 0.5f);
-    assert(gxm_haze_redrawn(&tiles, corner[0], 1024) == 768.0f && gxm_haze_redrawn(&tiles, wide, 2048) == 768.0f && gxm_haze_redrawn(&tiles, layer, 2048) == 768.0f);
+    assert(redrawn(corner, 2, 1, corner[0], 1024) == 512.0f);
+    assert(redrawn(corner, 1, 2, corner[0], 1024) == 768.0f && redrawn(corner, 1, 2, wide, 2048) == 768.0f && redrawn(corner, 1, 2, layer, 2048) == 768.0f);
+    layers_by_tile();
+    fine_by_values();
 
     /* gxm.c's own counts: l-kyoto-1710 is heavy with its smoke redrawn, e-yukari-3659 is not. */
     const GxmHazeFrame kyoto = {188, 1.52e6f, 5.94e6f, 0.52e6f, 17.09e6f, 16.99e6f}, yukari = {70, 2.08e6f, 6.37e6f, 1.04e6f, 4.57e6f, 0.85e6f};

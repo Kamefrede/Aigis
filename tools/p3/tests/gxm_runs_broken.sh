@@ -9,10 +9,10 @@ for name in psp2 psp2common vitasdk shacccg_ext.h; do ln -s "$sdk/$name" "$work/
 # name @ the text in gxm.c @ what replaces its first match
 variants=(
   "as it is@@"
-  "the list's level for every run@run_dead(v, d->indices + first * 3u, end - first)@dead"
-  "the first run's level@d->indices + first * 3u, end - first@d->indices, end - first"
-  "a run's first triangle alone@first * 3u, end - first)@first * 3u, 1u)"
-  "a level above 0 for a cut at any alpha@slot, anyAlpha ? 0 : run_dead@slot, run_dead"
+  "the list's level for every run@runLargest == largest ? dead : bits_dead(runLargest)@dead"
+  "the first run's level@alpha[t] > runLargest) runLargest = alpha[t]@alpha[t - first] > runLargest) runLargest = alpha[t - first]"
+  "a run's first triangle alone@if (!anyAlpha && alpha[t]@if (!anyAlpha && t == first && alpha[t]"
+  "a level above 0 for a cut at any alpha@slot, anyAlpha ? 0 : runLargest == largest@slot, anyAlpha ? 9 : runLargest == largest"
   "a level's count left out@*count = levels->count[dead];@"
   "corners for a run with no cell@d->cellMaps[g].bands == 0 ? 0u : (d@(d"
   "a run with no cell written@if (m->bands == 0) continue;@"
