@@ -199,6 +199,8 @@ quotes, the milliseconds of CPU it used since the last line, that as a share of 
 main thread (the game's) and every thread made since the start: the render thread, the movie decode thread and SDL's audio thread among them. A thread
 that ends leaves the line. The kernel's current-CPU field is not printed: for a waiting thread it reads `-1` or `32767`, not where the thread ran.
 `flip` is the game's flip number. `audio cores` counts the audio callbacks that began on cores 0/1/2/3 since the last line, which the audio thread samples itself.
+Vita3K shows only that the threads and the fields are there: its patched `sceKernelGetThreadInfo` gives CPU time to the calling thread alone, so the others read
+0 ms, and it does not implement `sceKernelGetCpuId`, so every callback counts on core 0, pinned or not.
 
 ### CPU counters (`pmu`)
 
