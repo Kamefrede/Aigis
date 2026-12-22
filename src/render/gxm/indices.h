@@ -54,7 +54,8 @@ static inline void gxm_triangle_indices(const uint16_t *triangles, uint32_t coun
 #ifdef __ARM_NEON
     for (; t + 8u <= count; t += 8u) {
         const uint16x8x4_t in = vld4q_u16(triangles + t * 4u);
-        vst3q_u16(out + t * 3u, (uint16x8x3_t){{in.val[0], in.val[1], in.val[2]}});
+        const uint16x8x3_t corners = {{in.val[0], in.val[1], in.val[2]}}; /* named: the call is a macro to clang, which makes the ABI file */
+        vst3q_u16(out + t * 3u, corners);
     }
 #endif
     for (; t < count; t++) memcpy(out + t * 3u, triangles + t * 4u, 3 * sizeof *out);
