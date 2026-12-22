@@ -11,7 +11,8 @@ exactly those operations, and compiles the IR to the object file with the same f
   fadd / fsub float   -> call p4pc_ee_add / p4pc_ee_sub        (include/p4pc/eefloat.h, src/platform/ee_float.c)    mode `add`
                       -> the host adder inline, see addhw_ir        (x86-64, i386 / i686, AArch64 and ARM with VFP; any other target keeps the call)    mode `addhw`
                       -> the same with every sum checked against the integer adder (src/platform/ee_float.c p4pc_ee_add_verify)    mode `addhwchk`
-  fdiv float          -> call p4pc_ee_div
+  fdiv float          -> call p4pc_ee_div                                                                           mode `div`
+                      -> the host divider inline in double precision and rounded to nearest there, see DIVNEAR_IR (the P4_EE_FLOAT=OFF builds)    mode `divnear`
   sqrtf(x), llvm.sqrt.f32 -> call p4pc_ee_sqrt
 
 The helpers are pure (readnone) so the optimiser can still schedule and combine them. madd.s / msub.s were measured as fused single truncations too and match fewer
@@ -30,9 +31,11 @@ Builds made by tools/p3/local/lbuild.sh (docs/p3/LOCAL-RUN.md) set two more thin
 Without P3W_CCACHE a `ccache` on PATH still caches the front end alone (the CI images); with it that is off (a hard-linked .ll would be rewritten in place).
 """
 import hashlib
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -289,6 +292,66 @@ DECLS = {
 }
 
 
+# Mode `divnear`: the EE's division inline, for the builds whose add, multiply and square root stay the host's (P4_EE_FLOAT=OFF: the Vita and its Linux reference). Their game
+# thread rounds toward zero, so a plain division gave a quotient that should be whole one step under (44 frames read 43.999996).
+# The quotient of two floats is never halfway between two floats, and never so near it that a double cannot tell. So half a float's last place is added to the double's bits
+# and the bits below the float's are cleared: the narrowing is then exact, and the result is the same in every rounding mode (past the float range a thread that rounds to nearest still
+# makes Inf), and when the optimiser folds it.
+# x / 0 is +-FLT_MAX, as on the EE. An operand of exponent 255 is not looked at: no operation of a thread that rounds toward zero makes one.
+# The two instructions on the bits are vector ones, so that the quotient stays in the float unit: a double is a 64-bit NEON register on ARM and half an SSE one on x86.
+DIVNEAR_VECTOR = """  %l = insertelement <2 x double> zeroinitializer, double %q, i32 0
+  %v = bitcast <2 x double> %l to <2 x i64>
+  %h = add <2 x i64> %v, <i64 268435456, i64 0>
+  %t = and <2 x i64> %h, <i64 -536870912, i64 0>
+  %d = bitcast <2 x i64> %t to <2 x double>
+  %n = extractelement <2 x double> %d, i32 0
+"""
+DIVNEAR_VECTOR_ARM = """  %v = bitcast double %q to <1 x i64>
+  %h = add <1 x i64> %v, <i64 268435456>
+  %w = bitcast <1 x i64> %h to <2 x i32>
+  %t = and <2 x i32> %w, <i32 -536870912, i32 -1>
+  %n = bitcast <2 x i32> %t to double
+"""
+DIVNEAR_IR = """
+define internal float @p4pc_ee_div_inl(float %a, float %b) alwaysinline nounwind willreturn {{
+entry:
+  %zero = fcmp oeq float %b, 0.0
+  %cold = call i1 @llvm.expect.i1(i1 %zero, i1 false)
+  br i1 %cold, label %by_zero, label %divide
+
+by_zero:
+  %ai = bitcast float %a to i32
+  %bi = bitcast float %b to i32
+  %x = xor i32 %ai, %bi
+  %s = and i32 %x, -2147483648
+  %m = or i32 %s, 2139095039
+  %z = bitcast i32 %m to float
+  ret float %z
+
+divide:
+  %ad = fpext float %a to double
+  %bd = fpext float %b to double
+  %q = fdiv double %ad, %bd
+{vector}  %r = fptrunc double %n to float
+  ret float %r
+}}
+"""
+
+
+def divnear_ir(text):
+    arm = re.search(r'^target triple = "(?:arm|thumb)', text, re.M)
+    return DIVNEAR_IR.format(vector=DIVNEAR_VECTOR_ARM if arm else DIVNEAR_VECTOR)
+
+
+def is_power_of_two(operand):
+    """Is this IR operand a constant whose quotients are exact (the optimiser multiplies by the reciprocal)?"""
+    try:
+        value = struct.unpack(">d", bytes.fromhex(operand[2:]))[0] if operand.startswith("0x") else float(operand)
+    except ValueError:
+        return False
+    return value != 0.0 and abs(math.frexp(value)[0]) == 0.5
+
+
 class Fn:
     def __init__(self):
         self.n = 0
@@ -302,7 +365,8 @@ class Fn:
 def rewrite_function(lines, modes, inline_add=False):
     """lines: the body of one function (after `define`, up to and including `}`)."""
     st = Fn()
-    do_div, do_sqrt, do_add = "div" in modes, "sqrt" in modes, "add" in modes or any(m.startswith("addhw") for m in modes)
+    div_call = "p4pc_ee_div_inl" if "divnear" in modes else "p4pc_ee_div"
+    do_div, do_sqrt, do_add = "div" in modes or "divnear" in modes, "sqrt" in modes, "add" in modes or any(m.startswith("addhw") for m in modes)
     out = []
     for line in lines:
         if do_add:
@@ -324,9 +388,9 @@ def rewrite_function(lines, modes, inline_add=False):
             if hit:
                 continue
         m = RE_FDIV.match(line) if do_div else None
-        if m:
+        if m and not ("divnear" in modes and is_power_of_two(m.group(4))):
             ind, res, a, b, tail = m.groups()
-            out.append(f"{ind}{res} = call float @p4pc_ee_div(float {a}, float {b}){tail}\n")
+            out.append(f"{ind}{res} = call float @{div_call}(float {a}, float {b}){tail}\n")
             st.div += 1
             continue
         m = RE_SQRT.match(line) if do_sqrt else None
@@ -367,6 +431,11 @@ def rewrite_ir(text, modes, report):
     for key in sorted(used):
         if key == "add" and cls is not None:
             out.append(addhw_ir(cls, addhw_debug_ids(text), "addhwchk" in modes, addhw_sign_test(cls, modes), addhw_symbol_prefix(text)))
+            continue
+        if key == "div" and "divnear" in modes:
+            out.append(divnear_ir(text))
+            if not re.search(r"^declare .*@llvm\.expect\.i1\(", text, re.M):
+                out.append("declare i1 @llvm.expect.i1(i1, i1)\n")
             continue
         for decl in DECLS[key].splitlines(keepends=True):
             name = re.search(r"@(\w+)\(", decl).group(1)

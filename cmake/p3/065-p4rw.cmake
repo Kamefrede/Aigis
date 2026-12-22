@@ -89,10 +89,7 @@ if(P3_P4RW_DECOMP AND P3_P4RW_IZANAGI)
               --decomp "${P3_P4RW_DECOMP}" --abi-files "${P4RW_G64}/abi-files.txt" --out "${_rw_merged}"
       DEPENDS ${_rw_abis} ${_rw_tools} "${P3_P4RW_IZANAGI}/tools/mipsdiff/sigs.txt" "${P3_P4RW_IZANAGI}/config/native_names.txt" "${P4RW_GEN}/units.txt"
               "${P4RW_G64}/abi-files.txt" VERBATIM)
-    set(_rw_launcher)
-    if(P4_EE_FLOAT)
-      set(_rw_launcher "--launcher=${P4_PYTHON}|${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py|--modes=${P4_EE_FLOAT_OPS}")
-    endif()
+    set(_rw_launcher "--launcher=${P4_PYTHON}|${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py|--modes=${P4_EE_FLOAT_OPS}")
     # Izanagi's RenderWare clean layer (064-rwclean.cmake): its sources are units of a generation directory of their own (the library's mirror deletes what it does not own),
     # rewritten and compiled by the library's own steps (the same unit64.py, the same launcher), their Persona 3 addresses already Persona 3's (p4rw_unit64.py --p3-addresses).
     set(P4RWC_GEN "${P4RW_GEN}/rwc")

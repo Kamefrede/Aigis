@@ -111,10 +111,7 @@ if(P4_PORT64)
   endif()
 
   # The rewritten mirror: one object per unit (the EE arithmetic launcher as the i386 mirror has).
-  set(P4_PORT64_LAUNCHER)
-  if(P4_EE_FLOAT)
-    set(P4_PORT64_LAUNCHER "--launcher=${P4_PYTHON}|${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py|--modes=${P4_EE_FLOAT_OPS}")
-  endif()
+  set(P4_PORT64_LAUNCHER "--launcher=${P4_PYTHON}|${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py|--modes=${P4_EE_FLOAT_OPS}")
   set(P4_PORT64_OBJS)
   foreach(rel IN LISTS P4_PORT64_UNITS)
     set(obj "${P4_G64}/units/${rel}.64.o")

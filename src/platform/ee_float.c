@@ -346,13 +346,6 @@ float p4pc_ee_div(float a, float b)
 }
 #endif
 
-/* A clip's time in frames (config/mirror_fixes_late.txt, mdlManager.c), with the EE's nearest division in a P4_EE_FLOAT=OFF build too: rounded toward
- * zero, the 44 frames of The Answer's field gun swing read 43.999996, and a swing that missed waited for its frame 44 for ever. */
-float p4pc_anim_frames(float time, float frame_duration)
-{
-    return p4pc_ee_div(time, frame_duration);
-}
-
 float p4pc_ee_sqrt(float a)
 {
     const uint32_t r = p4pc_ee_sqrt_bits(bits_of(a));
