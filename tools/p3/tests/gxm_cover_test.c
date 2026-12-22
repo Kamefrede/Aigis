@@ -121,8 +121,95 @@ static void random_sets(void)
     assert(covered > total / 20 && covered < total - total / 20);
 }
 
+static float random_in(float lo, float hi) { return lo + (hi - lo) * (float)random_below(1u << 20) / (float)(1u << 20); }
+
+/* A bone's rows: a turn, scale or shear of random terms and a place up to `reach` away. */
+static void random_rows(float rows[12], float reach)
+{
+    const float scale = random_in(0.01f, 3.0f);
+    for (int k = 0; k < 12; k++) rows[k] = k % 4 == 3 ? random_in(-reach, reach) : random_in(-scale, scale);
+}
+
+/* The clip w the vertex programs give a vertex (gxm.c mesh_program_source): four weight slots over the palette, then the w row. */
+static float vertex_w(const float at[3], const uint8_t bone[4], const float weight[4], const float *palette, const float clip[16])
+{
+    float world[3] = {0.0f, 0.0f, 0.0f};
+    for (int k = 0; k < 4; k++)
+        for (int r = 0; r < 3; r++) {
+            const float *m = palette + bone[k] * 12u + r * 4;
+            world[r] += weight[k] * (m[0] * at[0] + m[1] * at[1] + m[2] * at[2] + m[3]);
+        }
+    return clip[12] * world[0] + clip[13] * world[1] + clip[14] * world[2] + clip[15];
+}
+
+/* The vertex programs' fog factor. */
+static float fog_factor(float w, float start, float end) { return gxm_minf(gxm_maxf((end - w) / gxm_maxf(end - start, 1e-3f), 0.0f), 1.0f); }
+
+/* Random buckets and matrices, the fog's start near the farthest vertex: every vertex of a mesh called fogless has a fog factor of exactly 1,
+ * and a mesh well short of the start is called so. */
+static void random_fog(void)
+{
+    enum { VERTICES = 24, BONES = 4, ROUNDS = 200000 };
+    unsigned fogless[2] = {0, 0};
+    for (unsigned round = 0; round < ROUNDS; round++) {
+        const int skinned = round & 1u;
+        float clip[16], palette[BONES * 12], at[VERTICES * 3], weight[VERTICES * 4] = {0}, lo[3], hi[3];
+        uint8_t bone[VERTICES * 4] = {0};
+        const float reach = random_below(2) ? 100.0f : 10000.0f, half = random_in(0.0f, 200.0f);
+        for (int k = 0; k < 16; k++) clip[k] = k % 4 == 3 ? random_in(-reach, reach) : random_in(-1.0f, 1.0f);
+        for (int b = 0; b < BONES; b++) random_rows(palette + b * 12, reach);
+        if (random_below(4) == 0) memset(palette + 12, 0, 12 * sizeof(float)); /* a bone the draw does not carry */
+        for (int k = 0; k < 3; k++) {
+            const float centre = random_in(-300.0f, 300.0f);
+            lo[k] = INFINITY, hi[k] = -INFINITY;
+            for (int v = 0; v < VERTICES; v++) {
+                const float p = random_below(3) ? centre + random_in(-half, half) : centre + (random_below(2) ? half : -half);
+                at[v * 3 + k] = p, lo[k] = gxm_minf(lo[k], p), hi[k] = gxm_maxf(hi[k], p);
+            }
+        }
+        const int whole = random_below(2); /* a skin's weights need not sum to 1 */
+        for (int v = 0; v < VERTICES; v++) {
+            weight[v * 4] = 1.0f;
+            if (!skinned) continue;
+            const float sum = whole ? 1.0f : random_in(0.5f, 1.5f), first = random_in(0.0f, sum);
+            weight[v * 4] = first, weight[v * 4 + 1] = sum - first;
+            for (int k = 0; k < 2; k++) bone[v * 4 + k] = (uint8_t)random_below(BONES);
+        }
+        float farthest, most = -INFINITY;
+        if (skinned) {
+            GxmBucketBones b = gxm_bucket_bones(at, bone, weight, BONES, 0, VERTICES);
+            farthest = gxm_spheres_farthest(&b, palette, clip);
+            free(b.sphere);
+        } else {
+            farthest = gxm_box_farthest(lo, hi, palette, clip);
+        }
+        for (int v = 0; v < VERTICES; v++) most = gxm_maxf(most, vertex_w(at + v * 3, bone + v * 4, weight + v * 4, palette, clip));
+        assert(farthest >= most);
+        const float start = random_below(2) ? farthest : most + random_in(-1.0f, 1.0f) * (farthest - most), end = start + random_in(0.0f, 20000.0f);
+        if (!gxm_before_fog(farthest, start, end)) continue;
+        fogless[skinned]++;
+        for (int v = 0; v < VERTICES; v++) assert(fog_factor(vertex_w(at + v * 3, bone + v * 4, weight + v * 4, palette, clip), start, end) == 1.0f);
+    }
+    printf("gxm_cover_test: %u rigid and %u skinned random meshes before the fog\n", fogless[0], fogless[1]);
+    assert(fogless[0] > ROUNDS / 8 && fogless[1] > ROUNDS / 8);
+
+    /* The bound is no looser than it must be: a box's is its farthest corner, one vertex's sphere the vertex. A fog with no depth is kept. */
+    const float clip[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0}, ahead[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 10};
+    const float lo[3] = {-1, -1, -1}, hi[3] = {1, 1, 1}, weight[4] = {1, 0, 0, 0};
+    const uint8_t bone[4] = {0};
+    assert(fabsf(gxm_box_farthest(lo, hi, ahead, clip) - 11.0f) < 1e-3f);
+    GxmBucketBones one = gxm_bucket_bones(hi, bone, weight, 1, 0, 1);
+    assert(fabsf(gxm_spheres_farthest(&one, ahead, clip) - 11.0f) < 1e-3f);
+    one.weightMin = -1.0f;
+    assert(gxm_spheres_farthest(&one, ahead, clip) == INFINITY);
+    free(one.sphere);
+    assert(gxm_before_fog(5.0f, 5.0f, 9.0f) && !gxm_before_fog(5.1f, 5.0f, 9.0f) && !gxm_before_fog(4.0f, 5.0f, 5.0f));
+}
+
 int main(void)
 {
+    random_fog();
+
     /* Two halves of a full-target quad, in two draws: together they cover it, alone neither does. */
     GxmCornerTriangle upper, lower, other;
     assert(corner(-1, 1, 1, 1, 1, -1, &upper) && upper.missing == 0u);

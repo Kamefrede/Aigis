@@ -731,6 +731,13 @@ class Capture:
             d.culled = box_outside(g.bucket_box(material_index), bones[0], clip)
         else:
             d.culled = spheres_outside(bone_bounds(g, material_index), bones, clip)
+        if d.fog:
+            farthest = (box_farthest(g.bucket_box(material_index), bones[0], clip) if g.boneCount == 0 else
+                        spheres_farthest(bone_bounds(g, material_index), bones, clip))
+            has_dual = material is not None and struct.unpack_from("<I", data, material + 20)[0] in (4, 6)
+            if not has_dual and cam["far"] - cam["fogPlane"] > 1e-3 and farthest <= cam["fogPlane"]:
+                d.fog = False
+                d.mesh_switches &= ~MV_FOG
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
         idx = [i for t in tris for i in t]
@@ -902,6 +909,40 @@ def box_outside(box, rows, clip):
                 if not side * at[a] - at[2] > slack:
                     outside.discard((a, side))
     return bool(outside)
+
+
+def box_farthest(box, rows, clip):
+    """cover.h gxm_box_farthest: a bound from above on the clip w of the geometry-space box, placed by rows and seen through clip."""
+    lo, hi = box
+    w = clip[3]
+    most = w[3] + sum(w[r] * rows[r][3] for r in range(3))
+    magnitude = abs(w[3]) + sum(abs(w[r] * rows[r][3]) for r in range(3))
+    for k in range(3):
+        through = sum(w[r] * rows[r][k] for r in range(3))
+        most += max(through * lo[k], through * hi[k])
+        magnitude += sum(abs(w[r] * rows[r][k]) for r in range(3)) * max(abs(lo[k]), abs(hi[k]))
+    return most + 1e-5 * magnitude
+
+
+def spheres_farthest(bounds, bones, clip):
+    """cover.h gxm_spheres_farthest: box_farthest for a skinned bucket's vertices; infinite when no sphere bounds them."""
+    spheres, wmin, wmax, _ = bounds
+    if wmin < 0.0:
+        return math.inf
+    w = clip[3]
+    most, magnitude = -math.inf, 0.0
+    for sphere, m in zip(spheres, bones):
+        if sphere is None:
+            continue
+        m = m or [[0.0] * 4] * 3
+        centre, r = sphere
+        through = [sum(w[k] * m[k][c] for k in range(3)) for c in range(3)]
+        at = sum(w[k] * m[k][3] for k in range(3)) + sum(through[c] * centre[c] for c in range(3))
+        most = max(most, at + r * math.sqrt(sum(t * t for t in through)))
+        magnitude = max(magnitude, sum(abs(w[k]) * (abs(m[k][3]) + sum(abs(m[k][c]) * (abs(centre[c]) + r) for c in range(3))) for k in range(3)))
+    if most == -math.inf:
+        return math.inf
+    return max(wmin * most, wmax * most) + w[3] + 1e-5 * (wmax * magnitude + abs(w[3]))
 
 
 def spheres_outside(bounds, bones, clip):

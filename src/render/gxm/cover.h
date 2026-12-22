@@ -292,6 +292,28 @@ static inline int gxm_box_outside(const float lo[3], const float hi[3], const fl
     return outside != 0u;
 }
 
+/* The largest clip w of any point of the box [lo, hi], placed and seen as in gxm_box_outside and with its allowance for the rounding: a bound
+ * from above on the w the vertex program gives a vertex in it. */
+static inline float gxm_box_farthest(const float lo[3], const float hi[3], const float rows[12], const float clip[16])
+{
+    const float *w = clip + 12;
+    float most = w[3], magnitude = fabsf(w[3]);
+    for (int r = 0; r < 3; r++) {
+        most += w[r] * rows[r * 4 + 3];
+        magnitude += fabsf(w[r] * rows[r * 4 + 3]);
+    }
+    for (int k = 0; k < 3; k++) {
+        const float through = w[0] * rows[k] + w[1] * rows[4 + k] + w[2] * rows[8 + k];
+        const float terms = fabsf(w[0] * rows[k]) + fabsf(w[1] * rows[4 + k]) + fabsf(w[2] * rows[8 + k]);
+        most += gxm_maxf(through * lo[k], through * hi[k]);
+        magnitude += terms * gxm_maxf(fabsf(lo[k]), fabsf(hi[k]));
+    }
+    return most + 1e-5f * magnitude;
+}
+
+/* 1 when the vertex programs' fog factor, saturate((end - w) / max(end - start, 1e-3)), is 1 at every clip w up to farthest. */
+static inline int gxm_before_fog(float farthest, float start, float end) { return end - start > 1e-3f && farthest <= start; }
+
 /* Where a skinned bucket's vertices can go: per bone that moves one of them (weight other than 0), the sphere around their geometry-space
  * positions; the range of their weight sums (weightMin -1: a negative weight, which no sphere bounds); and the weight slots they use, at
  * least 1: every slot past them holds weight 0 in every vertex. */
@@ -476,6 +498,32 @@ static inline int gxm_spheres_outside(const GxmBucketBones *b, const float *pale
         }
     }
     return outside != 0u;
+}
+
+/* gxm_box_farthest for the bucket's vertices, skinned by the palette as in gxm_spheres_outside. INFINITY when no sphere bounds them. */
+static inline float gxm_spheres_farthest(const GxmBucketBones *b, const float *palette, const float clip[16])
+{
+    if (b->weightMin < 0.0f || b->count == 0) return INFINITY;
+    const float *w = clip + 12;
+    float most = -INFINITY, magnitude = 0.0f;
+    for (uint32_t i = 0; i < b->count; i++) {
+        const GxmBoneSphere *s = &b->sphere[i];
+        const float *m = palette + s->bone * 12u;
+        float at = 0.0f, length2 = 0.0f, terms = 0.0f;
+        for (int r = 0; r < 3; r++) {
+            at += w[r] * m[r * 4 + 3];
+            terms += fabsf(w[r] * m[r * 4 + 3]);
+        }
+        for (int k = 0; k < 3; k++) {
+            const float through = w[0] * m[k] + w[1] * m[4 + k] + w[2] * m[8 + k];
+            at += through * s->centre[k];
+            length2 += through * through;
+            terms += (fabsf(w[0] * m[k]) + fabsf(w[1] * m[4 + k]) + fabsf(w[2] * m[8 + k])) * (fabsf(s->centre[k]) + s->radius);
+        }
+        most = gxm_maxf(most, at + s->radius * sqrtf(length2));
+        magnitude = gxm_maxf(magnitude, terms);
+    }
+    return gxm_maxf(b->weightMin * most, b->weightMax * most) + w[3] + 1e-5f * (b->weightMax * magnitude + fabsf(w[3]));
 }
 
 /* A run of a cut draw's triangles in restore_alpha (gxm.c): one triangle, or two sharing an edge that make a convex quad (a PTank sprite), on

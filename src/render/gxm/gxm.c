@@ -1252,7 +1252,7 @@ typedef struct {
     SceGxmTexture texture; /* a copy, with the draw's filter and address modes */
     uint8_t dual;        /* MESH: how dualTexture is blended on texture in the one draw (DUAL_OVER, DUAL_ADD: kDualSource), or DUAL_NONE */
     SceGxmTexture dualTexture;
-    uint8_t fog;         /* rwRENDERSTATEFOGENABLE: fog factors below 1, or a fog colour; off: factor 1, colour 0 */
+    uint8_t fog;         /* rwRENDERSTATEFOGENABLE, and not a mesh wholly nearer than the fog (add_mesh); off: factor 1, colour 0 */
     uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
@@ -2180,6 +2180,17 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
     const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
     Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, (float)alpha->most / 255.0f * materialAlpha);
+    if (d->fog) {
+        /* A bucket wholly nearer than the fog's start has a fog factor of 1 throughout: drawn as with fog off. */
+        const float *box = sMeshBucketBox[slot][m->materialIndex];
+        const float farthest = h->boneCount == 0 ? gxm_box_farthest(box, box + 3, bones, clip)
+                                                 : gxm_spheres_farthest(&sMeshBucketBones[slot][m->materialIndex], bones, clip);
+        const int hasDual = mat != NULL && (mat->effects == 4u || mat->effects == 6u); /* the dual programs all fog */
+        if (!hasDual && gxm_before_fog(farthest, cam->fogPlane, cam->farPlane)) {
+            d->fog = 0;
+            memset(d->fogColour, 0, sizeof d->fogColour);
+        }
+    }
     d->noAlpha = alpha->most == 0 || m->state.materialColour >> 24 == 0;
     d->geometry = slot;
     d->cutTexture = m->state.texture;
@@ -2213,7 +2224,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     for (int c = 0; c < 4; c++) d->u[36 + c] = (float)((colour >> (8 * c)) & 0xffu) / 255.0f;
     d->u[40] = cam->fogPlane;
     d->u[41] = cam->farPlane;
-    d->u[42] = m->state.fog ? 1.0f : 0.0f;
+    d->u[42] = d->fog ? 1.0f : 0.0f;
     const int prelitUnlit = h->prelitBytes != 0 && !lit;
     d->u[43] = prelitUnlit && m->state.texture != P4PKT_NONE ? 1.0f : 0.0f;
     for (int c = 0; c < 3; c++) {
