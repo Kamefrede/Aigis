@@ -159,16 +159,28 @@ DUAL_VERTEX_INSTRUCTIONS = 4
 # gxm.c kDualSource over the base's variant and the second texture read: blended over, the lerp's two vector instructions and the alpha's
 # product; added, one for the sum, one for the fog colour's and the alpha's product (UNVERIFIED)
 DUAL_INSTRUCTIONS = {1: 3, 2: 3}
+# gxm.c MV_FOG_ADDED over the program with MV_FOG, lit and with the prelit scale (the GXPs' primary instructions: 35 for 30, 29 for 25)
+MV_FOG_ADDED = 256
+FOG_ADDED_VERTEX_INSTRUCTIONS = {MV_LIT: 5, MV_PRELIT_SCALE: 4}
+# gxm.c FP_FOG_ADDED with an alpha test, the instructions it saves of the variant with FP_FOG: 8 for 10, less the NOPs and PHASes (the GXPs).
+# Without a test it runs 2 for 6, fewer than the textured variant with no fog (3), and is costed as that one: whether a half-precision
+# multiply-add costs what the bench's instructions do is UNVERIFIED. The second colour costs nothing here: the half form interpolates into 6
+# registers where the fog per pixel takes 9, the tested one into 12 (UNVERIFIED).
+FOG_ADDED_TESTED_INSTRUCTIONS = 2
+FOG_BEND_MOST = 1.0  # fog.h GXM_FOG_BEND_MOST
 
 
 def program_instructions(d, as_of):
     if as_of == "c0f545a" or d.mesh_switches is None:
         return GENERIC_INSTRUCTIONS[as_of]
-    switches = d.mesh_switches & ~MV_UV2
+    switches = d.mesh_switches & ~(MV_UV2 | (MV_FOG_ADDED if d.dual else 0))
     if d.mask_alpha:  # gxm.c assign_mesh_program: no colour where none is written, nor lighting under a black material
-        switches &= ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG)
+        switches &= ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG | MV_FOG_ADDED)
     elif d.black and not d.dual:
         switches &= ~(MV_LIT | MV_PRELIT_SCALE)
+    if switches & MV_FOG_ADDED:
+        switches &= ~MV_FOG_ADDED
+        return MESH_INSTRUCTIONS[switches] + FOG_ADDED_VERTEX_INSTRUCTIONS[switches & ~MV_FOG]
     return MESH_INSTRUCTIONS[switches] + (DUAL_VERTEX_INSTRUCTIONS if as_of == "main" and d.dual else 0)
 
 
@@ -274,6 +286,8 @@ class Geometry:
         self.buckets = None
         self.bucket_alphas = {}
         self.bone_bounds = {}  # bone_bounds per bucket, None for every vertex
+        self.fog_bends = {}
+        self.normals = self.positions + positionBytes if normalBytes else None
 
     def bucket(self, material):
         """gxm.c mesh_buckets: the triangles with matIndex == material in triangle order (out-of-range matIndex in the last bucket)."""
@@ -306,6 +320,61 @@ class Geometry:
         pos = struct.unpack_from("<%df" % (self.vertexCount * 3), self.data, self.positions)
         used = {v for t in self.bucket(material) for v in t}
         return ([min(pos[v * 3 + c] for v in used) for c in range(3)], [max(pos[v * 3 + c] for v in used) for c in range(3)])
+
+
+def fog_bend(g, material):
+    """fog.h gxm_fog_bend: over the bucket's triangles the largest extent per axis, that times the prelit colour's range and times each unit
+    normal coordinate's range, and the least prelit colour."""
+    if material in g.fog_bends:
+        return g.fog_bends[material]
+    tris = g.bucket(material)
+    used = {v for t in tris for v in t}
+    pos = {v: struct.unpack_from("<3f", g.data, g.positions + 12 * v) for v in used}
+    tint = {v: [c / 255.0 for c in g.data[g.prelit + 4 * v:g.prelit + 4 * v + 3]] for v in used} if g.prelitBytes else None
+    unit = {}
+    for v in used if g.lit else ():
+        n = struct.unpack_from("<3f", g.data, g.normals + 12 * v)
+        length = math.sqrt(sum(x * x for x in n))
+        unit[v] = [x / length if length else 0.0 for x in n]
+    extent, colour, normal = [0.0] * 3, [0.0] * 3, [[0.0] * 3 for _ in range(3)]
+    for a, b, c in tris:
+        def ranges(of):
+            return [max(x) - min(x) for x in zip(of[a], of[b], of[c])]
+        e = ranges(pos)
+        tinted = max(ranges(tint)) if tint else 0.0
+        turned = ranges(unit) if unit else (0.0, 0.0, 0.0)
+        for k in range(3):
+            extent[k] = max(extent[k], e[k])
+            colour[k] = max(colour[k], tinted * e[k])
+            for i in range(3):
+                normal[i][k] = max(normal[i][k], turned[i] * e[k])
+    least = [min(x) for x in zip(*tint.values())] if tint else [0.0] * 3
+    g.fog_bends[material] = extent, colour, normal, least
+    return g.fog_bends[material]
+
+
+def fog_bend_levels(bend, rows, clip, start, end, light, material):
+    """fog.h gxm_fog_bend_levels. light: (ambient, [(direction, colour)]) times the material's, or None."""
+    if not end - start > 1e-3:
+        return math.inf
+    extent, colour, normal, least = bend
+    through = [abs(sum(clip[3][r] * rows[r][a] for r in range(3))) / (end - start) for a in range(3)]
+    reach, prelit = sum(t * e for t, e in zip(through, extent)), sum(t * c for t, c in zip(through, colour))
+    changes = [2.0 * prelit] * 3
+    if light is not None:
+        along = [[sum(rows[r][i] * rows[r][j] for r in range(3)) for j in range(3)] for i in range(3)]
+        size2 = along[0][0]
+        turned = size2 > 0.0 and all(abs(along[i][j] - (size2 if i == j else 0.0)) <= 1e-3 * size2 for i in range(3) for j in range(3))
+        changes = [prelit] * 3
+        for at, shine in light[1]:
+            facing = 0.0
+            for i in range(3):
+                turn = sum(t * n for t, n in zip(through, normal[i]))
+                if turn > 0.0:
+                    facing += turn * (abs(sum(at[r] * rows[r][i] for r in range(3))) / math.sqrt(size2) if turned else math.inf)
+            changes = [c + s * facing if s > 0.0 else c for c, s in zip(changes, shine)]
+        changes = [min(c, reach * max(1.0 - (l + a), 0.0)) for c, l, a in zip(changes, least, light[0])]
+    return max(m * c for m, c in zip(material, changes)) * (255.0 / 4.0) * 1.01
 
 
 def camera_matrix(cam):
@@ -349,6 +418,7 @@ class Draw:
         self.feedback = False
         self.textured = False
         self.fog = False
+        self.fog_added = False  # gxm.c fog_added
         self.fix = 1.0
         self.test1 = 0
         self.alpha_min = -1.0
@@ -542,7 +612,8 @@ class Capture:
             elif tag == 16:
                 material = body
             elif tag == 7:
-                self.lights = True
+                v = struct.unpack_from("<3fI12f", data, body)
+                self.lights = v[:3], [(v[4 + 3 * l:7 + 3 * l], v[10 + 3 * l:13 + 3 * l]) for l in range(min(2, v[3]))]
             elif tag == 2:
                 self.draws.append(self._clear(cur, 3))
             elif tag == 5:
@@ -788,6 +859,15 @@ class Capture:
             if cam["far"] - cam["fogPlane"] > 1e-3 and farthest <= cam["fogPlane"]:
                 d.fog = False
                 d.mesh_switches &= ~MV_FOG
+        if d.fog and g.boneCount == 0 and d.mesh_switches & (MV_LIT | MV_PRELIT_SCALE) and not d.date and d.fix == 1.0 and not d.black and \
+                d.textured and not d.mask_alpha:
+            ambient, _, diffuse = struct.unpack_from("<3f", data, material + 8) if material is not None else (1.0, 1.0, 1.0)
+            light = ([a * ambient for a in self.lights[0]], [(at, [c * diffuse for c in shine]) for at, shine in self.lights[1]]) \
+                if d.mesh_switches & MV_LIT else None
+            tint = [(s.materialColour >> (8 * c) & 255) / 255.0 for c in range(3)]
+            d.fog_added = fog_bend_levels(fog_bend(g, material_index), bones[0], clip, cam["fogPlane"], cam["far"], light, tint) <= FOG_BEND_MOST
+            if d.fog_added:
+                d.mesh_switches |= MV_FOG_ADDED
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
         edge = self.pass_raster.get(target)
@@ -818,7 +898,7 @@ class Capture:
             p.recorded_blend = p.blend
             p.depthWrite = 0
             _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
-            p.mesh_switches = base.mesh_switches & ~MV_PRELIT_SCALE | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
+            p.mesh_switches = base.mesh_switches & ~(MV_PRELIT_SCALE | MV_FOG_ADDED) | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
             if base.parts and dual_joins(base.parts[0], p):
                 # gxm.c add_mesh: the solid triangles' own draw holds the pass, which then draws the others alone
                 rest = with_triangles(p, base.parts[1].triangles)
@@ -842,6 +922,7 @@ def extra_pass(base, what):
     p.fix, p.test1, p.date, p.extra = 1.0, 0, False, what
     p.alpha_min = 1.0
     p.base = base
+    p.fog_added = False
     p.label = base.label + " +" + what
     return p
 
@@ -2764,10 +2845,14 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             continue
         if d.dual and program == "fp" and not bench and d.extra is None:
             program = f"dual-{d.dual}"
+        elif d.fog_added and program == "fp" and not bench and as_of == "main":
+            program = "fog-added"
         out.append(Pass(d, program, blend, depth_test, dw, features=features))
         if mode == 1 and not bench.get("one_pass"):
             fail_program = bench.get("fp", "fp" if as_of == "main" else "uber")
-            out.append(Pass(d, fail_program, blend, depth_test, 0, second=True, features=features if fail_program == "fp" else None))
+            if program == "fog-added":
+                fail_program = program
+            out.append(Pass(d, fail_program, blend, depth_test, 0, second=True, features=features if fail_program in ("fp", "fog-added") else None))
     for t in passes:
         if restoring[t]:
             restore_alpha(t)
@@ -2954,6 +3039,11 @@ def fragment_ns(program, blend, params, features=None):
         if fix:
             ns += fogfix * 0.25
         return ns
+    if program == "fog-added":
+        textured, discard, fog, fix = features
+        if not discard:
+            return fragment_ns("fp", blend, params, (textured, False, False, fix))
+        return fragment_ns("fp", blend, params, features) - FOG_ADDED_TESTED_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("dual-"):
         return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:])] * INSTRUCTION_NS
     if program == "twice":
