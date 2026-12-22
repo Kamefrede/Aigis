@@ -44,6 +44,13 @@ game: its enemies, arena, boss script and music all follow from the number. Only
 `ENCOUNT_F.TBL`: the numbers of `GameIds/encountIds.h` hold for both up to 0x1ae, while 0x1af to 0x1b4 are empty rows in The Journey,
 so those need a save of The Answer. A number whose row is empty crashes the game when the floor is made.
 
+`P4PC_TEST_SKILLS=<first>-<last>` shows the game's skills, one a turn: each action of the hero becomes the next skill of the list, at the
+targets of the skill's own row, with no cost and no check of his Persona. A comma list of numbers and ranges works too. Every other turn
+ends at once. No skill fells, ails or buffs anyone, so none ends the fight or changes the next one. A range leaves out the unused rows and the skills
+without an effect of their own (`kSkillsLeftOut` in `src/platform/p3_test_hooks.c`). A single number is always cast. The log has
+`p3 test: skill 0x2c at flip 4210` as each skill starts. A skill that runs for 1500 flips is ended, with a `hung` line. Only a run
+with `P4PC_INPUT_SCRIPT` reads the variable. `tools/p3/routes/spells.route` plays the fight, with `P4PC_TEST_ENCOUNTER=0x2ce` (three giants).
+
 For mod testing, [`p4mod test`](https://github.com/Raikaru/Izanagi/blob/main/docs/modding/p4mod.md) provides boot, new-game and
 battle scenarios. The [native battle simulator](battle_sim.md) describes the
 worker and its limits; a simulator result alone does not establish PS2 parity.

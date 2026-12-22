@@ -1,0 +1,50 @@
+# Every skill of the game on screen, one a turn of the hero: the run's P4PC_TEST_SKILLS=<first>-<last>[,<id>...] turns each Attack he picks into the next skill of the list, and ends every other
+# turn at once (docs/platform/testing.md). The route is encounter.route's: the first floor of Adamah (FROM=adamah, save entrance-1-31, where the hero fights alone), the first
+# Shadow, which P4PC_TEST_ENCOUNTER=0x2ce makes three giants. DEBUG-ASSISTED: before each of his turns the party gets 999 HP and the foes $FOEHP. No skill of the list can fell or ail anyone.
+# The log has `p3 test: skill 0x2c at flip 4210` as each skill starts, `p3 test: skill 0x2c hung, ended at flip 5710` for one the game had to be pulled out of, and `spells done` at the list's end (exit 0).
+# 3 = no fight or the fight ended early, 4 = the fight hangs.
+default FROM adamah
+default FOEHP 30000
+include lib/encounter_to_$FROM.route
+hold up 6
+zero 0
+label find
+goto touch if enemy
+goto nofight if ctr0>=10
+inc 0
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000 else=nofight
+hold up 6
+goto find
+label touch
+goto nofight if ctr0>=10
+inc 0
+teleport enemy off=0,120 nudge=up post=3 press=cross
+talk idle=60 until battle timeout=200 else=touch
+log spells started
+label turn
+talk idle=60 nomenu until battle=command or nobattle or log=p3_test_skills_done timeout=6000 else=stuck
+goto over if nobattle
+goto done if !battle=command
+wait wheel_ready stable=3 timeout=1500 else=turn
+partyhp 999
+foehp $FOEHP
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label fail
+goto over if nobattle
+include lib/bt_backout.route
+goto turn
+label done
+log spells done
+exit 0
+label over
+log spells over
+exit 3
+label nofight
+log spells no-fight
+exit 3
+label stuck
+log spells stuck
+exit 4
