@@ -86,16 +86,29 @@ int main(void)
     palette[7 * 4 + 3] = 0;
     palette[3 * 4 + 3] = 0x90;
     const uint8_t p8[] = {1, 2, 3, 200}, p4Low[] = {0x13, 0x21}, p4High[] = {0x71, 0x12};
-    assert(gxm_palette_alpha_min(palette, p8, sizeof p8, 1, sizeof p8, 8) == 0x90);
-    assert(gxm_palette_alpha_min(palette, p4Low, sizeof p4Low, 1, sizeof p4Low, 4) == 0x90);
-    assert(gxm_palette_alpha_min(palette, p4High, sizeof p4High, 1, sizeof p4High, 4) == 0);
+    assert(gxm_palette_alpha_min(palette, 0, p8, sizeof p8, 1, sizeof p8, 8) == 0x90);
+    assert(gxm_palette_alpha_min(palette, 0, p4Low, sizeof p4Low, 1, sizeof p4Low, 4) == 0x90);
+    assert(gxm_palette_alpha_min(palette, 0, p4High, sizeof p4High, 1, sizeof p4High, 4) == 0);
     /* A texel at the palette's smallest alpha ends the scan; the bound does not depend on where that texel lies. */
     const uint8_t floorFirst[] = {7, 3, 200}, floorLast[] = {3, 200, 7};
-    assert(gxm_palette_alpha_min(palette, floorFirst, sizeof floorFirst, 1, sizeof floorFirst, 8) == 0);
-    assert(gxm_palette_alpha_min(palette, floorLast, sizeof floorLast, 1, sizeof floorLast, 8) == 0);
+    assert(gxm_palette_alpha_min(palette, 0, floorFirst, sizeof floorFirst, 1, sizeof floorFirst, 8) == 0);
+    assert(gxm_palette_alpha_min(palette, 0, floorLast, sizeof floorLast, 1, sizeof floorLast, 8) == 0);
     /* Rows a stride apart: the bytes between rows are not texels. */
     const uint8_t strided[] = {3, 7, 1, 7};
-    assert(gxm_palette_alpha_min(palette, strided, 1, 2, 2, 8) == 0x90);
+    assert(gxm_palette_alpha_min(palette, 0, strided, 1, 2, 2, 8) == 0x90);
+
+    /* A CLUT as GXM reads it: an 8-bit index with bits 3 and 4 swapped, a 4-bit one as it is, the alpha doubled up to 1.0. */
+    uint8_t clut[256 * 4], rgba[256 * 4];
+    for (int i = 0; i < 256; i++) clut[i * 4] = (uint8_t)i, clut[i * 4 + 1] = 1, clut[i * 4 + 2] = 2, clut[i * 4 + 3] = (uint8_t)(255 - i);
+    assert(gxm_palette(clut, 8, rgba) == 0);
+    for (int i = 0; i < 256; i++) {
+        const int from = (i & 0xe7) | (i & 8 ? 16 : 0) | (i & 16 ? 8 : 0), alpha = 255 - from;
+        const uint8_t want[4] = {(uint8_t)from, 1, 2, alpha >= 128 ? 255 : (uint8_t)(alpha * 2)};
+        assert(memcmp(rgba + i * 4, want, sizeof want) == 0);
+    }
+    clut[9 * 4 + 3] = 5;
+    assert(gxm_palette(clut, 4, rgba) == 10);
+    for (int i = 0; i < 16; i++) assert(rgba[i * 4] == i && rgba[i * 4 + 3] == (i == 9 ? 10 : 255));
 
     puts("gxm_alphatest_test: ok");
     return 0;

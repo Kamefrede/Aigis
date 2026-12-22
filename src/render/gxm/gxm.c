@@ -1047,18 +1047,13 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     uint8_t *gxmPalette = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 1024 + rowBytes * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_READ);
     uint8_t *texels = gxmPalette + 1024;
     sAssetGpu[asset] = gxmPalette;
-    for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowBytes, pixels + (uint32_t)y * (uint32_t)r->stride, rowBytes);
+    if ((uint32_t)r->stride == rowBytes) memcpy(texels, pixels, rowBytes * (uint32_t)r->height);
+    else
+        for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowBytes, pixels + (uint32_t)y * (uint32_t)r->stride, rowBytes);
     /* The scan below reads cached copies, the palette built here and the stream's texels: reading the GPU's uncached copy costs a memory
      * access a byte. */
     uint8_t rgba[256 * 4];
-    for (uint32_t i = 0; i < entries; i++) {
-        const uint32_t from = depth == 8 ? ((i & ~0x18u) | ((i & 8u) << 1) | ((i & 16u) >> 1)) : i;
-        const uint8_t *p = palette + from * 4;
-        rgba[i * 4] = p[0];
-        rgba[i * 4 + 1] = p[1];
-        rgba[i * 4 + 2] = p[2];
-        rgba[i * 4 + 3] = p[3] >= 128 ? 255 : (uint8_t)(p[3] * 2);
-    }
+    const uint8_t paletteAlphaMin = gxm_palette(palette, depth, rgba);
     memcpy(gxmPalette, rgba, entries * 4u);
     const SceGxmTextureFormat format = depth == 8 ? SCE_GXM_TEXTURE_FORMAT_P8_ABGR : SCE_GXM_TEXTURE_FORMAT_P4_ABGR;
     int err = sceGxmTextureInitLinear(&sTexture[asset], texels, format, (unsigned)r->width, (unsigned)r->height, 0);
@@ -1071,7 +1066,7 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     /* The palette entries the texels use. At a width that is not a multiple of 16, GXM's row stride may differ from the copy's rowBytes,
      * and the sampler read bytes the scan did not: unknown. Where their alpha lies waits for a draw that asks (alpha_facts). */
     if (r->width % 16 != 0) return;
-    sAlphaMin[asset] = gxm_palette_alpha_min(rgba, pixels, rowBytes, (uint32_t)r->height, (uint32_t)r->stride, depth);
+    sAlphaMin[asset] = gxm_palette_alpha_min(rgba, paletteAlphaMin, pixels, rowBytes, (uint32_t)r->height, (uint32_t)r->stride, depth);
     sAlphaFacts[asset] = ALPHA_FACTS_UNBUILT;
 }
 

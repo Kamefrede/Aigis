@@ -16,6 +16,10 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 enum { ALPHA_TEST_OFF, ALPHA_TEST_TWO_PASS, ALPHA_TEST_DISCARD };
 enum { ONE_PASS_CANNOT_FAIL = 1, ONE_PASS_CANNOT_MATTER };
@@ -59,24 +63,57 @@ static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float 
     return t;
 }
 
-/* The smallest alpha of the palette entries a P8 or P4 texture's texels use (palette as GXM reads it: RGBA, entry i at i * 4; texels `rows`
- * rows of rowBytes, `stride` bytes apart). The scan stops at the palette's smallest alpha: no texel can go below it. */
-static inline uint8_t gxm_palette_alpha_min(const uint8_t *palette, const uint8_t *texels, uint32_t rowBytes, uint32_t rows, uint32_t stride, int depth)
+/* A P8 or P4 raster's palette as GXM reads it, into rgba (RGBA, entry i at i * 4), and its smallest alpha. An 8-bit texel reads CLUT entry
+ * csm1(index) (bits 3 and 4 swapped), and a GS alpha is doubled, 0x80 and up 1.0. */
+static inline uint8_t gxm_palette(const uint8_t *palette, int depth, uint8_t *rgba)
 {
-    uint8_t alpha[256], bound = 255; /* the least alpha a byte of texels has: one P8 texel's, or the lower of two P4 texels' */
-    for (int i = 0; i < 256; i++) {
-        const uint8_t first = palette[(depth == 8 ? i : i & 15) * 4 + 3], second = depth == 8 ? first : palette[(i >> 4) * 4 + 3];
-        alpha[i] = first < second ? first : second;
-        if (first < bound) bound = first;
+    const uint32_t entries = depth == 8 ? 256u : 16u;
+#ifdef __ARM_NEON
+    uint8x8_t low = vdup_n_u8(255);
+    for (uint32_t i = 0; i < entries; i += 8u) {
+        const uint32_t from = depth == 8 ? (i & ~0x18u) | (i & 8u) << 1 | (i & 16u) >> 1 : i;
+        uint8x8x4_t eight = vld4_u8(palette + from * 4u);
+        eight.val[3] = vqadd_u8(eight.val[3], eight.val[3]);
+        low = vmin_u8(low, eight.val[3]);
+        vst4_u8(rgba + i * 4u, eight);
     }
+    low = vpmin_u8(low, low);
+    low = vpmin_u8(low, low);
+    return vget_lane_u8(vpmin_u8(low, low), 0);
+#else
+    uint8_t least = 255;
+    for (uint32_t i = 0; i < entries; i++) {
+        const uint32_t from = depth == 8 ? (i & ~0x18u) | (i & 8u) << 1 | (i & 16u) >> 1 : i;
+        memcpy(rgba + i * 4u, palette + from * 4u, 3);
+        const uint8_t alpha = palette[from * 4u + 3u] >= 128 ? 255 : (uint8_t)(palette[from * 4u + 3u] * 2);
+        rgba[i * 4u + 3u] = alpha;
+        if (alpha < least) least = alpha;
+    }
+    return least;
+#endif
+}
+
+/* The smallest alpha of the palette entries a P8 or P4 texture's texels use (palette and its smallest alpha `bound` as gxm_palette gives
+ * them; texels `rows` rows of rowBytes, `stride` bytes apart). The scan stops at the bound: no texel can go below it. */
+static inline uint8_t gxm_palette_alpha_min(const uint8_t *palette, uint8_t bound, const uint8_t *texels, uint32_t rowBytes, uint32_t rows, uint32_t stride, int depth)
+{
+    const uint8_t *const alpha = palette + 3;
     uint8_t least = 255;
     for (uint32_t y = 0; y < rows && least > bound; y++) {
         const uint8_t *at = texels + y * stride, *const end = at + rowBytes;
+        if (depth == 8) {
 #pragma GCC unroll 4
-        for (; at < end; at++) {
-            if (alpha[*at] >= least) continue;
-            least = alpha[*at];
-            if (least == bound) break;
+            for (; at < end; at++) {
+                if (alpha[*at * 4u] >= least) continue;
+                least = alpha[*at * 4u];
+                if (least == bound) break;
+            }
+            continue;
+        }
+        for (; at < end && least > bound; at++) {
+            const uint8_t first = alpha[(*at & 15u) * 4u], second = alpha[(*at >> 4) * 4u];
+            if (first < least) least = first;
+            if (second < least) least = second;
         }
     }
     return least;
