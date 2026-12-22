@@ -1,0 +1,178 @@
+/* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_gouraud_test.c -lm -o gxm_gouraud_test && ./gxm_gouraud_test
+ * gouraud.h against the GS's own arithmetic, over random triangles and light rays: the colour a projected mesh shows at a pixel is the plane
+ * through its corners' colours on the screen, and its texture coordinates are the perspective ones. gxm_gouraud_broken.sh breaks it. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "../../../src/render/gxm/gouraud.h"
+
+static uint32_t sSeed = 7;
+static float random_in(float lo, float hi)
+{
+    sSeed = sSeed * 1664525u + 1013904223u;
+    return lo + (hi - lo) * (float)(sSeed >> 8) / 16777216.0f;
+}
+
+static void expect(int held, const char *what)
+{
+    if (held) return;
+    printf("wrong: %s\n", what);
+    exit(1);
+}
+
+/* Shares of three screen points at (x, y); 0 when it is outside. */
+static int shares(const double p[3][2], double x, double y, double out[3])
+{
+    const double area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+    if (fabs(area) < 1e-3) return 0;
+    out[1] = ((x - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (y - p[0][1])) / area;
+    out[2] = ((p[1][0] - p[0][0]) * (y - p[0][1]) - (x - p[0][0]) * (p[1][1] - p[0][1])) / area;
+    out[0] = 1.0 - out[1] - out[2];
+    return out[0] >= 0.0 && out[1] >= 0.0 && out[2] >= 0.0;
+}
+
+static GxmImVertex corner(float w)
+{
+    GxmImVertex v = {.fog = 1.0f};
+    v.pos[0] = random_in(-1, 1) * w, v.pos[1] = random_in(-1, 1) * w, v.pos[2] = w * 1.002f - 2.002f, v.pos[3] = w; /* near plane at w = 1 */
+    for (int i = 0; i < 4; i++) v.col[i] = random_in(0, 1);
+    for (int i = 0; i < 2; i++) v.uv[i] = random_in(-2, 2);
+    return v;
+}
+
+/* What the GS shows of three corners in front of the eye at a point of the screen. */
+static int gs_shows(const GxmImVertex *v, double x, double y, double colour[4], double uv[2])
+{
+    double p[3][2], share[3], q = 0;
+    for (int k = 0; k < 3; k++) p[k][0] = v[k].pos[0] / v[k].pos[3], p[k][1] = v[k].pos[1] / v[k].pos[3];
+    if (!shares(p, x, y, share)) return 0;
+    for (int k = 0; k < 3; k++) q += share[k] / v[k].pos[3];
+    for (int i = 0; i < 4; i++) colour[i] = share[0] * v[0].col[i] + share[1] * v[1].col[i] + share[2] * v[2].col[i];
+    for (int i = 0; i < 2; i++) uv[i] = (share[0] * v[0].uv[i] / v[0].pos[3] + share[1] * v[1].uv[i] / v[1].pos[3] + share[2] * v[2].uv[i] / v[2].pos[3]) / q;
+    return 1;
+}
+
+/* What a projected vertex triple shows there: every output straight across the screen (w is 1), the texture coordinates over the third. */
+static int projected_shows(const GxmImVertex *v, double x, double y, double colour[4], double uv[2])
+{
+    double p[3][2], share[3], q = 0;
+    for (int k = 0; k < 3; k++) {
+        expect(v[k].pos[3] == 1.0f, "a projected vertex keeps its depth");
+        p[k][0] = v[k].pos[0], p[k][1] = v[k].pos[1];
+    }
+    if (!shares(p, x, y, share)) return 0;
+    for (int k = 0; k < 3; k++) q += share[k] * v[k].fog;
+    for (int i = 0; i < 4; i++) colour[i] = share[0] * v[0].col[i] + share[1] * v[1].col[i] + share[2] * v[2].col[i];
+    for (int i = 0; i < 2; i++) uv[i] = (share[0] * v[0].uv[i] + share[1] * v[1].uv[i] + share[2] * v[2].uv[i]) / q;
+    return 1;
+}
+
+static void triangles(void)
+{
+    int compared = 0, cut = 0;
+    for (int n = 0; n < 4000; n++) {
+        GxmImVertex v[3], out[GXM_GOURAUD_CORNERS];
+        int behind = 0;
+        for (int k = 0; k < 3; k++) {
+            v[k] = corner(random_in(n % 2 ? -4.0f : 1.01f, 12.0f));
+            behind += v[k].pos[2] + v[k].pos[3] < 0.0f;
+        }
+        const int count = gxm_gouraud_near(&v[0], &v[1], &v[2], out);
+        expect(count == (behind == 3 ? 0 : behind == 1 ? 6 : 3), "the corners a cut leaves");
+        cut += behind == 1 || behind == 2;
+        for (int k = 0; k < count; k++) {
+            expect(out[k].pos[3] > 0.99f && out[k].pos[2] + out[k].pos[3] >= 0.0f, "a corner behind the near plane");
+            /* it is a point of the triangle: its colour and coordinates go with its place (solved in x, y, w) */
+            double m[3][3], s[3] = {0};
+            for (int c = 0; c < 3; c++) m[0][c] = v[c].pos[0], m[1][c] = v[c].pos[1], m[2][c] = v[c].pos[3];
+#define DET(a, b, c) (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            const double det = DET(m[0], m[1], m[2]), at[3] = {out[k].pos[0], out[k].pos[1], out[k].pos[3]};
+            if (fabs(det) < 1.0) continue;
+            for (int c = 0; c < 3; c++) {
+                double r[3][3];
+                for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r[i][j] = j == c ? at[i] : m[i][j];
+                s[c] = DET(r[0], r[1], r[2]) / det;
+            }
+            for (int i = 0; i < 4; i++) expect(fabs(s[0] * v[0].col[i] + s[1] * v[1].col[i] + s[2] * v[2].col[i] - out[k].col[i]) < 1e-3, "a cut corner's colour");
+            for (int i = 0; i < 2; i++) expect(fabs(s[0] * v[0].uv[i] + s[1] * v[1].uv[i] + s[2] * v[2].uv[i] - out[k].uv[i]) < 4e-3, "a cut corner's coordinates");
+        }
+        for (int t = 0; t < count; t += 3) {
+            GxmImVertex shown[3];
+            for (int k = 0; k < 3; k++) shown[k] = out[t + k], gxm_gouraud_project(&shown[k]);
+            const float bend = gxm_gouraud_bend(&out[t], &out[t + 1], &out[t + 2]);
+            double most = 0.0;
+            for (int k = 0; k < 40; k++) {
+                const double x = random_in(-1, 1), y = random_in(-1, 1);
+                double gs[4], gsUv[2], own[4], ownUv[2];
+                if (!gs_shows(out + t, x, y, gs, gsUv) || !projected_shows(shown, x, y, own, ownUv)) continue;
+                for (int i = 0; i < 4; i++) expect(fabs(gs[i] - own[i]) * 255.0 < 0.5, "a pixel's colour");
+                for (int i = 0; i < 2; i++) expect(fabs(gsUv[i] - ownUv[i]) < 5e-3, "a pixel's texture coordinates");
+                compared++;
+            }
+            /* the bend, walked along the sides: the point a share z of the way in space is z * w1 / (...) of it on the screen */
+            for (int k = 0; k < 3; k++)
+                for (int z = 1; z < 64; z++) {
+                    const GxmImVertex *a = &out[t + k], *b = &out[t + (k + 1) % 3];
+                    const double in = z / 64.0, on = in * b->pos[3] / (a->pos[3] + in * (b->pos[3] - a->pos[3]));
+                    for (int i = 0; i < 4; i++) most = fmax(most, 255.0 * fabs(on - in) * fabs(a->col[i] - b->col[i]));
+                }
+            expect(bend > most - 0.01 && bend < most * 1.02 + 0.1, "the bend of a triangle");
+        }
+    }
+    assert(compared > 5000 && cut > 1000);
+}
+
+static void rays(void)
+{
+    int compared = 0;
+    for (int n = 0; n < 3000; n++) {
+        /* a parallelogram with a plain colour at t = 0 and another at t = 1, its triangles as recorded and its shape cut from it */
+        const int rising = n % 2;
+        GxmImVertex q[4];
+        q[0] = corner(random_in(2, 10)), q[1] = corner(random_in(2, 10)), q[2] = corner(random_in(2, 10));
+        for (int i = 0; i < 4; i++) q[3].pos[i] = q[1].pos[i] + q[2].pos[i] - q[0].pos[i], q[1].col[i] = q[0].col[i], q[3].col[i] = q[2].col[i];
+        q[0].uv[0] = q[2].uv[0] = q[0].uv[1] = q[1].uv[1] = 0.0f, q[1].uv[0] = q[3].uv[0] = q[2].uv[1] = q[3].uv[1] = 1.0f;
+        if (q[3].pos[3] < 1.5f) continue;
+        const float w[4] = {q[0].pos[3], q[1].pos[3], q[2].pos[3], q[3].pos[3]};
+        const GxmImVertex half[2][3] = {{q[0], q[rising ? 3 : 1], q[rising ? 1 : 2]}, {q[3], q[rising ? 0 : 1], q[2]}};
+        const float at[3][2] = {{random_in(0, 1), random_in(0, 1)}, {random_in(0, 1), random_in(0, 1)}, {random_in(0, 1), random_in(0, 1)}};
+        float piece[GXM_GOURAUD_RAY_CORNERS][2];
+        const int count = gxm_gouraud_ray_cut(at[0], at[1], at[2], rising, piece);
+        double whole = fabs((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1])), sum = 0.0;
+        for (int t = 0; t < count; t += 3) {
+            GxmImVertex shown[3];
+            sum += fabs((piece[t + 1][0] - piece[t][0]) * (piece[t + 2][1] - piece[t][1]) - (piece[t + 2][0] - piece[t][0]) * (piece[t + 1][1] - piece[t][1]));
+            for (int k = 0; k < 3; k++) {
+                const float *p = piece[t + k], far = gxm_gouraud_ray_far(w, rising, p[0], p[1]);
+                shown[k] = q[0];
+                for (int i = 0; i < 4; i++) {
+                    shown[k].pos[i] = q[0].pos[i] + p[0] * (q[1].pos[i] - q[0].pos[i]) + p[1] * (q[2].pos[i] - q[0].pos[i]);
+                    shown[k].col[i] = q[0].col[i] + far * (q[2].col[i] - q[0].col[i]);
+                }
+                shown[k].uv[0] = p[0], shown[k].uv[1] = p[1];
+                gxm_gouraud_project(&shown[k]);
+            }
+            for (int k = 0; k < 400; k++) {
+                const double x = random_in(-1, 1), y = random_in(-1, 1);
+                double gs[4], gsUv[2], own[4], ownUv[2];
+                if (!projected_shows(shown, x, y, own, ownUv) || (!gs_shows(half[0], x, y, gs, gsUv) && !gs_shows(half[1], x, y, gs, gsUv))) continue;
+                for (int i = 0; i < 4; i++) expect(fabs(gs[i] - own[i]) * 255.0 < 1.0, "a ray's colour");
+                compared++;
+            }
+        }
+        expect(fabs(whole - sum) < 1e-4, "the area of a cut ray");
+    }
+    assert(compared > 3000);
+}
+
+int main(void)
+{
+    const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+    const uint8_t prelit[16] = {10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 35, 40, 10, 20, 30, 140};
+    expect(gxm_gouraud_range(index, 1, prelit) == 5.0f / 255.0f && gxm_gouraud_range(index, 2, prelit) == 100.0f / 255.0f &&
+               gxm_gouraud_range(index, 2, NULL) == 0.0f, "the range of a mesh's colours");
+    triangles();
+    rays();
+    puts("gxm_gouraud_test: ok");
+    return 0;
+}

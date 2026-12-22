@@ -25,6 +25,7 @@
 #include "camera.h"
 #include "cover.h"
 #include "fog.h"
+#include "gouraud.h"
 #include "gpuslow.h"
 #include "gxm.h"
 #include "hazedepth.h"
@@ -473,12 +474,14 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * the one TEXCOORD2 is an instruction fewer there, but Vita3K drew it wrong, by up to 194 levels. The fog factor is a half too, which makes
  * the fog 4 for 6: it is within 0..1, so 11 bits move the colour by an eighth of a level at most. With a test it stays a float, and so does
  * FP_SUBTRACT's whole alpha. The variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
- * untextured FP_SUBTRACT with fog would take one fewer. */
-enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_TEST_SHIFT = 5 };
+ * untextured FP_SUBTRACT with fog would take one fewer.
+ * FP_PROJECTED takes its texture coordinates over w, and 1 / w, from kProjectedSource (gouraud.h). It comes with a texture and the test alone. */
+enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_PROJECTED = 32, FP_TEST_SHIFT = 6 };
 static int fragment_variant_built(unsigned v)
 {
     const unsigned features = v & ((1u << FP_TEST_SHIFT) - 1u);
     if (v & FP_FOG_ADDED) return features == (FP_TEXTURE | FP_FOG_ADDED);
+    if (v & FP_PROJECTED) return features == (FP_TEXTURE | FP_PROJECTED);
     return !((v & FP_SUBTRACT) && (v & FP_FIX));
 }
 enum { TEST_NONE, TEST_KEEP_PASSING, TEST_KEEP_FAILING };
@@ -516,6 +519,10 @@ static const char *fragment_source(unsigned v)
     const unsigned test = v >> FP_TEST_SHIFT;
     const int textured = v & FP_TEXTURE, halves = shaded_in_halves(v), floatAlpha = halves && test != TEST_NONE;
     const char *type = halves ? "half" : "float", *shade = shade_source(v, halves);
+    const char *texel = v & FP_PROJECTED ? "tex2Dproj(tex, uv)" : "tex2D(tex, uv)";
+    char lookup[40], product[40];
+    snprintf(lookup, sizeof lookup, "    half4 t = %s;\n", texel);
+    snprintf(product, sizeof product, "%s * col", texel);
     const char *discard = test == TEST_KEEP_PASSING ? "    if (%s < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (%s > test) discard;\n" : "";
     char fix[24], fog[32], fogColour[32], tested[40], body[320];
     snprintf(fix, sizeof fix, ", uniform %s fix", type);
@@ -524,12 +531,12 @@ static const char *fragment_source(unsigned v)
     snprintf(tested, sizeof tested, discard, floatAlpha ? "alpha" : "c.a");
     if (floatAlpha)
         snprintf(body, sizeof body, "%s    float alpha = %scol.a;\n%s    half4 c;\n    c.rgb = %shalf3(col.rgb);\n%s    c.a = half(alpha);\n",
-                 textured ? "    half4 t = tex2D(tex, uv);\n" : "", textured ? "float(t.a) * " : "", tested, textured ? "t.rgb * " : "", shade);
+                 textured ? lookup : "", textured ? "float(t.a) * " : "", tested, textured ? "t.rgb * " : "", shade);
     else
-        snprintf(body, sizeof body, "    %s4 c = %s;\n%s%s%s", type, textured ? "tex2D(tex, uv) * col" : "col", tested, shade,
+        snprintf(body, sizeof body, "    %s4 c = %s;\n%s%s%s", type, textured ? product : "col", tested, shade,
                  v & FP_SUBTRACT ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
     snprintf(sFragmentText[v], sizeof sFragmentText[v], "%s4 main(%s4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n{\n%s    return c;\n}\n", type, floatAlpha ? "float" : type,
-             textured ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
+             !textured ? "" : v & FP_PROJECTED ? ", float3 uv : TEXCOORD0" : ", float2 uv : TEXCOORD0", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
              textured ? ", uniform sampler2D tex" : "", v & FP_FOG ? fogColour : "", test != TEST_NONE ? ", uniform float test" : "",
              v & FP_FIX ? fix : "", body);
     return sFragmentText[v];
@@ -850,6 +857,16 @@ static const char kImSource[] =
     "    oCol = colour;\n"
     "    oUv = uv;\n"
     "    oFog = fog;\n"
+    "}\n";
+
+/* A mesh projected on the CPU (gouraud.h): its fog factor's place holds 1 / w, which its texture coordinates, over w, are divided by. */
+static const char kProjectedSource[] =
+    "void main(float4 position, float4 colour, float2 uv, float fog,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float3 out oUv : TEXCOORD0)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = colour;\n"
+    "    oUv = float3(uv, fog);\n"
     "}\n";
 
 /* A fused pair: kImSource's outputs from the layer's vertices (stream 0), and the stamp's colour and texture coordinates from the stamp's
@@ -1397,6 +1414,7 @@ typedef struct {
     int geometry;           /* MESH: its geometry's slot */
     uint32_t bucket;        /* MESH: its bucket there */
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
+    uint8_t projected;      /* rays: its vertices are on the screen already, for its colour to go straight across it (gouraud.h) */
     uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
                              * (alpha_reads): drawn only over mapBox */
     uint16_t mapBox[4];     /* x0, y0, x1, y1 (ends exclusive) in whole tiles, holding every pixel with UV in 0..1; empty: no pixel */
@@ -1429,6 +1447,7 @@ typedef struct {
     GxmBucketOrder order;
     GxmBucketAlpha alpha;
     GxmFogBend fogBend; /* a rigid geometry's */
+    float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1 */
     uint16_t *asRecorded;
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
@@ -1804,6 +1823,7 @@ static void mesh_index_block(int slot, const Geometry *g)
         const uint32_t triangleCount = (end[b] - first) / 3u;
         const uint8_t *prelit = h->prelitBytes ? g->prelit : NULL;
         sMeshBuckets[slot][b].alpha = gxm_bucket_alpha(all + first, triangleCount, prelit);
+        sMeshBuckets[slot][b].colourRange = gxm_gouraud_range(all + first, triangleCount, prelit);
         if (h->boneCount == 0) sMeshBuckets[slot][b].fogBend = gxm_fog_bend(all + first, triangleCount, g->positions, geometry_lit(h) ? g->normals : NULL, prelit);
     }
     /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
@@ -2970,12 +2990,116 @@ static const GxmRayShape *ray_shape(int slot, const GxmSupportBand *uv, int fade
     return &s->shape[s->count++];
 }
 
+static void geometry_to_clip(const Draw *d, float clip[4][4])
+{
+    for (int row = 0; row < 4; row++) {
+        const float *c = d->u + row * 4, *m = d->bones;
+        for (int k = 0; k < 4; k++) clip[row][k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + (k == 3 ? c[3] : 0.0f);
+    }
+}
+
+/* A vertex of d's geometry as the mesh program makes it (mesh_program_source), its colour times the material's. */
+static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4][4], uint32_t v)
+{
+    const P4PktGeometry *h = g->head;
+    const float *p = g->positions + v * 3u, *uv = g->uv + v * 2u, *u = d->u;
+    ImVertex out = {.fog = 1.0f};
+    float colour[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (int c = 0; c < 4 && h->prelitBytes != 0; c++) colour[c] = (float)g->prelit[v * 4u + (uint32_t)c] / 255.0f;
+    for (int c = 0; c < 3 && h->prelitBytes == 0 && !geometry_lit(h); c++) colour[c] = 1.0f;
+    if (u[43] > 0.5f) /* MV_PRELIT_SCALE */
+        for (int c = 0; c < 3; c++) colour[c] = gxm_minf((float)((g->prelit[v * 4u + (uint32_t)c] * 255 + 64) >> 7), 255.0f) / 255.0f;
+    if (u[19] > 0.5f) {
+        float n[3] = {0.0f, 0.0f, 0.0f}, facing[2];
+        for (int i = 0; i < 3 && h->normalBytes != 0; i++)
+            for (int k = 0; k < 3; k++) n[i] += d->bones[i * 4 + k] * g->normals[v * 3u + (uint32_t)k];
+        const float unit = 1.0f / sqrtf(fmaxf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2], 1e-12f));
+        for (int l = 0; l < 2; l++) facing[l] = fmaxf(-(n[0] * u[20 + l * 8] + n[1] * u[21 + l * 8] + n[2] * u[22 + l * 8]) * unit, 0.0f);
+        for (int c = 0; c < 3; c++) colour[c] = gxm_minf(colour[c] + u[16 + c] + u[24 + c] * facing[0] + u[32 + c] * facing[1], 1.0f);
+    }
+    for (int c = 0; c < 4; c++) {
+        out.pos[c] = clip[c][0] * p[0] + clip[c][1] * p[1] + clip[c][2] * p[2] + clip[c][3];
+        out.col[c] = colour[c] * u[36 + c];
+    }
+    if (h->uvBytes != 0)
+        for (int i = 0; i < 2; i++) out.uv[i] = u[52 + i] * uv[0] + u[54 + i] * uv[1] + u[56 + i];
+    return out;
+}
+
+/* The triangles of a mesh whose colour in perspective parts from the GS's by more than GXM_GOURAUD_BEND_MOST levels, in clip space and cut at
+ * the near plane; returns their corners, 0 for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
+ * colour: another pass must not meet its depth again, as the CPU's may differ from the mesh program's in the last bit. The bucket's range of
+ * colour and its box settle nearly every mesh before a vertex is read. */
+static uint32_t bent_corners(const Draw *d, ImVertex **corners)
+{
+    const uint32_t triangles = d->indexCount / 3u;
+    if (d->blend == 0 || d->depthWrite || d->date || d->fog || d->dual || d->weights != 0 || d->u[58] > 0.0f || d->u[59] > 0.0f || d->fix != 1.0f ||
+        d->mask == SCE_GXM_COLOR_MASK_A || d->heapIndices || triangles > GXM_GOURAUD_TRIANGLES)
+        return 0;
+    const int black = d->u[36] == 0.0f && d->u[37] == 0.0f && d->u[38] == 0.0f;
+    const float recorded = sMeshBuckets[d->geometry][d->bucket].colourRange;
+    const float range = d->u[19] > 0.5f && !black ? 1.0f : d->u[43] > 0.5f ? gxm_minf(2.0f * recorded, 1.0f) : recorded;
+    if (range * 255.0f <= GXM_GOURAUD_BEND_MOST) return 0;
+    const float *box = sMeshBucketBox[d->geometry][d->bucket];
+    float toward[16];
+    for (int k = 0; k < 16; k++) toward[k] = -d->u[k];
+    const float nearest = -gxm_box_farthest(box, box + 3, d->bones, toward), farthest = gxm_box_farthest(box, box + 3, d->bones, d->u);
+    if (nearest > 0.0f && range * 255.0f * gxm_gouraud_share(nearest, farthest) <= GXM_GOURAUD_BEND_MOST) return 0;
+    if (geometry_writes_depth(d)) return 0;
+
+    const Geometry *g = &sGeometry[d->geometry];
+    uint16_t index[GXM_GOURAUD_TRIANGLES * 3];
+    memcpy(index, d->indices, triangles * 3u * sizeof *index);
+    float clip[4][4];
+    geometry_to_clip(d, clip);
+    ImVertex *out = frame_alloc(triangles * GXM_GOURAUD_CORNERS * sizeof *out);
+    uint32_t count = 0;
+    float bend = 0.0f;
+    for (uint32_t t = 0; t < triangles; t++) {
+        ImVertex v[3];
+        for (int k = 0; k < 3; k++) v[k] = mesh_corner(d, g, clip, index[t * 3u + (uint32_t)k]);
+        const int made = gxm_gouraud_near(&v[0], &v[1], &v[2], out + count);
+        for (int k = 0; k < made; k += 3) bend = fmaxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
+        count += (uint32_t)made;
+    }
+    if (bend <= GXM_GOURAUD_BEND_MOST) return 0;
+    *corners = out;
+    return count;
+}
+
+/* Draws the mesh from corners already in clip space and in front of the eye, a triangle every three, straight across the screen (gouraud.h). */
+static void draw_projected(Draw *d, ImVertex *corners, uint32_t count)
+{
+    uint16_t *order = frame_alloc(count * sizeof *order);
+    for (uint32_t k = 0; k < count; k++) {
+        gxm_gouraud_project(&corners[k]);
+        order[k] = (uint16_t)k;
+    }
+    d->vertices = corners;
+    d->indices = order;
+    d->vertexBytes = count * (uint32_t)sizeof *corners;
+    d->indexCount = count;
+    d->rays = d->projected = 1;
+}
+
+/* A ray's vertex at (s, t) of its quad, its colour `far` of the way from the near end's to the far end's. */
+static ImVertex ray_corner(const GxmRayShape *shape, const float place[3][4], const float shade[2][4], float s, float t, float far)
+{
+    ImVertex v = {.uv = {shape->uv.u0 + s * (shape->uv.u1 - shape->uv.u0), shape->uv.v0 + t * (shape->uv.v1 - shape->uv.v0)}, .fog = 1.0f};
+    for (int c = 0; c < 4; c++) {
+        v.pos[c] = place[0][c] + s * place[1][c] + t * place[2][c];
+        v.col[c] = shade[0][c] + far * shade[1][c];
+    }
+    return v;
+}
+
 /* Cuts a mesh of light rays to what shows of them (raycut.h): where the GS's fragment alpha is 0 a draw blended by As changes nothing (see
  * cut_to_cells). The late fights' spells are fans of rays, quads up to four deep whose texture is half empty: 5.8 of blocks-5080's 30.7 ms
  * by gpu-model.py. Only an unlit, unfogged, unculled, rigid mesh with no test and no depth write, its UV as recorded and its alpha read by no
  * later draw, all of it quads gxm_ray_quad takes, those that show with no side in common, each with a shape worth its corners; any other stays whole. The rays
- * move every frame, so their vertices are made anew, seen through the camera here, for the Im program. */
-static void cut_rays(Draw *d)
+ * move every frame, so their vertices are made anew, seen through the camera here, for the Im program. The rays of a `bent` mesh (bent_corners)
+ * are cut along their diagonal too, for the GS's colour at each corner; one with a ray across the near plane stays whole. */
+static void cut_rays(Draw *d, int bent)
 {
     static const float asRecorded[6] = {1, 0, 0, 1, 0, 0};
     const uint32_t triangles = d->indexCount / 3u;
@@ -2994,7 +3118,7 @@ static void cut_rays(Draw *d)
     const int textureHeight = (int)sceGxmTextureGetHeight(&d->texture);
     uint16_t index[GXM_RAY_TRIANGLES * 3];
     memcpy(index, d->indices, triangles * 3u * sizeof *index);
-    struct { const GxmRayShape *shape; uint16_t corner[3]; } ray[GXM_RAY_TRIANGLES / 2];
+    struct { const GxmRayShape *shape; uint16_t corner[3]; uint8_t rising; } ray[GXM_RAY_TRIANGLES / 2];
     static GxmRaySides sides;
     memset(&sides, 0, sizeof sides);
     unsigned rays = 0;
@@ -3011,6 +3135,7 @@ static void cut_rays(Draw *d)
         const GxmRayShape *shape = ray_shape(slot, &rect, fades);
         if (shape == NULL || shape->share > GXM_RAY_MAX_SHARE) return;
         ray[rays].shape = shape;
+        ray[rays].rising = (a[3] == corner[0] || a[4] == corner[0] || a[5] == corner[0]) && (a[0] == corner[0] || a[1] == corner[0] || a[2] == corner[0]);
         memcpy(ray[rays++].corner, corner, sizeof ray->corner);
         vertexCount += (uint32_t)shape->points;
         indexCount += (uint32_t)shape->indices;
@@ -3021,14 +3146,21 @@ static void cut_rays(Draw *d)
         return;
     }
 
-    float clip[4][4]; /* geometry space to clip space */
-    for (int row = 0; row < 4; row++) {
-        const float *c = d->u + row * 4, *m = d->bones;
-        for (int k = 0; k < 4; k++) clip[row][k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + (k == 3 ? c[3] : 0.0f);
+    float clip[4][4];
+    geometry_to_clip(d, clip);
+    for (unsigned n = 0; bent && n < rays; n++) {
+        float ahead[3]; /* of the near plane; the fourth corner's is the second's and third's less the first's */
+        for (int k = 0; k < 3; k++) {
+            const float *p = position[ray[n].corner[k]];
+            ahead[k] = clip[2][3] + clip[3][3];
+            for (int i = 0; i < 3; i++) ahead[k] += (clip[2][i] + clip[3][i]) * p[i];
+        }
+        if (!(ahead[0] > 0.0f && ahead[1] > 0.0f && ahead[2] > 0.0f && ahead[1] + ahead[2] > ahead[0])) return;
     }
     const int scaled = d->u[43] > 0.5f; /* MV_PRELIT_SCALE */
-    ImVertex *vertex = frame_alloc(vertexCount * sizeof *vertex);
-    uint16_t *order = frame_alloc(indexCount * sizeof *order);
+    if (bent) vertexCount = indexCount / 3u * GXM_GOURAUD_RAY_CORNERS;
+    ImVertex *vertex = frame_alloc(vertexCount * sizeof *vertex), *const first = vertex;
+    uint16_t *order = bent ? NULL : frame_alloc(indexCount * sizeof *order);
     d->vertices = vertex;
     d->indices = order;
     d->vertexBytes = vertexCount * (uint32_t)sizeof *vertex;
@@ -3053,19 +3185,22 @@ static void cut_rays(Draw *d)
             shade[0][c] = from * (1.0f / 255.0f) * d->u[36 + c];
             shade[1][c] = (to - from) * (1.0f / 255.0f) * d->u[36 + c];
         }
-        for (int k = 0; k < shape->points; k++, vertex++) {
-            const float s = shape->at[k][0], t = shape->at[k][1];
-            for (int c = 0; c < 4; c++) {
-                vertex->pos[c] = place[0][c] + s * place[1][c] + t * place[2][c];
-                vertex->col[c] = shade[0][c] + t * shade[1][c];
+        if (bent) {
+            const float w[4] = {place[0][3], place[0][3] + place[1][3], place[0][3] + place[2][3], place[0][3] + place[1][3] + place[2][3]};
+            for (int k = 0; k < shape->indices; k += 3) {
+                float at[GXM_GOURAUD_RAY_CORNERS][2];
+                const int corners = gxm_gouraud_ray_cut(shape->at[shape->index[k]], shape->at[shape->index[k + 1]], shape->at[shape->index[k + 2]],
+                                                        ray[n].rising, at);
+                for (int c = 0; c < corners; c++)
+                    *vertex++ = ray_corner(shape, place, shade, at[c][0], at[c][1], gxm_gouraud_ray_far(w, ray[n].rising, at[c][0], at[c][1]));
             }
-            vertex->uv[0] = shape->uv.u0 + s * (shape->uv.u1 - shape->uv.u0);
-            vertex->uv[1] = shape->uv.v0 + t * (shape->uv.v1 - shape->uv.v0);
-            vertex->fog = 1.0f;
+            continue;
         }
+        for (int k = 0; k < shape->points; k++) *vertex++ = ray_corner(shape, place, shade, shape->at[k][0], shape->at[k][1], shape->at[k][1]);
         for (int k = 0; k < shape->indices; k++) *order++ = (uint16_t)(base + shape->index[k]);
         base += (uint32_t)shape->points;
     }
+    if (bent) draw_projected(d, first, (uint32_t)(vertex - first));
 }
 
 /* Outside mapBox every fragment has the edge texel's alpha, 0: it leaves the colour as it is. */
@@ -3123,7 +3258,12 @@ static void alpha_reads(void)
         d->map = d->map && unread;
         if (d->map) map_box(d);
         if (unread) drop_unseen(d);
-        if (unread && d->kind == MESH && d->seen == NULL) cut_rays(d);
+        if (d->kind == MESH && d->seen == NULL) {
+            ImVertex *corners = NULL;
+            const uint32_t count = bent_corners(d, &corners);
+            if (unread) cut_rays(d, count != 0);
+            if (count != 0 && !d->rays && d->seen == NULL) draw_projected(d, corners, count);
+        }
         /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
          * where no later draw reads its alpha (writing it again would cost what the cut saves). */
         const int thinned = d->seen != NULL && d->seenCount != 0;
@@ -4077,8 +4217,8 @@ static unsigned probe(const char *label)
 
 /* ---- Programs ---- */
 
-static SceGxmVertexProgram *sMeshVp, *sImVp;
-static Program sMeshProg, sImProg, sSeedProg, sDateProg, sFeedbackProg;
+static SceGxmVertexProgram *sMeshVp, *sImVp, *sProjectedVp;
+static Program sMeshProg, sImProg, sProjectedProg, sSeedProg, sDateProg, sFeedbackProg;
 static const SceGxmProgramParameter *sMeshU, *sTex;
 static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
@@ -4141,6 +4281,16 @@ static const Program *added_fog_program(void) { return &sMeshPrograms[MV_LIT | M
 /* Draw d takes its fog from the vertex program: not one with two textures (no program), nor one writing alpha alone. */
 static int fog_added(const Draw *d) { return d->kind == MESH && d->fogAdded && !d->dual && d->mask != SCE_GXM_COLOR_MASK_A && textured(&d->texture); }
 
+/* Draw d divides its texture coordinates by the 1 / w beside them: one with no texture has none, and is an Im draw like any other. */
+static int projects_texture(const Draw *d) { return d->projected && textured(&d->texture); }
+
+/* The program whose outputs draw d's fragment programs read. */
+static const Program *program_before(const Draw *d)
+{
+    if (projects_texture(d)) return &sProjectedProg;
+    return fog_added(d) ? added_fog_program() : d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
+}
+
 static SceGxmFragmentProgram *blended_with(unsigned variant, const Program *vp, uint8_t blend, uint8_t mask)
 {
     static SceGxmFragmentProgram *cache[FRAGMENT_VARIANTS][3][BLENDS][16];
@@ -4177,7 +4327,7 @@ static void build_fragment_variants(void)
         if (!fragment_variant_built(v)) continue;
         const unsigned test = v >> FP_TEST_SHIFT;
         char name[48];
-        snprintf(name, sizeof name, "fp%s%s%s%s%s", v & FP_TEXTURE ? "-tex" : "", v & FP_FOG_ADDED ? "-fog-added" : v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "", v & FP_SUBTRACT ? "-subtract" : "",
+        snprintf(name, sizeof name, "fp%s%s%s%s%s", v & FP_TEXTURE ? "-tex" : "", v & FP_PROJECTED ? "-projected" : v & FP_FOG_ADDED ? "-fog-added" : v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "", v & FP_SUBTRACT ? "-subtract" : "",
                  test == TEST_KEEP_PASSING ? "-keep-passing" : test == TEST_KEEP_FAILING ? "-keep-failing" : "");
         FragmentVariant *f = &sFragment[v];
         if (!program(name, fragment_source(v), 1, &f->program)) fail("fragment variant", (int)v);
@@ -4299,6 +4449,20 @@ static SceGxmVertexProgram *mesh_vertex_program(const Program *p)
     return vp;
 }
 
+static SceGxmVertexProgram *im_vertex_program(const Program *p)
+{
+    SceGxmVertexAttribute im[4];
+    attribute(&im[0], p, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[1], p, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
+    attribute(&im[2], p, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
+    attribute(&im[3], p, "fog", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 1);
+    const SceGxmVertexStream stream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+    SceGxmVertexProgram *vp = NULL;
+    const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, p->id, im, 4, &stream, 1, &vp);
+    if (err < 0) fail("im vertex program", err);
+    return vp;
+}
+
 static void build_mesh_programs(void)
 {
     for (unsigned s = 0; s < MESH_PROGRAMS; s++) {
@@ -4348,22 +4512,17 @@ static void build_programs(void)
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
-    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg)) fail("shaders", 0);
+    if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) ||
+        !program("projected", kProjectedSource, 0, &sProjectedProg)) fail("shaders", 0);
     build_mesh_programs();
     build_fragment_variants();
     for (int fog = 0; fog < 2; fog++) {
         build_dual(DUAL_OVER, fog);
         build_dual(DUAL_ADD, fog);
     }
-    SceGxmVertexAttribute im[4];
-    attribute(&im[0], &sImProg, "position", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
-    attribute(&im[1], &sImProg, "colour", 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4);
-    attribute(&im[2], &sImProg, "uv", 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2);
-    attribute(&im[3], &sImProg, "fog", 40, SCE_GXM_ATTRIBUTE_FORMAT_F32, 1);
-    const SceGxmVertexStream imStream = {sizeof(ImVertex), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
     sMeshVp = mesh_vertex_program(&sMeshProg);
-    const int err = sceGxmShaderPatcherCreateVertexProgram(sPatcher, sImProg.id, im, 4, &imStream, 1, &sImVp);
-    if (err < 0) fail("im vertex program", err);
+    sImVp = im_vertex_program(&sImProg);
+    sProjectedVp = im_vertex_program(&sProjectedProg);
     sMeshU = param(sMeshProg.gxp, "u");
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
@@ -4379,7 +4538,7 @@ static void build_programs(void)
 static void assign_mesh_program(Draw *d)
 {
     if (d->rays) {
-        d->vp = sImVp;
+        d->vp = projects_texture(d) ? sProjectedVp : sImVp;
         d->uniforms = NULL;
         return;
     }
@@ -4405,11 +4564,11 @@ static void assign_programs(void)
 {
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
-        const Program *vp = fog_added(d) ? added_fog_program() : d->kind == MESH && !d->rays ? &sMeshProg : &sImProg;
+        const Program *vp = program_before(d);
         if (d->kind == MESH) assign_mesh_program(d);
         else d->vp = sImVp;
         const unsigned colours = d->mask == SCE_GXM_COLOR_MASK_A ? 0u : (fog_added(d) ? FP_FOG_ADDED : d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
-        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | colours | (d->kind == IM3D && d->blend == 4 ? FP_SUBTRACT : 0u); /* fog and FIX touch RGB alone */
+        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | (projects_texture(d) ? FP_PROJECTED : 0u) | colours | (d->kind == IM3D && d->blend == 4 ? FP_SUBTRACT : 0u); /* fog and FIX touch RGB alone */
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
@@ -6234,7 +6393,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             continue;
         }
         if (bench_draws_differ()) {
-            bench_issue(d, fog_added(d) ? added_fog_program() : &sMeshProg, idx);
+            bench_issue(d, program_before(d), idx);
             continue;
         }
         if (d->dual) {
