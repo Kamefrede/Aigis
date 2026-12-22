@@ -82,6 +82,8 @@ INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 # gxm.c kFlashSource over the fused pair's program: the flash's colour in the last multiply's add (UNVERIFIED)
 FLASH_INSTRUCTIONS = 1
+# gxm.c kTwiceSource over the textured program: the alpha doubled and the colour's multiply by it (UNVERIFIED)
+TWICE_INSTRUCTIONS = 2
 # gxm.c FP_SUBTRACT: the GS's whole alpha under Cd - Cs * As, a multiply-add, a floor and a multiply-add (UNVERIFIED)
 SUBTRACT_INSTRUCTIONS = 3
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
@@ -371,6 +373,7 @@ class Draw:
         self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the tile boxes (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh, add_im: a bucket or an Im draw wholly beyond one side of the view, left out at main
+        self.im_vertices = None  # Im: what else makes two draws' fragments the same (fold_again): colour, sampler, the vertices' bytes
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
         self.folded = False   # gxm.c fold_flashes: a flash, or the layer of the fused pair that adds it
         self.strip_colours = None  # Im strip or fan: the colour at each of its indices, for drop_unseen
@@ -629,6 +632,7 @@ class Capture:
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
         d.im_order = (prim, tuple(idx), tuple(tuple(p) for p in pos))
+        d.im_vertices = (s.materialColour, s.filter, s.addressU, s.addressV, data[verts:idx_at])
         d.culled = prim != 1 and clip_outside(pos)
         cols = []
         for i in range(vc):
@@ -1518,6 +1522,7 @@ def fuse_pairs(cap):
                 and a.im_order[1] == b.im_order[1] and all(a.im_order[2][k] == b.im_order[2][k] for k in a.im_order[1]):
             a.fused = b.fused = True
     fold_flashes(cap)
+    fold_again(cap)
 
 
 def fold_flashes(cap):
@@ -1537,6 +1542,42 @@ def fold_flashes(cap):
         xs, ys = ([min(max(p[a], 0.0), size[a]) for p in stamp.cut_polygon] for a in (0, 1))
         if box is not None and min(xs) >= box[0] and min(ys) >= box[1] and max(xs) <= box[2] and max(ys) <= box[3]:
             layer.folded = flash.folded = True
+
+
+def fold_again(cap):
+    """gxm.c fold_again: a rectangle, one draw of two triangles or two of one, blended over the target and then added again: `twice` on the
+    draws that draw both passes (kTwiceSource), `again` on those left out."""
+    for d in cap.draws:
+        d.twice = d.again = False
+
+    def layer(d, blend):
+        return d.kind == IM2D and d.blend == blend and d.mask_all and not (d.date or d.feedback or d.fused or d.folded or d.cut or d.fog) and \
+            alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] == 0 and d.fix == 1.0 and d.seen is None and d.cells is None and \
+            d.textured and (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2]) and d.im_order is not None
+
+    def same(a, b):
+        return (a.target, a.depthTest, a.texture, a.im_order, a.im_vertices) == (b.target, b.depthTest, b.texture, b.im_order, b.im_vertices)
+    i = 0
+    while i + 1 < len(cap.draws):
+        first = cap.draws[i]
+        i += 1
+        if not (layer(first, 1)):
+            continue
+        triangles = len(triangle_corners(first.im_order[0], list(first.im_order[1])))
+        count = 2 if triangles == 1 else 1
+        over, again = cap.draws[i - 1:i - 1 + count], cap.draws[i - 1 + count:i - 1 + 2 * count]
+        if len(again) != count or not all(layer(a, 1) and layer(b, 2) and same(a, b) and a.target == first.target for a, b in zip(over, again)):
+            continue
+        corners = [d.im_order[2][k] for d in over for t in triangle_corners(d.im_order[0], list(d.im_order[1])) for k in t]
+        if len(corners) != 6:
+            continue
+        whole = Draw(IM2D, first.target)
+        whole.im_order = (4, list(range(6)), corners)
+        if quad_pixels(whole, cap.targets[first.target]) is None:
+            continue
+        for a, b in zip(over, again):
+            a.twice = b.again = True
+        i += 2 * count - 1
 
 
 def corner_triangles(d, size):
@@ -2548,6 +2589,11 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if d.feedback:
             out.append(Pass(d, "feedback", 0, d.depthTest, depth_write))
             continue
+        if fusing and d.again:
+            continue
+        if fusing and d.twice:
+            out.append(Pass(d, "twice", 1, d.depthTest, 0, features=features))
+            continue
         if "fp" in bench:
             program, features = bench["fp"], None
         blend = 0 if bench.get("no_blend") else d.blend
@@ -2837,6 +2883,8 @@ def fragment_ns(program, blend, params, features=None):
         return ns
     if program.startswith("dual-"):
         return fragment_ns("fp", blend, params, features) + tex + DUAL_INSTRUCTIONS[int(program[5:])] * INSTRUCTION_NS
+    if program == "twice":
+        return fragment_ns("fp", blend, params, features) + TWICE_INSTRUCTIONS * INSTRUCTION_NS
     if program == "flash":
         return fragment_ns("fused-raw", blend, params, features) + FLASH_INSTRUCTIONS * INSTRUCTION_NS
     if program.startswith("fused-"):

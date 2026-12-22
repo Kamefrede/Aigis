@@ -873,6 +873,17 @@ static const char kFlashSource[] =
     "    return c;\n"
     "}\n";
 
+/* A textured layer blended (Cs - Cd) * As + Cd and then added again, Cs * As + Cd (fold_again), as one draw: 2 * Cs * As, blended ONE,
+ * 1 - As. The sum rounds to a byte once instead of twice: a pixel may differ by one level (date94-1370's finished frame in Vita3K: two at
+ * most). Clamping 2 * Cs * As changes nothing, as the target clamps the sum too. Cs is clamped first, as the two draws' output was. */
+static const char kTwiceSource[] =
+    "float4 main(float4 col : TEXCOORD2, float2 uv : TEXCOORD0, uniform sampler2D tex) : COLOR\n"
+    "{\n"
+    "    float4 c = saturate(tex2D(tex, uv) * col);\n"
+    "    c.rgb = c.rgb * (2.0f * c.a);\n"
+    "    return c;\n"
+    "}\n";
+
 /* RW matrices are row-vector (right, up, at, pos rows of four words; the fourth word is not a float). The bone is a then b (v * a * b),
  * written as the three rows of a column-vector matrix, as the mesh program reads them. */
 static void bone_rows(const float *a, const float *b, float rows[12])
@@ -1204,7 +1215,7 @@ enum Group { G_MESH, G_IM, G_DATE, G_COUNT };
 /* Alpha-support clipping (clip_to_support): the stamp of a pair drawn only over its support's pixels, and the layer after it. */
 enum Clip { CLIP_NONE, CLIP_STAMP, CLIP_LAYER };
 /* Stamp and layer fusion (fuse_pairs): the stamp of a pair drawn as one draw, and its layer, which draws it. */
-enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK, FUSED_FLASH };
+enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK, FUSED_FLASH, FUSED_TWICE, FUSED_AGAIN };
 
 typedef GxmImVertex ImVertex;
 
@@ -3090,6 +3101,52 @@ static void edge_after(const Draw *d, uint32_t test1)
     }
 }
 
+/* An untested textured Im2D draw with this blend that nothing cuts, thins or joins to another. */
+static int whole_layer(const Draw *d, uint8_t blend)
+{
+    return d->kind == IM2D && d->blend == blend && d->testMode == ALPHA_TEST_OFF && d->mask == SCE_GXM_COLOR_MASK_ALL && d->clip == CLIP_NONE &&
+           !(d->date | d->feedback | d->fused | d->alphaAlone | d->cellRuns | d->restoreAlpha | d->segment | d->depthWrite | d->fog) &&
+           d->fix == 1.0f && d->seen == NULL && textured(&d->texture);
+}
+
+/* Draw b draws a's triangles again, with a's colours and texture. */
+static int draws_again(const Draw *a, const Draw *b)
+{
+    return a->pass == b->pass && a->primitive == b->primitive && a->depthTest == b->depthTest && a->cull == b->cull && a->indexCount == b->indexCount &&
+           a->vertexBytes == b->vertexBytes && memcmp(a->indices, b->indices, a->indexCount * sizeof *a->indices) == 0 &&
+           memcmp(a->vertices, b->vertices, a->vertexBytes) == 0 && memcmp(&a->texture, &b->texture, sizeof a->texture) == 0;
+}
+
+/* Marks each rectangle blended over the target and then added to it again, which one draw does (kTwiceSource): a draw of two triangles, or
+ * two of one, then the same again. The first triangle's second pass moves before the second's first: they are the halves of one rectangle,
+ * so no pixel lies in both. The banner's text is drawn so. */
+static void fold_again(void)
+{
+    for (unsigned i = 0; i + 1 < sDrawCount; i++) {
+        const unsigned count = triangle_count(sDraws[i].primitive, sDraws[i].indexCount) == 1u ? 2u : 1u;
+        if (i + 2u * count > sDrawCount) continue;
+        const float *p[6];
+        unsigned corners = 0;
+        int again = 1;
+        for (unsigned k = i; k < i + count && again; k++) {
+            const Draw *d = &sDraws[k];
+            again = whole_layer(d, 1) && whole_layer(d + count, 2) && draws_again(d, d + count) && d->pass == sDraws[i].pass &&
+                    triangle_count(d->primitive, d->indexCount) == 3u - count;
+            if (!again) break;
+            uint16_t corner[2][3];
+            triangle_corners(d->primitive, d->indices, d->indexCount, corner);
+            for (unsigned c = 0; c < (3u - count) * 3u; c++) p[corners++] = ((const ImVertex *)d->vertices)[corner[c / 3u][c % 3u]].pos;
+        }
+        if (!again) continue;
+        unsigned width, height;
+        target_size(sDraws[i].pass, &width, &height);
+        uint16_t box[4];
+        if (!gxm_rect_pixels(p, (float)width, (float)height, box)) continue;
+        for (unsigned k = i; k < i + count; k++) sDraws[k].fused = FUSED_TWICE, sDraws[k + count].fused = FUSED_AGAIN;
+        i += 2u * count - 1u;
+    }
+}
+
 static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, float canvasW, float canvasH, int pixelsW, int pixelsH)
 {
     const uint8_t *vertices = (const uint8_t *)(im + 1);
@@ -3577,6 +3634,7 @@ static int read_capture(const uint8_t *data, size_t size)
     alpha_reads();
     fuse_pairs();
     fold_flashes();
+    fold_again();
     unsigned pairs = 0, rewritten = 0, alone = 0, unread = 0, thinned = 0, dropped = 0, fusable = 0, cut = 0, restored = 0, rays = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
@@ -3938,6 +3996,8 @@ static const SceGxmProgramParameter *sBrightenTex;
 /* kFlashSource's program, whose flash takes the fog colour's place in the uniforms. */
 static FragmentVariant sFlash;
 static SceGxmFragmentProgram *sFlashFp;
+static Program sTwiceProg; /* kTwiceSource's */
+static SceGxmFragmentProgram *sTwiceFp;
 
 #define BLENDS 10
 
@@ -4062,6 +4122,14 @@ static void build_fused(unsigned mode)
             fail("flash program's texture units", 0);
         const SceGxmBlendInfo add = blend_info(3, SCE_GXM_COLOR_MASK_ALL);
         sFlashFp = fragment_program(&sFlash.program, &sFusedVertexProg, &add);
+    }
+    if (sTwiceFp == NULL) {
+        if (!program("twice", kTwiceSource, 1, &sTwiceProg)) fail("twice shader", 0);
+        const SceGxmProgramParameter *tex = param(sTwiceProg.gxp, "tex");
+        if (tex == NULL || sceGxmProgramParameterGetResourceIndex(tex) != sTexUnit) fail("twice program's texture unit", 0);
+        const SceGxmBlendInfo info = {SCE_GXM_COLOR_MASK_ALL, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_ONE,
+                                      SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
+        sTwiceFp = fragment_program(&sTwiceProg, &sImProg, &info);
     }
     static const char *modes[FUSE_MODES] = {"off", "raw", "round", "floor"};
     for (unsigned v = 0; v < FUSED_VARIANTS; v++) {
@@ -5736,7 +5804,12 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 gxm_draw(d->primitive, idx, d->indexCount);
                 continue;
             }
-            if (fusing && d->fused == FUSED_MASK) continue;
+            if (fusing && (d->fused == FUSED_MASK || d->fused == FUSED_AGAIN)) continue;
+            if (fusing && d->fused == FUSED_TWICE) {
+                sState.want.fp = sTwiceFp;
+                gxm_draw(d->primitive, idx, d->indexCount);
+                continue;
+            }
             if (fusing && d->fused == FUSED_FEEDBACK) {
                 const Draw *mask = &sDraws[i - 1];
                 sState.want.vp = sFusedVp;
