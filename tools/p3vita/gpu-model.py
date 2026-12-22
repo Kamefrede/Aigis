@@ -346,7 +346,7 @@ class Draw:
         self.alpha_rewritten = False  # gxm.c Draw.alphaRewritten: a stamp's layer whose alpha no later draw reads before a rewrite
         self.im_order = None  # Im2D: (primitive, indices, clip-space positions), as gxm.c fuse_pairs compares a stamp and its layer
         self.fused = False    # gxm.c Draw.fused: a stamp, or its layer, of a pair drawn as one draw (fuse_pairs)
-        self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the pixel box (x0, y0, x1, y1) a draw writing alpha alone is drawn over
+        self.alpha_read = None  # gxm.c Draw.alphaAlone and alphaRead: the tile boxes (x0, y0, x1, y1) a draw writing alpha alone is drawn over
         self.recorded_blend = 0  # the blend as recorded; at main gxm.c new_draw turns it off where it cannot change a pixel (main_blend)
         self.culled = False   # gxm.c add_mesh: a bucket wholly beyond one side of the view, left out at main
         self.im_list = None   # Im triangle list: (indices, clip-space positions, target size, per-vertex colours) for drop_unseen
@@ -1542,6 +1542,27 @@ DEPTH_SLACK = 1e-5 / 2  # gxm.c DEPTH_SLACK, in clip z; the triangles hold windo
 DEPTH_READS = 32
 
 
+READS = 8
+READS_GAP = 4096
+
+
+def reads_add(boxes, box):
+    """cover.h gxm_reads_add: the set of tile boxes with one more pixel box."""
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return boxes
+    area = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    at = (box[0] // 32 * 32, box[1] // 32 * 32, -(-box[2] // 32) * 32, -(-box[3] // 32) * 32)
+    boxes = list(boxes)
+    while boxes:
+        grown, k = min((area(box_union(at, b)) - area(at) - area(b), k) for k, b in enumerate(boxes))
+        if grown > READS_GAP and len(boxes) < READS:
+            break
+        at = box_union(at, boxes[k])
+        boxes[k] = boxes[-1]
+        boxes.pop()
+    return boxes + [at]
+
+
 def depth_reads(cap):
     """gxm.c depth_reads: walking each target backwards, a draw that tests and writes depth at one depth z (an Im2D draw whose triangles
     are flat) drops its write when no later draw up to a depth clear tests a fragment farther than z on its pixels; a mesh or Im3D draw
@@ -1707,9 +1728,9 @@ def alpha_reads(cap):
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
     rectangles drawn since the last read that together hold the box (rect_pixels, boxes_cover), rewrite it all; a DATE draw, or an Im draw
     blended by Ad other than a stamp's layer, reads its box; a feedback draw or a mesh draw blended by Ad the whole target. A draw
-    writing alpha alone that no stamp's layer reads gets that box (alpha_read); a stamp's layer learns whether it is empty (alpha_rewritten):
+    writing alpha alone that no stamp's layer reads gets it as tile boxes (alpha_read, reads_add); a stamp's layer learns whether it is empty (alpha_rewritten):
     a cut layer then leaves out its alpha redraw."""
-    ahead = {t: [(0, 0) + size, {}, []] for t, size in cap.targets.items()}
+    ahead = {t: [(0, 0) + size, {}, [], reads_add([], (0, 0) + size)] for t, size in cap.targets.items()}
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
         a = ahead[d.target]
@@ -1742,7 +1763,7 @@ def alpha_reads(cap):
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
                 and not d.cut and not stamp:
-            d.alpha_read = a[0]
+            d.alpha_read = a[3]
         rewrites = d.kind == CLEAR and d.mask_all
         for missing, ends in corner_triangles(d, (w, h)):
             if rewrites:
@@ -1754,11 +1775,11 @@ def alpha_reads(cap):
             a[2].append(rect)
             rewrites = boxes_cover(a[2], a[0])
         if rewrites:
-            a[0], a[1], a[2] = (0, 0, 0, 0), {}, []
+            a[0], a[1], a[2], a[3] = (0, 0, 0, 0), {}, [], []
         if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp and not d.feedback):
-            a[0] = box_union(a[0], d.box)
+            a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
         elif d.feedback or (d.blend in (5, 6, 7) and not d.after_stamp):
-            a[0] = (0, 0, w, h)
+            a[0], a[3] = (0, 0, w, h), reads_add(a[3], (0, 0, w, h))
         else:
             continue
         a[1], a[2] = {}, []
@@ -2343,13 +2364,13 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         blend = 0 if bench.get("no_blend") else d.blend
         depth_test, dw = (0, 0) if bench.get("no_depth") else (d.depthTest, depth_write)
         if cutting and d.alpha_read is not None:
-            # gxm.c draw_pass: drawn only over the pixels whose alpha is read, through a region clip of whole 32 x 32 tiles
-            x0, y0, x1, y1 = d.alpha_read
-            if x1 <= x0 or y1 <= y0:
-                continue
+            # gxm.c draw_pass: drawn only over the pixels whose alpha is read, once through a region clip for each box of tiles
             w, h = cap.targets[d.target]
-            x0, y0, x1, y1 = x0 // 32 * 32, y0 // 32 * 32, min(w, -(-x1 // 32) * 32), min(h, -(-y1 // 32) * 32)
-            d = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
+            for x0, y0, x1, y1 in d.alpha_read:
+                x1, y1 = min(w, x1), min(h, y1)
+                clipped = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
+                out.append(Pass(clipped, program, blend, depth_test, dw, features=features))
+            continue
         elif fusing and d.fused and d.mask_alpha:
             # gxm.c draw_pass: a fused pair's stamp draws nothing of its own; a cut one marks its support polygon in the stencil first,
             # except in a fused haze group, whose pairs draw_haze draws whole

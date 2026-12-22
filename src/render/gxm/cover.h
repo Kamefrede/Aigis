@@ -185,6 +185,46 @@ static inline int gxm_boxes_add(GxmBoxes *s, const uint16_t box[4], const uint16
     return gxm_boxes_check((const uint16_t (*)[4])s->box, s->count, of, &s->state, s->missed);
 }
 
+/* The boxes a draw is drawn over, one draw through a region clip each (gxm_reads_add): whole tiles, as the clip takes them. Two become the
+ * box holding both when that adds at most GXM_READS_GAP pixels: a draw costs what shading some thousand pixels does, and render-thread time. */
+#define GXM_READS 8
+#define GXM_READS_TILE 32
+#define GXM_READS_GAP 4096
+typedef struct {
+    uint16_t box[GXM_READS][4];
+    uint8_t count;
+} GxmReads;
+
+/* Adds a pixel box (x0, y0, x1, y1, ends exclusive; an empty one adds nothing) to the set, whose boxes then hold every pixel added. A box
+ * may pass the target's end by less than a tile. A full set joins the two that grow least. */
+static inline void gxm_reads_add(GxmReads *r, const uint16_t box[4])
+{
+    if (box[2] <= box[0] || box[3] <= box[1]) return;
+    int at[4];
+    for (int k = 0; k < 2; k++) {
+        at[k] = box[k] & ~(GXM_READS_TILE - 1);
+        at[k + 2] = (box[k + 2] + GXM_READS_TILE - 1) & ~(GXM_READS_TILE - 1);
+    }
+    while (r->count > 0) {
+        unsigned nearest = 0;
+        int least = 0, joined[4] = {0};
+        for (unsigned i = 0; i < r->count; i++) {
+            const uint16_t *b = r->box[i];
+            const int both[4] = {at[0] < b[0] ? at[0] : b[0], at[1] < b[1] ? at[1] : b[1], at[2] > b[2] ? at[2] : b[2], at[3] > b[3] ? at[3] : b[3]};
+            const int grown = (both[2] - both[0]) * (both[3] - both[1]) - (at[2] - at[0]) * (at[3] - at[1]) - (b[2] - b[0]) * (b[3] - b[1]);
+            if (i > 0 && grown >= least) continue;
+            nearest = i;
+            least = grown;
+            memcpy(joined, both, sizeof joined);
+        }
+        if (least > GXM_READS_GAP && r->count < GXM_READS) break;
+        memcpy(at, joined, sizeof at);
+        memcpy(r->box[nearest], r->box[--r->count], sizeof r->box[0]);
+    }
+    for (int k = 0; k < 4; k++) r->box[r->count][k] = (uint16_t)at[k];
+    r->count++;
+}
+
 /* 1 when every point of the box [lo, hi] in geometry space lands beyond one side plane of the view (clip x or y past w or -w), placed by
  * rows (3 x 4, geometry to world, as gxm.c's bone palette) and seen through clip (4 x 4 rows, world to clip): a triangle within it has no
  * pixel, whatever the GPU clips it against, since clipping keeps a point within the convex hull of its triangle's vertices. Each corner must

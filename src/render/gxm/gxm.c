@@ -1252,8 +1252,8 @@ typedef struct {
     uint8_t alphaUnread;    /* no later draw reads the alpha it writes before a rewrite (alpha_reads) */
     uint8_t segment;        /* the haze segment that draws it, 1 for sSegments[0]; 0: none (find_im3d_haze) */
     uint8_t alphaAlone;     /* writes alpha alone, and no stamp's layer reads it: drawn only over alphaRead (alpha_reads) */
-    uint16_t alphaRead[4];  /* alphaAlone: x0, y0, x1, y1 (ends exclusive), the pixels whose alpha a later draw reads before a draw rewrites
-                             * them all; empty (x1 <= x0) when none */
+    uint8_t alphaReads;     /* the boxes of alphaRead, 0 when no later draw reads its alpha before a draw rewrites it all */
+    uint16_t (*alphaRead)[4]; /* alphaAlone: x0, y0, x1, y1 (ends exclusive) in whole tiles, holding every pixel whose alpha one does read */
     uint16_t *seen;         /* Im: its triangles that can change a colour, when the rest write only an alpha nothing reads (drop_unseen) */
     uint32_t seenCount;     /* the indices in seen */
     uint8_t noAlpha;        /* MESH: every vertex alpha is 0, so every fragment's is (drop_unseen) */
@@ -2578,11 +2578,12 @@ static int rect_pixels(const Draw *d, uint16_t box[4])
 }
 
 /* What the draws after a point of a pass's walk read of the alpha there: the pixels some draw reads before a draw rewrites them all (a box,
- * empty when x1 <= x0); the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover together
+ * empty when x1 <= x0, and the same as boxes of tiles, which leave out what lies between two shadows); the corner triangles drawn since the last read, by missing corner (one that two corner triangles cover together
  * rewrites them all at the earlier one); and the rectangles drawn since the last read (rect_pixels: a set of them that holds the box
  * rewrites it all, gxm_boxes_add). */
 typedef struct {
     uint16_t read[4];
+    GxmReads reads;
     GxmCornerTriangle corner[4];
     uint8_t corners;
     GxmBoxes rects;
@@ -2620,14 +2621,17 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     if (!rewrites && a->rects.count < GXM_BOXES && rect_pixels(d, rect)) rewrites = gxm_boxes_add(&a->rects, rect, a->read);
     if (rewrites) {
         memset(a->read, 0, sizeof a->read);
+        a->reads.count = 0;
         a->corners = 0;
         a->rects.count = 0;
     }
     /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments), and so does an Im draw
      * blended by Ad, other than a stamp's layer (im_box); a feedback draw and a mesh draw blended by Ad wherever they land. */
-    if (d->date || (d->kind != MESH && reads_dest_alpha(d))) box_union(a->read, d->box);
-    else if (d->feedback || reads_dest_alpha(d)) memcpy(a->read, whole, sizeof whole);
-    else return;
+    const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
+    if (!readsBox && !d->feedback && !reads_dest_alpha(d)) return;
+    const uint16_t *read = readsBox ? d->box : whole;
+    box_union(a->read, read);
+    gxm_reads_add(&a->reads, read);
     a->corners = 0;
     a->rects.count = 0;
 }
@@ -2888,6 +2892,8 @@ static void alpha_reads(void)
         target_size(p, &width, &height);
         const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
         memcpy(ahead[p].read, whole, sizeof whole);
+        ahead[p].reads.count = 0;
+        gxm_reads_add(&ahead[p].reads, whole);
         ahead[p].corners = 0;
         ahead[p].rects.count = 0;
     }
@@ -2899,7 +2905,9 @@ static void alpha_reads(void)
         const int stamp = i + 1 < sDrawCount && sDraws[i + 1].afterStamp;
         if (writes_alpha_alone(d) && d->clip == CLIP_NONE && !stamp) {
             d->alphaAlone = 1;
-            memcpy(d->alphaRead, a->read, sizeof d->alphaRead);
+            d->alphaReads = a->reads.count;
+            d->alphaRead = frame_alloc(a->reads.count * sizeof *d->alphaRead);
+            memcpy(d->alphaRead, a->reads.box, a->reads.count * sizeof *d->alphaRead);
         }
         const int unread = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         d->alphaUnread = (uint8_t)unread;
@@ -3418,7 +3426,7 @@ static int read_capture(const uint8_t *data, size_t size)
         rewritten += d->clip == CLIP_LAYER && d->alphaRewritten;
         fusable += d->fused == FUSED_LAYER;
         alone += d->alphaAlone;
-        unread += d->alphaAlone && (d->alphaRead[2] <= d->alphaRead[0] || d->alphaRead[3] <= d->alphaRead[1]);
+        unread += d->alphaAlone && d->alphaReads == 0;
         thinned += d->seen != NULL;
         if (d->seen != NULL) dropped += triangle_count(d->primitive, d->indexCount) - d->seenCount / 3u;
         cut += d->cellRuns != 0;
@@ -5463,17 +5471,16 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 continue;
             }
             if (d->alphaAlone && everyDraw) {
-                const uint16_t *box = d->alphaRead;
-                if (box[2] <= box[0] || box[3] <= box[1]) continue;
-                /* The region clip works in whole tiles: the box widened to them, so no rounding of its edges can drop a pixel it holds
-                 * (Vita3K rounds an inclusive end on a tile edge down to the tile before). */
+                if (d->alphaReads == 0) continue;
+                /* The region clip works in whole tiles, as the boxes are: no rounding of their edges can drop a pixel they hold (Vita3K
+                 * rounds an inclusive end on a tile edge down to the tile before). Where two boxes meet, the same alpha is written twice. */
                 unsigned width, height;
                 target_size(pass, &width, &height);
-                const unsigned x1 = (box[2] + SCE_GXM_TILE_SIZEX - 1u) & ~(SCE_GXM_TILE_SIZEX - 1u);
-                const unsigned y1 = (box[3] + SCE_GXM_TILE_SIZEY - 1u) & ~(SCE_GXM_TILE_SIZEY - 1u);
-                gxm_want_clip(&sState, box[0] & ~(SCE_GXM_TILE_SIZEX - 1u), box[1] & ~(SCE_GXM_TILE_SIZEY - 1u),
-                                    (x1 < width ? x1 : width) - 1u, (y1 < height ? y1 : height) - 1u);
-                issue(d, 0, idx);
+                for (unsigned r = 0; r < d->alphaReads; r++) {
+                    const uint16_t *box = d->alphaRead[r];
+                    gxm_want_clip(&sState, box[0], box[1], (box[2] < width ? box[2] : width) - 1u, (box[3] < height ? box[3] : height) - 1u);
+                    issue(d, 0, idx);
+                }
                 gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
                 continue;
             }
