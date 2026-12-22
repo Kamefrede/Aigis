@@ -116,8 +116,10 @@ int main(void)
 #endif
             kind[t] = gxm_pair_class(FB_ONLY_AT_95, range, material);
         }
-        GxmPairHides hides = gxm_pair_hides(index, triangles, &pos[0][0]);
-        assert(hides.triangles == triangles);
+        GxmPairHides hides = gxm_pair_hides_begin(index, triangles, &pos[0][0]);
+        uint32_t compared = 0, steps = 0;
+        while (hides.made < hides.triangles) compared += gxm_pair_hides_more(&hides, index, &pos[0][0], 1u + (uint32_t)below(60)), steps++;
+        assert(hides.triangles == triangles && compared == triangles * (triangles - 1u) / 2u && steps >= 1u);
 #if BROKEN == 3
         memset(hides.clear, 0xff, triangles * GXM_PAIR_FACTS * hides.words * sizeof *hides.clear); /* nothing hides anything */
 #elif BROKEN == 4

@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "alphatest.h"
+#include "cover.h"
 
 #define GXM_SUPPORT_MAX 64
 /* A hull covering more of the texture than this keeps too little out to pay for its stencil draw. */
@@ -216,7 +217,7 @@ static inline int gxm_support_map(int texW, int texH, const float (*screen)[2], 
         for (int k = 0; k < 3; k++) {
             const float *p = screen[corner[t][k]], *q = uv[corner[t][k]];
             if (q[0] < uLow || q[0] > uHigh || q[1] < vLow || q[1] > vHigh) return 0;
-            stray = fmaxf(stray, fabsf(x0 + xu * q[0] + xv * q[1] - p[0]) + fabsf(y0 + yu * q[0] + yv * q[1] - p[1]));
+            stray = gxm_maxf(stray, fabsf(x0 + xu * q[0] + xv * q[1] - p[0]) + fabsf(y0 + yu * q[0] + yv * q[1] - p[1]));
         }
     if (stray > 1.0f) return 0;
     /* A disc of radius `grow` pixels spans m * |grad u| <= m * (|du/dx| + |du/dy|) in u, likewise in v; the UV gradients are the map's

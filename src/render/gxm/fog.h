@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "cover.h"
+
 /* The most levels a mesh's pixel may move. */
 #define GXM_FOG_BEND_MOST 1.0f
 
@@ -19,7 +21,7 @@ typedef struct {
     float least[3];
 } GxmFogBend;
 
-static inline float gxm_fog_range(float a, float b, float c) { return fmaxf(a, fmaxf(b, c)) - fminf(a, fminf(b, c)); }
+static inline float gxm_fog_range(float a, float b, float c) { return gxm_maxf(a, gxm_maxf(b, c)) - gxm_minf(a, gxm_minf(b, c)); }
 
 /* normals and prelit may be NULL: the geometry is not lit, or has no colour of its own. */
 static inline GxmFogBend gxm_fog_bend(const uint16_t *indices, uint32_t triangles, const float *positions, const float *normals, const uint8_t *prelit)
@@ -32,12 +34,12 @@ static inline GxmFogBend gxm_fog_bend(const uint16_t *indices, uint32_t triangle
         float extent[3], unit[3][3] = {{0}}, colour = 0.0f;
         for (int a = 0; a < 3; a++) {
             extent[a] = gxm_fog_range(positions[v[0] * 3u + a], positions[v[1] * 3u + a], positions[v[2] * 3u + a]);
-            b.extent[a] = fmaxf(b.extent[a], extent[a]);
+            b.extent[a] = gxm_maxf(b.extent[a], extent[a]);
         }
         for (int c = 0; prelit != NULL && c < 3; c++) {
             const float p[3] = {prelit[v[0] * 4u + c] / 255.0f, prelit[v[1] * 4u + c] / 255.0f, prelit[v[2] * 4u + c] / 255.0f};
-            colour = fmaxf(colour, gxm_fog_range(p[0], p[1], p[2]));
-            b.least[c] = fminf(b.least[c], fminf(p[0], fminf(p[1], p[2])));
+            colour = gxm_maxf(colour, gxm_fog_range(p[0], p[1], p[2]));
+            b.least[c] = gxm_minf(b.least[c], gxm_minf(p[0], gxm_minf(p[1], p[2])));
         }
         for (int k = 0; normals != NULL && k < 3; k++) {
             const float *n = normals + v[k] * 3u;
@@ -46,8 +48,8 @@ static inline GxmFogBend gxm_fog_bend(const uint16_t *indices, uint32_t triangle
             for (int i = 0; i < 3; i++) unit[k][i] = n[i] * scale;
         }
         for (int a = 0; a < 3; a++) {
-            b.colour[a] = fmaxf(b.colour[a], colour * extent[a]);
-            for (int i = 0; i < 3; i++) b.normal[i][a] = fmaxf(b.normal[i][a], gxm_fog_range(unit[0][i], unit[1][i], unit[2][i]) * extent[a]);
+            b.colour[a] = gxm_maxf(b.colour[a], colour * extent[a]);
+            for (int i = 0; i < 3; i++) b.normal[i][a] = gxm_maxf(b.normal[i][a], gxm_fog_range(unit[0][i], unit[1][i], unit[2][i]) * extent[a]);
         }
     }
     return b;
@@ -91,9 +93,9 @@ static inline float gxm_fog_bend_levels(const GxmFogBend *b, const float rows[12
             change = prelit;
             for (int l = 0; l < 2; l++)
                 if (light[8 + l * 8 + c] > 0.0f) change += light[8 + l * 8 + c] * facing[l];
-            change = fminf(change, reach * fmaxf(1.0f - (b->least[c] + light[c]), 0.0f)); /* what the light can still add */
+            change = gxm_minf(change, reach * gxm_maxf(1.0f - (b->least[c] + light[c]), 0.0f)); /* what the light can still add */
         }
-        most = fmaxf(most, material[c] * change);
+        most = gxm_maxf(most, material[c] * change);
     }
     return most * (255.0f / 4.0f) * 1.01f;
 }

@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "cover.h"
+
 #define GXM_MAPBOX_TILE 32 /* the region clip works in whole tiles */
 
 typedef struct { float pos[4], uv[2]; } GxmMapPoint;
@@ -53,7 +55,7 @@ static inline void gxm_map_box(const GxmMapPoint triangle[3], unsigned width, un
             return;
         }
         for (int k = 0; k < 2; k++) {
-            const float lo = fminf(fmaxf(floorf(at[k]) - 1.0f, 0.0f), size[k]), hi = fminf(fmaxf(ceilf(at[k]) + 1.0f, 0.0f), size[k]);
+            const float lo = gxm_minf(gxm_maxf(gxm_floorf(at[k]) - 1.0f, 0.0f), size[k]), hi = gxm_minf(gxm_maxf(gxm_ceilf(at[k]) + 1.0f, 0.0f), size[k]);
             const unsigned first = (unsigned)lo & ~(GXM_MAPBOX_TILE - 1u), end = ((unsigned)hi + GXM_MAPBOX_TILE - 1u) & ~(GXM_MAPBOX_TILE - 1u);
             if (first < box[k]) box[k] = (uint16_t)first;
             if (end > box[k + 2]) box[k + 2] = (uint16_t)end;

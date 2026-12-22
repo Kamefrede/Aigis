@@ -1485,6 +1485,7 @@ static uint16_t sNamedBoneCount[MAX_ASSETS];
 typedef struct {
     uint32_t test1, texture, wraps, moved, triangles;
     uint32_t remakes; /* since its first draw: its texture is animated past PAIR_REMAKES, and its halves stay whole */
+    uint32_t ranged;  /* the triangles whose `range` is known */
     GxmPairHides hides; /* a rigid geometry's */
     uint16_t *index;
     uint8_t (*range)[4]; /* the least and the most texel alpha of each, then vertex alpha */
@@ -2243,7 +2244,7 @@ static void full_box(Draw *d)
 static uint16_t box_edge(float ndc, float size, float out)
 {
     const float pixel = size * 0.5f * (1.0f + gxm_minf(gxm_maxf(ndc, -2.0f), 2.0f));
-    const float edge = out < 0.0f ? floorf(pixel) - 1.0f : ceilf(pixel) + 1.0f;
+    const float edge = out < 0.0f ? gxm_floorf(pixel) - 1.0f : gxm_ceilf(pixel) + 1.0f;
     return (uint16_t)gxm_minf(gxm_maxf(edge, 0.0f), size);
 }
 
@@ -3098,8 +3099,8 @@ static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4
         float n[3] = {0.0f, 0.0f, 0.0f}, facing[2];
         for (int i = 0; i < 3 && h->normalBytes != 0; i++)
             for (int k = 0; k < 3; k++) n[i] += d->bones[i * 4 + k] * g->normals[v * 3u + (uint32_t)k];
-        const float unit = 1.0f / sqrtf(fmaxf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2], 1e-12f));
-        for (int l = 0; l < 2; l++) facing[l] = fmaxf(-(n[0] * u[20 + l * 8] + n[1] * u[21 + l * 8] + n[2] * u[22 + l * 8]) * unit, 0.0f);
+        const float unit = 1.0f / sqrtf(gxm_maxf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2], 1e-12f));
+        for (int l = 0; l < 2; l++) facing[l] = gxm_maxf(-(n[0] * u[20 + l * 8] + n[1] * u[21 + l * 8] + n[2] * u[22 + l * 8]) * unit, 0.0f);
         for (int c = 0; c < 3; c++) colour[c] = gxm_minf(colour[c] + u[16 + c] + u[24 + c] * facing[0] + u[32 + c] * facing[1], 1.0f);
     }
     for (int c = 0; c < 4; c++) {
@@ -3144,7 +3145,7 @@ static uint32_t bent_corners(const Draw *d, ImVertex **corners)
         ImVertex v[3];
         for (int k = 0; k < 3; k++) v[k] = mesh_corner(d, g, clip, index[t * 3u + (uint32_t)k]);
         const int made = gxm_gouraud_near(&v[0], &v[1], &v[2], out + count);
-        for (int k = 0; k < made; k += 3) bend = fmaxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
+        for (int k = 0; k < made; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
         count += (uint32_t)made;
     }
     if (bend <= GXM_GOURAUD_BEND_MOST) return 0;
@@ -3775,14 +3776,43 @@ static int asset_claim(uint32_t index)
     return slot;
 }
 
-/* What a frame may spend on new buckets' pairs: the hides of 256 triangles are 32,640 comparisons, about 6 ms of the render thread, so an area
- * entry spreads them, one bucket at least a frame, and the others draw their two halves meanwhile. */
-#define PAIR_COMPARISONS 8192u
+/* What a frame of the game may spend on new buckets' pairs, in comparisons of two triangles (some 150 instructions each) or 16 texels read: an
+ * area entry brings many buckets at once, and their triangles' facts would cost it 20 M instructions. The buckets take turns, and one not
+ * done yet draws its two halves. */
+#define PAIR_WORK 4096u
 #define PAIR_REMAKES 8u
-static uint32_t sPairComparisons;
+static uint32_t sPairWork; /* left to this frame */
 
-/* The draw's triangles, their classes and what hides what (testpair.h), made at its bucket's first two-pass draw and again when its texture
- * or test changes. NULL: no memory, or not this frame. */
+/* The next triangles' texel and vertex alphas, while the frame has work left. */
+static void test_pair_ranges(TestPair *p, const Draw *d, const Geometry *g)
+{
+    const int slot = textured(&d->texture) ? asset_slot(d->cutTexture) : -1;
+    const uint8_t *alpha = d->textureOpaque || p->moved || slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || g->head->uvBytes == 0 ? NULL : alpha_plane(slot);
+    const int w = (int)sceGxmTextureGetWidth(&d->texture), h = (int)sceGxmTextureGetHeight(&d->texture);
+    for (; p->ranged < p->triangles && sPairWork != 0; p->ranged++) {
+        uint8_t *range = p->range[p->ranged];
+        range[0] = d->textureOpaque ? 255 : 0; /* a texel it knows nothing of */
+        range[1] = range[2] = 255;
+        range[3] = 0;
+        int inside = 1;
+        const float *uv[3] = {NULL, NULL, NULL};
+        for (uint32_t c = 0; c < 3; c++) {
+            const uint32_t v = p->index[p->ranged * 3u + c];
+            const uint8_t a = g->head->prelitBytes != 0 ? g->prelit[v * 4u + 3u] : 255;
+            if (a < range[2]) range[2] = a;
+            if (a > range[3]) range[3] = a;
+            if (alpha == NULL) continue;
+            uv[c] = g->uv + v * 2u;
+            inside &= uv[c][0] >= 0.0f && uv[c][0] <= 1.0f && uv[c][1] >= 0.0f && uv[c][1] <= 1.0f;
+        }
+        uint32_t work = 1;
+        if (alpha != NULL && (p->wraps || inside)) work += gxm_pair_texels(alpha, w, h, uv[0], uv[1], uv[2], range) / 16u;
+        sPairWork -= work < sPairWork ? work : sPairWork;
+    }
+}
+
+/* The draw's triangles, their classes and what hides what (testpair.h), made from its bucket's first two-pass draw on and again when its
+ * texture or test changes. NULL: no memory, or not done yet. */
 static TestPair *test_pair(const Draw *d)
 {
     static const float asRecorded[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
@@ -3792,60 +3822,43 @@ static TestPair *test_pair(const Draw *d)
     const uint32_t triangles = d->indexCount / 3u;
     const uint32_t wraps = sceGxmTextureGetUAddrMode(&d->texture) == SCE_GXM_TEXTURE_ADDR_REPEAT && sceGxmTextureGetVAddrMode(&d->texture) == SCE_GXM_TEXTURE_ADDR_REPEAT;
     TestPair *p = b->pair;
-    if (p != NULL && p->test1 == d->test1 && p->texture == d->cutTexture && p->wraps == wraps && p->moved == moved && p->triangles == triangles)
-        return p;
-    const uint32_t remakes = p == NULL ? 0u : p->remakes + 1u, comparisons = triangles + (triangles <= GXM_PAIR_TRIANGLES ? triangles * triangles / 2u : 0u);
-    if (remakes > PAIR_REMAKES || (sLive && sPairComparisons != 0 && sPairComparisons + comparisons > PAIR_COMPARISONS)) return NULL;
-    sPairComparisons += comparisons;
-    test_pair_free(p);
-    b->pair = p = calloc(1, sizeof *p);
-    if (p == NULL) return NULL;
-    p->remakes = remakes;
-    p->test1 = d->test1;
-    p->texture = d->cutTexture;
-    p->wraps = wraps;
-    p->moved = moved;
-    p->triangles = triangles;
-    p->index = malloc(triangles * 3u * sizeof *p->index);
-    p->range = malloc(triangles * sizeof *p->range);
-    p->kind = malloc(triangles);
-    p->material = -1.0f;
-    if (p->index == NULL || p->range == NULL || p->kind == NULL) {
+    if (p == NULL || p->test1 != d->test1 || p->texture != d->cutTexture || p->wraps != wraps || p->moved != moved || p->triangles != triangles) {
+        const uint32_t remakes = p == NULL ? 0u : p->remakes + 1u;
+        if (remakes > PAIR_REMAKES || sPairWork == 0) return NULL;
         test_pair_free(p);
-        return b->pair = NULL;
-    }
-    memcpy(p->index, d->indices, triangles * 3u * sizeof *p->index);
-    if (g->head->boneCount == 0) p->hides = gxm_pair_hides(p->index, triangles, g->positions);
-
-    const int bare = !textured(&d->texture), slot = bare ? -1 : asset_slot(d->cutTexture);
-    const uint8_t *alpha = d->textureOpaque || moved || slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || g->head->uvBytes == 0 ? NULL : alpha_plane(slot);
-    const int w = (int)sceGxmTextureGetWidth(&d->texture), h = (int)sceGxmTextureGetHeight(&d->texture);
-    for (uint32_t t = 0; t < triangles; t++) {
-        uint8_t *range = p->range[t];
-        range[0] = d->textureOpaque ? 255 : 0; /* a texel it knows nothing of */
-        range[1] = range[2] = 255;
-        range[3] = 0;
-        int inside = 1;
-        const float *uv[3] = {NULL, NULL, NULL};
-        for (uint32_t c = 0; c < 3; c++) {
-            const uint32_t v = p->index[t * 3u + c];
-            const uint8_t a = g->head->prelitBytes != 0 ? g->prelit[v * 4u + 3u] : 255;
-            if (a < range[2]) range[2] = a;
-            if (a > range[3]) range[3] = a;
-            if (alpha == NULL) continue;
-            uv[c] = g->uv + v * 2u;
-            inside &= uv[c][0] >= 0.0f && uv[c][0] <= 1.0f && uv[c][1] >= 0.0f && uv[c][1] <= 1.0f;
+        b->pair = p = calloc(1, sizeof *p);
+        if (p == NULL) return NULL;
+        p->remakes = remakes;
+        p->test1 = d->test1;
+        p->texture = d->cutTexture;
+        p->wraps = wraps;
+        p->moved = moved;
+        p->triangles = triangles;
+        p->index = malloc(triangles * 3u * sizeof *p->index);
+        p->range = malloc(triangles * sizeof *p->range);
+        p->kind = malloc(triangles);
+        p->material = -1.0f;
+        if (p->index == NULL || p->range == NULL || p->kind == NULL) {
+            test_pair_free(p);
+            return b->pair = NULL;
         }
-        if (alpha != NULL && (wraps || inside)) gxm_pair_texels(alpha, w, h, uv[0], uv[1], uv[2], range);
+        memcpy(p->index, d->indices, triangles * 3u * sizeof *p->index);
+        if (g->head->boneCount == 0) p->hides = gxm_pair_hides_begin(p->index, triangles, g->positions);
+        sPairWork -= triangles < sPairWork ? triangles : sPairWork;
     }
-    return p;
+    if (p->ranged < triangles) test_pair_ranges(p, d, g);
+    if (p->hides.made < p->hides.triangles && sPairWork != 0) {
+        const uint32_t compared = gxm_pair_hides_more(&p->hides, p->index, g->positions, sPairWork);
+        sPairWork -= compared < sPairWork ? compared : sPairWork;
+    }
+    return p->ranged == triangles && p->hides.made == p->hides.triangles ? p : NULL;
 }
 
 /* Draws each mesh of a two-pass test whose failing half writes colour alone by its triangles' groups (testpair.h), where they are few. */
 static unsigned test_pairs(void)
 {
     unsigned taken = 0;
-    sPairComparisons = 0;
+    sPairWork = sLive ? PAIR_WORK : UINT32_MAX; /* a capture's one reading makes them all */
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         if (d->kind != MESH || d->testMode != ALPHA_TEST_TWO_PASS || d->failRgbOnly || d->date || d->rays || d->heapIndices || !d->depthTest || !d->depthWrite)
@@ -5579,7 +5592,7 @@ static float haze_area(const Draw *d, float *fine, int fineScale)
         const float m00 = (ex * tv - fx * sv) / texels, m01 = (fx * su - ex * tu) / texels;
         const float m10 = (ey * tv - fy * sv) / texels, m11 = (fy * su - ey * tu) / texels;
         const float squares = m00 * m00 + m01 * m01 + m10 * m10 + m11 * m11, scale = fabsf(m00 * m11 - m01 * m10);
-        const float largest = sqrtf((squares + sqrtf(fmaxf(0.0f, squares * squares - 4.0f * scale * scale))) * 0.5f);
+        const float largest = sqrtf((squares + sqrtf(gxm_maxf(0.0f, squares * squares - 4.0f * scale * scale))) * 0.5f);
         if (largest == 0.0f || scale / largest < (float)fineScale) *fine += area;
     }
     return all;
@@ -5617,7 +5630,7 @@ static int find_fused_haze(void)
                 const float *p = v[layer->indices[k]].pos;
                 if (!(p[3] > 0.0f)) continue;
                 const float x = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH, y = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
-                box[0] = fminf(box[0], x), box[1] = fminf(box[1], y), box[2] = fmaxf(box[2], x), box[3] = fmaxf(box[3], y);
+                box[0] = gxm_minf(box[0], x), box[1] = gxm_minf(box[1], y), box[2] = gxm_maxf(box[2], x), box[3] = gxm_maxf(box[3], y);
             }
             i++;
             continue;
@@ -6289,8 +6302,8 @@ static void haze_slot(unsigned segment, SceSize *used)
 /* sHazeBox in clip space, grown by grow pixels: x0, y0 (bottom), x1, y1 (top). */
 static void haze_box_clip(int grow, float out[4])
 {
-    const float x0 = fmaxf(0.0f, (float)sHazeBox[0] - (float)grow), y0 = fmaxf(0.0f, (float)sHazeBox[1] - (float)grow);
-    const float x1 = fminf((float)WIDTH, (float)sHazeBox[2] + (float)grow), y1 = fminf((float)HEIGHT, (float)sHazeBox[3] + (float)grow);
+    const float x0 = gxm_maxf(0.0f, (float)sHazeBox[0] - (float)grow), y0 = gxm_maxf(0.0f, (float)sHazeBox[1] - (float)grow);
+    const float x1 = gxm_minf((float)WIDTH, (float)sHazeBox[2] + (float)grow), y1 = gxm_minf((float)HEIGHT, (float)sHazeBox[3] + (float)grow);
     out[0] = x0 / (float)WIDTH * 2.0f - 1.0f, out[2] = x1 / (float)WIDTH * 2.0f - 1.0f;
     out[1] = 1.0f - y1 / (float)HEIGHT * 2.0f, out[3] = 1.0f - y0 / (float)HEIGHT * 2.0f;
 }

@@ -28,8 +28,8 @@ static inline GxmReach gxm_reach(const GxmImVertex *v, uint32_t count, float wid
     }
     /* the first centre at or past the low edge, the first past the high one */
     const float low = GXM_JOIN_ROUNDING + 0.5f, high = 0.5f - GXM_JOIN_ROUNDING;
-    x0 = ceilf((x0 + 1.0f) * 0.5f * width - low), x1 = floorf((x1 + 1.0f) * 0.5f * width - high) + 1.0f;
-    y0 = ceilf((y0 + 1.0f) * 0.5f * height - low), y1 = floorf((y1 + 1.0f) * 0.5f * height - high) + 1.0f;
+    x0 = gxm_ceilf((x0 + 1.0f) * 0.5f * width - low), x1 = gxm_floorf((x1 + 1.0f) * 0.5f * width - high) + 1.0f;
+    y0 = gxm_ceilf((y0 + 1.0f) * 0.5f * height - low), y1 = gxm_floorf((y1 + 1.0f) * 0.5f * height - high) + 1.0f;
     if (x0 > r.x0) r.x0 = x0;
     if (y0 > r.y0) r.y0 = y0;
     if (x1 < r.x1) r.x1 = x1;

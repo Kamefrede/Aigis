@@ -18,7 +18,7 @@ check() {
     local dir="$work/$1" name from to
     IFS=@ read -r name from to <<<"$2"
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
-    cp src/render/gxm/mapbox.h "$dir/src/render/gxm/"
+    cp src/render/gxm/{mapbox,cover}.h "$dir/src/render/gxm/"
     cp tools/p3/tests/gxm_mapbox_test.c "$dir/tools/p3/tests/"
     FROM=$from TO=$to python3 - "$dir/src/render/gxm/mapbox.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
 import os, sys

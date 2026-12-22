@@ -32,7 +32,7 @@ check() {
     IFS=@ read -r -d '' name from to <<<"$2" || true
     to=${to%$'\n'}
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
-    cp src/render/gxm/fog.h "$dir/src/render/gxm/"
+    cp src/render/gxm/{fog,cover}.h "$dir/src/render/gxm/"
     cp tools/p3/tests/gxm_fog_test.c "$dir/tools/p3/tests/"
     FROM=$from TO=$to python3 - "$dir/src/render/gxm/fog.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
 import os, sys

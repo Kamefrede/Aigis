@@ -51,9 +51,9 @@ static inline float gxm_gouraud_bend(const GxmImVertex *a, const GxmImVertex *b,
     for (int k = 0; k < 3; k++) {
         const GxmImVertex *p = corner[k], *q = corner[k + 1];
         float range = 0.0f;
-        for (int i = 0; i < 4; i++) range = fmaxf(range, fabsf(p->col[i] - q->col[i]));
+        for (int i = 0; i < 4; i++) range = gxm_maxf(range, fabsf(p->col[i] - q->col[i]));
         if (range * 255.0f <= most) continue;
-        most = fmaxf(most, 255.0f * range * gxm_gouraud_share(fminf(p->pos[3], q->pos[3]), fmaxf(p->pos[3], q->pos[3])));
+        most = gxm_maxf(most, 255.0f * range * gxm_gouraud_share(gxm_minf(p->pos[3], q->pos[3]), gxm_maxf(p->pos[3], q->pos[3])));
     }
     return most;
 }
@@ -105,7 +105,7 @@ static inline float gxm_gouraud_ray_far(const float w[4], int rising, float s, f
 {
     float share[4] = {0}; /* of each corner, in the ray's own plane */
     if (rising) {
-        share[0] = 1.0f - fmaxf(s, t), share[3] = fminf(s, t);
+        share[0] = 1.0f - gxm_maxf(s, t), share[3] = gxm_minf(s, t);
         share[s >= t ? 1 : 2] = fabsf(s - t);
     } else {
         const float past = s + t - 1.0f;
@@ -139,7 +139,7 @@ static inline int gxm_gouraud_ray_cut(const float *a, const float *b, const floa
         const int other = (alone + 1 + k) % 3;
         /* from the end above the diagonal, so that both triangles at a side cut it at one point */
         const float *high = side[alone] > 0.0f ? p : corner[other], *low = side[alone] > 0.0f ? corner[other] : p;
-        const float above = fmaxf(side[alone], side[other]), below = fminf(side[alone], side[other]), t = above / (above - below);
+        const float above = gxm_maxf(side[alone], side[other]), below = gxm_minf(side[alone], side[other]), t = above / (above - below);
         for (int i = 0; i < 2; i++) cut[k][i] = high[i] + t * (low[i] - high[i]);
     }
     const float *q = corner[(alone + 1) % 3], *r = corner[(alone + 2) % 3];

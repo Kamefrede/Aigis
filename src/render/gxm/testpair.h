@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "alphatest.h"
+#include "cover.h"
 
 #define GXM_PAIR_TRIANGLES 256u /* the most a bucket has for its pairs to be kept: 32 KB of bits */
 #define GXM_PAIR_WORDS (GXM_PAIR_TRIANGLES / 32u)
@@ -32,6 +33,8 @@ enum { GXM_PAIR_NEAR_FRONT, GXM_PAIR_NEAR_BACK, GXM_PAIR_FAR_FRONT, GXM_PAIR_FAR
 
 typedef struct {
     uint32_t triangles, words;
+    uint32_t made; /* the triangles whose facts are known: `triangles` when done (gxm_pair_hides_more) */
+    float flat;    /* how far off a plane a corner still lies on it */
     float (*plane)[4]; /* per triangle, its normal and offset; a normal of 0 has no area */
     uint32_t *clear;   /* per later triangle, per fact, a bit for each earlier one it shows cannot hide it */
 } GxmPairHides;
@@ -41,18 +44,18 @@ typedef struct {
     uint8_t kind;
 } GxmPairGroup;
 
-/* The least and the most texel alpha a sample at uv within the box of three corners can read, wrapped, filtered or not. */
-static inline void gxm_pair_texels(const uint8_t *alpha, int w, int h, const float *a, const float *b, const float *c, uint8_t range[2])
+/* The least and the most texel alpha a sample at uv within the box of three corners can read, wrapped, filtered or not. Returns the texels read. */
+static inline uint32_t gxm_pair_texels(const uint8_t *alpha, int w, int h, const float *a, const float *b, const float *c, uint8_t range[2])
 {
     const float *uv[3] = {a, b, c};
     const int size[2] = {w, h};
     int from[2], count[2];
     for (int k = 0; k < 2; k++) {
-        const float lo = fminf(uv[0][k], fminf(uv[1][k], uv[2][k])) * (float)size[k], hi = fmaxf(uv[0][k], fmaxf(uv[1][k], uv[2][k])) * (float)size[k];
+        const float lo = gxm_minf(uv[0][k], gxm_minf(uv[1][k], uv[2][k])) * (float)size[k], hi = gxm_maxf(uv[0][k], gxm_maxf(uv[1][k], uv[2][k])) * (float)size[k];
         from[k] = 0;
         count[k] = size[k];
         if (!(lo > -1e6f && hi < 1e6f) || hi - lo > (float)size[k]) continue;
-        const int first = (int)floorf(lo - 0.5625f), last = (int)floorf(hi - 0.4375f) + 1;
+        const int first = (int)gxm_floorf(lo - 0.5625f), last = (int)gxm_floorf(hi - 0.4375f) + 1;
         if (last - first + 1 >= size[k]) continue;
         from[k] = ((first % size[k]) + size[k]) % size[k];
         count[k] = last - first + 1;
@@ -66,8 +69,9 @@ static inline void gxm_pair_texels(const uint8_t *alpha, int w, int h, const flo
             if (texel < range[0]) range[0] = texel;
             if (texel > range[1]) range[1] = texel;
         }
-        if (range[0] == 0 && range[1] == 255) return;
+        if (range[0] == 0 && range[1] == 255) return (uint32_t)((y + 1) * count[0]);
     }
+    return (uint32_t)(count[0] * count[1]);
 }
 
 /* What the test does to every fragment whose texel alpha is in range[0] to range[1] and vertex alpha in range[2] to range[3], 0 to 255, its
@@ -102,9 +106,9 @@ static inline int gxm_pair_apart(const float *a[3], const float *b[3], const flo
     return 0;
 }
 
-/* The facts of a bucket's triangles in the order they are drawn; its arrays are one block at `plane`, freed with free(). triangles 0:
- * too many, or no memory. */
-static inline GxmPairHides gxm_pair_hides(const uint16_t *index, uint32_t triangles, const float *positions)
+/* The planes of a bucket's triangles in the order they are drawn, none of their facts yet; its arrays are one block at `plane`, freed with
+ * free(). triangles 0: too many, or no memory. */
+static inline GxmPairHides gxm_pair_hides_begin(const uint16_t *index, uint32_t triangles, const float *positions)
 {
     GxmPairHides h = {0};
     if (triangles == 0 || triangles > GXM_PAIR_TRIANGLES) return h;
@@ -119,11 +123,11 @@ static inline GxmPairHides gxm_pair_hides(const uint16_t *index, uint32_t triang
     memcpy(hi, lo, sizeof hi);
     for (uint32_t i = 0; i < triangles * 3u; i++)
         for (int c = 0; c < 3; c++) {
-            lo[c] = fminf(lo[c], positions[index[i] * 3u + (uint32_t)c]);
-            hi[c] = fmaxf(hi[c], positions[index[i] * 3u + (uint32_t)c]);
+            lo[c] = gxm_minf(lo[c], positions[index[i] * 3u + (uint32_t)c]);
+            hi[c] = gxm_maxf(hi[c], positions[index[i] * 3u + (uint32_t)c]);
         }
-    for (int c = 0; c < 3; c++) size = fmaxf(size, hi[c] - lo[c]);
-    const float flat = size * GXM_PAIR_FLAT;
+    for (int c = 0; c < 3; c++) size = gxm_maxf(size, hi[c] - lo[c]);
+    h.flat = size * GXM_PAIR_FLAT;
     for (uint32_t t = 0; t < triangles; t++) {
         const float *a = positions + index[t * 3u] * 3u, *b = positions + index[t * 3u + 1u] * 3u, *c = positions + index[t * 3u + 2u] * 3u;
         const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, v[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
@@ -133,27 +137,38 @@ static inline GxmPairHides gxm_pair_hides(const uint16_t *index, uint32_t triang
         for (int k = 0; k < 3; k++) h.plane[t][k] = n[k] / length;
         h.plane[t][3] = -(h.plane[t][0] * a[0] + h.plane[t][1] * a[1] + h.plane[t][2] * a[2]);
     }
-    for (uint32_t l = 1; l < triangles; l++) {
+    return h;
+}
+
+/* The facts of the next triangles against those before them, until `most` comparisons are passed; returns how many it made. A comparison is
+ * some 150 instructions and a bucket has up to 32,640, so a frame of the game makes a share of them. */
+static inline uint32_t gxm_pair_hides_more(GxmPairHides *h, const uint16_t *index, const float *positions, uint32_t most)
+{
+    const uint32_t words = h->words;
+    const float flat = h->flat;
+    uint32_t compared = 0;
+    for (; h->made < h->triangles && compared < most; h->made++) {
+        const uint32_t l = h->made;
         const float *later[3] = {positions + index[l * 3u] * 3u, positions + index[l * 3u + 1u] * 3u, positions + index[l * 3u + 2u] * 3u};
-        uint32_t *clear = h.clear + l * GXM_PAIR_FACTS * words;
-        for (uint32_t t = 0; t < l; t++) {
+        uint32_t *clear = h->clear + l * GXM_PAIR_FACTS * words;
+        for (uint32_t t = 0; t < l; t++, compared++) {
             const float *earlier[3] = {positions + index[t * 3u] * 3u, positions + index[t * 3u + 1u] * 3u, positions + index[t * 3u + 2u] * 3u};
             float least[2] = {INFINITY, INFINITY}, most[2] = {-INFINITY, -INFINITY}; /* L's corners off T's plane, T's off L's */
             for (int c = 0; c < 3; c++) {
-                const float off[2] = {gxm_pair_side(h.plane[t], later[c]), gxm_pair_side(h.plane[l], earlier[c])};
+                const float off[2] = {gxm_pair_side(h->plane[t], later[c]), gxm_pair_side(h->plane[l], earlier[c])};
                 for (int k = 0; k < 2; k++) {
-                    least[k] = fminf(least[k], off[k]);
-                    most[k] = fmaxf(most[k], off[k]);
+                    least[k] = gxm_minf(least[k], off[k]);
+                    most[k] = gxm_maxf(most[k], off[k]);
                 }
             }
             const int facts[GXM_PAIR_FACTS] = {least[0] >= -flat, most[0] <= flat, most[1] <= flat, least[1] >= -flat};
             const int coplanar = (facts[0] && facts[1]) || (facts[2] && facts[3]);
-            if (coplanar && !gxm_pair_apart(earlier, later, h.plane[t], flat)) continue;
+            if (coplanar && !gxm_pair_apart(earlier, later, h->plane[t], flat)) continue;
             for (int f = 0; f < GXM_PAIR_FACTS; f++)
                 if (facts[f]) clear[(uint32_t)f * words + t / 32u] |= 1u << (t % 32u);
         }
     }
-    return h;
+    return compared;
 }
 
 /* The eye of a clip matrix (rows x, y, z, w over a point's x, y, z, 1), where x, y and w are 0; *turn the sign of a triangle's winding on
@@ -243,14 +258,14 @@ static inline int gxm_pair_worth(const GxmPairGroup *group, uint32_t groups, con
                 at[c][0] = (v[0] / v[3] + 1.0f) * 0.5f * width;
                 at[c][1] = (1.0f - v[1] / v[3]) * 0.5f * height;
                 for (int a = 0; a < 2; a++) {
-                    lo[a] = fminf(lo[a], at[c][a]);
-                    hi[a] = fmaxf(hi[a], at[c][a]);
+                    lo[a] = gxm_minf(lo[a], at[c][a]);
+                    hi[a] = gxm_maxf(hi[a], at[c][a]);
                 }
             }
             if (behind) continue;
-            const float box = fmaxf(fminf(hi[0], width) - fmaxf(lo[0], 0.0f), 0.0f) * fmaxf(fminf(hi[1], height) - fmaxf(lo[1], 0.0f), 0.0f);
+            const float box = gxm_maxf(gxm_minf(hi[0], width) - gxm_maxf(lo[0], 0.0f), 0.0f) * gxm_maxf(gxm_minf(hi[1], height) - gxm_maxf(lo[1], 0.0f), 0.0f);
             const float whole = 0.5f * fabsf((at[1][0] - at[0][0]) * (at[2][1] - at[0][1]) - (at[2][0] - at[0][0]) * (at[1][1] - at[0][1]));
-            area += fminf(whole, box);
+            area += gxm_minf(whole, box);
             if (area >= needs) return 1;
         }
     }
