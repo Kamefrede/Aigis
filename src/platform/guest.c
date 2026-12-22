@@ -282,10 +282,22 @@ typedef struct { uint32_t addr, declared; void *fn; } FnCacheEnt;
 static FnCacheEnt fn_cache[FN_CACHE_SLOTS];
 static int fn_cache_on = 1;
 
+/* The same for p4_fn_h2g_sig: a (function, signature string) pair whose registration changed nothing in the tables since. The generated call sites pass
+ * string literals, so the string's address stands for its text. */
+typedef struct { const void *fn; const char *sig; uint32_t addr; } FnWordEnt;
+#define FN_WORD_SLOTS 256u      /* 1 << 8: fn_word_slot keeps the top 8 bits */
+static FnWordEnt fn_words[FN_WORD_SLOTS];
+
+static void fn_caches_clear(void)
+{
+    memset(fn_cache, 0, sizeof fn_cache);
+    memset(fn_words, 0, sizeof fn_words);
+}
+
 void p4_fn_cache_enable(int on)
 {
     fn_cache_on = on;
-    memset(fn_cache, 0, sizeof fn_cache);
+    fn_caches_clear();
 }
 
 static size_t hash_u32(uint32_t a) { return (size_t)((a * 2654435761u) >> 7); }
@@ -322,7 +334,7 @@ static int table_has(uint32_t addr, void *fn, uint32_t sig)
 static void fn_register(uint32_t addr, void *fn, uint32_t sig)
 {
     if (!addr || !fn) return;
-    if (!table_has(addr, fn, sig)) memset(fn_cache, 0, sizeof fn_cache);
+    if (!table_has(addr, fn, sig)) fn_caches_clear();
     if (!cap || used * 2 >= cap) {
         FnEnt *of = fwd;
         size_t ocap = cap;
@@ -405,7 +417,7 @@ void p4_fn_alias(uint32_t addr, void *fn)
         cap_aliases = ncap;
     }
     n_aliases += (size_t)alias_put(aliases, cap_aliases, fn, addr);
-    memset(fn_cache, 0, sizeof fn_cache);
+    fn_caches_clear();
 }
 
 static uint32_t alias_addr(const void *f)
@@ -509,11 +521,26 @@ uint32_t p4_fn_h2g(const void *f)
     return h;
 }
 
-uint32_t p4_fn_h2g_sig(const void *f, const char *sig)
+static FnWordEnt *fn_word_slot(const void *f, const char *sig)
+{
+    return &fn_words[(((uint32_t)(uintptr_t)f ^ ((uint32_t)(uintptr_t)sig << 13)) * 2654435761u) >> 24];
+}
+
+static __attribute__((noinline)) uint32_t fn_word_miss(const void *f, const char *sig)
 {
     uint32_t a = p4_fn_h2g(f);
-    if (a) fn_register(a, (void *)f, sig_parse(sig));
+    if (!a) return 0;
+    fn_register(a, (void *)f, sig_parse(sig));
+    /* tables due to grow do so at the next registration, which can change which address of a function with several is its word: a hit would skip that */
+    if (fn_cache_on && used * 2 < cap) *fn_word_slot(f, sig) = (FnWordEnt){f, sig, a};
     return a;
+}
+
+uint32_t p4_fn_h2g_sig(const void *f, const char *sig)
+{
+    const FnWordEnt *w = fn_word_slot(f, sig);
+    if (w->fn == f && w->sig == sig) return w->addr;
+    return fn_word_miss(f, sig);
 }
 
 /* ---- indirect calls between classes: adapters ----------------------------------------------------------------------------------
