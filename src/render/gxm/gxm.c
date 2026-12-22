@@ -29,6 +29,7 @@
 #include "im2d.h"
 #include "indices.h"
 #include "join.h"
+#include "mapbox.h"
 
 #include "png.h"
 #include "raycut.h"
@@ -1030,6 +1031,7 @@ static unsigned sLiveBuffer;
  * pass renders straight into it as its own scene (design-capture-replay section 3), with no copy. Its width and height, 0 for no surface. */
 static SceGxmColorSurface sTargetSurface[MAX_ASSETS];
 static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
+static uint8_t sTargetEdgeClear[MAX_ASSETS]; /* the draws read so far leave the target's edge texels at alpha 0 (edge_after) */
 
 static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pixels)
 {
@@ -1253,7 +1255,7 @@ typedef struct {
     uint8_t cull;        /* SceGxmCullMode */
     float fogColour[4];
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
-    uint16_t box[4];     /* DATE, and an Im draw blended by Ad (reads_dest_alpha): x0, y0, x1, y1 (ends exclusive), pixels of its target
+    uint16_t box[4];     /* DATE, a mesh on a target whose edge is clear, and an Im draw blended by Ad (reads_dest_alpha): x0, y0, x1, y1 (ends exclusive), pixels of its target
                           * holding every fragment it can draw */
     uint8_t textureOpaque; /* every texel alpha the texture can give is 1 (or no texture) */
     float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
@@ -1281,6 +1283,9 @@ typedef struct {
     uint32_t cutTexture;    /* Im, MESH: its texture's asset index, for alpha_reads to cut it */
     int geometry;           /* MESH: its geometry's slot */
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
+    uint8_t map;            /* Im3D blended by As with a clamped camera texture whose edge has alpha 0 (add_im), and no later draw reads its alpha
+                             * (alpha_reads): drawn only over mapBox */
+    uint16_t mapBox[4];     /* x0, y0, x1, y1 (ends exclusive) in whole tiles, holding every pixel with UV in 0..1; empty: no pixel */
     HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
@@ -2104,7 +2109,7 @@ static void mesh_box(Draw *d, const GxmBucketBones *b)
     clip_box(d, x[0], x[1], x[2]);
 }
 
-/* The last DATE mesh draw's palette, clip rows and box: an atomic's material draws share a palette (add_mesh), and under one camera a box.
+/* The last boxed mesh draw's palette, clip rows and box: an atomic's material draws share a palette (add_mesh), and under one camera a box.
  * Reset with the palette, per stream. */
 static const float *sBoxBones;
 static float sBoxClip[16];
@@ -2214,7 +2219,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
     uv_transform(d, mat ? mat->uv : noTransform);
-    if (d->date) {
+    const int onTarget = d->pass > 0 && d->pass < MAX_PASSES;
+    if (d->date || (onTarget && sTargetEdgeClear[sPassSlot[d->pass]] && !d->noAlpha)) {
         if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = geometry_bounds(slot, h);
         if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
             memcpy(d->box, sBoxLast, sizeof d->box);
@@ -2224,6 +2230,11 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
             memcpy(sBoxClip, d->u, sizeof sBoxClip);
             memcpy(sBoxLast, d->box, sizeof sBoxLast);
         }
+    }
+    if (onTarget && !d->noAlpha) {
+        unsigned width, height;
+        target_size(d->pass, &width, &height);
+        if (d->box[0] == 0 || d->box[1] == 0 || d->box[2] >= width || d->box[3] >= height) sTargetEdgeClear[sPassSlot[d->pass]] = 0;
     }
     if (mat == NULL) {
         if (split) split_solid(d, &m->state, alpha);
@@ -2929,6 +2940,25 @@ static void cut_rays(Draw *d)
     }
 }
 
+/* Outside mapBox every fragment has the edge texel's alpha, 0: it leaves the colour as it is. */
+static void map_box(Draw *d)
+{
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
+    d->mapBox[0] = (uint16_t)width;
+    d->mapBox[1] = (uint16_t)height;
+    d->mapBox[2] = d->mapBox[3] = 0;
+    const ImVertex *v = d->vertices;
+    for (uint32_t i = 0; i + 2 < d->indexCount; i += 3) {
+        GxmMapPoint corner[3];
+        for (int k = 0; k < 3; k++) {
+            memcpy(corner[k].pos, v[d->indices[i + k]].pos, sizeof corner[k].pos);
+            memcpy(corner[k].uv, v[d->indices[i + k]].uv, sizeof corner[k].uv);
+        }
+        gxm_map_box(corner, width, height, d->mapBox);
+    }
+}
+
 /* Walking each pass backwards from the frame's end, which the next frame's frame raster reads whole: each draw writing alpha alone that no
  * stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
@@ -2962,6 +2992,8 @@ static void alpha_reads(void)
         }
         const int unread = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         d->alphaUnread = (uint8_t)unread;
+        d->map = d->map && unread;
+        if (d->map) map_box(d);
         if (unread) drop_unseen(d);
         if (unread && d->kind == MESH && d->seen == NULL) cut_rays(d);
         /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
@@ -3043,6 +3075,18 @@ static void fold_flashes(void)
         if (quad_pixels(layer, box) &&
             gxm_box_holds(box, stamp->supportPolygon, sizeof *stamp->supportPolygon, stamp->supportCount, (float)width, (float)height))
             flash->fused = FUSED_FLASH;
+    }
+}
+
+/* An Im draw on a camera texture: its edge keeps alpha 0 under a DATE draw that wants alpha 0x80 or more, and under vertices of alpha 0. */
+static void edge_after(const Draw *d, uint32_t test1)
+{
+    if (d->date && (test1 & 0x8000u) != 0) return;
+    const ImVertex *v = d->vertices;
+    for (uint32_t i = 0; i < d->vertexBytes / sizeof *v; i++) {
+        if (v[i].col[3] == 0.0f) continue;
+        sTargetEdgeClear[sPassSlot[d->pass]] = 0;
+        return;
     }
 }
 
@@ -3147,6 +3191,10 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     if (d->date || reads_dest_alpha(d)) im_box(d);
     d->cutTexture = im->state.texture;
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
+    if (d->pass > 0 && d->pass < MAX_PASSES) edge_after(d, im->state.test1);
+    const int slot = asset_slot(im->state.texture);
+    d->map = tag == P4PKT_DRAW_IM3D && primitive == SCE_GXM_PRIMITIVE_TRIANGLES && slot >= 0 && sTargetEdgeClear[slot] && d->blend == 1 && !d->depthWrite &&
+             !d->date && im->state.addressU == 3u && im->state.addressV == 3u;
     return 1;
 }
 
@@ -3298,6 +3346,7 @@ static void asset_free(int slot)
     sAlphaFacts[slot] = ALPHA_FACTS_NONE;
     sAssetGuest[slot] = 0;
     sTargetW[slot] = sTargetH[slot] = 0;
+    sTargetEdgeClear[slot] = 0;
     memset(&sGeometry[slot], 0, sizeof sGeometry[slot]);
     if (sAssetKey[slot] == 0) return;
     index_remove(sAssetKey[slot] - 1u);
@@ -3354,6 +3403,7 @@ static void read_clear(const P4PktClear *c, unsigned frameClear, int *clearColou
         if (!sLive) say("p3replay: frame starts cleared to %08x (opaque; the capture's first clear, flags %u)\n", (unsigned)(c->colour | 0xff000000u), (unsigned)c->flags);
     }
     add_clear(c);
+    if (sPass > 0 && (c->flags & 1u)) sTargetEdgeClear[sPassSlot[sPass]] = c->colour >> 24 == 0;
 }
 
 static int read_capture(const uint8_t *data, size_t size)
@@ -5458,7 +5508,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
 /* An Im draw that is its vertices, its indices and its state alone, so that its neighbours of the same state can join it. */
 static int plain(const Draw *d)
 {
-    return (d->kind == IM2D || d->kind == IM3D) && d->indexCount >= 3 && !(d->date | d->feedback | d->alphaAlone | d->clip | d->fused | d->cellRuns | d->restoreAlpha | d->segment) &&
+    return (d->kind == IM2D || d->kind == IM3D) && d->indexCount >= 3 && !(d->date | d->feedback | d->alphaAlone | d->clip | d->fused | d->cellRuns | d->restoreAlpha | d->segment | d->map) &&
            d->seen == NULL && (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLES || (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && d->indexCount % 2 == 0));
 }
 
@@ -5697,6 +5747,20 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                     const uint16_t *box = d->alphaRead[r];
                     gxm_want_clip(&sState, box[0], box[1], (box[2] < width ? box[2] : width) - 1u, (box[3] < height ? box[3] : height) - 1u);
                     issue(d, 0, idx);
+                }
+                gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
+                continue;
+            }
+            if (d->map && everyDraw) {
+                if (d->mapBox[2] <= d->mapBox[0] || d->mapBox[3] <= d->mapBox[1]) continue;
+                unsigned width, height;
+                target_size(pass, &width, &height);
+                gxm_want_clip(&sState, d->mapBox[0], d->mapBox[1], (d->mapBox[2] < width ? d->mapBox[2] : width) - 1u,
+                              (d->mapBox[3] < height ? d->mapBox[3] : height) - 1u);
+                issue(d, 0, idx);
+                if (d->testMode == ALPHA_TEST_TWO_PASS) {
+                    set_depth(d->depthTest, 0);
+                    issue(d, 1, idx);
                 }
                 gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
                 continue;

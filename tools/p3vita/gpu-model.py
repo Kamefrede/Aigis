@@ -381,6 +381,8 @@ class Draw:
         self.seen_kept = None  # the triangles drop_unseen keeps, by number
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
         self.joined = None    # cells as a batch draws them, bands and seams (support.h gxm_strip_open), per run
+        self.map = None       # gxm.c Draw.map: the triangles (clip positions, UVs) of an Im3D draw showing a camera texture whose edge has alpha 0
+        self.map_box = None   # gxm.c Draw.mapBox, once no later draw reads its alpha
         self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
         self.ray_source = self.ray_cut = None  # mesh: what cut_rays reads; its (screen triangles, index triples) when cut
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
@@ -450,6 +452,7 @@ class Capture:
             raise SystemExit(f"{path}: not a version 5 capture (tag {tag}, magic {magic:#x}, version {version})")
         self.draws = []
         self.targets = {0: (WIDTH, HEIGHT)}   # pass -> surface size
+        self.pass_raster = {}                 # pass -> its Raster; Raster.edge_clear is gxm.c sTargetEdgeClear
         self.lights = False                   # a lights record came: gxm.c add_mesh lights a lit geometry from then on
         self._read()
 
@@ -500,7 +503,7 @@ class Capture:
                 if raster == NONE:
                     cur = 0
                     if flags is not None:
-                        self.draws.append(self._clear(cur, flags))
+                        self.draws.append(self._clear(cur, *flags))
                     continue
                 s = slot_of(raster)
                 r = assets.get(s) if s >= 0 else None
@@ -510,10 +513,11 @@ class Capture:
                 cur = npass
                 npass += 1
                 self.targets[cur] = (r.width, r.height)
+                self.pass_raster[cur] = r
                 if flags is None and begun == 1:
-                    flags = 3  # gxm.c read_capture: the clear the capture lacks
+                    flags = (3, 0)  # gxm.c read_capture: the clear the capture lacks
                 if flags is not None:
-                    self.draws.append(self._clear(cur, flags))
+                    self.draws.append(self._clear(cur, *flags))
             elif tag == 4:
                 cur, in_pass = 0, False
             elif tag == 16:
@@ -523,9 +527,9 @@ class Capture:
             elif tag == 2:
                 self.draws.append(self._clear(cur, 3))
             elif tag == 5:
-                flags = struct.unpack_from("<I", data, body)[0]
+                flags = struct.unpack_from("<2I", data, body)
                 if in_pass:
-                    self.draws.append(self._clear(cur, flags))
+                    self.draws.append(self._clear(cur, *flags))
                 else:
                     held = flags
             elif tag in (9, 10):
@@ -539,7 +543,9 @@ class Capture:
 
     # -- draws, as gxm.c new_draw / add_im / add_mesh / add_clear build them
 
-    def _clear(self, target, flags):
+    def _clear(self, target, flags, colour=0):
+        if target in self.pass_raster and flags & 1:
+            self.pass_raster[target].edge_clear = colour >> 24 == 0
         d = Draw(CLEAR, target)
         d.depthWrite = 1 if flags & 2 else 0
         d.mask_all = bool(flags & 1)
@@ -677,6 +683,11 @@ class Capture:
             if raster is not None and prim == 4 and all(p[3] > 0.0 for p in pos):
                 d.texel_spans = texel_spans(triangle_corners(prim, idx), pos, uv, raster.width, raster.height, tsize)
             d.cut_cells = cut_to_cells(d, prim, idx, pos, uv, alpha, raster, data, tsize)
+            if prim == 4 and raster is not None and getattr(raster, "edge_clear", False) and d.blend == 1 and not d.depthWrite and not d.date \
+                    and s.addressU == 3 and s.addressV == 3:
+                d.map = [[list(pos[i]) + list(uv[i]) for i in t] for t in zip(idx[0::3], idx[1::3], idx[2::3])]
+        if target in self.pass_raster and not (d.date and s.test1 & 0x8000) and any(c[3] != 0.0 for c in cols):
+            self.pass_raster[target].edge_clear = False
         if d.date or d.blend in (5, 6, 7):
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -756,6 +767,10 @@ class Capture:
                 d.mesh_switches &= ~MV_FOG
         if d.date:
             d.box = mesh_box(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)))
+        edge = self.pass_raster.get(target)
+        if edge is not None and getattr(edge, "edge_clear", False) and d.alpha_max != 0.0:
+            x0, y0, x1, y1 = mesh_box(g, bones, clip, self.targets[target])
+            edge.edge_clear = x0 > 0 and y0 > 0 and x1 < self.targets[target][0] and y1 < self.targets[target][1]
         idx = [i for t in tris for i in t]
         d.indices = len(idx)
         d.vertices = len(set(idx))
@@ -1836,6 +1851,32 @@ def cut_rays(cap, d):
     d.ray_cut = (out, walk)
 
 
+def map_box(triangles, size):
+    """gxm.c map_box, mapbox.h gxm_map_box: the box of whole tiles that holds every pixel of the triangles with UV in 0..1."""
+    box = [size[0], size[1], 0, 0]
+    for points in triangles:
+        for axis, sign in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            edge, out = 0.0 if sign > 0 else 1.0, []
+            for k, b in enumerate(points):
+                a = points[k - 1]
+                da, db = (a[4 + axis] - edge) * sign, (b[4 + axis] - edge) * sign
+                if (da >= 0) != (db >= 0):
+                    t = da / (da - db)
+                    out.append([x + t * (y - x) for x, y in zip(a, b)])
+                    out[-1][4 + axis] = edge
+                if db >= 0:
+                    out.append(b)
+            points = out
+        for p in points:
+            if not p[3] > 1e-3:
+                return (0, 0) + tuple(size)
+            for k, at in enumerate(((p[0] / p[3] + 1.0) * 0.5 * size[0], (1.0 - p[1] / p[3]) * 0.5 * size[1])):
+                lo, hi = (int(min(max(v, 0.0), size[k])) for v in (math.floor(at) - 1.0, math.ceil(at) + 1.0))
+                box[k] = min(box[k], lo & ~31)
+                box[k + 2] = max(box[k + 2], (hi + 31) & ~31)
+    return tuple(box)
+
+
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from the frame's end (read whole by the next frame's frame raster), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
@@ -1872,6 +1913,7 @@ def alpha_reads(cap):
             d.cells = None
         d.restore = d.cells is not None and not empty
         d.alpha_unread = empty
+        d.map_box = map_box(d.map, (w, h)) if d.map and empty else None
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
@@ -2513,6 +2555,14 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             w, h = cap.targets[d.target]
             for x0, y0, x1, y1 in d.alpha_read:
                 x1, y1 = min(w, x1), min(h, y1)
+                clipped = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
+                out.append(Pass(clipped, program, blend, depth_test, dw, features=features))
+            continue
+        elif cutting and d.map_box is not None:
+            # gxm.c draw_pass: a shadow map's plane, only over the tiles that hold its map
+            w, h = cap.targets[d.target]
+            x0, y0, x1, y1 = d.map_box[0], d.map_box[1], min(w, d.map_box[2]), min(h, d.map_box[3])
+            if x1 > x0 and y1 > y0:
                 clipped = with_triangles(d, split_by_polygon(d.triangles, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])[0])
                 out.append(Pass(clipped, program, blend, depth_test, dw, features=features))
             continue
