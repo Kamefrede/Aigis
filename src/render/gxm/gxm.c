@@ -1802,9 +1802,25 @@ __attribute__((noinline)) static float *mesh_palette(const P4PktDrawMesh *m, con
 
 /* ---- DATE boxes: where a DATE draw's fragments can land, so its stencil seed covers only that (draw_pass) ---- */
 
-/* Per geometry: the bounds of all its vertices for the box of a skinned draw without skinning them (gxm_bucket_bones), built at its first
- * DATE draw from its cached copy; sphere NULL before. */
+/* Per geometry: the bounds of all its buckets for the box of a draw without skinning its vertices, made of the buckets' own at its first
+ * DATE draw; sphere NULL before. */
 static GxmBucketBones sBoneBounds[MAX_ASSETS];
+
+static GxmBucketBones geometry_bounds(int slot, const P4PktGeometry *h)
+{
+    const uint32_t buckets = h->materialCount + 1u;
+    if (h->boneCount > 0) return gxm_bones_union(sMeshBucketBones[slot], buckets, h->boneCount);
+    /* No skin: every vertex is on bone 0 with weight 1 (mesh_vertices). */
+    GxmPoint box[1][2] = {{gxm_point_all(INFINITY), gxm_point_all(-INFINITY)}};
+    for (uint32_t b = 0; b < buckets; b++) {
+        const float *lo = sMeshBucketBox[slot][b], *hi = lo + 3;
+        box[0][0] = gxm_point_min(box[0][0], gxm_point(lo));
+        box[0][1] = gxm_point_max(box[0][1], gxm_point((const float[4]){hi[0], hi[1], hi[2], 0.0f}));
+    }
+    GxmBucketBones all = {NULL, NULL, 0, 1.0f, 1.0f, 1};
+    gxm_bone_spheres(&all, box, 1);
+    return all;
+}
 
 static void target_size(unsigned pass, unsigned *width, unsigned *height)
 {
@@ -1996,7 +2012,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     static const float noTransform[3][2] = {{1, 0}, {0, 1}, {0, 0}};
     uv_transform(d, mat ? mat->uv : noTransform);
     if (d->date) {
-        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, 0, h->vertexCount);
+        if (sBoneBounds[slot].sphere == NULL) sBoneBounds[slot] = geometry_bounds(slot, h);
         if (d->bones == sBoxBones && memcmp(d->u, sBoxClip, sizeof sBoxClip) == 0) {
             memcpy(d->box, sBoxLast, sizeof d->box);
         } else {

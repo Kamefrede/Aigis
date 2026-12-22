@@ -195,6 +195,15 @@ int main(void)
     boneWeight[8 * 4 + 2] = 0.25f, boneIndex[8 * 4 + 3] = 1;
     GxmBucketBones three = gxm_bucket_bones(corners, boneIndex, boneWeight, 2, 0, 9);
     assert(three.weights == 3);
+    /* Buckets' bounds together are the bounds over all their vertices, whatever bucket holds a bone; an empty bucket adds nothing. */
+    const GxmBucketBones parts[4] = {gxm_bucket_bones(corners, boneIndex, boneWeight, 2, 0, 3), gxm_bucket_bones(corners, boneIndex, boneWeight, 2, 3, 0),
+                                     gxm_bucket_bones(corners, boneIndex, boneWeight, 2, 3, 4), gxm_bucket_bones(corners, boneIndex, boneWeight, 2, 7, 2)};
+    GxmBucketBones together = gxm_bones_union(parts, 4, 2);
+    assert(together.count == three.count && together.weights == three.weights);
+    assert(together.weightMin == three.weightMin && together.weightMax == three.weightMax);
+    assert(memcmp(together.sphere, three.sphere, three.count * sizeof *three.sphere) == 0);
+    free(together.sphere);
+    for (int i = 0; i < 4; i++) free(parts[i].sphere);
     free(three.sphere);
 
     /* A weight sum below 1 pulls a vertex toward the world origin: through clip x = 2x - 10, w = z, the cube at (12, 0, 10) lies past +x at
