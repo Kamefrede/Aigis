@@ -21,6 +21,7 @@ directory holds.
 | bcdec 0.985 (BC7 only) | `third_party/bcdec/bcdec.h`, static-inline Golden CPU texture decoder; BC1-3 and BC7 by texture pack conversion (`src/render/p4texconv.c`) | MIT option selected | [bcdec-MIT.txt](third_party/licenses/bcdec-MIT.txt) |
 | xxHash 0.8.3 (XXH3-64 only) | `third_party/xxhash/xxhash.h`, inlined by the texture replacement prototype (`src/render/p4gl_texreplace.c`) to compute PCSX2-compatible texture names | BSD-2-Clause | [xxHash-BSD-2-Clause.txt](third_party/licenses/xxHash-BSD-2-Clause.txt) |
 | recvx-decomp CRI headers (AshfordFamily) | in the decomp submodule, `include/cri/recvx-decomp-cri/` | MIT | [recvx-decomp-MIT.txt](third_party/licenses/recvx-decomp-MIT.txt) |
+| PSPSDK's debug font (Marcus R. Brown, James Forshaw, John Kelley), as VitaSDK's samples carry it (`debugScreenFont.c`) | compiled into the Vita build by `src/platform/vita/message_vita.c`, from the SDK's folder | BSD-3-Clause | [PSPSDK-BSD.txt](third_party/licenses/PSPSDK-BSD.txt) |
 | Okumura LZARI and Ross Ridge's mymc (formats) | adapted in `src/platform/memcard/import_max.c` (attributed in that file's header) and ported to Python in `tools/p3/saveimport.py` (a developer tool) | public domain (LZARI.C: "use, distribute, and modify freely"; mymc's `ps2save.py`: "Public Domain") | none required |
 
 The clean-room reverb in `src/platform/sound/p4snd_reverb.c` follows the hardware descriptions of the
