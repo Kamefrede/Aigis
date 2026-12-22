@@ -219,17 +219,6 @@ const void *p4gl_camera_current(void)
 
 /* RwMatrix element at (row, col): row 0 right, 1 up, 2 at, 3 pos; column c at byte 4c. A NULL
  * matrix is the identity. */
-static float rw_mat_at(const void *m, int row, int col)
-{
-    float value;
-
-    if (m == NULL) {
-        return row == col ? 1.0f : 0.0f;
-    }
-    memcpy(&value, (const uint8_t *)m + row * 16 + col * 4, sizeof value);
-    return value;
-}
-
 static float camera_f32(const void *camera, size_t off)
 {
     float value;
@@ -309,10 +298,19 @@ float p4gl_camera_wide_scale(const void *camera)
 #define P4_CAMERA_FRAME 4
 #define P4_FRAME_LTM_OFFSET 80
 
-static float dot3(const void *a, int ra, const void *b, int rb)
+/* The rows (right, up, at, pos) of an RwMatrix; a NULL one is the identity. */
+static void rw_mat_rows(const void *m, float rows[4][3])
 {
-    return rw_mat_at(a, ra, 0) * rw_mat_at(b, rb, 0) + rw_mat_at(a, ra, 1) * rw_mat_at(b, rb, 1) +
-           rw_mat_at(a, ra, 2) * rw_mat_at(b, rb, 2);
+    static const float identity[4][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
+    int r;
+
+    if (m == NULL) {
+        memcpy(rows, identity, sizeof identity);
+        return;
+    }
+    for (r = 0; r < 4; r++) {
+        memcpy(rows[r], (const uint8_t *)m + r * 16, sizeof rows[r]);
+    }
 }
 
 /* Column-vector object-to-camera matrix m[row][col] (x right, y up, z along the view) from the
@@ -326,7 +324,11 @@ static void object_to_camera(const void *ltm, const void *camera, float m[4][4])
     const void *frame;
     uint32_t frameAddr;
     const void *cam = NULL;
-    float d[3];
+    float object[4][3];
+    float eye[4][3];
+    float dx;
+    float dy;
+    float dz;
     int i;
     int j;
 
@@ -335,14 +337,20 @@ static void object_to_camera(const void *ltm, const void *camera, float m[4][4])
     if (frame != NULL) {
         cam = (const uint8_t *)frame + P4_FRAME_LTM_OFFSET;
     }
+    rw_mat_rows(ltm, object);
+    rw_mat_rows(cam, eye);
+    dx = object[3][0] - eye[3][0];
+    dy = object[3][1] - eye[3][1];
+    dz = object[3][2] - eye[3][2];
     for (j = 0; j < 3; j++) {
+        const float x = eye[j][0];
+        const float y = eye[j][1];
+        const float z = eye[j][2];
+
         for (i = 0; i < 3; i++) {
-            m[j][i] = dot3(ltm, i, cam, j);
+            m[j][i] = object[i][0] * x + object[i][1] * y + object[i][2] * z;
         }
-        for (i = 0; i < 3; i++) {
-            d[i] = rw_mat_at(ltm, 3, i) - rw_mat_at(cam, 3, i);
-        }
-        m[j][3] = d[0] * rw_mat_at(cam, j, 0) + d[1] * rw_mat_at(cam, j, 1) + d[2] * rw_mat_at(cam, j, 2);
+        m[j][3] = dx * x + dy * y + dz * z;
     }
     m[3][0] = 0.0f;
     m[3][1] = 0.0f;
