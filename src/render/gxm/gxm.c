@@ -1484,6 +1484,7 @@ static uint16_t sNamedBoneCount[MAX_ASSETS];
  * the texture's alphas and the vertices'. */
 typedef struct {
     uint32_t test1, texture, wraps, moved, triangles;
+    uint32_t remakes; /* since its first draw: its texture is animated past PAIR_REMAKES, and its halves stay whole */
     GxmPairHides hides; /* a rigid geometry's */
     uint16_t *index;
     uint8_t (*range)[4]; /* the least and the most texel alpha of each, then vertex alpha */
@@ -3774,8 +3775,14 @@ static int asset_claim(uint32_t index)
     return slot;
 }
 
+/* What a frame may spend on new buckets' pairs: the hides of 256 triangles are 32,640 comparisons, about 6 ms of the render thread, so an area
+ * entry spreads them, one bucket at least a frame, and the others draw their two halves meanwhile. */
+#define PAIR_COMPARISONS 8192u
+#define PAIR_REMAKES 8u
+static uint32_t sPairComparisons;
+
 /* The draw's triangles, their classes and what hides what (testpair.h), made at its bucket's first two-pass draw and again when its texture
- * or test changes. NULL: no memory. */
+ * or test changes. NULL: no memory, or not this frame. */
 static TestPair *test_pair(const Draw *d)
 {
     static const float asRecorded[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
@@ -3787,9 +3794,13 @@ static TestPair *test_pair(const Draw *d)
     TestPair *p = b->pair;
     if (p != NULL && p->test1 == d->test1 && p->texture == d->cutTexture && p->wraps == wraps && p->moved == moved && p->triangles == triangles)
         return p;
+    const uint32_t remakes = p == NULL ? 0u : p->remakes + 1u, comparisons = triangles + (triangles <= GXM_PAIR_TRIANGLES ? triangles * triangles / 2u : 0u);
+    if (remakes > PAIR_REMAKES || (sLive && sPairComparisons != 0 && sPairComparisons + comparisons > PAIR_COMPARISONS)) return NULL;
+    sPairComparisons += comparisons;
     test_pair_free(p);
     b->pair = p = calloc(1, sizeof *p);
     if (p == NULL) return NULL;
+    p->remakes = remakes;
     p->test1 = d->test1;
     p->texture = d->cutTexture;
     p->wraps = wraps;
@@ -3834,6 +3845,7 @@ static TestPair *test_pair(const Draw *d)
 static unsigned test_pairs(void)
 {
     unsigned taken = 0;
+    sPairComparisons = 0;
     for (unsigned i = 0; i < sDrawCount; i++) {
         Draw *d = &sDraws[i];
         if (d->kind != MESH || d->testMode != ALPHA_TEST_TWO_PASS || d->failRgbOnly || d->date || d->rays || d->heapIndices || !d->depthTest || !d->depthWrite)
