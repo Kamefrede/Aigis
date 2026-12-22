@@ -82,6 +82,8 @@ INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 # gxm.c kFlashSource over the fused pair's program: the flash's colour in the last multiply's add (UNVERIFIED)
 FLASH_INSTRUCTIONS = 1
+# gxm.c FP_SUBTRACT: the GS's whole alpha under Cd - Cs * As, a multiply-add, a floor and a multiply-add (UNVERIFIED)
+SUBTRACT_INSTRUCTIONS = 3
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its draws cover (a cut one
 # inside its cells) and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
@@ -2212,6 +2214,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         haze = MAIN_HAZE if as_of == "main" else 0
     bench = bench or {}
     features = None
+    cap.as_of = as_of
     cap.draws = cap.recorded
     if as_of == "main":
         cap.draws = [p for d in cap.recorded if not d.culled for p in d.parts or [d]]
@@ -2702,6 +2705,7 @@ def shades(tris):
 
 def cost(cap, passes, params):
     """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
+    as_main = cap.as_of == "main"
     out = {}
     for t, plist in passes.items():
         if not plist:
@@ -2712,6 +2716,8 @@ def cost(cap, passes, params):
         for p in plist:
             d = p.draw
             ns = fragment_ns(p.program, p.blend, params, p.features)
+            if p.program == "fp" and p.blend == 4 and d.kind == IM3D and as_main:
+                ns += SUBTRACT_INSTRUCTIONS * INSTRUCTION_NS
             f_ms = (p.shaded * ns + p.rasterised * params["isp"]) * 1e-6
             joined = p.batch is not None and rows and rows[-1][3].batch == p.batch
             v_ms = (0.0 if joined else params["draw_us"] * 1e-3) + params["bin_ms"] * p.rasterised / (WIDTH * HEIGHT)

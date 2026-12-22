@@ -457,12 +457,14 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * Alpha everywhere is the GS alpha doubled (0x80 is 1.0), as the GL back half keeps it: the blend factor is then the source alpha, and DATE's
  * "bit 7 set" is a stored 255. The test keeps alpha >= the draw's threshold, or, for the failing half of a two-pass test, alpha below it
  * (fragment_uniforms). It is one compare, a CMP and a KILL: two discards joined by && compiled to a CMPMSK/SHL/AND predicate chain that
- * Vita3K ran as "always discard" (slice 8's probes). Every variant is built at start (build_programs), so no draw waits for a compile. */
-enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_TEST_SHIFT = 3 };
+ * Vita3K ran as "always discard" (slice 8's probes). Every variant is built at start (build_programs), so no draw waits for a compile.
+ * FP_SUBTRACT is an Im3D draw's blended Cd - Cs * As: the alpha the blend takes for the GS's whole one (alphatest.h GXM_GS_SUBTRACT_ALPHA), as
+ * p4gl_im3d.c floors every Im3D alpha. It never comes with FP_FIX, whose draws blend by FIX. */
+enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_TEST_SHIFT = 4 };
 enum { TEST_NONE, TEST_KEEP_PASSING, TEST_KEEP_FAILING };
 #define FRAGMENT_VARIANTS (3 << FP_TEST_SHIFT)
 
-static char sFragmentText[FRAGMENT_VARIANTS][512];
+static char sFragmentText[FRAGMENT_VARIANTS][640];
 
 static const char *shade_source(unsigned v)
 {
@@ -480,13 +482,14 @@ static const char *fragment_source(unsigned v)
              "float4 main(float4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n"
              "{\n"
              "    float4 c = %s;\n"
-             "%s%s"
+             "%s%s%s"
              "    return c;\n"
              "}\n",
              v & FP_TEXTURE ? ", float2 uv : TEXCOORD0" : "", v & FP_FOG ? ", float fog : TEXCOORD1" : "", v & FP_TEXTURE ? ", uniform sampler2D tex" : "",
              v & FP_FOG ? ", uniform float4 fogColour" : "", test != TEST_NONE ? ", uniform float test" : "", v & FP_FIX ? ", uniform float fix" : "",
              v & FP_TEXTURE ? "tex2D(tex, uv) * col" : "col",
-             test == TEST_KEEP_PASSING ? "    if (c.a < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (c.a > test) discard;\n" : "", shade);
+             test == TEST_KEEP_PASSING ? "    if (c.a < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (c.a > test) discard;\n" : "", shade,
+             v & FP_SUBTRACT ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
     return sFragmentText[v];
 }
 
@@ -3899,9 +3902,10 @@ static void attribute(SceGxmVertexAttribute *a, const Program *p, const char *na
 static void build_fragment_variants(void)
 {
     for (unsigned v = 0; v < FRAGMENT_VARIANTS; v++) {
+        if ((v & FP_SUBTRACT) && (v & FP_FIX)) continue;
         const unsigned test = v >> FP_TEST_SHIFT;
         char name[48];
-        snprintf(name, sizeof name, "fp%s%s%s%s", v & FP_TEXTURE ? "-tex" : "", v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "",
+        snprintf(name, sizeof name, "fp%s%s%s%s%s", v & FP_TEXTURE ? "-tex" : "", v & FP_FOG ? "-fog" : "", v & FP_FIX ? "-fix" : "", v & FP_SUBTRACT ? "-subtract" : "",
                  test == TEST_KEEP_PASSING ? "-keep-passing" : test == TEST_KEEP_FAILING ? "-keep-failing" : "");
         FragmentVariant *f = &sFragment[v];
         if (!program(name, fragment_source(v), 1, &f->program)) fail("fragment variant", (int)v);
@@ -4118,7 +4122,7 @@ static void assign_programs(void)
         if (d->kind == MESH) assign_mesh_program(d);
         else d->vp = sImVp;
         const unsigned colours = d->mask == SCE_GXM_COLOR_MASK_A ? 0u : (d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
-        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | colours; /* fog and FIX touch RGB alone */
+        const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | colours | (d->kind == IM3D && d->blend == 4 ? FP_SUBTRACT : 0u); /* fog and FIX touch RGB alone */
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);
         d->variant[1] = (uint8_t)(features | TEST_KEEP_FAILING << FP_TEST_SHIFT);
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);

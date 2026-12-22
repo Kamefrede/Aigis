@@ -41,6 +41,14 @@ typedef struct {
  * so the floor of a on that scale, 1/256 up for the float error of a product that is a whole value, is the GS's floor. */
 static inline float gxm_gs_alpha(float a) { return floorf(a * 128.0f + 1.0f / 256.0f); }
 
+/* The source alpha a draw blended Cd - Cs * As gives the blend, from a as above: gxm_gs_alpha, a quarter step up. The GS subtracts by
+ * ((0 - Cs) * As >> 7) + Cd, whose shift floors a negative number: Cs * As / 128 rounded up, and nothing at As 0. The blend rounds
+ * to nearest, so at most 255 / 512 of a level more leaves As 0 at nothing and brings the rest to the GS's level or one short of it. The
+ * text is both C and Cg: gxm.c puts it in the fragment program. */
+#define GXM_GS_SUBTRACT_ALPHA(a) ((floor((a) * 128.0f + 0.00390625f) + 0.25f) * 0.0078125f)
+#define GXM_TEXT(text) GXM_TEXT_OF(text)
+#define GXM_TEXT_OF(text) #text
+
 static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float alphaMin, float alphaMax)
 {
     GxmAlphaTest t = {ALPHA_TEST_OFF, 0, 0, 0, 0.0f};
