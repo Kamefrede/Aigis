@@ -2266,20 +2266,23 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         const SceGxmTexture texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
         /* One draw: both passes shade the base's nearest fragment alone, with the same vertex colour. */
         const int programBuilt = d->weights == 0 && (d->u[19] > 0.5f || d->u[43] > 0.5f);
-        if (passesOrderFree && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
+        const int joins = split ? order_free(d) && d->testMode == ALPHA_TEST_OFF : passesOrderFree;
+        const Draw *second = &base; /* what the dual pass draws again: of a split bucket whose solid triangles hold it, the others */
+        if (joins && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
             d->dual = over ? DUAL_OVER : DUAL_ADD;
             d->dualTexture = texture;
             memcpy(&d->u[44], mat->dualUv, 6 * sizeof(float));
-            return 1;
+            if (!split) return 1;
+            second = d + 1;
         }
-        Draw *p = extra_pass(&base);
+        Draw *p = extra_pass(second);
         p->texture = texture;
         p->blend = over ? 1 : 2;
         p->depthWrite = 0;
         uv_transform(p, mat->dualUv);
         p->u[43] = prelitUnlit ? 1.0f : 0.0f;
         p->u[58] = 1.0f;
-        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
+        if (second == &base && !p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
     }
     if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u) {
         Draw *p = extra_pass(&base);

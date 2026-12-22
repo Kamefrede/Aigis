@@ -94,7 +94,7 @@ static inline int gxm_buckets_in_order(const uint16_t *triangles, uint32_t count
     return 1;
 }
 
-/* A bucket's vertex alphas (255 is 1.0), over the vertices its triangles name. A solid triangle has 255 at all three, so 255 at every
+/* A bucket's vertex alphas (255 is 1.0), over the vertices its triangles name. A solid triangle has 254 or 255 at all three, taken as 255 at every
  * fragment: interpolation stays between the vertices. */
 typedef struct {
     uint8_t least, most;
@@ -103,9 +103,10 @@ typedef struct {
     uint32_t solid;     /* the solid triangles */
 } GxmBucketAlpha;
 
+/* 254 is solid too: at 254 / 255 a blend differs from the opaque colour by one level at most. */
 static inline int gxm_solid(const uint16_t *t, const uint8_t *prelit)
 {
-    return (prelit[t[0] * 4u + 3u] & prelit[t[1] * 4u + 3u] & prelit[t[2] * 4u + 3u]) == 255;
+    return (prelit[t[0] * 4u + 3u] & prelit[t[1] * 4u + 3u] & prelit[t[2] * 4u + 3u] & 254u) == 254u;
 }
 
 /* The alphas of a bucket of count triangles. prelit: RGBA per vertex, NULL for a geometry without vertex colours, whose alpha is 255. */

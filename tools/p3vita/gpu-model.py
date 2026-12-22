@@ -281,14 +281,14 @@ class Geometry:
 
     def alphas(self, material):
         """indices.h gxm_bucket_alpha: (the least vertex alpha, the most, the bucket's solid triangles, the others, the others' most). A solid
-        triangle has 255 at its three vertices, so alpha 1 at every fragment."""
+        triangle has 254 or 255 at its three vertices, taken as alpha 1 at every fragment."""
         if material not in self.bucket_alphas:
             tris = self.bucket(material)
             alpha = [[self.data[self.prelit + v * 4 + 3] if self.prelitBytes else 255 for v in t] for t in tris]
-            solid = [t for t, a in zip(tris, alpha) if min(a) == 255]
-            others = [t for t, a in zip(tris, alpha) if min(a) < 255]
-            most = max((max(a) for a in alpha if min(a) < 255), default=0)
-            self.bucket_alphas[material] = (min(map(min, alpha)), max(map(max, alpha)), solid, others, most)
+            solid = [t for t, a in zip(tris, alpha) if min(a) >= 254]
+            others = [t for t, a in zip(tris, alpha) if min(a) < 254]
+            most = max((max(a) for a in alpha if min(a) < 254), default=0)
+            self.bucket_alphas[material] = (min((min(a) for a in alpha if min(a) < 254), default=255), 255 if solid else most, solid, others, most)
         return self.bucket_alphas[material]
 
     def bucket_box(self, material):
@@ -764,6 +764,11 @@ class Capture:
             p.depthWrite = 0
             _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
             p.mesh_switches = base.mesh_switches & ~MV_PRELIT_SCALE | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
+            if base.parts and dual_joins(base.parts[0], p):
+                # gxm.c add_mesh: the solid triangles' own draw holds the pass, which then draws the others alone
+                rest = with_triangles(p, base.parts[1].triangles)
+                rest.tris, rest.indices, rest.vertices, rest.parts = base.parts[1].tris, base.parts[1].indices, base.parts[1].vertices, None
+                base.parts[0].dual, p.parts = p.blend, [rest]
             self.draws.append(p)
         if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and (env_alpha & 0xFF) == 0x68 and env_fix == 0x80:
             p = extra_pass(base, "env")

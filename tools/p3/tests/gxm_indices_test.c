@@ -70,7 +70,7 @@ static void check_tipsify(const uint16_t *tri, uint32_t count, uint32_t vertexCo
     free(want), free(got);
 }
 
-/* A wall as town's: triangles of three alphas each, solid when all three are 255. */
+/* A wall as town's: triangles of three alphas each, solid when all three are 254 or 255. */
 static void check_solid(void)
 {
     static uint16_t tri[600 * 3], out[600 * 3];
@@ -93,10 +93,11 @@ static void check_solid(void)
                 if (alpha < low) low = alpha;
                 if (alpha > high) high = alpha;
             }
+            if (low >= 254) low = high = 255; /* taken as 1 */
             solid += low == 255;
             if (low < least) least = low;
             if (high > most) most = high;
-            if (low < 255 && high > othersMost) othersMost = high;
+            if (low < 254 && high > othersMost) othersMost = high;
         }
         assert(a.solid == solid && a.least == least && a.most == most && a.mixed == (solid > 0 && solid < count));
         assert(gxm_reorderable(&a, count) == (solid > 0 ? solid : count));
@@ -108,7 +109,7 @@ static void check_solid(void)
         uint32_t s = 0, o = a.solid;
         for (uint32_t t = 0; t < count; t++) {
             const uint16_t *v = tri + t * 3u;
-            const int isSolid = prelit[v[0] * 4u + 3u] == 255 && prelit[v[1] * 4u + 3u] == 255 && prelit[v[2] * 4u + 3u] == 255;
+            const int isSolid = prelit[v[0] * 4u + 3u] >= 254 && prelit[v[1] * 4u + 3u] >= 254 && prelit[v[2] * 4u + 3u] >= 254;
             assert(memcmp(out + (isSolid ? s++ : o++) * 3u, v, 3 * sizeof *v) == 0);
         }
         assert(s == a.solid && o == count);
