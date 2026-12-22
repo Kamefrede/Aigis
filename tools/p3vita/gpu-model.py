@@ -98,6 +98,7 @@ HAZE_ROW = 32
 HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
+HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
 
 # ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
 # here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
@@ -1991,7 +1992,7 @@ def haze_draw(d):
     program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd. No
     later draw reads its alpha, but a cut over-blended one's."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
-    if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
+    if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2, 4) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
     if d.cells is not None:
@@ -2080,7 +2081,7 @@ def find_haze(cap, scale):
     segments, now = [], None
 
     def close():
-        if now is not None and len(segments) < HAZE_SEGMENTS and now.runs < HAZE_BEHIND and now.fine <= now.area * HAZE_FINE_SHARE and \
+        if now is not None and len(segments) < HAZE_SEGMENTS and now.runs < HAZE_BEHIND and now.fine <= now.area * (HAZE_SUBTRACT_FINE_SHARE if cap.draws[now.members[0]].blend == 4 else HAZE_FINE_SHARE) and \
                 now.saves_ns() > 0.0:
             segments.append(now)
 
@@ -2089,11 +2090,15 @@ def find_haze(cap, scale):
             continue
         if haze_draw(d):
             a, f = haze_area(d, scale)
+            if d.blend == 4 and f > a * HAZE_SUBTRACT_FINE_SHARE:
+                close()
+                now = None
+                continue
             if d.blend == 2 and f > a * HAZE_FINE_SHARE:
                 if now is not None:
                     now.gap = True
                 continue
-            if now is None or now.gap and d.blend != 2:
+            if now is None or now.gap and d.blend != 2 or (d.blend == 4) != (cap.draws[now.members[0]].blend == 4):
                 close()
                 now = Segment()
             now.add(cap, n)

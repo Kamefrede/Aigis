@@ -557,6 +557,9 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
  * guardian's haze, bossfine-2813 to -2829, keeps it at 0.5% or less at a quarter (its texels span 3.6 to 158 pixels). boss-2921 at 0.75%
  * and bossfine-2831 and -2834 at 0.55 and 0.62% change no pixel by more than 6 levels; boss-2926 (1.7%) and -2931 (3.6%) stay at full size. */
 #define HAZE_FINE_SHARE (1.0f / 64.0f)
+/* The same for layers blended Cd - Cs * As. june-28884 to -28908's smoke has 0.4 to 4.6 % of its area finer, and its sum at a quarter is
+ * within 12 levels of full size, 0.5 on average. */
+#define HAZE_SUBTRACT_FINE_SHARE (1.0f / 16.0f)
 /* The stencil bit the composite sets where it is drawn. A segment's cells take the values below it (find_im3d_haze keeps their runs under it). */
 #define HAZE_BEHIND 0x80u
 /* P3GXM_HAZE_FUSED (1 on, 0 off): a run of fused stamp and layer pairs (fuse_pairs) blending (Cs - Cd) * As + Cd, date94's Morning Star
@@ -3822,6 +3825,8 @@ static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp, *sFeedbackFp;
 /* P3GXM_HAZE_LOWRES (haze_scene, draw_haze): the group's program on the haze target and the composite's. */
 static SceGxmFragmentProgram *sHazeFp, *sHazeAddFp, *sHazeCompositeFp;
+/* The same for a segment of layers blended Cd - Cs * As: their sum on the target, and the sum taken off the frame. */
+static SceGxmFragmentProgram *sHazeSumFp, *sHazeSubtractFp;
 /* mesh_program_source's programs by switches; vp NULL for a set no draw takes (lit and prelit-scaled) */
 static struct {
     Program program;
@@ -4056,6 +4061,8 @@ static void build_haze(void)
                                        SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
                                        SCE_GXM_BLEND_FACTOR_ZERO};
     sHazeCompositeFp = fragment_program(&sFragment[FP_TEXTURE].program, &sImProg, &composite);
+    sHazeSumFp = fragment_program(&sFragment[FP_TEXTURE | FP_SUBTRACT].program, &sImProg, &add);
+    sHazeSubtractFp = blended_with(FP_TEXTURE, &sImProg, 9, SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B);
 }
 
 static void build_programs(void)
@@ -4666,11 +4673,12 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
 
 /* P3GXM_HAZE_LOWRES: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, its program the
  * texture alone, with one w > 0 at the three vertices of each triangle (haze_area), as a cut draw (cut_to_cells) has; or one blended
- * Cs * As + Cd. The composite writes no alpha, so only a cut over-blended draw, which restore_alpha follows, may write one a later draw reads. */
+ * Cs * As + Cd, or Cd - Cs * As. The composite writes no alpha, so only a cut over-blended draw, which restore_alpha follows, may write one a later draw reads. */
 static int haze_draw(const Draw *d)
 {
-    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2) || !d->depthTest || d->depthWrite ||
-        d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || d->variant[0] != FP_TEXTURE)
+    const unsigned variant = d->blend == 4 ? FP_TEXTURE | FP_SUBTRACT : FP_TEXTURE;
+    if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2 && d->blend != 4) || !d->depthTest || d->depthWrite ||
+        d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || d->variant[0] != variant)
         return 0;
     if (d->cellRuns != 0) return d->blend == 1 || !d->restoreAlpha;
     if (!d->alphaUnread) return 0;
@@ -4874,7 +4882,7 @@ static float close_segment(void)
     const HazeSegment *s = &sSegments[sSegmentCount];
     if (s->pixels >= sIm3dBest.pixels) sIm3dBest = *s;
     const float saves = segment_saves(s);
-    if (saves > 0.0f && s->fine <= s->area * HAZE_FINE_SHARE && s->runs < HAZE_BEHIND) {
+    if (saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE) && s->runs < HAZE_BEHIND) {
         sSegmentCount++;
         return saves;
     }
@@ -4892,7 +4900,9 @@ static int adds_only(const Draw *d)
 /* P3GXM_HAZE_LOWRES: the main target's segments, runs of haze_draw draws that each save more than their composite costs (segment_saves), when
  * together they save more than the target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target and fewer runs
  * of cells than HAZE_BEHIND (draw_haze gives each its own stencil value below it). An additive layer joins the segment before it over draws
- * that only add; one finer than the target is itself such a draw, and stays at full size. 1 when there is one. */
+ * that only add; one finer than the target is itself such a draw, and stays at full size. Layers blended Cd - Cs * As make segments of their
+ * own: the frame less each in turn, clamped at 0, is the frame less their sum, whole levels both (GXM_GS_SUBTRACT_ALPHA), so the target
+ * sums them and the composite takes the sum off. One finer than the target stays at full size and ends the segment. 1 when there is one. */
 static int find_im3d_haze(void)
 {
     float saves = 0.0f;
@@ -4904,14 +4914,15 @@ static int find_im3d_haze(void)
         d->segment = 0;
         if (d->pass != 0 || sSegmentCount == HAZE_SEGMENTS) continue;
         float fine = 0.0f;
-        const int layer = haze_draw(d);
+        int layer = haze_draw(d);
         const float area = layer ? haze_area(d, &fine, P3GXM_HAZE_SCALE) : 0.0f;
+        if (d->blend == 4 && fine > area * HAZE_SUBTRACT_FINE_SHARE) layer = 0;
         const int fineAdditive = layer && d->blend == 2 && fine > area * HAZE_FINE_SHARE;
         if (fineAdditive || adds_only(d)) {
             gap = 1;
             continue;
         }
-        if (open && (!layer || (gap && d->blend != 2))) {
+        if (open && (!layer || (gap && d->blend != 2) || (d->blend == 4) != (sDraws[sSegments[sSegmentCount].first].blend == 4))) {
             saves += close_segment();
             open = 0;
         }
@@ -5118,7 +5129,7 @@ static void haze_slot(unsigned segment, SceSize *used)
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
-        SceGxmFragmentProgram *fp = d->blend == 2 ? sHazeAddFp : sHazeFp;
+        SceGxmFragmentProgram *fp = d->blend == 4 ? sHazeSumFp : d->blend == 2 ? sHazeAddFp : sHazeFp;
         if (d->hazeBatch.end != 0) {
             set_depth(0, 0);
             gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
@@ -5330,7 +5341,7 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
     gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xff, 0xff);
     sState.want.vp = sImVp;
     sState.want.stream[0] = ring(used, composite, corners * sizeof *composite);
-    sState.want.fp = sHazeCompositeFp;
+    sState.want.fp = segment != 0 && sDraws[first].blend == 4 ? sHazeSubtractFp : sHazeCompositeFp;
     gxm_want_texture(&sState, sTexUnit, segment != 0 ? &sHazeTexture : &sFusedHazeTexture);
     gxm_draw(SCE_GXM_PRIMITIVE_TRIANGLES, sQuadIndices, corners / 4u * 6u);
     unsigned ref = 0, restoreFrom = ~0u, batchEnd = 0;
