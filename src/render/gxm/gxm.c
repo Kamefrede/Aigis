@@ -27,6 +27,7 @@
 #include "gxm.h"
 #include "im2d.h"
 #include "indices.h"
+#include "join.h"
 
 #include "png.h"
 #include "state.h"
@@ -5064,6 +5065,72 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
     return restoreFrom;
 }
 
+/* An Im draw that is its vertices, its indices and its state alone, so that its neighbours of the same state can join it. */
+static int plain(const Draw *d)
+{
+    return (d->kind == IM2D || d->kind == IM3D) && d->indexCount >= 3 && !(d->date | d->feedback | d->alphaAlone | d->clip | d->fused | d->cellRuns | d->restoreAlpha | d->segment) &&
+           d->seen == NULL && (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLES || (d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP && d->indexCount % 2 == 0));
+}
+
+static const SceGxmTexture *drawn_texture(unsigned i) { return sBench.texture != NULL ? &sBench.texture[i] : &sDraws[i].texture; }
+
+/* The programs hold the blend, the mask and the features. */
+static int same_state(unsigned i, unsigned k)
+{
+    const Draw *a = &sDraws[i], *b = &sDraws[k];
+    return a->fp[0] == b->fp[0] && a->fp[1] == b->fp[1] && a->testMode == b->testMode && a->primitive == b->primitive && a->depthTest == b->depthTest &&
+           a->depthWrite == b->depthWrite && a->cull == b->cull && a->alphaThreshold == b->alphaThreshold && a->fix == b->fix &&
+           memcmp(a->fogColour, b->fogColour, sizeof a->fogColour) == 0 && memcmp(drawn_texture(i), drawn_texture(k), sizeof(SceGxmTexture)) == 0;
+}
+
+#define JOINED_DRAWS 64u
+#define JOINED_VERTICES 0x10000u
+
+/* Draws plain draw `first` and those after it, before `end`, that join it (join.h), leaving out what reaches no pixel. The last one taken. */
+static unsigned draw_plain(unsigned first, unsigned end, unsigned pass, SceSize *used)
+{
+    const Draw *d = &sDraws[first];
+    const int twice = d->testMode == ALPHA_TEST_TWO_PASS;
+    unsigned width, height, joined[JOINED_DRAWS], count = 0, i = first;
+    uint32_t vertices = 0, indices = 0;
+    GxmReach reach[JOINED_DRAWS];
+    target_size(pass, &width, &height);
+    for (; i < end && count < JOINED_DRAWS; i++) {
+        const Draw *e = &sDraws[i];
+        if (i != first && (e->pass != pass || !plain(e) || !same_state(first, i))) break;
+        const uint32_t own = e->vertexBytes / sizeof(ImVertex);
+        reach[count] = gxm_reach(e->vertices, own, (float)width, (float)height);
+        if (gxm_reach_none(reach[count])) continue;
+        int apart = 1;
+        for (unsigned k = 0; twice && k < count && apart; k++) apart = gxm_reach_apart(reach[k], reach[count]);
+        if (count != 0 && (!apart || vertices + own > JOINED_VERTICES)) break;
+        joined[count++] = i;
+        vertices += own;
+        indices += e->indexCount + 2u;
+    }
+    if (count == 0) return i - 1u;
+
+    ImVertex *stream = ring_reserve(used, vertices * sizeof *stream);
+    GxmJoin join = {ring_reserve(used, indices * sizeof(uint16_t)), 0, 0, 0};
+    sBench.area = 0.0f;
+    for (unsigned k = 0; k < count; k++) {
+        const Draw *e = &sDraws[joined[k]];
+        memcpy(stream + join.vertices, e->vertices, e->vertexBytes);
+        gxm_join(&join, d->primitive == SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, e->indices, e->indexCount, e->vertexBytes / sizeof(ImVertex));
+        sBench.area += sDrawArea[joined[k]];
+    }
+    sState.want.vp = d->vp;
+    sState.want.stream[0] = stream;
+    gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+    gxm_want_texture(&sState, sTexUnit, drawn_texture(first));
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    for (int half = 0; half <= twice; half++) {
+        set_depth(d->depthTest, half == 0 && d->depthWrite);
+        issue_part(d, half, join.to, join.count);
+    }
+    return i - 1u;
+}
+
 static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ringUsed)
 {
     SceSize used = *ringUsed;
@@ -5093,6 +5160,11 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             continue;
         }
         if (!d->date) seeded = 0;
+        if (everyDraw && !bench_draws_differ() && plain(d)) {
+            const unsigned end = pass == 0 && sHazeEnd > sHazeFirst && i < sHazeFirst && sHazeFirst < drawn_end() ? sHazeFirst : drawn_end();
+            i = draw_plain(i, end, pass, &used);
+            continue;
+        }
         Draw seenOnly;
         if (d->seen != NULL && everyDraw && !bench_draws_differ()) {
             if (d->seenCount == 0) continue;
