@@ -44,6 +44,21 @@ game: its enemies, arena, boss script and music all follow from the number. Only
 `ENCOUNT_F.TBL`: the numbers of `GameIds/encountIds.h` hold for both up to 0x1ae, while 0x1af to 0x1b4 are empty rows in The Journey,
 so those need a save of The Answer. A number whose row is empty crashes the game when the floor is made.
 
+The Answer's bosses, by their rows of `ENCOUNT_F.TBL` (The Journey's rows of the same numbers are other or empty fights):
+
+| Number | Foes | Arena | Started by the script of |
+|---|---|---|---|
+| 0x1af | Metis | f230_002 | not a field script |
+| 0x1b1, 0x1b2, 0x1b3 | Akihiko and Ken, Junpei and Koromaru, Yukari and Mitsuru | f239_001 | not a field script |
+| 0x1b4 | Erebus | f239_005 | not a field script |
+| 0x1eb, 0x1ee, 0x1f1 | Immortal Gigas and three Visceral Maya; Harem Dancer and two Merciless Maya; Cowardly Maya, Crying Table and Wondrous Magus | f271_001 | f071 |
+| 0x1ec, 0x1f0 | Brilliant Cyclops; Primitive Idol, Wrathful Book and Shouting Tiara | f272_001 | f072 |
+| 0x1ed, 0x1f3, 0x1f6 | Death Castle and two El Dorado Beast; Spastic Turret and two Slaughter Drive; Kaiden, Tenjin and Onnen Musha | f273_001 | f073 |
+| 0x1ef, 0x1f4 | Brave Wheel, Judgement Sword and Ice Raven; Conceited Maya | f274_001 | f074 |
+| 0x1f2, 0x1f5 | Neo Minotaur; Rebellious Cyclops and two Acheron Seeker | f275_001 | f075 |
+
+The Shadow can move out of a swing before it lands. The route then swings again, ten times at most (0x1eb and 0x1f2 took seven).
+
 `P4PC_TEST_SKILLS=<first>-<last>` shows the game's skills, one a turn: each action of the hero becomes the next skill of the list, at the
 targets of the skill's own row, with no cost and no check of his Persona. A comma list of numbers and ranges works too. Every other turn
 ends at once. No skill fells, ails or buffs anyone, so none ends the fight or changes the next one. A range leaves out the unused rows and the skills

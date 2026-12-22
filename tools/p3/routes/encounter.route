@@ -28,7 +28,7 @@ label touch
 goto nofight if ctr0>=10
 inc 0
 teleport enemy off=0,120 nudge=up post=3 press=cross
-talk idle=60 until battle timeout=200 else=touch
+wait battle timeout=90 else=touch                        # a swing that missed a Shadow in flight; no Cross here, it would talk to a companion
 log encounter started
 zero 0
 zero 1
