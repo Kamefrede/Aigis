@@ -34,8 +34,8 @@ int p4gl_im3d_submit(uint32_t mode, const P4ClipVertex *verts, uint32_t numVerts
 
 int p4rw_im2d_alpha_all_zero(const P4Sky2Vertex *vertices, int32_t numVertices);
 
-/* Records an Im2D draw when a stream is open. sampler: the filter and address modes bound (RwTexture.filterAddressing), or NULL to
- * keep the stream's. */
+/* Records an Im2D draw when a stream is open. sampler: the filter and address modes bound (RwTexture.filterAddressing), or NULL for
+ * the one the draw would be bound with (p4gl_im_sampler). */
 void p4rw_im2d_record(uint32_t mode, const P4Sky2Vertex *vertices, int32_t numVertices, const uint16_t *indices, int32_t numIndices,
                       uint32_t raster, const uint32_t *sampler, int ateOff, int zWrite);
 

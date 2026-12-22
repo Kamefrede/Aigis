@@ -376,6 +376,9 @@ int p4gl_gs_clamp_get(uint32_t *wms, uint32_t *wmt);
 /* An RwTexture sampler (filter | U << 8 | V << 12) as a draw samples the raster with it: camera textures clamp, a game-set GS CLAMP_1
  * replaces the addressing. Both backends bind a material's texture with it. */
 uint32_t p4gl_texture_sampler(uint32_t rasterValue, uint32_t sampler);
+/* The sampler an immediate-mode draw reads the raster with: the game's address and filter render states, under the same overrides. Both
+ * backends take it from here. */
+uint32_t p4gl_im_sampler(uint32_t rasterValue);
 
 /* The game-set state a draw reads (render states, ALPHA_1, ATEST_1, the frame mask, the GS clamp override): saved with each quad the Im2D batcher holds and put back for its draw. */
 typedef struct P4GlStateSnap {

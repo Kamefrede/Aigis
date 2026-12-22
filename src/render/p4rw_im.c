@@ -131,12 +131,13 @@ int p4rw_im2d_alpha_all_zero(const P4Sky2Vertex *vertices, int32_t numVertices)
     return numVertices > 0;
 }
 
-static void set_sampler(P4PktState *state, const uint32_t *sampler)
+/* bound: the sampler the GL backend bound the texture with; NULL in the packet build, which binds none. */
+static void set_sampler(P4PktState *state, const uint32_t *bound)
 {
-    if (sampler == NULL) return;
-    state->filter = *sampler & 255u;
-    state->addressU = (*sampler >> 8) & 15u;
-    state->addressV = (*sampler >> 12) & 15u;
+    const uint32_t sampler = bound != NULL ? *bound : p4gl_im_sampler(state->texture);
+    state->filter = sampler & 255u;
+    state->addressU = (sampler >> 8) & 15u;
+    state->addressV = (sampler >> 12) & 15u;
 }
 
 void p4rw_im2d_record(uint32_t mode, const P4Sky2Vertex *vertices, int32_t numVertices, const uint16_t *indices, int32_t numIndices,

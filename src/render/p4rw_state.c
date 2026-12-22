@@ -497,6 +497,16 @@ uint32_t p4gl_texture_sampler(uint32_t rasterValue, uint32_t sampler)
     return filter | (addressU << 8) | (addressV << 12);
 }
 
+uint32_t p4gl_im_sampler(uint32_t rasterValue)
+{
+    uint32_t u = p4gl_render_state(P4GL_RS_TEXTUREADDRESSU);
+    uint32_t v = p4gl_render_state(P4GL_RS_TEXTUREADDRESSV);
+
+    if (u == 0) u = p4gl_render_state(P4GL_RS_TEXTUREADDRESS);
+    if (v == 0) v = p4gl_render_state(P4GL_RS_TEXTUREADDRESS);
+    return p4gl_texture_sampler(rasterValue, p4gl_render_state(P4GL_RS_TEXTUREFILTER) | (u << 8) | (v << 12));
+}
+
 _Static_assert(sizeof sRenderState == sizeof ((P4GlStateSnap *)0)->rs, "P4GlStateSnap.rs holds the render states");
 
 void p4gl_state_save(P4GlStateSnap *out)

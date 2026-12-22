@@ -1430,17 +1430,7 @@ int p4gl_texture_bind_sampler(uint32_t rasterValue, uint32_t sampler)
 /* Immediate-mode draws retain the game's address and filter render states. */
 int p4gl_texture_bind(uint32_t rasterValue)
 {
-    uint32_t u = p4gl_render_state(P4GL_RS_TEXTUREADDRESSU);
-    uint32_t v = p4gl_render_state(P4GL_RS_TEXTUREADDRESSV);
-
-    if (u == 0) {
-        u = p4gl_render_state(P4GL_RS_TEXTUREADDRESS);
-    }
-    if (v == 0) {
-        v = p4gl_render_state(P4GL_RS_TEXTUREADDRESS);
-    }
-    return p4gl_texture_bind_sampler(rasterValue,
-                                    p4gl_render_state(P4GL_RS_TEXTUREFILTER) | (u << 8) | (v << 12));
+    return p4gl_texture_bind_sampler(rasterValue, p4gl_im_sampler(rasterValue));
 }
 
 
