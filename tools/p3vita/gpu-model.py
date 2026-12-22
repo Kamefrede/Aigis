@@ -1608,7 +1608,7 @@ def order_free(d):
 
 
 def tipsify(tris, k=VERTEX_CACHE):
-    """gxm.c tipsify: the same triangles in an order a FIFO post-transform cache of k vertices reuses (Sander, Nehab and Barczak, "Fast
+    """indices.h gxm_tipsify: the same triangles in an order a FIFO post-transform cache of k vertices reuses (Sander, Nehab and Barczak, "Fast
     Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007)."""
     n = len(tris)
     adj = collections.defaultdict(list)
