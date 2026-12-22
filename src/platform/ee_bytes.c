@@ -43,11 +43,25 @@ int func_005211b8(const void *a, const void *b, uint32_t n)
     return 0;
 }
 
+/* func_00524128 is strcmp: the difference of the first bytes that differ, 0 for equal. While both strings are word aligned it skips
+ * equal words that hold no terminator; an aligned word never leaves the page its first byte is on. */
+typedef uint32_t __attribute__((may_alias)) StringWord;
+
 int func_00524128(const char *left, const char *right)
 {
     const uint8_t *a = (const uint8_t *)left;
     const uint8_t *b = (const uint8_t *)right;
 
+    if ((((uintptr_t)a | (uintptr_t)b) & 3) == 0) {
+        for (;;) {
+            const uint32_t word = *(const StringWord *)a;
+            const uint32_t has_zero = (word - 0x01010101u) & ~word & 0x80808080u;
+
+            if (word != *(const StringWord *)b || has_zero != 0) break;
+            a += 4;
+            b += 4;
+        }
+    }
     while (*a != 0 && *a == *b) {
         a++;
         b++;
