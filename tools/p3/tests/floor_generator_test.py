@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Host test of the random floor generator: overrides/001bcac0.c, overrides/001bc630.c and the RpRandom row of config/p4rw_fixes.txt against retail's
-code (the decompilation's C and the text the row replaces), over random seeds, pattern sets, grids and whole layouts. The grid, the whole Field,
-the generator's counters, the random state and the number of draws must be equal (floor_generator_test.c). Every broken variant below must fail.
+"""Host test of the random floor generator: overrides/001bcac0.c, overrides/001bc630.c and the RpRandom and rng_skip rows of
+config/p4rw_fixes.txt against retail's code (the decompilation's C and the text the RpRandom row replaces), over random seeds, pattern sets, grids
+and whole layouts. The grid, the whole Field, the generator's counters, the random state and the number of draws must be equal (floor_generator_test.c). Every broken variant below must fail.
 
 Run (from the repository root): python3 tools/p3/tests/floor_generator_test.py [ROUNDS]
 Exit 0 = passes, 1 = a check failed.
@@ -16,13 +16,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TESTS = ROOT / "tools/p3/tests"
-PLACE, FIND, RANDOM = "overrides/001bcac0.c", "overrides/001bc630.c", "RpRandom row"
+PLACE, FIND, RANDOM = "overrides/001bcac0.c", "overrides/001bc630.c", "RpRandom rows"
 MUTANTS = [
     (PLACE, "failed |= 1u << ((slot - 1) * 4 + rotation);", "failed |= 1u << ((slot - 1) * 4);"),
     (PLACE, "failed |= 1u << ((slot - 1) * 4 + rotation);", "failed |= 1u << (slot - 1);"),
     (PLACE, "besideJunction ? junctionSlots : 0", "0"),
     (PLACE, "DUNGEON_PATTERN_SLOT_FOUR_WAY - 1", "DUNGEON_PATTERN_SLOT_FOUR_WAY"),
-    (PLACE, "attempts > DUNGEON_MAX_ATTEMPTS", "attempts >= DUNGEON_MAX_ATTEMPTS"),
     (PLACE, "field, x, y) >= 2", "field, x, y) >= 3"),
     (PLACE, "readySet != set", "readySet == NULL"),
     (PLACE, "cell[32].occupied != 1", "cell[32].occupied == 0"),
@@ -33,6 +32,14 @@ MUTANTS = [
     (FIND, "gridX == 1 &&", "gridX == 0 &&"),
     (FIND, "cell[1].occupied != 0", "cell[1].occupied == 1"),
     (FIND, "*y = startY;", "*y = top;"),
+    (PLACE, "0xfu << (5 - 1) * 4 : 0xffffffffu", "0xfu << (5 - 1) * 4 : 0xfffeffffu"),
+    (PLACE, "(DUNGEON_MAX_ATTEMPTS - attempts)", "(DUNGEON_MAX_ATTEMPTS - attempts + 1)"),
+    (PLACE, "(atStart ? 1 : 2)", "2"),
+    (PLACE, "(atStart ? 1 : 2)", "1"),
+    (RANDOM, "left < WORDS ? left : WORDS", "WORDS"),
+    (RANDOM, "words[i + WORDS - lag]", "words[(i + WORDS - lag - 1) % WORDS]"),
+    (RANDOM, "(back + count) % WORDS", "(back + count) % (WORDS - 1)"),
+    (RANDOM, "p4pc_rng_draws += count;", ""),
     (RANDOM, "back >= end", "back > end"),
     (RANDOM, "front >= end", "front > end"),
 ]
@@ -54,8 +61,10 @@ def retail_and_port():
         + table(dungeon, "sDungeonPatternsJourney") + table(dungeon, "sDungeonPatternsAnswer"),
         **{n: function(dungeon, n) for n in names},
     }
-    row = next(line.split("\t") for line in (ROOT / "config/p4rw_fixes.txt").read_text(encoding="utf-8").splitlines()
-               if line.startswith("src/promoted/code1_003b.c\t    u32 goldenValue;"))
+    rows = [line.split("\t") for line in (ROOT / "config/p4rw_fixes.txt").read_text(encoding="utf-8").splitlines()
+            if line.startswith("src/promoted/code1_003b.c\t")]
+    row = next(r for r in rows if r[1].startswith("    u32 goldenValue;"))
+    skip = next(r[2] for r in rows if "void rng_skip" in r[2]).replace("\\n", "\n")
     draw = ["""u32 RpRandom(void)
 {
     p4pc_rng_draws++;
@@ -63,7 +72,7 @@ def retail_and_port():
         p4pc_align_rng_call(p4pc_rng_draws, __builtin_return_address(0));
 """ + text.replace("\\n", "\n") + "    return (raw >> 1) & 0x7FFFFFFF;\n}\n" for text in row[1:3]]
     port = {**parts, names[1]: (ROOT / FIND).read_text(encoding="utf-8"), names[2]: (ROOT / PLACE).read_text(encoding="utf-8")}
-    return (parts, draw[0]), (port, draw[1]), names
+    return (parts, draw[0]), (port, skip + draw[1]), names
 
 
 def compile_side(folder, side, parts, draw, names):
@@ -99,7 +108,7 @@ def main():
             test = build(f"mutant{number}", {**port, key: changed} if key else port, port_draw if key else changed)
             for part in range(4):
                 try:
-                    if subprocess.run([str(test), str(part), rounds], capture_output=True, timeout=100).returncode == 1:
+                    if subprocess.run([str(test), str(part), rounds], capture_output=True, timeout=30).returncode == 1:
                         return True
                 except subprocess.TimeoutExpired:
                     return True

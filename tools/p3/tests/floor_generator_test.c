@@ -29,6 +29,7 @@ typedef struct {
     u32 patternId, x, y, fromX, fromY;
     s32 answer;
     u32 drawLimit;
+    u32 quiet; /* the draw log is off, so the port may skip draws; no limit then */
 } Run;
 
 #ifdef SIDE
@@ -36,7 +37,7 @@ static State *state;
 static Run run;
 static jmp_buf stop;
 static u32 p4pc_rng_draws;
-static int p4pc_align_rng_calls_enabled, p4pc_rng_log = 1;
+static int p4pc_align_rng_calls_enabled, p4pc_rng_log;
 static u32 engine[4 + STATE_WORDS];
 #define D_008872E0 ((u8 *)engine)
 static const u32 iGpffffb618 = 0;
@@ -52,6 +53,7 @@ static void p4pc_rng_value(u32 draw, u32 value)
 #define NAME(a, b) JOIN(a, b)
 #define OWN(name) NAME(SIDE, name)
 #define RpRandom OWN(RpRandom)
+#define p4rw_rng_skip rng_skip
 #include "random.inc"
 
 #define K_Field_Get OWN(K_Field_Get)
@@ -81,6 +83,7 @@ void SIDE(State *s, const Run *r)
     sDungeonGenerationFailed = s->failed;
     sDungeonRoomCounter = s->rooms;
     p4pc_rng_draws = 0;
+    p4pc_rng_log = !run.quiet;
     memcpy(engine, s->random, sizeof engine);
     for (int i = 0; i < 4; i++) engine[i] = (u32)(uintptr_t)&engine[4 + s->random[i]];
     if (setjmp(stop) != 0) {
@@ -171,6 +174,7 @@ int main(int argc, char **argv)
         }
         port = retail;
         retail_side(&retail, &run);
+        run.quiet = !retail.stopped && next(4) != 0;
         port_side(&port, &run);
         if (memcmp(&retail, &port, sizeof retail) != 0) {
             printf("round %u of part %u differs: %s, set %u, draws %u and %u\n", round, part, run.whole ? "a layout" : "a placement", run.patternId,

@@ -1,9 +1,11 @@
 /* K_FldDungeon_PlaceRoomsFrom (retail 0x001bcac0), the recursive room placement of the random floor generator. Retail copies and rotates a
  * pattern on every try and looks for its place again even when the same pattern and rotation has just failed on the same cell. The
  * grid only changes once a pattern is placed, so within one cell a failure is final: the port keeps the failed ones in a mask, and
- * keeps the rotated patterns of the floor's set. The draws, their order and the number of tries are retail's
- * (tools/p3/tests/floor_generator_test.py). */
+ * keeps the rotated patterns of the floor's set. Once every pattern has failed no draw can place one, so the draws of the tries left are taken in
+ * one go. The draws, their order and the number of tries are retail's (tools/p3/tests/floor_generator_test.py). */
 enum { DUNGEON_PATTERN_SLOTS = 10, DUNGEON_ROTATIONS = 4, DUNGEON_MAX_ATTEMPTS = 10000 };
+
+extern void p4rw_rng_skip(u32 count); /* rng_skip beside RpRandom (config/p4rw_fixes.txt); the library's names get this prefix */
 
 static const DungeonPattern* K_FldDungeon_RotatedPattern(u32 patternId, u32 slot, u32 rotation)
 {
@@ -103,6 +105,7 @@ void K_FldDungeon_PlaceRoomsFrom(u32 patternId, u32 x, u32 y, u32 fromX, u32 fro
         const u32 atStart = x == field->dungeonStartX && y == field->dungeonStartY;
         const u32 besideJunction = from->occupied != 0 && (from->patternId == 1 || from->patternId == DUNGEON_CELL_PATTERN_FOUR_WAY);
         const u32 junctionSlots = 0xfu << (DUNGEON_PATTERN_SLOT_THREE_WAY - 1) * 4 | 0xfu << (DUNGEON_PATTERN_SLOT_FOUR_WAY - 1) * 4;
+        const u32 allRotations = atStart ? 0xfu << (5 - 1) * 4 : 0xffffffffu;
         u32 failed = besideJunction ? junctionSlots : 0; /* a bit per rotation of each slot from 1 */
         u32 attempts = 0;
         u32 slot;
@@ -138,6 +141,11 @@ void K_FldDungeon_PlaceRoomsFrom(u32 patternId, u32 x, u32 y, u32 fromX, u32 fro
                 break;
             }
             failed |= 1u << ((slot - 1) * 4 + rotation);
+            if ((failed & allRotations) == allRotations)
+            {
+                p4rw_rng_skip((DUNGEON_MAX_ATTEMPTS - attempts) * (atStart ? 1 : 2));
+                attempts = DUNGEON_MAX_ATTEMPTS;
+            }
         }
         sDungeonGenerationAttempts = attempts;
         x = placeX;
