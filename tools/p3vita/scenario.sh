@@ -48,7 +48,6 @@ scenarios=(
     "boss|tartarus-entrance-4-30|the Thebel 5F guardian (3 Venus Eagles), 4/30 Dark Hour, its first 900 flips (boss battle)"
     "fullmoon|dorm-5-8-evening|the High Priestess on the monorail, 5/9 Dark Hour, her whole fight (the first full-moon boss)"
     "june|dorm-6-6-evening|the Emperor and the Empress, 6/8 full moon, by a party kept standing (debug-assisted)"
-    "july|dorm-7-6-evening|the 7/7 full moon's fight, by a party kept standing (debug-assisted)"
     "movie|-|the opening movie, from boot: a picture 300 and 900 flips in, then skipped (movies)"
 )
 
