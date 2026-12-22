@@ -1227,9 +1227,12 @@ enum Fused { FUSED_NONE, FUSED_STAMP, FUSED_LAYER, FUSED_MASK, FUSED_FEEDBACK, F
 
 typedef GxmImVertex ImVertex;
 
-/* A run of a cut draw's triangles (cut_to_cells): its map from UV to its target's pixels and the growth of its cells (gxm_support_map). */
+/* A run of a cut draw's triangles (cut_to_cells): its map from UV to its target's pixels and the growth of its cells (gxm_support_map), and
+ * its texture's alpha cells above its own dead level, the raster's own; bands 0: no texel gives its fragments alpha, nothing drawn. */
 typedef struct {
     float map[6], growU, growV;
+    const GxmSupportBand *cells;
+    uint32_t bands;
 } CellMap;
 
 /* Draws of the haze group as one draw (batch_haze): those before `end`, their cells in the ring, `corners` vertices. end 0: none, the draw on
@@ -1290,9 +1293,7 @@ typedef struct {
     uint8_t supportCount;  /* Im2D writing alpha alone: the vertices of supportPolygon, 0 for none */
     ImVertex *supportPolygon; /* its texture's support on its target (clip_to_support), a convex fan */
     SceGxmFragmentProgram *fill; /* CLIP_LAYER: the program that writes its alpha outside the stamp's support; restoreAlpha: its alpha */
-    const GxmSupportBand *cells; /* Im blended by As: its texture's alpha cells (cut_to_cells), cellBands of them, the raster's own */
-    CellMap *cellMaps;      /* where each run of its triangles puts them on its target */
-    uint16_t cellBands;     /* 0: no texel gives a fragment alpha, nothing drawn */
+    CellMap *cellMaps;      /* Im blended by As: each run of its triangles' alpha cells, and where it puts them on its target (cut_to_cells) */
     uint8_t cellRuns;       /* 0: not cut */
     uint8_t restoreAlpha;   /* cut, and a later draw reads the alpha it writes: draw_pass writes it again after the run of such draws
                              * (restore_alpha), through `fill` */
@@ -2463,11 +2464,40 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * draw (the guardian's haze: 62 sprites, 124 triangles); the GL recorder of the captures records the layers its exact blend splits it into. */
 #define CUT_TRIANGLES 255
 
+/* The dead level (support.h gxm_dead_alpha) of the triangles at indices: that of their largest vertex alpha. */
+static int run_dead(const ImVertex *v, const uint16_t *indices, uint32_t triangles)
+{
+    float alpha = 0.0f;
+    for (uint32_t i = 0; i < triangles * 3u; i++) alpha = gxm_maxf(alpha, v[indices[i]].col[3]);
+    return gxm_dead_alpha(alpha);
+}
+
+/* The bands of a raster's texels with alpha above a dead level (sBands, sDeadBands), their count and share of the texture. */
+static const GxmSupportBand *dead_bands(int slot, int dead, int texW, int texH, uint32_t *count, float *area)
+{
+    *count = dead == 0 ? sBandCount[slot] : 0u;
+    *area = dead == 0 ? sBandArea[slot] : 0.0f;
+    if (dead == 0) return sBands[slot];
+    if (dead == 255) return NULL;
+    if (sDeadBands[slot] == NULL) sDeadBands[slot] = calloc(1, sizeof *sDeadBands[slot]);
+    DeadBands *levels = sDeadBands[slot];
+    if (levels->band[dead] == NULL) {
+        /* The plane is a P8 texture whose palette entry i has alpha i. */
+        static uint8_t identity[256 * 4];
+        for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
+        levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
+        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, alpha_plane(slot), 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
+    }
+    *count = levels->count[dead];
+    *area = levels->area[dead];
+    return levels->band[dead];
+}
+
 /* An Im draw blended by its source alpha ((Cs - Cd) * As + Cd, Cs * As + Cd, Cd - Cs * As) leaves the colour as it was wherever its
  * fragment's alpha is 0, whatever the vertex colour and fog. On the GS that alpha is a whole value (texel alpha * vertex alpha >> 7,
  * alphatest.h gxm_gs_alpha, as p4gl_im3d.c floors it): 0 wherever the texture's sample alpha times the vertex alpha is under one step, so
- * wherever the sample's taps are all at or under the draw's dead level (support.h gxm_dead_alpha of its largest vertex alpha). The PS2 and
- * GL leave those pixels as they were; the float alpha here blended them by up to 1/128. The draw needs only the pixels of its texture's
+ * wherever the sample's taps are all at or under the run's dead level (support.h gxm_dead_alpha of its largest vertex alpha). The PS2 and
+ * GL leave those pixels as they were; the float alpha here blended them by up to 1/128. A run needs only the pixels of its texture's
  * cells above that level (gxm_alpha_bands, cached per raster for the level asked for last), which draw_pass marks in the stencil first;
  * none, when no texel is above it. It still writes its alpha outside them: where a later draw reads it, draw_pass writes it again after the
  * run of cut draws (alpha_reads, restore_alpha). A run of triangles that each share a vertex with the one before (a particle's quad; an
@@ -2475,7 +2505,8 @@ static void clip_to_support(Draw *d, uint32_t texture, int pixelsW, int pixelsH)
  * all its vertices have one w (a sprite facing the camera, as the PTank's are), and is drawn on its own, in the draw's order, inside its
  * own cells: a pixel of one particle inside another's cells would be shaded for nothing. The Thebel guardian's fight draws its haze as
  * dozens of PTank sprites larger than the screen, each a smoke texture at a vertex alpha of 1 to 64 of 255 under a material alpha of 0x27:
- * at 2 of 255 a texel needs alpha 221 of 255 for a step. With anyAlpha the cells are those above 0, where a fragment's float alpha is 0
+ * at 2 of 255 a texel needs alpha 221 of 255 for a step. The level is each run's own, as one sprite of a list may be faint and
+ * the next strong; the whole list's decides only whether to cut. With anyAlpha the cells are those above 0, where a fragment's float alpha is 0
  * exactly: an Im2D draw is cut so (its float alpha was always blended), and only where no later draw reads its alpha (alpha_reads cuts it).
  * date94-1370's particles of the stamps' soft blob drawn Cd - Cs * As shaded 0.46 M fragments in one draw. */
 static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, int anyAlpha)
@@ -2491,23 +2522,11 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
     if (sBandCount[slot] == 0) return;
     const uint16_t (*corner)[3] = (const uint16_t (*)[3])d->indices;
     const ImVertex *v = d->vertices;
-    float vertexAlpha = 0.0f;
-    for (uint32_t i = 0; i < triangles * 3u; i++) vertexAlpha = gxm_maxf(vertexAlpha, v[d->indices[i]].col[3]);
-    const int dead = anyAlpha ? 0 : gxm_dead_alpha(vertexAlpha);
+    const int dead = anyAlpha ? 0 : run_dead(v, d->indices, triangles);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
-    if (dead > 0 && dead < 255 && sDeadBands[slot] == NULL) sDeadBands[slot] = calloc(1, sizeof *sDeadBands[slot]);
-    DeadBands *levels = sDeadBands[slot];
-    if (dead > 0 && dead < 255 && levels->band[dead] == NULL) {
-        /* The plane is a P8 texture whose palette entry i has alpha i. */
-        static uint8_t identity[256 * 4];
-        for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
-        levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
-        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, alpha_plane(slot), 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
-    }
-    const GxmSupportBand *band = dead == 0 ? sBands[slot] : dead == 255 ? NULL : levels->band[dead];
-    const uint32_t bands = dead == 0 ? sBandCount[slot] : dead == 255 ? 0u : levels->count[dead];
-    const float area = dead == 0 ? sBandArea[slot] : dead == 255 ? 0.0f : levels->area[dead];
-    if (bands * 4u > QUAD_CORNERS) return;
+    uint32_t bands;
+    float area;
+    dead_bands(slot, dead, texW, texH, &bands, &area);
     float screen[CUT_TRIANGLES * 3][2], uv[CUT_TRIANGLES * 3][2];
     uint16_t local[CUT_TRIANGLES][3];
     float covered = 0.0f;
@@ -2543,11 +2562,12 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         if (!gxm_support_map(texW, texH, (const float (*)[2])screen, (const float (*)[2])uv, (const uint16_t (*)[3])&local[first], (int)(end - first),
                              0.5f, m->map, &m->growU, &m->growV))
             return;
+        float share;
+        m->cells = dead_bands(slot, anyAlpha ? 0 : run_dead(v, d->indices + first * 3u, end - first), texW, texH, &m->bands, &share);
+        if (m->bands * 4u > QUAD_CORNERS) return;
         runEnd[runs++] = (uint8_t)end;
     }
-    d->cells = band;
     d->cellMaps = maps;
-    d->cellBands = (uint16_t)bands;
     d->cellRuns = (uint8_t)runs;
     d->cellRunEnd = runEnd;
 }
@@ -4626,8 +4646,8 @@ static void stencil_cells(const Draw *d, uint32_t g, unsigned ref, uint8_t keep,
     const CellMap *m = &d->cellMaps[g];
     const GxmCellClip clip = gxm_cell_clip(m->map, (float)width * 0.5f, (float)height * 0.5f);
     const float32x2_t grow = vld1_f32(&m->growU), zw = vset_lane_f32(1.0f, vdup_n_f32(0.0f), 1);
-    ImVertex *cells = ring_reserve(used, d->cellBands * 4u * sizeof *cells), *corner = cells;
-    for (const GxmSupportBand *band = d->cells, *end = band + d->cellBands; band < end; band++, corner += 4) {
+    ImVertex *cells = ring_reserve(used, m->bands * 4u * sizeof *cells), *corner = cells;
+    for (const GxmSupportBand *band = m->cells, *end = band + m->bands; band < end; band++, corner += 4) {
         float32x4_t u, v;
         cell_corners(vsub_f32(vld1_f32(&band->u0), grow), vadd_f32(vld1_f32(&band->u1), grow), &u, &v);
         const float32x4x2_t xy = vzipq_f32(gxm_cell_x(&clip, u, v), gxm_cell_y(&clip, u, v));
@@ -4636,7 +4656,7 @@ static void stencil_cells(const Draw *d, uint32_t g, unsigned ref, uint8_t keep,
         vst1q_f32(corner[2].pos, vcombine_f32(vget_low_f32(xy.val[1]), zw));
         vst1q_f32(corner[3].pos, vcombine_f32(vget_high_f32(xy.val[1]), zw));
     }
-    stencil_mark(d, ref, keep, SCE_GXM_PRIMITIVE_TRIANGLES, cells, sQuadIndices, d->cellBands * 6u);
+    stencil_mark(d, ref, keep, SCE_GXM_PRIMITIVE_TRIANGLES, cells, sQuadIndices, m->bands * 6u);
 }
 
 /* The alpha a run of cut draws (first to end, exclusive, of the pass) left wrong, written again: outside its cells a cut draw wrote no
@@ -4830,11 +4850,15 @@ static float segment_reach(HazeSegment *s, float x0, float y0, float x1, float y
     return (x1 - x0) * (y1 - y0);
 }
 
-/* The box in pixels of the rectangle of UV that holds run g's cells. */
-static void run_cells_box(const Draw *d, uint32_t g, const GxmSupportBand *uv, float box[4])
+/* The box in pixels of the rectangle of UV that holds a run's cells, of which it has some. */
+static void run_cells_box(const CellMap *m, float box[4])
 {
-    const CellMap *m = &d->cellMaps[g];
-    const float u0 = uv->u0 - m->growU, u1 = uv->u1 + m->growU, v0 = uv->v0 - m->growV, v1 = uv->v1 + m->growV;
+    GxmSupportBand uv = m->cells[0];
+    for (uint32_t k = 1; k < m->bands; k++) {
+        uv.u0 = gxm_minf(uv.u0, m->cells[k].u0), uv.v0 = gxm_minf(uv.v0, m->cells[k].v0);
+        uv.u1 = gxm_maxf(uv.u1, m->cells[k].u1), uv.v1 = gxm_maxf(uv.v1, m->cells[k].v1);
+    }
+    const float u0 = uv.u0 - m->growU, u1 = uv.u1 + m->growU, v0 = uv.v0 - m->growV, v1 = uv.v1 + m->growV;
     for (int k = 0; k < 2; k++) {
         const float at = m->map[k * 3], u = m->map[k * 3 + 1], v = m->map[k * 3 + 2];
         box[k] = at + gxm_minf(u * u0, u * u1) + gxm_minf(v * v0, v * v1);
@@ -4872,17 +4896,12 @@ static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
         segment_add_whole(s, d);
         return;
     }
-    if (d->cellBands == 0) return;
-    s->runs += d->cellRuns;
-    GxmSupportBand uv = d->cells[0];
-    for (uint32_t k = 1; k < d->cellBands; k++) {
-        uv.u0 = gxm_minf(uv.u0, d->cells[k].u0), uv.v0 = gxm_minf(uv.v0, d->cells[k].v0);
-        uv.u1 = gxm_maxf(uv.u1, d->cells[k].u1), uv.v1 = gxm_maxf(uv.v1, d->cells[k].v1);
-    }
     float whole = 0.0f, shown = 0.0f;
     for (uint32_t g = 0; g < d->cellRuns; g++) {
+        if (d->cellMaps[g].bands == 0) continue;
+        s->runs++;
         float box[4];
-        run_cells_box(d, g, &uv, box);
+        run_cells_box(&d->cellMaps[g], box);
         whole += (box[2] - box[0]) * (box[3] - box[1]);
         shown += segment_reach(s, box[0], box[1], box[2], box[3]);
     }
@@ -5036,29 +5055,34 @@ static int batches(const Draw *d)
 }
 
 /* The vertices haze_cells writes for cut draw d. */
-static uint32_t haze_corners(const Draw *d) { return d->cellBands == 0 ? 0u : (d->cellBands + 1u) * d->cellRuns * 4u; }
+static uint32_t haze_corners(const Draw *d)
+{
+    uint32_t corners = 0;
+    for (uint32_t g = 0; g < d->cellRuns; g++) corners += d->cellMaps[g].bands == 0 ? 0u : (d->cellMaps[g].bands + 1u) * 4u;
+    return corners;
+}
 
 /* The cells of cut draw d's runs at corner as triangle strips, end to end (support.h gxm_strip_open), with each run's texture coordinates and
  * colour. They keep the run's own z and w: z / w at w 1 is another float than the GPU's quotient, and where a layer meets the floor at the
  * same depth (boss-3200) one of the two passes the depth test and the other does not. */
 static void haze_cells(const Draw *d, ImVertex *corner)
 {
-    if (d->cellBands == 0) return;
     unsigned width, height;
     target_size(d->pass, &width, &height);
     const int texH = (int)sceGxmTextureGetHeight(&d->texture);
     const ImVertex *vertices = d->vertices;
-    const GxmSupportBand *end = d->cells + d->cellBands;
     for (uint32_t g = 0; g < d->cellRuns; g++) {
         const ImVertex *a = &vertices[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]];
         const CellMap *m = &d->cellMaps[g];
+        if (m->bands == 0) continue;
+        const GxmSupportBand *end = m->cells + m->bands;
         const GxmCellClip clip = gxm_cell_clip(m->map, (float)width * 0.5f, (float)height * 0.5f);
         const float32x2_t zw = vld1_f32(a->pos + 2);
         const float32x4_t colour = vld1q_f32(a->col);
         float32x4_t u, v;
-        GxmStrip strip = gxm_strip_open(d->cells, m->growU, m->growV, texH, &u, &v);
+        GxmStrip strip = gxm_strip_open(m->cells, m->growU, m->growV, texH, &u, &v);
         corner = write_corners(corner, &clip, u, v, zw, colour);
-        for (const GxmSupportBand *band = d->cells + 1; band < end; band++) {
+        for (const GxmSupportBand *band = m->cells + 1; band < end; band++) {
             gxm_strip_between(&strip, band, &u, &v);
             corner = write_corners(corner, &clip, u, v, zw, colour);
         }
@@ -5175,9 +5199,9 @@ static void haze_slot(unsigned segment, SceSize *used)
             gxm_draw(d->primitive, ring(used, kept, count * 2), count);
             continue;
         }
-        if (d->cellBands == 0) continue;
         const uint16_t *idx = ring(used, d->indices, d->indexCount * 2);
         for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
+            if (d->cellMaps[g].bands == 0) continue;
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), 0, used);
             set_depth(0, 0);
             sState.want.vp = sImVp;
@@ -5417,8 +5441,8 @@ static unsigned draw_haze(unsigned segment, unsigned *stencilRef, SceSize *used)
             issue(d, 0, idx);
             continue;
         }
-        if (d->cellBands == 0) continue;
         for (uint32_t g = 0, from = 0; g < d->cellRuns; from = d->cellRunEnd[g++]) {
+            if (d->cellMaps[g].bands == 0) continue;
             stencil_cells(d, g, next_stencil_ref(0, &ref, used), HAZE_BEHIND, used);
             set_depth(d->depthTest, d->depthWrite);
             sState.want.vp = d->vp;
@@ -5692,8 +5716,8 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
             /* Each run only over its texture's alpha cells, when no later draw reads the alpha it writes elsewhere (cut_to_cells, alpha_reads). */
             if (d->cellRuns != 0 && everyDraw) {
                 if (d->restoreAlpha && restoreFrom == ~0u) restoreFrom = i;
-                if (d->cellBands == 0) continue;
                 for (uint32_t g = 0, first = 0; g < d->cellRuns; first = d->cellRunEnd[g++]) {
+                    if (d->cellMaps[g].bands == 0) continue;
                     stencil_cells(d, g, next_stencil_ref(pass, &stencilRef, &used), 0, &used);
                     set_depth(d->depthTest, d->depthWrite);
                     sState.want.vp = d->vp;

@@ -1285,8 +1285,8 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     over its texture's alpha cells (alpha_bands) grown and mapped through the run's own map from UV; a run is the triangles each sharing a
     vertex with the one before, with one w > 0 at every vertex. Per run: its screen triangles, its bands as quads (four (x, y) corners, as
     the stencil draw marks them) and the same bands made disjoint, a shared row edge not grown, to count each pixel once; or None. The cells
-    are those above the draw's dead level (dead_alpha of its largest vertex alpha, `alpha` per vertex), none when every texel is at or under
-    it; with any_alpha, those above 0."""
+    are those above the run's dead level (dead_alpha of its largest vertex alpha, `alpha` per vertex), none when every texel is at or under
+    it; with any_alpha, those above 0. The whole draw's level decides only whether to cut."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     if prim != 4 or main_blend(d) not in (1, 2, 4) or mode != 0 or (d.depthWrite and not no_depth_write) or d.date or not d.mask_all \
             or r is None:
@@ -1295,8 +1295,6 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     if alpha_bands(data, r) is None or not 0 < len(corners) <= CUT_TRIANGLES:
         return None
     cells = alpha_bands(data, r, 0 if any_alpha else dead_alpha(max(alpha[k] for t in corners for k in t)))
-    if len(cells[2]) * 4 > 0xFFFF:
-        return None
     w, h, bands, area = cells
     W, H = size
     screen_uv = {}
@@ -1311,7 +1309,7 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
     if covered * (1.0 - area) < CLIP_MIN_PIXELS:
         return None
     d.cut_pixels = covered * area
-    runs, first = [], 0
+    raster, runs, first = r, [], 0
     d.cut_runs = []
     d.cut_joined = []
     d.flat_runs = not d.cull and all(tuple(pos[k][2:]) == tuple(pos[t[0]][2:]) for t in corners for k in t)
@@ -1327,6 +1325,10 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
         if fit is None:
             return None
         (ox, xu, xv, oy, yu, yv), a, b = fit
+        if not any_alpha:
+            bands = alpha_bands(data, raster, dead_alpha(max(alpha[k] for t in corners[first:end] for k in t)))[2]
+            if len(bands) * 4 > 0xFFFF:
+                return None
 
         def quad(u0, v0, u1, v1):
             return [(ox + xu * u + xv * v, oy + yu * u + yv * v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
@@ -2252,7 +2254,7 @@ def strip_before(cap, n):
         if e.kind == CLEAR or e.target != d.target or not strips(e) or e.restore != d.restore or e.haze_under is not None or \
                 (e.texture, e.blend, e.depthTest, e.fix, e.kind) != (d.texture, d.blend, d.depthTest, d.fix, d.kind):
             return None
-        if e.cells[0][1]:
+        if any(c[1] for c in e.cells):
             return e
     return None
 
@@ -2370,9 +2372,11 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 run = with_triangles(c, [shrunk(t, haze) for t in (c.seen if c.seen is not None else c.triangles)], c.label + " (haze)")
                 hz.append(Pass(run, "fp", 1, 0, 0, features=tex))
                 continue
-            if not c.cells[0][1]:
+            if not any(k[1] for k in c.cells):
                 continue
             for triangles, drawn, disjoint in c.cells:
+                if not drawn:
+                    continue
                 stencil = with_triangles(c, [tuple(v for p in (q[0], q[k], q[k + 1]) for v in (p[0] / haze, p[1] / haze, 0.5)) for q in drawn
                                              for k in (1, 2)], "alpha cells stencil (haze)")
                 stencil.indices, stencil.vertices = 6 * len(drawn), 4 * len(drawn)
@@ -2549,8 +2553,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             if d.restore:
                 restoring[d.target].append(d)
             # gxm.c draw_pass: per run, its cells into the stencil, the ISP alone; then the run's triangles inside them; nothing when no
-            # texel is above the draw's dead level
-            if not d.cells[0][1]:
+            # texel is above the run's dead level
+            if not any(c[1] for c in d.cells):
                 continue
             if segment is not None and batches(cap.draws[n]):
                 add_batched(out, d, None if d.after_gap else d.batch_after, 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
@@ -2559,6 +2563,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
                 add_batched(out, d, strip_before(cap, n), 1, blend=blend, depth_test=depth_test, depth_write=dw, features=features)
                 continue
             for triangles, drawn, disjoint in d.cells:
+                if not drawn:
+                    continue
                 stencil = with_triangles(d, [tuple(c for p in (q[0], q[k], q[k + 1]) for c in (p[0], p[1], 0.5)) for q in drawn for k in (1, 2)],
                                          "alpha cells stencil")
                 stencil.indices, stencil.vertices = 6 * len(drawn), 4 * len(drawn)
