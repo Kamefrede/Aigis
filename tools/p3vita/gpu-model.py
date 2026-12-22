@@ -115,6 +115,7 @@ FUSED_NS = 1.12
 # segment's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
 HAZE_PIXEL_NS = 1.0
+HAZE_SUBTRACT_WEIGHT = 2.5  # gxm.c's: a subtracted layer's pixel, and its redraw, against an added one's
 HAZE_COMPOSITE_NS = 1.8
 HAZE_SCENE_NS = 0.8e6
 HAZE_SEGMENTS = 4
@@ -2317,13 +2318,13 @@ def walk_buckets(cap, as_of, entry=False):
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
     program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd. No
-    later draw reads its alpha, but a cut over-blended one's."""
+    later draw reads its alpha, but a cut over-blended or subtracted one's."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2, 4) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
     if d.cells is not None:
-        return d.blend == 1 or not d.restore
+        return d.blend != 2 or not d.restore
     if not d.alpha_unread:
         return False
     idx, pos = d.im_list[0], d.im_list[1]
@@ -2352,16 +2353,17 @@ class Segment:
 
     def __init__(self):
         self.members, self.gap = [], False
+        self.subtracts = False  # its layers are blended Cd - Cs * As
         self.pixels = self.area = self.fine = 0.0
         self.runs = 0
         self.rows = {}
         self.solids = None  # gxm.c HazeSegment.depth: the solids whose depth its layers meet on the haze target; None: redrawn at full size
 
     def choose_depth(self, cap):
-        """gxm.c segment_choose_depth: the solids no farther than the layers, when the segment only adds and their depth costs less than its redraw (hazedepth.h
+        """gxm.c segment_choose_depth: the solids no farther than the layers, when the segment only adds or only subtracts and their depth costs less than its redraw (hazedepth.h
         gxm_haze_depth_pays). A mesh is looked for in the box by its triangles', where gxm.c takes its bucket's bounds."""
         layers = [cap.draws[n] for n in self.members]
-        if any(d.blend != 2 for d in layers):
+        if any(d.blend == 1 for d in layers):
             return
         far, nearer, area = haze_depth(layers), 0.0, 0.0
         for d in layers:
@@ -2382,7 +2384,7 @@ class Segment:
                 solids = []
             elif mode == 0 and (d.kind != MESH or reaches(d.triangles, box) and min(t[k] for t in d.triangles for k in (2, 5, 8)) < far):
                 solids.append(d)
-        gain = self.pixels * nearer / area * HAZE_REDRAW_NS if area else 0.0
+        gain = self.pixels * nearer / area * self.weight() * HAZE_REDRAW_NS if area else 0.0
         if gain - len(solids) * HAZE_SOLID_NS - sum(d.indices for d in solids) * HAZE_INDEX_NS >= HAZE_DEPTH_LEAST_NS:
             self.solids = solids
 
@@ -2392,14 +2394,18 @@ class Segment:
     def composite_pixels(self):
         return sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in self.composite())
 
+    def weight(self):
+        return HAZE_SUBTRACT_WEIGHT if self.subtracts else 1.0
+
     def saves_ns(self):
         """gxm.c segment_saves: what the segment saves of the frame, the haze target's scene left out."""
-        return self.pixels * HAZE_PIXEL_NS - self.composite_pixels() * HAZE_COMPOSITE_NS
+        return self.pixels * self.weight() * HAZE_PIXEL_NS - self.composite_pixels() * HAZE_COMPOSITE_NS
 
     def add(self, cap, n):
         """gxm.c segment_add"""
         d = cap.draws[n]
         self.members.append(n)
+        self.subtracts = d.blend == 4
         a, f = haze_area(d, MAIN_HAZE)
         self.area, self.fine = self.area + a, self.fine + (0.0 if d.blend == 2 else f)
         if d.cells is None:
@@ -2431,9 +2437,10 @@ class Segment:
         return whole, (x1 - x0) * (y1 - y0)
 
 
-def additive_mesh(d):
-    """gxm.c adds_only: a mesh that only adds to the frame, and writes no depth: it commutes with an additive layer."""
-    return d.kind == MESH and d.blend == 2 and not d.date and \
+def one_way_mesh(d, blend):
+    """gxm.c one_way_mesh: a mesh that only adds to the frame (blend 2), or only subtracts (4), and writes no depth: it commutes with a layer
+    of the same blend."""
+    return d.kind == MESH and d.blend == blend and not d.date and \
         alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] == 0 and \
         (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2])
 
@@ -2441,8 +2448,9 @@ def additive_mesh(d):
 def find_haze(cap, scale):
     """gxm.c find_im3d_haze: the main target's runs of haze_draw draws that each save more than their composite costs, when together they
     save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area), its
-    additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An additive layer joins the run before it over draws that only add (additive_mesh); one finer than the
-    target stays at full size, such a draw itself. Draws of other targets leave a run whole. [] when there is none."""
+    additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An added or subtracted
+    layer joins the run before it over draws that do the same (hazejoin.h, one_way_mesh); one finer than the target stays at full size, such a
+    draw itself. A blended layer after an added one starts a run. Draws of other targets leave a run whole. [] when there is none."""
     segments, now = [], None
 
     def close():
@@ -2453,26 +2461,25 @@ def find_haze(cap, scale):
     for n, d in enumerate(cap.draws):
         if d.target != 0:
             continue
-        if haze_draw(d):
-            a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale)
-            if d.blend == 4 and f > a * HAZE_SUBTRACT_FINE_SHARE:
-                close()
-                now = None
-                continue
-            if d.blend == 2 and f > a * HAZE_ADD_FINE_SHARE:
-                if now is not None:
-                    now.gap = True
-                continue
-            if now is None or (now.gap or cap.draws[now.members[-1]].blend == 2) and d.blend != 2 or (d.blend == 4) != (cap.draws[now.members[0]].blend == 4):
-                close()
-                now = Segment()
-            now.add(cap, n)
-        elif now is not None:
-            if additive_mesh(d):
+        layer = haze_draw(d)
+        a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale) if layer else (0.0, 0.0)
+        commutes = now is not None and d.blend == (4 if now.subtracts else 2)
+        if layer and f > a * (HAZE_SUBTRACT_FINE_SHARE if d.blend == 4 else HAZE_ADD_FINE_SHARE) and d.blend != 1 or one_way_mesh(d, d.blend) and d.blend in (2, 4):
+            if commutes:
                 now.gap = True
-            else:
-                close()
-                now = None
+                continue
+            close()
+            now = None
+            continue
+        added = now is not None and cap.draws[now.members[-1]].blend == 2  # the frame clamps a sum before a later layer covers it
+        if now is not None and (not layer or now.gap and not commutes or added and d.blend == 1 or (d.blend == 4) != now.subtracts):
+            close()
+            now = None
+        if not layer:
+            continue
+        if now is None:
+            now = Segment()
+        now.add(cap, n)
     close()
     if sum(g.saves_ns() for g in segments) <= HAZE_SCENE_NS:
         return []
@@ -2775,6 +2782,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         elif segment is not None and n == segment.members[0]:
             haze_passes(segment)
         if segment is not None and segment.solids is not None:
+            if d.restore:
+                restoring[0].append(d)
             continue
         if restoring[d.target] and not (cutting and d.cells is not None and d.restore):
             restore_alpha(d.target)
