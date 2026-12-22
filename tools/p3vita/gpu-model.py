@@ -81,8 +81,8 @@ COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
 # The quantisation of a fused pair's alpha (gxm.c P3GXM_FUSE): the raw alpha none; a multiply-add, a floor and a multiply otherwise.
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
-# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its cut draws cover inside
-# their cells and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
+# gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its draws cover (a cut one
+# inside its cells) and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
 # weighs (HAZE_PIXEL_NS); the most segments a frame takes; the height of a composite's rows; the stencil bit the composite marks, which a
 # segment's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
@@ -349,6 +349,7 @@ class Draw:
         self.cut_runs = None  # cut_cells' runs as triangle ranges (first, end) of the draw
         self.seen_kept = None  # the triangles drop_unseen keeps, by number
         self.cells = None     # gxm.c Draw.cells: cut_cells when no triangle is left out (alpha_reads)
+        self.alpha_unread = False  # gxm.c Draw.alphaUnread: no later draw reads the alpha it writes before a rewrite
         self.restore = False  # gxm.c Draw.restoreAlpha: cut, and a later draw reads its alpha
         self.cut_pixels = 0.0  # gxm.c Draw.cutPixels: a cut draw's pixels inside its cells, as its triangles' area times the cells' share
         self.texel_spans = None  # textured Im2D draw or Im3D triangle list: texel_spans, per triangle (the fewest pixels a texel spans, its area)
@@ -1587,6 +1588,7 @@ def alpha_reads(cap):
             # gxm.c alpha_reads: an Im2D draw whose alpha a later draw reads is drawn uncut
             d.cells = None
         d.restore = d.cells is not None and not empty
+        d.alpha_unread = empty
         mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if d.kind != CLEAR else (0, 0, 0)
         d.alpha_read = None
         if d.kind == IM2D and d.mask_alpha and mode == 0 and (no_depth_write or not d.depthWrite) and not d.date and not d.feedback \
@@ -1769,16 +1771,16 @@ def walk_buckets(cap, as_of):
 
 def haze_draw(d):
     """gxm.c haze_draw: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, no test, its
-    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or a cut one blended Cs * As + Cd
-    whose alpha no later draw reads."""
+    program the texture alone, with one w > 0 at the three vertices of each triangle (a cut draw has); or one blended Cs * As + Cd. No
+    later draw reads its alpha, but a cut over-blended one's."""
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     if d.kind != IM3D or d.im_list is None or d.blend not in (1, 2) or not d.depthTest or (d.depthWrite and not no_depth_write) or mode != 0 \
             or d.date or not d.mask_all or not d.textured or d.fog or d.fix != 1.0:
         return False
-    if d.blend == 2:
-        return d.cells is not None and not d.restore
     if d.cells is not None:
-        return True
+        return d.blend == 1 or not d.restore
+    if not d.alpha_unread:
+        return False
     idx, pos = d.im_list[0], d.im_list[1]
     return all(pos[idx[i]][3] > 0.0 and pos[idx[i + 1]][3] == pos[idx[i]][3] == pos[idx[i + 2]][3] for i in range(0, len(idx) - 2, 3))
 
@@ -1818,25 +1820,32 @@ class Segment:
         a, f = haze_area(d, MAIN_HAZE)
         self.area, self.fine = self.area + a, self.fine + f
         if d.cells is None:
-            boxes = [[(t[k], t[k + 1]) for t in d.triangles for k in (0, 3, 6)]]
-        else:
-            boxes = [[p for q in disjoint for p in q] for _, _, disjoint in d.cells if disjoint]
-            self.runs += len(boxes)
-        whole = shown = 0.0
-        for points in boxes:
-            x0, x1 = min(p[0] for p in points), max(p[0] for p in points)
-            y0, y1 = min(p[1] for p in points), max(p[1] for p in points)
-            whole += (x1 - x0) * (y1 - y0)
-            x0, x1 = max(0.0, x0 - MAIN_HAZE), min(float(WIDTH), x1 + MAIN_HAZE)
-            y0, y1 = max(0.0, y0 - MAIN_HAZE), min(float(HEIGHT), y1 + MAIN_HAZE)
-            if x1 <= x0 or y1 <= y0:
-                continue
-            shown += (x1 - x0) * (y1 - y0)
-            for y in range(int(y0) // HAZE_ROW, math.ceil(y1 / HAZE_ROW)):
-                a, b = self.rows.get(y, (x0, x1))
-                self.rows[y] = (min(a, x0), max(b, x1))
-        if d.cells is not None and whole > 0.0:
-            self.pixels += d.cut_pixels * min(1.0, shown / whole)
+            # gxm.c segment_add_whole
+            for t in d.seen if d.seen is not None else d.triangles:
+                if triangle_area(t):
+                    whole, shown = self.reach([(t[k], t[k + 1]) for k in (0, 3, 6)])
+                    self.pixels += triangle_area(t) * min(1.0, shown / whole)
+            return
+        boxes = [[p for q in disjoint for p in q] for _, _, disjoint in d.cells if disjoint]
+        self.runs += len(boxes)
+        reached = [self.reach(points) for points in boxes]
+        whole = sum(r[0] for r in reached)
+        if whole > 0.0:
+            self.pixels += d.cut_pixels * min(1.0, sum(r[1] for r in reached) / whole)
+
+    def reach(self, points):
+        """gxm.c segment_reach over the points' box: (the box's area, its area on screen grown by the target's filter)"""
+        x0, x1 = min(p[0] for p in points), max(p[0] for p in points)
+        y0, y1 = min(p[1] for p in points), max(p[1] for p in points)
+        whole = (x1 - x0) * (y1 - y0)
+        x0, x1 = max(0.0, x0 - MAIN_HAZE), min(float(WIDTH), x1 + MAIN_HAZE)
+        y0, y1 = max(0.0, y0 - MAIN_HAZE), min(float(HEIGHT), y1 + MAIN_HAZE)
+        if x1 <= x0 or y1 <= y0:
+            return whole, 0.0
+        for y in range(int(y0) // HAZE_ROW, math.ceil(y1 / HAZE_ROW)):
+            a, b = self.rows.get(y, (x0, x1))
+            self.rows[y] = (min(a, x0), max(b, x1))
+        return whole, (x1 - x0) * (y1 - y0)
 
 
 def additive_mesh(d):

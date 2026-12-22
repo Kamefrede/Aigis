@@ -529,7 +529,7 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define HAZE_W (WIDTH / P3GXM_HAZE_SCALE)
 #define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)
 /* What drawing at a quarter saves and costs, as gpu-model.py prices the full-moon boss, the guardian and date94's smoke. A segment saves
- * HAZE_PIXEL_NS per on-screen pixel its cut draws cover inside their cells: what the full-size layers shade, less the quarter-size layers and
+ * HAZE_PIXEL_NS per on-screen pixel its draws cover, a cut one inside its cells: what the full-size layers shade, less the quarter-size layers and
  * the full-size redraw outside HAZE_BEHIND. Most save 1.5 to 2.9 ns; the least, 0.9 at fm-56894 and 1.1 at bossfine-2840, are large enough
  * to save anyway. Its composite costs HAZE_COMPOSITE_NS per pixel, the two stencil resets with it. The target's scene costs HAZE_SCENE_NS
  * whatever is on it: its vertex phase (0.62 ms), clear, tile setup and store (0.2), and a margin, so no frame softens for nothing. */
@@ -3905,7 +3905,7 @@ static unsigned sHazeFirst, sHazeEnd; /* P3GXM_HAZE_LOWRES: this frame's haze gr
  * Draw.segment names it. Those from first to solidEnd have no other draw of the main target between them; past it only draws that add do. */
 typedef struct {
     unsigned first, solidEnd, end, count, runs;
-    float pixels, area, fine; /* its cut draws' on-screen pixels inside their cells; its triangles' area and the finer than the target's (haze_area) */
+    float pixels, area, fine; /* its draws' on-screen pixels, a cut one's inside its cells; its triangles' area and the finer than the target's (haze_area) */
     float row[HAZE_ROWS][2];  /* the composite's x0 and x1 in each row, empty when x1 <= x0 */
 } HazeSegment;
 static HazeSegment sSegments[HAZE_SEGMENTS];
@@ -4302,15 +4302,14 @@ static void restore_alpha(unsigned first, unsigned end, unsigned pass, unsigned 
 }
 
 /* P3GXM_HAZE_LOWRES: an Im3D triangle list blended (Cs - Cd) * As + Cd, depth-tested, writing every channel and no depth, its program the
- * texture alone, with one w > 0 at the three vertices of each triangle (haze_area), as a cut draw (cut_to_cells) has; or a cut one blended
+ * texture alone, with one w > 0 at the three vertices of each triangle (haze_area), as a cut draw (cut_to_cells) has; or one blended
  * Cs * As + Cd. The composite writes no alpha, so only a cut over-blended draw, which restore_alpha follows, may write one a later draw reads. */
 static int haze_draw(const Draw *d)
 {
     if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || (d->blend != 1 && d->blend != 2) || !d->depthTest || d->depthWrite ||
         d->date || d->mask != SCE_GXM_COLOR_MASK_ALL || d->variant[0] != FP_TEXTURE)
         return 0;
-    if (d->blend == 2) return d->cellRuns != 0 && !d->restoreAlpha;
-    if (d->cellRuns != 0) return 1;
+    if (d->cellRuns != 0) return d->blend == 1 || !d->restoreAlpha;
     if (!d->alphaUnread) return 0;
     const ImVertex *v = d->vertices;
     for (uint32_t i = 0; i + 2 < d->indexCount; i += 3)
@@ -4451,20 +4450,34 @@ static void run_cells_box(const Draw *d, uint32_t g, const GxmSupportBand *uv, f
     }
 }
 
+/* An uncut draw's triangles in the segment: the rows they reach, and as pixels each one's area times the share of its box on screen. */
+static void segment_add_whole(HazeSegment *s, const Draw *d)
+{
+    const ImVertex *v = d->vertices;
+    const uint16_t *kept = d->seen != NULL ? d->seen : d->indices;
+    const uint32_t count = d->seen != NULL ? d->seenCount : d->indexCount;
+    for (uint32_t i = 0; i + 2 < count; i += 3) {
+        float x[3], y[3];
+        for (int k = 0; k < 3; k++) {
+            const float *p = v[kept[i + (uint32_t)k]].pos;
+            x[k] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH;
+            y[k] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
+        }
+        const float x0 = gxm_minf(x[0], gxm_minf(x[1], x[2])), x1 = gxm_maxf(x[0], gxm_maxf(x[1], x[2]));
+        const float y0 = gxm_minf(y[0], gxm_minf(y[1], y[2])), y1 = gxm_maxf(y[0], gxm_maxf(y[1], y[2]));
+        const float area = fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) * 0.5f;
+        if (area == 0.0f) continue;
+        s->pixels += area * gxm_minf(1.0f, segment_reach(s, x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0)));
+    }
+}
+
 static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
 {
     s->count++;
     s->area += area;
     s->fine += fine;
     if (d->cellRuns == 0) {
-        float box[4] = {(float)WIDTH, (float)HEIGHT, 0.0f, 0.0f};
-        const ImVertex *v = d->vertices;
-        for (uint32_t k = 0; k < d->indexCount; k++) {
-            const float *p = v[d->indices[k]].pos;
-            const float x = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH, y = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
-            box[0] = gxm_minf(box[0], x), box[1] = gxm_minf(box[1], y), box[2] = gxm_maxf(box[2], x), box[3] = gxm_maxf(box[3], y);
-        }
-        segment_reach(s, box[0], box[1], box[2], box[3]);
+        segment_add_whole(s, d);
         return;
     }
     if (d->cellBands == 0) return;
