@@ -80,7 +80,8 @@ void p4pc_rng_note(int32_t seed) {
  * P4PC_LOG_RNG=1 (or the input script's `rnglog 1` .. `rnglog 0`, a window of a route) logs every draw of BOTH generators of the retail oracle (docs/p3/ORACLE.md "RNG-aligned battle
  * comparison"): `RngDraw n value flip=f` (RpRandom: the P4 RW library's function bound at 0x00488f30 calls this) and `EffRng n value flip=f` (effMiscRand, below). */
 static int sRngLog = -1;
-void p4pc_rng_log_set(int on) { sRngLog = on; }
+int p4pc_rng_log = 1;   /* RpRandom calls p4pc_rng_value while this is not 0: the first call clears it when neither log is asked for */
+void p4pc_rng_log_set(int on) { sRngLog = on; p4pc_rng_log = 1; }
 static int rngLogOn(void) {
     if (sRngLog < 0) sRngLog = getenv("P4PC_LOG_RNG") != NULL && atoi(getenv("P4PC_LOG_RNG")) > 0;
     return sRngLog;
@@ -89,6 +90,7 @@ void p4pc_rng_value(uint32_t draw, uint32_t value) {
     static long limit = -1;
     if (limit < 0) limit = getenv("P4PC_LOG_RANDOM") ? strtol(getenv("P4PC_LOG_RANDOM"), NULL, 0) : 0;
     if ((limit > 1 && draw > 310 && draw <= (uint32_t)limit) || rngLogOn()) fprintf(stderr, "p4pc: RngDraw %u %08x flip=%u\n", draw, value, p4pc_flip_count());
+    p4pc_rng_log = limit > 1 || rngLogOn();
 }
 
 /* P4PC_LOG_EFFRNG=N: the first N values of the effect generator (effMiscRand, FUN_00357fd0, the global state seeded once in mdlEffect.c) as
