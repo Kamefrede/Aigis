@@ -1046,10 +1046,57 @@ static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
 static GxmTargetHeld sTargetHeld[MAX_ASSETS];
 static uint8_t sTargetEdgeClear[MAX_ASSETS]; /* the draws read so far leave the target's edge texels at alpha 0 (edge_after) */
 
+/* The 128x128 targets, the field's shadow maps, are rows of one surface, so that one scene draws several (gxm_maps_joined). */
+#define MAP_BYTES (GXM_MAP_SIZE * GXM_MAP_SIZE * 4u)
+static uint8_t *sMaps;
+static uint8_t sMapHeld[GXM_MAP_ROWS];
+static SceGxmColorSurface sMapSurface[GXM_MAP_ROWS][GXM_MAPS_JOINED]; /* from a row on, one map more each */
+
+/* The row of a map's texels, -1 for any other address. */
+static int map_row(const void *texels)
+{
+    const uintptr_t at = (uintptr_t)texels - (uintptr_t)sMaps;
+    return sMaps != NULL && at < GXM_MAP_ROWS * MAP_BYTES ? (int)(at / MAP_BYTES) : -1;
+}
+
+static void maps_open(void)
+{
+    sMaps = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, GXM_MAP_ROWS * MAP_BYTES, SCE_GXM_MEMORY_ATTRIB_RW);
+    for (unsigned row = 0; row < GXM_MAP_ROWS; row++)
+        for (unsigned maps = 1; maps <= GXM_MAPS_JOINED && row + maps <= GXM_MAP_ROWS; maps++) {
+            const int err = sceGxmColorSurfaceInit(&sMapSurface[row][maps - 1], SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                                   SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, GXM_MAP_SIZE, GXM_MAP_SIZE * maps,
+                                                   GXM_MAP_SIZE, sMaps + row * MAP_BYTES);
+            if (err < 0) fail("sceGxmColorSurfaceInit (maps)", err);
+        }
+}
+
+/* A target's texels: a free row for a map, its own memory for any other target or when no row is free. */
+static uint32_t *target_alloc(int32_t width, int32_t height, SceSize bytes)
+{
+    if (width == GXM_MAP_SIZE && height == GXM_MAP_SIZE) {
+        if (sMaps == NULL) maps_open();
+        for (unsigned row = 0; row < GXM_MAP_ROWS; row++)
+            if (!sMapHeld[row]) {
+                sMapHeld[row] = 1;
+                return (uint32_t *)(sMaps + row * MAP_BYTES);
+            }
+    }
+    return gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, bytes, SCE_GXM_MEMORY_ATTRIB_RW);
+}
+
+/* Frees a raster's texels: a map's row, or the memory they own. */
+static void texels_free(void *texels)
+{
+    const int row = map_row(texels);
+    if (row >= 0) sMapHeld[row] = 0;
+    else gpu_free(texels);
+}
+
 static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pixels)
 {
     const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
-    uint32_t *texels = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, rowTexels * 4u * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_RW);
+    uint32_t *texels = target_alloc(r->width, r->height, rowTexels * 4u * (uint32_t)r->height);
     sAssetGpu[asset] = texels;
     /* The game's own pixels are the start, cleared when it sent none; GS alpha 0x80 is 1.0, doubled as every alpha here. */
     if (pixels == NULL) memset(texels, 0, rowTexels * 4u * (uint32_t)r->height);
@@ -4566,6 +4613,11 @@ static void draw_clear(const Draw *d, const void *indices)
 }
 
 /* One frame, every draw in record order; a group in `skip` is left out (the per-kind split is the difference). */
+static unsigned sPassTop; /* the first row of the pass's target in its scene: 0 but for the maps of a joined scene */
+
+/* The region clip on a box of the pass's target, ends inclusive. */
+static void want_pass_clip(unsigned x0, unsigned y0, unsigned x1, unsigned y1) { gxm_want_clip(&sState, x0, sPassTop + y0, x1, sPassTop + y1); }
+
 static SceGxmColorSurface *sSceneColour = &sColour;
 static SceGxmSyncObject *sSceneSync;
 
@@ -4610,6 +4662,7 @@ static const float *only_clear(unsigned pass)
     const Draw *clear = NULL;
     for (unsigned i = 0; i < drawn_end(); i++) {
         const Draw *d = &sDraws[i];
+        if (d->pass != pass && clear != NULL) break; /* a target's draws are neighbours */
         if (d->pass != pass) continue;
         if (clear != NULL || d->kind != CLEAR || d->mask != SCE_GXM_COLOR_MASK_ALL) return NULL;
         clear = d;
@@ -4617,8 +4670,34 @@ static const float *only_clear(unsigned pass)
     return clear != NULL ? ((const ImVertex *)clear->vertices)->col : NULL;
 }
 
-/* The camera-texture targets first, each its own scene in record order (a main draw samples what they rendered), then the main target. A
- * target that already holds what its pass would leave has no scene (gxm_target_needs_scene). */
+/* 1 << row of each map the pass's draws sample. */
+static uint32_t maps_sampled(unsigned pass)
+{
+    uint32_t rows = 0;
+    int found = 0;
+    for (unsigned i = 0; i < drawn_end(); i++) {
+        const Draw *d = &sDraws[i];
+        if (d->pass != pass && found) break; /* a target's draws are neighbours */
+        if (d->pass != pass) continue;
+        found = 1;
+        const int row = map_row(sceGxmTextureGetData(&d->texture)), dual = d->dual != DUAL_NONE ? map_row(sceGxmTextureGetData(&d->dualTexture)) : -1;
+        if (row >= 0) rows |= 1u << row;
+        if (dual >= 0) rows |= 1u << dual;
+    }
+    return rows;
+}
+
+/* A joined scene's next map: the state a scene of its own would start from, on the map's rows. */
+static void begin_map(unsigned top)
+{
+    sPassTop = top;
+    sceGxmSetViewport(sCtx, GXM_MAP_SIZE / 2.0f, GXM_MAP_SIZE / 2.0f, (float)top + GXM_MAP_SIZE / 2.0f, -GXM_MAP_SIZE / 2.0f, 0.5f, 0.5f);
+    sGxmCount.calls += gxm_state_begin(&sState, sCtx, GXM_MAP_SIZE, GXM_MAP_SIZE) + 1u;
+    want_pass_clip(0, 0, GXM_MAP_SIZE - 1, GXM_MAP_SIZE - 1);
+}
+
+/* The camera-texture targets first, in record order (a main draw samples what they rendered), then the main target. A target that already
+ * holds what its pass would leave has no scene (gxm_target_needs_scene), neighbouring maps share one (gxm_maps_joined), any other has its own. */
 static void live_end_scene(SceUInt64 firstEnd, unsigned targets, int haze);
 
 static void replay_frame(unsigned skip, int dateRoute, Times *t)
@@ -4628,13 +4707,27 @@ static void replay_frame(unsigned skip, int dateRoute, Times *t)
     SceUInt64 firstEnd = 0;
     unsigned targets = 0;
     const int asRecorded = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u && !bench_draws_differ();
+    unsigned drawn[MAX_PASSES], count = 0;
+    GxmMapPass maps[MAX_PASSES];
     for (unsigned p = 1; p < sPassCount && !sBench.noTargetScenes; p++) {
         const int slot = sPassSlot[p];
         if (!gxm_target_needs_scene(&sTargetHeld[slot], asRecorded ? only_clear(p) : NULL)) continue;
+        maps[count] = (GxmMapPass){map_row(sceGxmTextureGetData(&sTexture[slot])), maps_sampled(p)};
+        drawn[count++] = p;
+    }
+    for (unsigned i = 0, joined; i < count; i += joined) {
+        const int slot = sPassSlot[drawn[i]];
+        int top;
+        joined = gxm_maps_joined(&maps[i], count - i, &top);
         sBench.scenes++;
         targets++;
-        begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot], &sDepth);
-        draw_pass(p, skip, dateRoute, &used);
+        if (joined > 1) begin_scene(render_target(GXM_MAP_SIZE, GXM_MAP_SIZE * joined), NULL, &sMapSurface[top][joined - 1], GXM_MAP_SIZE, GXM_MAP_SIZE * joined, &sDepth);
+        else begin_scene(render_target(sTargetW[slot], sTargetH[slot]), NULL, &sTargetSurface[slot], sTargetW[slot], sTargetH[slot], &sDepth);
+        for (unsigned k = i; k < i + joined; k++) {
+            if (joined > 1) begin_map(GXM_MAP_SIZE * (unsigned)(maps[k].row - top));
+            draw_pass(drawn[k], skip, dateRoute, &used);
+        }
+        sPassTop = 0;
         if (targets == 1) firstEnd = sceKernelGetProcessTimeWide();
         const int err = sceGxmEndScene(sCtx, NULL, NULL);
         if (err < 0) fail("sceGxmEndScene (target)", err);
@@ -5854,24 +5947,24 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 target_size(pass, &width, &height);
                 for (unsigned r = 0; r < d->alphaReads; r++) {
                     const uint16_t *box = d->alphaRead[r];
-                    gxm_want_clip(&sState, box[0], box[1], (box[2] < width ? box[2] : width) - 1u, (box[3] < height ? box[3] : height) - 1u);
+                    want_pass_clip(box[0], box[1], (box[2] < width ? box[2] : width) - 1u, (box[3] < height ? box[3] : height) - 1u);
                     issue(d, 0, idx);
                 }
-                gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
+                want_pass_clip(0, 0, width - 1, height - 1);
                 continue;
             }
             if (d->map && everyDraw) {
                 if (d->mapBox[2] <= d->mapBox[0] || d->mapBox[3] <= d->mapBox[1]) continue;
                 unsigned width, height;
                 target_size(pass, &width, &height);
-                gxm_want_clip(&sState, d->mapBox[0], d->mapBox[1], (d->mapBox[2] < width ? d->mapBox[2] : width) - 1u,
+                want_pass_clip(d->mapBox[0], d->mapBox[1], (d->mapBox[2] < width ? d->mapBox[2] : width) - 1u,
                               (d->mapBox[3] < height ? d->mapBox[3] : height) - 1u);
                 issue(d, 0, idx);
                 if (d->testMode == ALPHA_TEST_TWO_PASS) {
                     set_depth(d->depthTest, 0);
                     issue(d, 1, idx);
                 }
-                gxm_want_clip(&sState, 0, 0, width - 1, height - 1);
+                want_pass_clip(0, 0, width - 1, height - 1);
                 continue;
             }
             /* A pair is cut only when both its draws are drawn: a stamp alone writes Ad = 0 where its support is not, and a layer alone
@@ -6528,7 +6621,8 @@ static void poison(uint32_t *base, uint32_t word)
 {
     SceKernelMemBlockInfo info = {.size = sizeof info};
     if (sceKernelGetMemBlockInfoByAddr(base, &info) < 0) return;
-    for (SceSize i = 0; i < info.mappedSize / 4; i++) base[i] = word;
+    const SceSize bytes = map_row(base) >= 0 ? MAP_BYTES : info.mappedSize;
+    for (SceSize i = 0; i < bytes / 4; i++) base[i] = word;
 }
 
 static void quarantine(const Freed *f)
@@ -6552,7 +6646,7 @@ static void quarantine_release(void)
             sQuarantine.entry[kept++] = *f;
             continue;
         }
-        if (f->gpu != NULL) gpu_free(f->gpu);
+        if (f->gpu != NULL) texels_free(f->gpu);
         pool_free(&sVertexPool, f->vertices);
         pool_free(&sIndexPool, f->indices);
     }
@@ -6576,7 +6670,7 @@ static void context_acquire(unsigned serial)
 #if P3GXM_AUDIT
         quarantine(&l->entry[i]);
 #else
-        if (l->entry[i].gpu != NULL) gpu_free(l->entry[i].gpu);
+        if (l->entry[i].gpu != NULL) texels_free(l->entry[i].gpu);
         pool_free(&sVertexPool, l->entry[i].vertices);
         pool_free(&sIndexPool, l->entry[i].indices);
 #endif

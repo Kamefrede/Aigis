@@ -455,7 +455,10 @@ class Capture:
             raise SystemExit(f"{path}: not a version 5 capture (tag {tag}, magic {magic:#x}, version {version})")
         self.draws = []
         self.targets = {0: (WIDTH, HEIGHT)}   # pass -> surface size
+        self.map_rows = {}                    # Raster -> its row in gxm.c's maps' surface (sMaps)
         self.pass_raster = {}                 # pass -> its Raster; Raster.edge_clear is gxm.c sTargetEdgeClear
+        self.texture_row = {}                 # raster index of a map a draw samples -> its row
+        self.pass_row = {}                    # pass -> its target's row, -1 for a target elsewhere
         self.lights = False                   # a lights record came: gxm.c add_mesh lights a lit geometry from then on
         self._read()
 
@@ -486,7 +489,11 @@ class Capture:
                 slots[s], next_asset = next_asset, next_asset + 1
                 r = Raster(data, body)
                 upload_raster(data, r)
+                self.map_rows.pop(assets.get(s), None)
                 assets[s] = r
+                free = [row for row in range(MAP_ROWS) if row not in self.map_rows.values()]
+                if r.target and (r.width, r.height) == (128, 128) and free:
+                    self.map_rows[r] = free[0]
             elif tag == 14:
                 s = next_asset % MAX_ASSETS
                 slots[s], next_asset = next_asset, next_asset + 1
@@ -495,7 +502,7 @@ class Capture:
                 s = slot_of(struct.unpack_from("<I", data, body)[0])
                 if s >= 0:
                     slots.pop(s, None)
-                    assets.pop(s, None)
+                    self.map_rows.pop(assets.pop(s, None), None)
             elif tag == 6:
                 v = struct.unpack_from("<2I16f2f2f3f", data, body)
                 cam = {"projection": v[1], "ltm": v[2:18], "viewWindow": v[18:20], "viewOffset": v[20:22], "near": v[22], "far": v[23], "fogPlane": v[24]}
@@ -517,6 +524,7 @@ class Capture:
                 npass += 1
                 self.targets[cur] = (r.width, r.height)
                 self.pass_raster[cur] = r
+                self.pass_row[cur] = self.map_rows.get(r, -1)
                 if flags is None and begun == 1:
                     flags = (3, 0)  # gxm.c read_capture: the clear the capture lacks
                 if flags is not None:
@@ -589,6 +597,8 @@ class Capture:
             return -1.0, True, texture
         if r is None or not isinstance(r, Raster) or not r.has_texture:
             return 1.0, False, NONE
+        if r in self.map_rows:
+            self.texture_row[texture] = self.map_rows[r]
         return (r.alpha_min / 255.0 if r.alpha_min >= 0 else -1.0), True, texture
 
     def _add_im(self, tag, at, cam, target, slot_of, assets):
@@ -2925,6 +2935,9 @@ def shades(tris):
     return _shades[key][1]
 
 
+MAP_ROWS, MAPS_JOINED = 8, 4   # maps.h GXM_MAP_ROWS, GXM_MAPS_JOINED
+
+
 def target_scenes(cap):
     """The camera-texture passes gxm.c replay_frame draws a scene for: not one whose target already holds the one clear it is
     (maps.h gxm_target_needs_scene). The frame before is taken to be this one: a map with no caster has been clear since then."""
@@ -2940,16 +2953,39 @@ def target_scenes(cap):
     return scenes
 
 
+def joined_maps(cap, scenes):
+    """The passes drawn in the scene of the pass before them (maps.h gxm_maps_joined): 128x128 maps on neighbouring rows, none sampled by a
+    draw of the run."""
+    sampled = {t: {cap.texture_row[d.texture] for d in cap.draws if d.target == t and d.textured and d.texture in cap.texture_row} for t in scenes}
+    later, i = set(), 0
+    while i < len(scenes):
+        joined, rows, reads = 1, set(), set()
+        for n, t in enumerate(scenes[i:i + MAPS_JOINED], 1):
+            row = cap.pass_row[t]
+            if row < 0 or row in rows:
+                break
+            rows.add(row)
+            reads |= sampled[t]
+            if rows & reads:
+                break
+            if max(rows) - min(rows) + 1 == n:
+                joined = n
+        later.update(scenes[i + 1:i + joined])
+        i += joined
+    return later
+
+
 def cost(cap, passes, params):
     """Per target: vertex ms, fragment ms and the per-pass rows (ms, class)."""
     as_main = cap.as_of == "main"
     out = {}
     scenes = target_scenes(cap) if as_main else list(cap.pass_raster)
+    sharing = joined_maps(cap, scenes) if as_main else set()
     for t, plist in passes.items():
         if not plist or t in cap.pass_raster and t not in scenes:
             continue
-        frag = params["frame_ms"]
-        vert = params["vertex0_ms"]
+        frag = 0.0 if t in sharing else params["frame_ms"]
+        vert = 0.0 if t in sharing else params["vertex0_ms"]
         rows = []
         for p in plist:
             d = p.draw
