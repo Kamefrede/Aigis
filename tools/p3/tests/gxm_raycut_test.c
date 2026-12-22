@@ -1,6 +1,6 @@
 /* cc -std=c11 -O2 -Wall -Wextra -Werror tools/p3/tests/gxm_raycut_test.c -lm -o gxm_raycut_test && ./gxm_raycut_test
  * raycut.h: over random beams, every sample outside a ray's shape gives a fragment the GS's alpha 0, and each sample lies in at most one of
- * the shape's triangles, points on a shared side aside. Each BROKEN variant (-DBROKEN=1 to 4, gxm_raycut_broken.sh) must fail. */
+ * the shape's triangles, points on a shared side aside. Each BROKEN variant (-DBROKEN=1 to 5, gxm_raycut_broken.sh) must fail. */
 #include <assert.h>
 #include <stdio.h>
 #include "../../../src/render/gxm/alphatest.h"
@@ -80,5 +80,18 @@ int main(void)
     memset(&sides, 0, sizeof sides);
 #endif
     assert(gxm_ray_joined(&sides, pos[1], pos[4], pos[5], pos[3]));
+    /* Two unlit rays on one point, then two lit ones apart: the mesh is cut. A lit one beside a lit one: whole. */
+    const uint8_t unlit[4][4] = {{0}};
+    const float point[4][3] = {{0}};
+    const uint16_t whole[4] = {0, 1, 2, 3}, beside[4] = {1, 4, 3, 5};
+    memset(&sides, 0, sizeof sides);
+    for (int k = 0; k < 2; k++) {
+#if BROKEN == 5
+        assert(!gxm_ray_joined(&sides, point[0], point[1], point[3], point[2])); /* the sides added before the light is looked at */
+#endif
+        assert(gxm_ray_next(&sides, point, unlit, whole) == GXM_RAY_UNLIT);
+    }
+    const uint8_t lit[6][4] = {{0}, {0}, {9, 9, 9, 255}, {9, 9, 9, 255}, {0}, {9, 9, 9, 255}};
+    assert(gxm_ray_next(&sides, pos, lit, whole) == GXM_RAY_LIT && gxm_ray_next(&sides, pos, lit, beside) == GXM_RAY_JOINED);
     printf("gxm_raycut_test: %d shapes, %d with a strip\n", cut, strips);
 }

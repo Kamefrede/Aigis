@@ -252,4 +252,13 @@ static inline int gxm_ray_joined(GxmRaySides *sides, const float *a, const float
     return 0;
 }
 
+/* What cut_rays does with a mesh's next ray, its corners from gxm_ray_quad. Unlit: alpha 0 at both ends, so it draws nothing and no crack can
+ * open beside it. A spell's unlit rays all lie on one point, and their sides are not added. Joined: the mesh stays whole. */
+enum { GXM_RAY_UNLIT, GXM_RAY_LIT, GXM_RAY_JOINED };
+static inline int gxm_ray_next(GxmRaySides *sides, const float (*position)[3], const uint8_t (*colour)[4], const uint16_t corner[4])
+{
+    if (colour[corner[0]][3] == 0 && colour[corner[2]][3] == 0) return GXM_RAY_UNLIT;
+    return gxm_ray_joined(sides, position[corner[0]], position[corner[1]], position[corner[3]], position[corner[2]]) ? GXM_RAY_JOINED : GXM_RAY_LIT;
+}
+
 #endif

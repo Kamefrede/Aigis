@@ -2863,9 +2863,10 @@ static void cut_rays(Draw *d)
         uint16_t corner[4];
         GxmSupportBand rect;
         if (!gxm_ray_quad(a, a + 3, position, uv, colour, textureHeight, corner, &rect)) return;
+        const int next = gxm_ray_next(&sides, position, colour, corner);
+        if (next == GXM_RAY_JOINED) return;
+        if (next == GXM_RAY_UNLIT) continue;
         const int fades = colour[corner[0]][3] == 0;
-        if (fades && colour[corner[2]][3] == 0) continue; /* draws nothing, so no crack opens beside it: a spell's unlit rays all lie on one point */
-        if (gxm_ray_joined(&sides, position[corner[0]], position[corner[1]], position[corner[3]], position[corner[2]])) return;
         const GxmRayShape *shape = ray_shape(slot, &rect, fades);
         if (shape == NULL || shape->share > GXM_RAY_MAX_SHARE) return;
         ray[rays].shape = shape;
