@@ -39,10 +39,10 @@ static inline void gxm_haze_view(const float clip[16], const uint16_t box[4], fl
 }
 
 /* The redraw at full size costs GXM_HAZE_REDRAW_NS per on-screen pixel of the layers nearer than the segment's farthest one, where the composite's
- * one depth can fail and theirs pass: 1.8 at the six Kyoto captures by gpu-model.py, which counts the pixels redrawn. A solid's depth costs
+ * one depth can fail and theirs pass: 0.8 to 1.0 at the six Kyoto captures by gpu-model.py, which counts the pixels redrawn. A solid's depth costs
  * GXM_HAZE_SOLID_NS a draw and GXM_HAZE_INDEX_NS an index. The route is taken from GXM_HAZE_DEPTH_LEAST_NS on: it softens the edge of a solid
  * before the haze over a pixel of the target, so a small gain does not pay for it. */
-#define GXM_HAZE_REDRAW_NS 1.7f
+#define GXM_HAZE_REDRAW_NS 1.0f
 #define GXM_HAZE_SOLID_NS 2.0e3f
 #define GXM_HAZE_INDEX_NS 25.0f
 #define GXM_HAZE_DEPTH_LEAST_NS 2.0e6f

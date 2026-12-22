@@ -48,8 +48,8 @@ int main(void)
     assert(gxm_haze_depth_pays(16.7e6f, 116, 62000));
     assert(!gxm_haze_depth_pays(0.74e6f, 0, 0) && !gxm_haze_depth_pays(0.0f, 0, 0));
     /* The gain is held against 2 ms, the draws and their indices against the gain. */
-    assert(gxm_haze_depth_pays(1.2e6f, 0, 0) && !gxm_haze_depth_pays(1.1e6f, 0, 0));
-    assert(gxm_haze_depth_pays(2.0e6f, 100, 20000) && !gxm_haze_depth_pays(2.0e6f, 800, 0) && !gxm_haze_depth_pays(2.0e6f, 0, 60000));
+    assert(gxm_haze_depth_pays(2.1e6f, 0, 0) && !gxm_haze_depth_pays(1.9e6f, 0, 0));
+    assert(gxm_haze_depth_pays(3.4e6f, 100, 20000) && !gxm_haze_depth_pays(3.4e6f, 800, 0) && !gxm_haze_depth_pays(3.4e6f, 0, 60000));
     printf("gxm_hazedepth_test: ok\n");
     return 0;
 }

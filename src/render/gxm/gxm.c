@@ -579,14 +579,14 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #endif
 #define HAZE_W (WIDTH / P3GXM_HAZE_SCALE)
 #define HAZE_H (HEIGHT / P3GXM_HAZE_SCALE)
-/* What drawing at a quarter saves and costs, as gpu-model.py prices the full-moon boss, the guardian and date94's smoke. A segment saves
- * HAZE_PIXEL_NS per on-screen pixel its draws cover, a cut one inside its cells: what the full-size layers shade, less the quarter-size layers and
- * the full-size redraw outside HAZE_BEHIND. Most save 1.5 to 2.9 ns; the least, 0.9 at fm-56894 and 1.1 at bossfine-2840, are large enough
- * to save anyway. Its composite costs HAZE_COMPOSITE_NS per pixel, the two stencil resets with it. The target's scene costs HAZE_SCENE_NS
- * whatever is on it: its vertex phase (0.62 ms), clear, tile setup and store (0.2), and a margin, so no frame softens for nothing. */
-#define HAZE_PIXEL_NS 2.1f
-#define HAZE_COMPOSITE_NS 3.1f
-#define HAZE_SCENE_NS 1.0e6f
+/* What drawing at a quarter saves and costs, as gpu-model.py prices the 88 captures with such smoke, all of it drawn at full size and then all
+ * of it at a quarter, by the programs in halves. A segment saves HAZE_PIXEL_NS per on-screen pixel its draws cover, a cut one inside its
+ * cells: what the full-size layers shade, less the quarter-size layers and the full-size redraw outside HAZE_BEHIND (the median, 1.00; half of
+ * them 0.74 to 1.26). Its composite costs HAZE_COMPOSITE_NS per pixel, the two stencil resets with it (the median, 1.82). The target's scene
+ * costs HAZE_SCENE_NS whatever is on it: its vertex phase (0.62 ms), clear, tile setup and store, 0.70 with one segment and 0.78 with two. */
+#define HAZE_PIXEL_NS 1.0f
+#define HAZE_COMPOSITE_NS 1.8f
+#define HAZE_SCENE_NS 0.8e6f
 /* The most segments of a frame. The full-moon boss's frames have three. */
 #define HAZE_SEGMENTS 4u
 /* A segment's slot of the haze target: whole tiles, for the region clip that keeps its layers out of the next one. */
@@ -621,14 +621,14 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 #define FUSED_HAZE_SCALE 2
 #define FUSED_HAZE_W (WIDTH / FUSED_HAZE_SCALE)
 #define FUSED_HAZE_H (HEIGHT / FUSED_HAZE_SCALE)
-/* What drawing a run at half size saves and costs, as gpu-model.py prices the fire at date94-1351 to -1381, each at its least favourable:
- * it saves FUSED_HAZE_LAYER_NS per pixel of its layers (haze_area; 1.05 at date94-1381 to 1.56 at -1351: what the full-size pairs shade,
- * less the half-size pairs, untested, and the full-size redraw where the depth test fails), and costs FUSED_HAZE_BOX_NS per pixel of its
- * box (3.07 to 3.79: the composite, the clear and the two stencil resets) and FUSED_HAZE_SCENE_NS for the half-size scene (its vertex
- * phase, 0.62 ms, and its tile setup and store, 0.32). The fire at date94-1366 and -1370 saves 1.8 and 1.9 ms of the frame by the model;
- * at -1381 it would save 0.2 (this test: -0.06) and at -1351 cost 1.2 more, so those two stay at full size. */
-#define FUSED_HAZE_LAYER_NS 1.05f
-#define FUSED_HAZE_BOX_NS 3.79f
+/* What drawing a run at half size saves and costs, as gpu-model.py prices the fire at date94-1366 to -1381 and boss-2229's pairs, each at its
+ * least favourable: it saves FUSED_HAZE_LAYER_NS per pixel of its layers (haze_area; 0.79 to 1.01: what the full-size pairs shade, less the
+ * half-size pairs, untested, and the full-size redraw where the depth test fails), and costs FUSED_HAZE_BOX_NS per pixel of its box (1.78
+ * to 2.17: the composite and the two stencil resets) and FUSED_HAZE_SCENE_NS for the half-size scene (its vertex phase, 0.62 ms, and its
+ * tile setup and store, 0.32). The fire at date94-1366 and -1370 saves 1.0 and 1.1 ms of the frame by the model; at -1381 it would cost 0.1
+ * more and boss-2229 0.6, so those two stay at full size. */
+#define FUSED_HAZE_LAYER_NS 0.8f
+#define FUSED_HAZE_BOX_NS 2.2f
 #define FUSED_HAZE_SCENE_NS 0.94e6f
 /* Nearly every pixel half size changes by more than 2 levels lies on a layer triangle whose texels span fewer than FUSED_HAZE_SCALE pixels
  * (93 to 99%, date94-1351 to -1381). Where those are a small share of the layers, the coarse layers drawn over them hide what they lose.

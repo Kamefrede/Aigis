@@ -114,9 +114,9 @@ FUSED_NS = 1.12
 # weighs (HAZE_PIXEL_NS); the most segments a frame takes; the height of a composite's rows; the stencil bit the composite marks, which a
 # segment's runs of cells stay under (HAZE_BEHIND)
 HAZE = "haze"
-HAZE_PIXEL_NS = 2.1
-HAZE_COMPOSITE_NS = 3.1
-HAZE_SCENE_NS = 1.0e6
+HAZE_PIXEL_NS = 1.0
+HAZE_COMPOSITE_NS = 1.8
+HAZE_SCENE_NS = 0.8e6
 HAZE_SEGMENTS = 4
 HAZE_ROW = 32
 HAZE_BEHIND = 0x80
@@ -125,7 +125,7 @@ HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_SUBTRACT_FINE_SHARE = 1.0 / 16.0  # the same for layers blended Cd - Cs * As
 # hazedepth.h: what the redraw of an additive segment costs per on-screen pixel of its layers nearer than its farthest; what a solid's depth on
 # the haze target costs, a draw and an index; the least gain the route is taken for
-HAZE_REDRAW_NS = 1.7
+HAZE_REDRAW_NS = 1.0
 HAZE_SOLID_NS = 2.0e3
 HAZE_INDEX_NS = 25.0
 HAZE_DEPTH_LEAST_NS = 2.0e6
@@ -2427,8 +2427,8 @@ def find_haze(cap, scale):
 # gxm.c P3GXM_HAZE_FUSED: the fused group's target scale; what half size saves per pixel of its layers, and costs per pixel of its box and
 # for its scene (FUSED_HAZE_LAYER_NS); the most of its layers' area where a texel spans fewer pixels than the target's scale.
 FUSED_HAZE_SCALE = 2
-FUSED_HAZE_LAYER_NS = 1.05
-FUSED_HAZE_BOX_NS = 3.79
+FUSED_HAZE_LAYER_NS = 0.8
+FUSED_HAZE_BOX_NS = 2.2
 FUSED_HAZE_SCENE_NS = 0.94e6
 FUSED_HAZE_FINE_SHARE = 1.0 / 11.5
 
