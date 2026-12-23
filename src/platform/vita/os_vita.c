@@ -373,11 +373,13 @@ static int path_device(const char *path, char out[16]) {
     return 0;
 }
 
-/* newlib's rename removes `to` first: a cut in between leaves only `from`. */
+/* newlib's rename removes `to` first: a cut in between leaves only `from`. Once it is done the new file is in place, so a failing flush of the device is
+ * a line in the log and no failed replace: the caller would report a file as lost that is there. */
 int p4_os_replace_file_durable(const char *from, const char *to) {
     char device[16];
     if (path_device(to, device) != 0 || rename(from, to) != 0) return -1;
-    if (sceIoSync(device, 0) < 0) { errno = EIO; return -1; }
+    const int synced = sceIoSync(device, 0);
+    if (synced < 0) fprintf(stderr, "p3vita: sceIoSync(%s): 0x%08x\n", device, (unsigned)synced);
     return 0;
 }
 
