@@ -42,7 +42,7 @@ static void texture(void)
     sBandCount[0] = (uint16_t)gxm_alpha_bands(sIdentity, sPlane, 8, SIZE, SIZE, 0, whole, &sBandArea[0]);
     GxmSupportBand *all = malloc(2u * sizeof whole);
     memcpy(all, whole, sizeof whole);
-    gxm_band_cuts(all, (int)(sizeof whole / sizeof *whole), &sBands[0]);
+    gxm_band_cuts(all, sBandCount[0], &sBands[0]);
 }
 
 static float sample(float u, float v)
@@ -67,6 +67,9 @@ static void check_run(const CellMap *m, float alpha, int anyAlpha)
             int in = 0;
             for (uint32_t k = 0; k < m->bands; k++) in |= u >= m->cells[k].u0 && u <= m->cells[k].u1 && v >= m->cells[k].v0 && v <= m->cells[k].v1;
             CHECK(in, "a fragment with alpha outside its run's cells");
+            in = 0;
+            for (uint32_t k = 0; k < m->strips; k++) in |= u >= m->strip[k].u0 && u <= m->strip[k].u1 && v >= m->strip[k].v0 && v <= m->strip[k].v1;
+            CHECK(in, "a fragment with alpha outside the strip its run draws");
         }
 }
 
@@ -131,7 +134,7 @@ int main(void)
         CHECK(corners[own].fog == 7.0f && (own == 0 || corners[own - 1].fog == 1.0f), "not as many corners as haze_corners says");
         const ImVertex *at = corners;
         for (unsigned g = 0; g < d.cellRuns; g++)
-            for (uint32_t k = 0; d.cellMaps[g].bands != 0 && k < (d.cellMaps[g].bands + 1u) * 4u; k++, at++)
+            for (uint32_t k = 0; d.cellMaps[g].strips != 0 && k < (d.cellMaps[g].strips + 1u) * 4u; k++, at++)
                 CHECK(at->col[3] == alpha[g], "a run's cells in another's colour");
     }
     printf("gxm_runs_test: %u runs, %u with no cell; %u lists of several levels, %u thinned\n", runs, empty, mixed, thinned);

@@ -13,7 +13,7 @@ variants=(
   "a cut corner with the front one's colour@front->col[i] + t * (behind->col[i] - front->col[i])@front->col[i]"
   "a cut corner with the front one's coordinates@front->uv[i] + t * (behind->uv[i] - front->uv[i])@front->uv[i]"
   "half of a cut triangle@    return 6;@    return 3;"
-  "the bend without alpha@for (int i = 0; i < 4; i++) range = @for (int i = 0; i < 3; i++) range = "
+  "the bend without alpha@for (int i = 0; i < 4; i++) range = gxm_maxf(range, fabsf(@for (int i = 0; i < 3; i++) range = gxm_maxf(range, fabsf("
   "the bend by plain depths@const float a = sqrtf(near), b = sqrtf(far);@const float a = near, b = far;"
   "the bend of two sides@for (int k = 0; k < 3; k++) {
         const GxmImVertex *p = corner[k], *q = corner[k + 1];
