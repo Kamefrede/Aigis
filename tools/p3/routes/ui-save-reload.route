@@ -1,0 +1,42 @@
+# A save over an existing slot, then the title and a load of that slot: what the memory card layer wrote is what the game reads (its checksum: "Load successful.").
+# From a save at the Tartarus Entrance in slot 1 (entrance-1-31), as ui-save.route.
+include lib/load_slot1_any.route
+wait field=f032_002 control timeout=3000
+sleep 60
+teleport -794 3 -300 nudge=down post=4 press=cross
+wait task=mcProc timeout=900
+sleep 200
+include lib/w5_mc_slot.route N=1
+press cross
+sleep 120
+press left                                                 # "Overwrite the file?" opens on No
+sleep 40
+press cross
+sleep 200
+log SAVE slot1-overwritten
+shot saved
+press cross
+wait notask=mcProc timeout=900
+wait control timeout=900
+sleep 30
+include lib/w4_system_title.route
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+press cross
+wait task=mcProc timeout=900
+sleep 300
+include lib/w5_mc_slot.route N=1
+press cross
+sleep 150
+press cross
+sleep 150
+log LOAD successful
+shot loaded
+spam cross every=60 until control timeout=5000
+log LOAD control
+exit 0
+label notitle
+exit 5
