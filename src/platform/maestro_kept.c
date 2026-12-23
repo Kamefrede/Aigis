@@ -42,7 +42,7 @@ typedef struct {
     uint8_t *bytes;     /* NULL until p3_maestro_keep_snapshot */
     uint8_t inUse;
     uint8_t broken;
-    uint8_t once;       /* a Dark Hour file: kept from its read ahead until its task ends, never copied */
+    uint8_t once;       /* a Dark Hour file: kept from its read ahead until its task ends, its blocks not recorded */
 } Kept;
 
 typedef struct {
@@ -169,7 +169,8 @@ static int isFadeFile(const char *path)
 
 /* The Dark Hour card's two files (h_Time25ChgDraw, decomp/src/datCalendar.c): read 41 M guest instructions in one flip (rooftop 12556). The
  * time change to the Dark Hour queues them once camp/time_chg.pak, which holds them, is loaded (22 flips before the card reads them), and
- * the card's tasks take what the reader read. One Dark Hour comes a night, so each is kept only from its read until its task ends. */
+ * the card's tasks take what the reader read. One Dark Hour comes a night, so each is kept only from its read until its task ends: its bytes
+ * are never put back, so its read is sliced but its blocks are not recorded. */
 static int isDarkHourFile(const char *path)
 {
     return strcmp(path, "camp/if_t25_5a.anm") == 0 || strcmp(path, "camp/if_t25_5b.anm") == 0;
@@ -302,16 +303,22 @@ static void *poolFree(void *list, void *entry)
     return poolFreeCall(list, entry);
 }
 
-/* The slots point at the functions above only while a read is recorded, so the game's other free lists pay nothing. */
+/* The slots point at the functions above only while a kept file is read, so the game's other free lists pay nothing: the allocate slot
+ * for the slices to end at, the free slot when the read is recorded. */
+static int poolsHooked;
+
 static void hookPools(int on)
 {
+    poolsHooked = on;
     if (on) {
         poolAllocEngine = P4_G32(POOL_ALLOC_SLOT);
         poolFreeEngine = P4_G32(POOL_FREE_SLOT);
         poolAllocCall = (PoolAllocFn)p4_fn_g2h_sig(poolAllocEngine, P4_SIG(2, 1, 1, 0, 0, 0, 0, 0));
         poolFreeCall = (PoolFreeFn)p4_fn_g2h_sig(poolFreeEngine, P4_SIG(2, 1, 1, 1, 0, 0, 0, 0));
         P4_G32(POOL_ALLOC_SLOT) = p4_fn_h2g_sig((const void *)poolAlloc, "ppi");
-        P4_G32(POOL_FREE_SLOT) = p4_fn_h2g_sig((const void *)poolFree, "ppp");
+        if (recording) {
+            P4_G32(POOL_FREE_SLOT) = p4_fn_h2g_sig((const void *)poolFree, "ppp");
+        }
     } else {
         P4_G32(POOL_ALLOC_SLOT) = poolAllocEngine;
         P4_G32(POOL_FREE_SLOT) = poolFreeEngine;
@@ -397,8 +404,9 @@ static void setIntr(int32_t enabled)
 static void readerYield(void)
 {
     int wasRecording = recording;
+    int wasHooked = poolsHooked;
 
-    if (wasRecording) {
+    if (wasHooked) {
         recording = 0;
         hookPools(0);
     }
@@ -407,11 +415,16 @@ static void readerYield(void)
     p4pc_kt_swap_running_coro(gameCo);
     p4_coro_switch(readerCo, gameCo);
     setIntr(readerIntr);
-    if (wasRecording) {
-        hookPools(1);
+    if (wasHooked) {
         recordingThread = func_00503050();
-        recording = 1;
+        recording = wasRecording;
+        hookPools(1);
     }
+}
+
+static int sliceOver(void)
+{
+    return onReader && !sliceAll && p4_os_now_ns() >= sliceDeadline;
 }
 
 static void sliceCount(void)
@@ -420,10 +433,9 @@ static void sliceCount(void)
         return;
     }
     readAllocs++;
-    if (sliceAll || ++sliceAllocs % SLICE_CHECK_ALLOCS != 0 || p4_os_now_ns() < sliceDeadline) {
-        return;
+    if (++sliceAllocs % SLICE_CHECK_ALLOCS == 0 && sliceOver()) {
+        readerYield();
     }
-    readerYield();
 }
 
 static void readerMain(void)
@@ -592,16 +604,17 @@ void *p3_maestro_kept_take(const char *path)
     return k->maestro;
 }
 
-/* Before func_004b45b0 reads `path`: nonzero when the read is to be recorded and kept (a fade file not kept yet). */
+/* Before func_004b45b0 reads `path`: nonzero when the read is to be kept (a fade file not kept yet, whose blocks are recorded, or a Dark
+ * Hour file on the reader). */
 int p3_maestro_keep_begin(const char *path)
 {
     if (!(isFadeFile(path) || (onReader && isDarkHourFile(path))) || keptFor(path) != NULL || keptCount == KEPT_MAX) {
         return 0;
     }
-    hookPools(1);
     recordingThread = func_00503050();
-    recording = 1;
+    recording = isFadeFile(path);
     recordedCount = 0;
+    hookPools(1);
     return 1;
 }
 
@@ -679,10 +692,21 @@ static void markReached(const Block *blocks, uint32_t count, uint32_t root, uint
     free(stack);
 }
 
-/* After the recorded read: keeps `maestro` and the blocks it reaches; `inUse` when the task that read it plays it now. */
+static Kept *keptAdd(const char *path, void *maestro)
+{
+    Kept *k = &kept[keptCount++];
+
+    memset(k, 0, sizeof(*k));
+    strcpy(k->path, path);
+    k->maestro = maestro;
+    return k;
+}
+
+/* After the read: keeps `maestro` and, when the read was recorded, the blocks it reaches; `inUse` when the task that read it plays it now.
+ * Finding those blocks reads every word of them and allocates nothing, so a slice that is over ends before it. */
 void p3_maestro_keep_end(const char *path, void *maestro, int inUse)
 {
-    Kept *k = &kept[keptCount];
+    Kept *k;
     uint8_t *reached;
     uint32_t total = 0;
     uint32_t live = 0;
@@ -692,6 +716,16 @@ void p3_maestro_keep_end(const char *path, void *maestro, int inUse)
 
     recording = 0;
     hookPools(0);
+    if (isDarkHourFile(path)) {
+        if (maestro != NULL) {
+            keptAdd(path, maestro)->once = 1;
+            fprintf(stderr, "p3 maestro_kept: %s kept until its task ends\n", path);
+        }
+        return;
+    }
+    if (sliceOver()) {
+        readerYield();
+    }
     for (i = 0; i < recordedCount; i++) {
         if (recorded[i].size != 0) {
             recorded[live++] = recorded[i];
@@ -727,21 +761,16 @@ void p3_maestro_keep_end(const char *path, void *maestro, int inUse)
     if (root < 0) {
         return;
     }
+    k = keptAdd(path, maestro);
     k->blocks = malloc(kept_ * sizeof(Block));
     if (k->blocks == NULL) {
         fprintf(stderr, "p3 maestro_kept: out of host memory\n");
         abort();
     }
     memcpy(k->blocks, recorded, kept_ * sizeof(Block));
-    k->bytes = NULL;
-    strcpy(k->path, path);
-    k->maestro = maestro;
     k->count = kept_;
     k->total = total;
     k->inUse = (uint8_t)(inUse != 0);
-    k->broken = 0;
-    k->once = (uint8_t)isDarkHourFile(path);
-    keptCount++;
     fprintf(stderr, "p3 maestro_kept: %s kept, %u blocks, %u bytes (%u blocks of the read not reached)\n", path, (unsigned)kept_,
             (unsigned)total, (unsigned)(live - kept_));
 }

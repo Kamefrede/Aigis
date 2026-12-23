@@ -360,17 +360,17 @@ static void testReader(void)
     check(!p3_maestro_read_pending() && readerFilesRead == 2, "and has finished the reads queued first");
 }
 
-/* The time change to the Dark Hour queues the card's two files behind whatever the reader has left. */
+/* The time change to the Dark Hour queues the card's two files; a movie's end can queue fade files behind them. */
 static void testDarkHour(void)
 {
-    static const char *const paths[READER_FILES] = { "camp/fade/if_r_0a.anm", "camp/if_t25_5a.anm", "camp/if_t25_5b.anm" };
+    static const char *const paths[READER_FILES] = { "camp/if_t25_5a.anm", "camp/if_t25_5b.anm", "camp/fade/if_r_0a.anm" };
     static uint8_t *left[BLOCKS];
     uint32_t slices = 0, f, i;
 
     while (p3_maestro_kept_forget() != NULL) {
     }
     readerFilesRead = 0;
-    check(p3_maestro_keep_begin(paths[1]) == 0, "the game's own read of a Dark Hour file is not kept");
+    check(p3_maestro_keep_begin(paths[0]) == 0, "the game's own read of a Dark Hour file is not kept");
     for (f = 0; f < READER_FILES; f++) {
         p3_maestro_read_queue(paths[f]);
     }
@@ -382,29 +382,29 @@ static void testDarkHour(void)
     }
     check(slices > 1 && readerFilesRead == READER_FILES, "the Dark Hour files are read ahead in slices");
 
-    p3_maestro_keep_snapshot(readerRoot[1]);
-    scribble(readerLive[1], readerLiveCount[1]);
-    for (i = 0; i < readerLiveCount[1]; i++) {
-        left[i] = malloc(readerLive[1][i].size);
-        memcpy(left[i], readerLive[1][i].at, readerLive[1][i].size);
+    p3_maestro_keep_snapshot(readerRoot[0]);
+    scribble(readerLive[0], readerLiveCount[0]);
+    for (i = 0; i < readerLiveCount[0]; i++) {
+        left[i] = malloc(readerLive[0][i].size);
+        memcpy(left[i], readerLive[0][i].at, readerLive[0][i].size);
     }
-    check(p3_maestro_kept_take(paths[1]) == readerRoot[1], "the card's task takes the Dark Hour file read ahead");
-    for (i = 0; i < readerLiveCount[1]; i++) {
-        if (memcmp(readerLive[1][i].at, left[i], readerLive[1][i].size) != 0) {
+    check(p3_maestro_kept_take(paths[0]) == readerRoot[0], "the card's task takes the Dark Hour file read ahead");
+    for (i = 0; i < readerLiveCount[0]; i++) {
+        if (memcmp(readerLive[0][i].at, left[i], readerLive[0][i].size) != 0) {
             check(0, "a Dark Hour file is taken as it is, nothing put back");
             break;
         }
         free(left[i]);
     }
-    check(p3_maestro_kept_take(paths[1]) == NULL, "a Dark Hour file in use is not taken twice");
-    check(p3_maestro_kept_release(readerRoot[1]) == 0, "the card's task destroys its animation when it ends");
-    check(p3_maestro_kept_take(paths[1]) == NULL, "and the file is no longer kept");
-    p3_maestro_note_free(readerLive[1][0].at);
+    check(p3_maestro_kept_take(paths[0]) == NULL, "a Dark Hour file in use is not taken twice");
+    check(p3_maestro_kept_release(readerRoot[0]) == 0, "the card's task destroys its animation when it ends");
+    check(p3_maestro_kept_take(paths[0]) == NULL, "and the file is no longer kept");
+    p3_maestro_note_free(readerLive[1][readerLiveCount[1] / 2].at);
+    check(p3_maestro_kept_take(paths[1]) == readerRoot[1], "a Dark Hour file's blocks are not watched: it is taken all the same");
+    check(p3_maestro_kept_release(readerRoot[1]) == 0, "and destroyed when its task ends");
 
     p3_maestro_note_free(readerLive[2][readerLiveCount[2] / 2].at);
-    check(p3_maestro_kept_take(paths[2]) == NULL, "a freed block still stops the file that moved into the forgotten one's place");
-    p3_maestro_keep_snapshot(readerRoot[0]);
-    check(p3_maestro_kept_take(paths[0]) == readerRoot[0], "the fade file read alongside is still kept");
+    check(p3_maestro_kept_take(paths[2]) == NULL, "a freed block still stops the fade file that moved into the forgotten one's place");
 }
 
 /* Rt2d's globals around 0x0095ED00 and a camera: what the read's settings changed is the game's again; what the read changed stays. */

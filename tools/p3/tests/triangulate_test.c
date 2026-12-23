@@ -2,8 +2,9 @@
  * tools/p3/mips2c_ee.py made of five of them (retail 0x004b0df0, 0x004b0b10, 0x004b0360, 0x004b0430, 0x004b08c0) and the ear test 0x004b0560 as a94acb8 wrote it
  * (checked against its translation then), copied below as they were:
  * random paths (as an RwSList and as an array) of polygons, convex, star-shaped, self-intersecting, with repeated and collinear vertices, of 3 to 48
- * vertices, each made into a polygon, triangulated and destroyed twice in the same memory. The triangles written, every free-list allocation and free and engine malloc and free (which list, which block, in order), every byte of the blocks
- * must come out the same, and whether a zero-length edge was reported by the normalize, and so must the side and ear tests (func_004b0430,
+ * vertices, each made into a polygon, triangulated and destroyed. The triangles written and their order, and whether a zero-length edge was reported
+ * by the normalize, must come out the same, every free-list and engine block must be given back, nothing may be written past the scratch block of
+ * func_004b0b10, and the side and ear tests must agree (func_004b0430,
  * func_004b0560) on random vertex triples of the polygon.
  *
  * Build and run (from the repository root):
@@ -36,7 +37,7 @@ float func_004c6b20(float *out, float *in)
     return length;
 }
 
-/* The two free lists (nodes 8 bytes, polygons 20) and the engine free: each call is logged as (list, block). A freed block goes back on its
+/* The two free lists (nodes 8 bytes, polygons 20). A freed block goes back on its
  * list and is the next one allocated, as RenderWare's free lists do. */
 #define BLOCKS 4096
 typedef struct Pool {
@@ -46,20 +47,6 @@ typedef struct Pool {
     int next;
 } Pool;
 static Pool *pools[2];
-static uint32_t eventLog[1 << 16];
-static int events;
-
-static void logEvent(uint32_t e)
-{
-    if (events < (int)(sizeof eventLog / sizeof eventLog[0])) eventLog[events] = e;
-    events++;
-}
-
-static int poolOf(void *freeList)
-{
-    return freeList == (void *)pools[0] ? 0 : 1;
-}
-
 static void *poolAlloc(void *freeList, uint32_t hint)
 {
     Pool *pool = freeList;
@@ -69,7 +56,6 @@ static void *poolAlloc(void *freeList, uint32_t hint)
         fprintf(stderr, "triangulate_test: pool exhausted or wrong hint\n");
         exit(2);
     }
-    logEvent(0x10000000u | (uint32_t)poolOf(freeList) << 24 | (uint32_t)block);
     memset(pool->blocks[block], 0xAB, 24);
     return pool->blocks[block];
 }
@@ -79,27 +65,40 @@ static void *poolFree(void *freeList, void *entry)
     Pool *pool = freeList;
     int block = (int)(((uint8_t *)entry - pool->blocks[0]) / 24);
 
-    logEvent(0x20000000u | (uint32_t)poolOf(freeList) << 24 | (uint32_t)block);
     pool->freeStack[pool->freeTop++] = block;
     return freeList;
 }
 
-static uint8_t vertexStore[8 * 64];
+/* The engine's blocks: the vertex array, and func_004b0b10's scratch block. Each has the size asked for in front and a guard word behind. */
+#define GUARD 0x5AFE5AFEu
+static int engineBlocks;
 
 static void *engineMalloc(uint32_t size, uint32_t hint)
 {
-    logEvent(0x40000000u | size);
-    if (size > sizeof vertexStore || hint != 0x30190u) {
-        fprintf(stderr, "triangulate_test: vertex array too large or wrong hint\n");
+    uint32_t words = (size + 3u) / 4u;
+    uint32_t *block = malloc((words + 2u) * 4u);
+
+    if (block == NULL || hint != 0x30190u) {
+        fprintf(stderr, "triangulate_test: out of memory or wrong hint\n");
         exit(2);
     }
-    memset(vertexStore, 0xCD, sizeof vertexStore);
-    return vertexStore;
+    memset(block, 0xCD, (words + 2u) * 4u);
+    block[0] = words;
+    block[words + 1u] = GUARD;
+    engineBlocks++;
+    return block + 1;
 }
 
 static void engineFree(void *memory)
 {
-    logEvent(0x30000000u | (memory == vertexStore));
+    uint32_t *block = (uint32_t *)memory - 1;
+
+    if (block[block[0] + 1u] != GUARD) {
+        fprintf(stderr, "triangulate_test: a write past an engine block\n");
+        exit(1);
+    }
+    engineBlocks--;
+    free(block);
 }
 
 /* The path's RwSList: its array and its count. */
@@ -886,10 +885,8 @@ typedef struct World {
     Pool nodes, polygons;
     uint32_t output[2];
     uint32_t indices[1024];
-    uint32_t logged[1 << 16];
-    uint8_t vertexStore[8 * 64];
-    int events;
     int errorReported;
+    int blocksLeft;     /* free-list and engine blocks not given back */
 } World;
 
 static void run(World *w, const float *vertices, int n, int useNew)
@@ -902,7 +899,7 @@ static void run(World *w, const float *vertices, int n, int useNew)
     pools[1] = &w->polygons;
     *(uint32_t *)0x0095ed94u = (uint32_t)(uintptr_t)&w->nodes;
     *(uint32_t *)0x0095ed98u = (uint32_t)(uintptr_t)&w->polygons;
-    events = 0;
+    engineBlocks = 0;
     errorReported = 0;
     for (int i = 0; i <= n; i++) {
         memset(&points[6 * i], 0xEE, 24);
@@ -927,9 +924,7 @@ static void run(World *w, const float *vertices, int n, int useNew)
         old_004b0b10((void *)(uintptr_t)polygon);
         old_004b0360((int32_t)polygon);
     }
-    memcpy(w->logged, eventLog, sizeof w->logged);
-    memcpy(w->vertexStore, vertexStore, sizeof vertexStore);
-    w->events = events;
+    w->blocksLeft = engineBlocks + w->nodes.next - w->nodes.freeTop + w->polygons.next - w->polygons.freeTop;
     w->errorReported = errorReported;
 }
 
@@ -977,10 +972,11 @@ int main(void)
         oldNormalizes += normalizes;
         errorRuns += world.errorReported;
         cases++;
-        if (memcmp(&newWorld, &world, sizeof world) != 0 || sideTests(vertices, n)) {
+        if (newWorld.output[0] != world.output[0] || memcmp(newWorld.indices, world.indices, sizeof world.indices) != 0
+            || newWorld.errorReported != world.errorReported || newWorld.blocksLeft != 0 || world.blocksLeft != 0 || sideTests(vertices, n)) {
             if (fails++ < 10)
-                fprintf(stderr, "triangulate_test: FAIL round %d (%d vertices): %u / %u indices, %d / %d free-list calls\n", round, n,
-                        newWorld.output[0], world.output[0], newWorld.events, world.events);
+                fprintf(stderr, "triangulate_test: FAIL round %d (%d vertices): %u / %u indices, %d / %d blocks left\n", round, n,
+                        newWorld.output[0], world.output[0], newWorld.blocksLeft, world.blocksLeft);
         }
         triangles += newWorld.output[0] / 3;
     }

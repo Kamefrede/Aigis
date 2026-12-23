@@ -279,6 +279,8 @@ overrides/004b0360.c	0096018c	p3	asm:004b0360 (lui 0x96, lw 396: the free-list f
 overrides/004b08c0.c	0095ed94	p3	asm:004b08c0 (lui 0x96, lw -4716: the node free list)
 overrides/004b08c0.c	0095ed98	p3	asm:004b08c0 (lui 0x96, lw -4712: the polygon free list)
 overrides/004b08c0.c	00960188	p3	asm:004b08c0 (lui 0x96, addiu 392: the free-list allocate slot)
+overrides/004b0b10.c	00960178	p3	asm:004b0df0 (lui 0x96, lw 376: the engine malloc slot)
+overrides/004b0b10.c	0096017c	p3	asm:004b0360 (lui 0x96, lw 380: the engine free slot)
 overrides/004b0df0.c	0095ed94	p3	asm:004b0df0 (lui 0x96, lw -4716: the node free list)
 overrides/004b0df0.c	0095ed98	p3	asm:004b0df0 (lui 0x96, lw -4712: the polygon free list)
 overrides/004b0df0.c	00960178	p3	asm:004b0df0 (lui 0x96, lw 376: the engine malloc slot)
