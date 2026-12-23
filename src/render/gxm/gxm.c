@@ -41,6 +41,7 @@
 #include "raycut.h"
 #include "sprites.h"
 #include "ring.h"
+#include "shadercache.h"
 #include "state.h"
 #include "support.h"
 #include "testpair.h"
@@ -78,9 +79,12 @@ void p3gxm_say(const char *format, ...)
 
 #define say p3gxm_say
 
+void (*p3gxm_failed)(const char *what, int code);
+
 static void fail(const char *what, int code)
 {
     say("p3replay: %s failed: 0x%08x\n", what, (unsigned)code);
+    if (p3gxm_failed != NULL) p3gxm_failed(what, code);
     sceKernelExitProcess(1);
 }
 
@@ -335,7 +339,7 @@ static void *arena(SceSize size)
     return p;
 }
 
-/* ---- Shaders: Cg compiled on the device by SceShaccCg, binaries cached under ux0:data/p3replay/gxp. ---- */
+/* ---- Shaders: Cg compiled on the device by SceShaccCg, binaries kept in p3gxm_shader_dir. ---- */
 
 static const char *sSource;
 static SceShaccCgSourceFile sSourceFile;
@@ -351,6 +355,8 @@ static SceShaccCgSourceFile *open_source(const char *name, const SceShaccCgSourc
 
 static int sCompilerLoaded;
 void (*p3gxm_no_compiler)(void);
+void (*p3gxm_compiling)(int on);
+const char *p3gxm_shader_dir = DATA_DIR "/gxp";
 
 static void load_compiler(void)
 {
@@ -371,30 +377,11 @@ static void load_compiler(void)
     if (p3gxm_no_compiler != NULL) p3gxm_no_compiler();
 }
 
-static uint32_t fnv1a(const char *s)
-{
-    uint32_t h = 2166136261u;
-    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
-    return h;
-}
-
 static char sDiagnostics[1024]; /* the last compile's diagnostics, joined by "; " */
-
-static SceGxmProgram *cached(const char *path)
-{
-    SceIoStat st;
-    if (sceIoGetstat(path, &st) < 0 || st.st_size <= 0) return NULL;
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) return NULL;
-    SceGxmProgram *program = malloc((size_t)st.st_size);
-    fread(program, 1, (size_t)st.st_size, f);
-    fclose(f);
-    return program;
-}
 
 static void cache_path(char *path, size_t size, const char *name, const char *source)
 {
-    snprintf(path, size, DATA_DIR "/gxp/%s-%08x.gxp", name, (unsigned)fnv1a(source));
+    snprintf(path, size, "%s/%s-%08x.gxp", p3gxm_shader_dir, name, (unsigned)gxm_cache_hash(source, strlen(source)));
 }
 
 /* Returns the program, from the cache (unless fresh) or compiled now; NULL when the compiler rejects it (its diagnostics printed and kept in
@@ -405,13 +392,18 @@ static SceGxmProgram *compile(const char *name, const char *source, int fragment
 {
     char path[128];
     cache_path(path, sizeof path, name, source);
-    SceGxmProgram *hit = fresh ? NULL : cached(path);
+    size_t kept;
+    SceGxmProgram *hit = fresh ? NULL : gxm_cache_read(path, &kept);
     if (hit != NULL) {
         say("p3replay: shader %s from the cache (%u bytes)\n", name, (unsigned)sceGxmProgramGetSize(hit));
         return hit;
     }
-    if (!sCompilerLoaded) load_compiler();
-    if (!sCompilerLoaded) return NULL;
+    if (!sCompilerLoaded) {
+        load_compiler();
+        if (!sCompilerLoaded) return NULL;
+        sceIoMkdir(p3gxm_shader_dir, 0777);
+        if (p3gxm_compiling != NULL) p3gxm_compiling(1);
+    }
 
     SceShaccCgCompileOptions options;
     SceShaccCgCallbackList callbacks;
@@ -448,11 +440,7 @@ static SceGxmProgram *compile(const char *name, const char *source, int fragment
     SceGxmProgram *program = malloc(out->programSize);
     memcpy(program, out->programData, out->programSize);
     say("p3replay: shader %s compiled in %.1f ms (%u bytes)\n", name, (double)took / 1000.0, (unsigned)out->programSize);
-    FILE *f = fopen(path, "wb");
-    if (f != NULL) {
-        fwrite(program, 1, out->programSize, f);
-        fclose(f);
-    }
+    if (!gxm_cache_write(path, program, out->programSize)) say("p3replay: shader %s not kept: %s cannot be written, so the next start compiles it again\n", name, path);
     sceShaccCgDestroyCompileOutput(out);
     return program;
 }
@@ -8100,6 +8088,7 @@ int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits)
     say("p3gxm: DATE route %s\n", sLiveDate == DATE_NATIVE ? "native (colour read)" : "stencil");
     sLiveSlowOn = gpuSlow;
     if (gpuTiming || gpuSlow) live_timing_open();
+    if (p3gxm_compiling != NULL) p3gxm_compiling(0);
     return 0;
 }
 

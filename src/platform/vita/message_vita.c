@@ -21,6 +21,8 @@
 #define DARK_BLUE 0xff401808u /* not black: a black screen looks like a hang */
 #define BUTTONS (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE | SCE_CTRL_START)
 
+static SceUID sBlock = -1; /* the screen's memory */
+
 static uint32_t *frame_memory(void)
 {
     void *base = NULL;
@@ -29,6 +31,7 @@ static uint32_t *frame_memory(void)
     if (block < 0) { /* the renderer may hold all the video memory */
         block = sceKernelAllocMemBlock("p3vita message", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, FRAME_BYTES, NULL);
     }
+    sBlock = block;
     return block >= 0 && sceKernelGetMemBlockBase(block, &base) >= 0 ? base : NULL;
 }
 
@@ -84,24 +87,55 @@ static unsigned show_and_read_buttons(const SceDisplayFrameBuf *frame)
     return pad.buttons & BUTTONS;
 }
 
-void p3vita_message(const char *text)
+/* A screen with the text and `foot` under it; base NULL when there is no memory for one. */
+static SceDisplayFrameBuf text_screen(const char *text, const char *foot)
 {
     char shown[1400];
     uint32_t *pixels = frame_memory();
+    const SceDisplayFrameBuf frame = {.size = sizeof frame, .base = pixels, .pitch = SCREEN_WIDTH, .pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
+                                      .width = SCREEN_WIDTH, .height = SCREEN_HEIGHT};
 
     fprintf(stderr, "p3vita: message to the player: %s\n", text);
     if (pixels == NULL) {
         fprintf(stderr, "p3vita: no memory to show it\n");
-        return;
+        return frame;
     }
-    snprintf(shown, sizeof shown, "Persona 3 FES\n\n%s\n\nPress X to close the game.", text);
+    snprintf(shown, sizeof shown, "Persona 3 FES\n\n%s%s", text, foot);
     for (int i = 0; i < SCREEN_WIDTH * SCREEN_HEIGHT; i++) {
         pixels[i] = DARK_BLUE;
     }
     draw_text(pixels, shown);
+    return frame;
+}
 
-    const SceDisplayFrameBuf frame = {.size = sizeof frame, .base = pixels, .pitch = SCREEN_WIDTH, .pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
-                                      .width = SCREEN_WIDTH, .height = SCREEN_HEIGHT};
+void p3vita_notice(const char *text)
+{
+    const SceDisplayFrameBuf frame = text_screen(text, "");
+
+    if (frame.base != NULL) {
+        sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    }
+}
+
+void p3vita_notice_end(void)
+{
+    if (sBlock < 0) {
+        return;
+    }
+    sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME); /* the display lets go of the memory first */
+    sceDisplayWaitVblankStart();
+    sceDisplayWaitVblankStart();
+    sceKernelFreeMemBlock(sBlock);
+    sBlock = -1;
+}
+
+void p3vita_message(const char *text)
+{
+    const SceDisplayFrameBuf frame = text_screen(text, "\n\nPress X to close the game.");
+
+    if (frame.base == NULL) {
+        return;
+    }
     while (show_and_read_buttons(&frame) != 0) { /* a button held since before the message does not close it */
     }
     while (show_and_read_buttons(&frame) == 0) {

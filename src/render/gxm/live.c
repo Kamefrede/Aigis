@@ -5,6 +5,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,12 +40,31 @@ static void no_compiler(void)
     sceKernelExitProcess(1);
 }
 
+static void compiling(int on)
+{
+    if (on)
+        p3vita_notice("Preparing the graphics.\n\nThis takes about half a minute, on the first start and after an update.");
+    else
+        p3vita_notice_end();
+}
+
+static void failed(const char *what, int code)
+{
+    char text[256];
+    snprintf(text, sizeof text, "The graphics can't go on: %s, error 0x%08x.\n\nThe game has to close. The file orpheus.log has more about it:\n"
+                                "ux0:data/Orpheus/Persona3FES", what, (unsigned)code);
+    p3vita_message(text);
+}
+
 static int render_thread(SceSize args, void *argp)
 {
     (void)args;
     (void)argp;
     unsigned read = 0;
     p3gxm_no_compiler = no_compiler;
+    p3gxm_compiling = compiling;
+    p3gxm_failed = failed;
+    p3gxm_shader_dir = "ux0:data/Orpheus/Persona3FES/shaders";
     p3gxm_live_open(p3vita_diag("gpu"), p3vita_diag("gpuslow"), p3vita_diag("waits"));
     for (;;) {
         sceKernelWaitSema(sFull, 1, NULL);
