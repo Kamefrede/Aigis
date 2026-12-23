@@ -63,6 +63,7 @@ add_library(p3port OBJECT
   src/platform/files/sce_rofs.c
   # memory card
   src/platform/memcard/ps2_memcard.c
+  src/platform/memcard/kept_save.c
   src/platform/memcard/save_import.c
   src/platform/memcard/save_transaction.c
   src/platform/memcard/mod_save_custody.c

@@ -28,6 +28,7 @@
 
 #include "p4pc/hostpath.h"
 #include "p4pc/os.h"
+#include "kept_save.h"
 #include "p4pc/mod_save_native.h"
 #include "mod_save_transport.h"
 #include "p4pc/save_import.h"
@@ -56,12 +57,11 @@
 #define P4PC_MC_KIND_SEARCHFILE 14
 
 /* GetInfo status words the game checks: status[0] == 2 means the card is ready, status[1] != 0 that it is formatted (h_memcard.c:
- * a zero word at 0x00846EA4 makes the game offer "The memory card ... is unformatted. Format?"), status[2] is the free-space figure
- * it compares against 0xE6 [INFERENCE: unit is
- * the libmc2 free-cluster count; 0x1000 is an ample value for the folder store]. */
+ * a zero word at 0x00846EA4 makes the game offer "The memory card ... is unformatted. Format?"), status[2] is the free space in KB: the
+ * area checks want 78 (H_MEMCARD_REQUIRED_FREE_KB). The host's free space is given up to what a memory card could hold. */
 #define P4PC_MC_STATUS_READY 2
 #define P4PC_MC_STATUS_FORMATTED 1
-#define P4PC_MC_STATUS_FREE 0x1000
+#define P4PC_MC_STATUS_FREE_MAX 0x1000
 
 typedef struct {
     int open;
@@ -251,6 +251,9 @@ int32_t func_00513368(void *params, void *extra)
         p4_mod_save_transport_error("Interrupted save recovery failed",error);
         return P4PC_MC_ERR_CREATE;
     }
+    if (p4_kept_save_recover(dir) != 0) {
+        fprintf(stderr, "p4pc: mc: an interrupted save could not be put in place under %s: %s\n", dir, strerror(errno));
+    }
     sSockets[port].open = 1;
     sSockets[port].cwd[0] = '\0';
     return port;
@@ -321,6 +324,17 @@ int32_t func_00513598(int32_t socket)
     return 0;
 }
 
+static int32_t freeKb(int32_t socket)
+{
+    char card[P4PC_MC_PATH_MAX];
+    uint64_t bytes;
+
+    if (cardPath(socket, card, sizeof card) != 0 || p4_os_free_bytes(card, &bytes) != 0 || bytes / 1024u > P4PC_MC_STATUS_FREE_MAX) {
+        return P4PC_MC_STATUS_FREE_MAX;
+    }
+    return (int32_t)(bytes / 1024u);
+}
+
 int32_t func_005136f8(int32_t socket, int32_t *status)
 {
     if (!validSocket(socket)) {
@@ -337,7 +351,7 @@ int32_t func_005136f8(int32_t socket, int32_t *status)
     if (status && getenv("P4PC_MC_NO_CARD") == NULL) {
         status[0] = P4PC_MC_STATUS_READY;
         status[1] = P4PC_MC_STATUS_FORMATTED;
-        status[2] = P4PC_MC_STATUS_FREE;
+        status[2] = freeKb(socket);
     }
     return beginAsync(P4PC_MC_KIND_GETINFO, 0);
 }
@@ -459,8 +473,6 @@ int32_t func_00513cc8(int32_t socket, const char *name, const void *data, uint32
         fprintf(stderr, "p4pc: mc write '%s' offset %u size %u\n", name != NULL ? name : "(null)", (unsigned)offset, (unsigned)size);
     }
     char path[P4PC_MC_PATH_MAX];
-    FILE *f;
-    size_t put = 0;
     int32_t res;
 
     if (!validSocket(socket)) {
@@ -476,20 +488,8 @@ int32_t func_00513cc8(int32_t socket, const char *name, const void *data, uint32
         p4_mod_save_transport_abort();
         return beginAsync(P4PC_MC_KIND_WRITEFILE, P4PC_MC_FAIL(EINVAL));
     }
-    /* r+b keeps the existing bytes outside [offset, offset+size); w+b creates. */
-    f = p4_host_fopen(path, "r+b");
-    if (!f) {
-        f = p4_host_fopen(path, "w+b");
-    }
-    if (!f) {
-        res=errnoResult();p4_mod_save_transport_abort();
-        return beginAsync(P4PC_MC_KIND_WRITEFILE,res);
-    }
-    if (fseek(f, (long)offset, SEEK_SET) == 0) {
-        put = fwrite(data, 1, size, f);
-    }
-    res = (ferror(f) || put != size) ? P4PC_MC_FAIL(EIO) : (int32_t)put;
-    if(fclose(f))res=P4PC_MC_FAIL(EIO);
+    int error = p4_kept_save_write(path, data, offset, size);
+    res = error != 0 ? P4PC_MC_FAIL(error) : (int32_t)size;
     if(res<0)p4_mod_save_transport_abort();
     else{
         char card[P4PC_MC_PATH_MAX],slot[33],error[1024];const char *file;
@@ -508,7 +508,7 @@ int32_t func_00513cc8(int32_t socket, const char *name, const void *data, uint32
 int32_t func_00513de8(int32_t socket, const char *name)
 {
     char path[P4PC_MC_PATH_MAX];
-    FILE *f;
+    P4HostStat st;
     int32_t res;
 
     if (!validSocket(socket)) {
@@ -524,17 +524,8 @@ int32_t func_00513de8(int32_t socket, const char *name)
         p4_mod_save_transport_abort();
         return beginAsync(P4PC_MC_KIND_CREATEFILE, P4PC_MC_FAIL(EINVAL));
     }
-    f = p4_host_fopen(path, "rb");
-    if (f) {
-        fclose(f);
-        res = P4PC_MC_FAIL(EEXIST);
-    } else {
-        f = p4_host_fopen(path, "wb");
-        res = f ? 0 : errnoResult();
-        if (f) {
-            if(fclose(f))res=P4PC_MC_FAIL(EIO);
-        }
-    }
+    /* The file itself comes with the write that follows: an empty one left by a cut in between would show in the slot list as a save. */
+    res = p4_host_stat(path, &st) == 0 ? P4PC_MC_FAIL(EEXIST) : 0;
     if(res<0&&((uint32_t)res&0xffffu)!=EEXIST)p4_mod_save_transport_abort();
     return beginAsync(P4PC_MC_KIND_CREATEFILE, res);
 }

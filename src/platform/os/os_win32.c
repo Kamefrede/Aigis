@@ -812,6 +812,13 @@ int p4_os_pread(FILE *stream, void *dst, size_t n, long long offset) {
 }
 
 int p4_os_sync_file(FILE *stream) { return fflush(stream) || _commit(_fileno(stream)) ? -1 : 0; }
+int p4_os_free_bytes(const char *path, uint64_t *out) {
+    WCHAR wide[4096];
+    ULARGE_INTEGER bytes;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, sizeof wide / sizeof wide[0]) || !GetDiskFreeSpaceExW(wide, &bytes, NULL, NULL)) return -1;
+    *out = bytes.QuadPart;
+    return 0;
+}
 static int replace_file(const char *from, const char *to, DWORD flags) {
     WCHAR wide_from[4096], wide_to[4096];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, from, -1, wide_from, sizeof wide_from / sizeof wide_from[0]) ||

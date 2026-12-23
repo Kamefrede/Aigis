@@ -13,6 +13,7 @@
 
 #include <SDL3/SDL_stdinc.h>
 #include <kubridge.h>
+#include <psp2/appmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <pthread.h>
@@ -363,7 +364,28 @@ void p4_os_directory_unlock(uintptr_t token[2]) { if (token) token[0] = token[1]
 int p4_os_rmdir(const char *path) { return rmdir(path); }
 int p4_os_rename(const char *from, const char *to) { return rename(from, to); }
 int p4_os_replace_file(const char *from, const char *to) { return rename(from, to); }
-int p4_os_replace_file_durable(const char *from, const char *to) { return rename(from, to); }
+/* The device part of a path, "ux0:", as the calls about a whole device want it. */
+static int path_device(const char *path, char out[16]) {
+    const char *colon = strchr(path, ':');
+    if (colon == NULL || colon - path > 14) { errno = EINVAL; return -1; }
+    memcpy(out, path, (size_t)(colon - path) + 1);
+    out[colon - path + 1] = '\0';
+    return 0;
+}
+
+/* newlib's rename removes `to` first: a cut in between leaves only `from`. */
+int p4_os_replace_file_durable(const char *from, const char *to) {
+    char device[16];
+    if (path_device(to, device) != 0 || rename(from, to) != 0) return -1;
+    if (sceIoSync(device, 0) < 0) { errno = EIO; return -1; }
+    return 0;
+}
+
+int p4_os_free_bytes(const char *path, uint64_t *out) {
+    char device[16];
+    uint64_t total;
+    return path_device(path, device) == 0 && sceAppMgrGetDevInfo(device, &total, out) >= 0 ? 0 : -1;
+}
 
 int p4_os_list_dir(const char *path, void (*visit)(const char *name, void *user), void *user) {
     DIR *directory = opendir(path);

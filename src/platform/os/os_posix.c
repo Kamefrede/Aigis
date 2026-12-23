@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/file.h>
 #include <fcntl.h>
 #include <time.h>
@@ -762,6 +763,13 @@ int p4_os_pread(FILE *stream, void *dst, size_t n, long long offset) {
 }
 
 int p4_os_sync_file(FILE *stream) { return fflush(stream) || fsync(fileno(stream)) ? -1 : 0; }
+int p4_os_free_bytes(const char *path, uint64_t *out)
+{
+    struct statvfs fs;
+    if (statvfs(path, &fs) != 0) return -1;
+    *out = (uint64_t)fs.f_bavail * fs.f_frsize;
+    return 0;
+}
 int p4_os_replace_file_durable(const char *from, const char *to)
 {
     char directory[4096];
