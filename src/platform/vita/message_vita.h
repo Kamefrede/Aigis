@@ -5,8 +5,10 @@
 /* Logs `text` (ASCII, wrapped here), shows it and returns once the player presses a button. The caller then leaves the game. */
 void p3vita_message(const char *text);
 
-/* Shows `text` and returns at once; the screen stays until p3vita_notice_end, which leaves it black. One at a time. */
+/* Shows `text` and returns at once; it stays until something else is displayed. One at a time. */
 void p3vita_notice(const char *text);
-void p3vita_notice_end(void);
+/* Call it after each frame is displayed: gives the notice's memory back once the display shows another picture. The memory cannot go sooner: Vita3K
+ * reads the last frame buffer until then, and crashed on one that was freed. */
+void p3vita_notice_release(void);
 
 #endif

@@ -40,12 +40,9 @@ static void no_compiler(void)
     sceKernelExitProcess(1);
 }
 
-static void compiling(int on)
+static void compiling(void)
 {
-    if (on)
-        p3vita_notice("Preparing the graphics.\n\nThis takes about half a minute, on the first start and after an update.");
-    else
-        p3vita_notice_end();
+    p3vita_notice("Preparing the graphics.\n\nThis takes about half a minute, on the first start and after an update.");
 }
 
 static void failed(const char *what, int code)
@@ -76,6 +73,7 @@ static int render_thread(SceSize args, void *argp)
         p3vita_pmu_mark_render();
         p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
         p3gxm_live_frame(sSlot[read].stream.data, sSlot[read].size, sSlot[read].flip);
+        p3vita_notice_release();
         p3vita_pmu_mark_render();
         /* The render thread is still on an earlier flip when the game asks: shooting it showed a movie picture two flips early. */
         if (__atomic_load_n(&sShotAsked, __ATOMIC_ACQUIRE) && (int32_t)(sSlot[read].flip - sShotFlip) >= 0) {

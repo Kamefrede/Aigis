@@ -40,8 +40,8 @@ int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source);
  * `flip` (the game's flip number), and a summary at close. */
 /* Called when a shader is not in the cache and there is no compiler to make it; NULL (the replay tools): the caller fails with a log line. */
 extern void (*p3gxm_no_compiler)(void);
-/* Called with 1 before the first shader is compiled (some twenty seconds for all of them) and with 0 once p3gxm_live_open has them all. */
-extern void (*p3gxm_compiling)(int on);
+/* Called before the first shader is compiled: some twenty seconds for all of them, on a first start. */
+extern void (*p3gxm_compiling)(void);
 /* Called before a failure the renderer cannot go on from ends the process. */
 extern void (*p3gxm_failed)(const char *what, int code);
 /* Where the compiled shaders are kept: made when it is missing, its parent is not. */

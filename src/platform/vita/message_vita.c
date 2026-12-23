@@ -21,9 +21,7 @@
 #define DARK_BLUE 0xff401808u /* not black: a black screen looks like a hang */
 #define BUTTONS (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_SQUARE | SCE_CTRL_TRIANGLE | SCE_CTRL_START)
 
-static SceUID sBlock = -1; /* the screen's memory */
-
-static uint32_t *frame_memory(void)
+static uint32_t *frame_memory(SceUID *owner)
 {
     void *base = NULL;
     SceUID block = sceKernelAllocMemBlock("p3vita message", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, FRAME_BYTES, NULL);
@@ -31,7 +29,7 @@ static uint32_t *frame_memory(void)
     if (block < 0) { /* the renderer may hold all the video memory */
         block = sceKernelAllocMemBlock("p3vita message", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, FRAME_BYTES, NULL);
     }
-    sBlock = block;
+    *owner = block;
     return block >= 0 && sceKernelGetMemBlockBase(block, &base) >= 0 ? base : NULL;
 }
 
@@ -88,10 +86,10 @@ static unsigned show_and_read_buttons(const SceDisplayFrameBuf *frame)
 }
 
 /* A screen with the text and `foot` under it; base NULL when there is no memory for one. */
-static SceDisplayFrameBuf text_screen(const char *text, const char *foot)
+static SceDisplayFrameBuf text_screen(const char *text, const char *foot, SceUID *owner)
 {
     char shown[1400];
-    uint32_t *pixels = frame_memory();
+    uint32_t *pixels = frame_memory(owner);
     const SceDisplayFrameBuf frame = {.size = sizeof frame, .base = pixels, .pitch = SCREEN_WIDTH, .pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
                                       .width = SCREEN_WIDTH, .height = SCREEN_HEIGHT};
 
@@ -108,30 +106,39 @@ static SceDisplayFrameBuf text_screen(const char *text, const char *foot)
     return frame;
 }
 
+static SceUID sNotice = -1;
+static const void *sNoticePixels;
+
 void p3vita_notice(const char *text)
 {
-    const SceDisplayFrameBuf frame = text_screen(text, "");
+    const SceDisplayFrameBuf frame = text_screen(text, "", &sNotice);
 
+    sNoticePixels = frame.base;
     if (frame.base != NULL) {
         sceDisplaySetFrameBuf(&frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
     }
 }
 
-void p3vita_notice_end(void)
+static int notice_displayed(SceDisplaySetBufSync when)
 {
-    if (sBlock < 0) {
+    SceDisplayFrameBuf now = {.size = sizeof now};
+
+    return sceDisplayGetFrameBuf(&now, when) < 0 || now.base == NULL || now.base == sNoticePixels;
+}
+
+void p3vita_notice_release(void)
+{
+    if (sNotice < 0 || notice_displayed(SCE_DISPLAY_SETBUF_IMMEDIATE) || notice_displayed(SCE_DISPLAY_SETBUF_NEXTFRAME)) {
         return;
     }
-    sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME); /* the display lets go of the memory first */
-    sceDisplayWaitVblankStart();
-    sceDisplayWaitVblankStart();
-    sceKernelFreeMemBlock(sBlock);
-    sBlock = -1;
+    sceKernelFreeMemBlock(sNotice);
+    sNotice = -1;
 }
 
 void p3vita_message(const char *text)
 {
-    const SceDisplayFrameBuf frame = text_screen(text, "\n\nPress X to close the game.");
+    SceUID kept; /* until the process ends */
+    const SceDisplayFrameBuf frame = text_screen(text, "\n\nPress X to close the game.", &kept);
 
     if (frame.base == NULL) {
         return;

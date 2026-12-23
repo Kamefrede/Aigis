@@ -355,7 +355,7 @@ static SceShaccCgSourceFile *open_source(const char *name, const SceShaccCgSourc
 
 static int sCompilerLoaded;
 void (*p3gxm_no_compiler)(void);
-void (*p3gxm_compiling)(int on);
+void (*p3gxm_compiling)(void);
 const char *p3gxm_shader_dir = DATA_DIR "/gxp";
 
 static void load_compiler(void)
@@ -402,7 +402,7 @@ static SceGxmProgram *compile(const char *name, const char *source, int fragment
         load_compiler();
         if (!sCompilerLoaded) return NULL;
         sceIoMkdir(p3gxm_shader_dir, 0777);
-        if (p3gxm_compiling != NULL) p3gxm_compiling(1);
+        if (p3gxm_compiling != NULL) p3gxm_compiling();
     }
 
     SceShaccCgCompileOptions options;
@@ -8088,7 +8088,6 @@ int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits)
     say("p3gxm: DATE route %s\n", sLiveDate == DATE_NATIVE ? "native (colour read)" : "stencil");
     sLiveSlowOn = gpuSlow;
     if (gpuTiming || gpuSlow) live_timing_open();
-    if (p3gxm_compiling != NULL) p3gxm_compiling(0);
     return 0;
 }
 
