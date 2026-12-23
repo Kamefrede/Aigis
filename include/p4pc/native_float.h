@@ -16,7 +16,7 @@
 static inline float p4pc_native_add(float a, float b) { return a + b; }
 static inline float p4pc_native_sub(float a, float b) { return a - b; }
 static inline float p4pc_native_div(float a, float b) { return a / b; }
-float p4pc_native_sqrt(float a);
+static inline float p4pc_native_sqrt(float a) { return __builtin_sqrtf(a); }   /* to nearest where the launcher compiles the unit */
 float p4pc_native_rsqrt(float a, float b);
 double p4pc_native_dsqrt(double x);
 double p4pc_native_pow(double x, double y);

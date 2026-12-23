@@ -116,9 +116,9 @@ if(P4PC_GLES)
 endif()
 if(NOT P4_EE_FLOAT)
   # native floats: every direct call of an EE float helper becomes the native operation (include/p4pc/native_float.h), and the launchers
-  # rewrite the division only: it is to nearest on the EE and toward zero on the game thread, where a quotient that should be whole came
-  # out one step under and a clip of 44 frames never reached its last one
-  set(P4_EE_FLOAT_OPS divnear)
+  # rewrite the division and the square root only: they are to nearest on the EE and toward zero on the game thread, where a quotient that
+  # should be whole came out one step under and a clip of 44 frames never reached its last one
+  set(P4_EE_FLOAT_OPS "divnear,sqrtnear")
   # -fno-math-errno (the Vita target has it already): sqrtf is the instruction, with no errno fallback call to the host libm, which
   # tools/gen_port.py refuses in a decomp unit (libc_rename.h's rwSqrtMacro, which the EE rewrite used to turn into p4pc_ee_sqrt)
   list(APPEND P4_TARGET_FLAGS -fno-math-errno -include "${CMAKE_SOURCE_DIR}/include/p4pc/native_float.h")

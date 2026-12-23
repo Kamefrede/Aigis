@@ -664,11 +664,14 @@ all game code with `-mfpmath=sse -msse2 -ffp-contract=off`, so single-precision 
   add" per function and `tools/ee_float_sites.py` compares it with the retail div.s/sqrt.s counts (on the build tree of this commit 92 of the 106 mirror
   functions with a rewritten div/sqrt match the retail counts; the others are overrides written differently from the retail code, or sqrt.s that objdump
   prints as a coprocessor instruction).
-- **A native-float build keeps the EE's division (`-DP4_EE_FLOAT=OFF`: the Vita and its Linux reference).** Its game thread rounds toward zero, division
+- **A native-float build keeps the EE's division and square root (`-DP4_EE_FLOAT=OFF`: the Vita and its Linux reference).** Its game thread rounds toward zero, division
   included, so a quotient that should be whole came out one step under: the 44 frames of The Answer's gun swing read 43.999996, and a swing that missed never
   ended. 521 of the 2,229 float divisions of the game's units reach an integer or a comparison (Vita object code), so the launcher gives all of them the EE's
-  result (mode `divnear`): the quotient in double precision, rounded to nearest inline, about 8 to 10 instructions more than the plain one. Square roots and
-  `rsqrt` stay the host's. `tools/p3/tests/ee_div_inline.sh` compares it with `p4pc_ee_div_bits`.
+  result (mode `divnear`): the quotient in double precision, rounded to nearest inline, about 8 to 10 instructions more than the plain one.
+  Square roots get the same (mode `sqrtnear`, 7 instructions more, 212 a frame in the late fight): the evidence is `func_003dc490`, whose `sqrt.s` feeds all four
+  of its results. A truncated root would change half of its calls, and 12 of 12 match with a nearest one (`func_003d6d50` has no root). The retail `sqrtf`
+  (`func_0052c398`) is integer code and to nearest already. `rsqrt` stays the host's: no trace shows whether the EE rounds it once or twice.
+  `tools/p3/tests/ee_div_inline.sh` and `ee_sqrt_inline.sh` compare them with `p4pc_ee_div_bits` and `p4pc_ee_sqrt_bits`.
 - **Add and subtract through the host adder (`P4PC_EE_ADD_HW`).** `p4pc_ee_add`/`p4pc_ee_sub` (the calls the launcher puts in place of every float `fadd`/`fsub`) do
   not run the integer guard-bit adder when the game thread is in the EE mode: they use `p4pc_ee_add_hw_bits` (`include/p4pc/eefloat.h`). Round toward zero with
   flush-to-zero and denormals-are-zero makes the host adder the EE's for every operand pair but one kind. The host truncates the exact sum; the EE adder truncates

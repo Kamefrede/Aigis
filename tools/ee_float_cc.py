@@ -13,7 +13,8 @@ exactly those operations, and compiles the IR to the object file with the same f
                       -> the same with every sum checked against the integer adder (src/platform/ee_float.c p4pc_ee_add_verify)    mode `addhwchk`
   fdiv float          -> call p4pc_ee_div                                                                           mode `div`
                       -> the host divider inline in double precision and rounded to nearest there, see DIVNEAR_IR (the P4_EE_FLOAT=OFF builds)    mode `divnear`
-  sqrtf(x), llvm.sqrt.f32 -> call p4pc_ee_sqrt
+  sqrtf(x), llvm.sqrt.f32 -> call p4pc_ee_sqrt                                                                      mode `sqrt`
+                      -> the host root inline in double precision and rounded to nearest there, see SQRTNEAR_IR (the P4_EE_FLOAT=OFF builds)    mode `sqrtnear`
 
 The helpers are pure (readnone) so the optimiser can still schedule and combine them. madd.s / msub.s were measured as fused single truncations too and match fewer
 golden calls than a plain multiply followed by the add (six functions lose 35 cases, one gains 1), so they are not rewritten beyond their add.
@@ -292,7 +293,7 @@ DECLS = {
 }
 
 
-# Mode `divnear`: the EE's division inline, for the builds whose add, multiply and square root stay the host's (P4_EE_FLOAT=OFF: the Vita and its Linux reference). Their game
+# Mode `divnear`: the EE's division inline, for the builds whose add and multiply stay the host's (P4_EE_FLOAT=OFF: the Vita and its Linux reference). Their game
 # thread rounds toward zero, so a plain division gave a quotient that should be whole one step under (44 frames read 43.999996).
 # The quotient of two floats is never halfway between two floats, and never so near it that a double cannot tell. So half a float's last place is added to the double's bits
 # and the bits below the float's are cleared: the narrowing is then exact, and the result is the same in every rounding mode (past the float range a thread that rounds to nearest still
@@ -337,10 +338,33 @@ divide:
 }}
 """
 
+# Mode `sqrtnear`: the EE's square root inline, for the same builds and rounded the same way. A number halfway between two floats has 25 significant bits, the last one set, so its square
+# has more than a float's 24: no float has its root there, and the nearest a root comes is about 2^-50 of itself, which a double tells in every rounding mode.
+# The root of a negative number is its magnitude's, as on the EE.
+SQRTNEAR_IR = """
+define internal float @p4pc_ee_sqrt_inl(float %a) alwaysinline nounwind willreturn {{
+  %ad = fpext float %a to double
+  %m = call double @llvm.fabs.f64(double %ad)
+  %q = call double @llvm.sqrt.f64(double %m)
+{vector}  %r = fptrunc double %n to float
+  ret float %r
+}}
+"""
+NEAR = {     # operation: (mode, definition, the intrinsics it needs)
+    "div": ("divnear", DIVNEAR_IR, ("i1 @llvm.expect.i1(i1, i1)",)),
+    "sqrt": ("sqrtnear", SQRTNEAR_IR, ("double @llvm.fabs.f64(double)", "double @llvm.sqrt.f64(double)")),
+}
 
-def divnear_ir(text):
+
+def near_ir(key, text):
+    _, definition, intrinsics = NEAR[key]
     arm = re.search(r'^target triple = "(?:arm|thumb)', text, re.M)
-    return DIVNEAR_IR.format(vector=DIVNEAR_VECTOR_ARM if arm else DIVNEAR_VECTOR)
+    out = [definition.format(vector=DIVNEAR_VECTOR_ARM if arm else DIVNEAR_VECTOR)]
+    for intrinsic in intrinsics:
+        name = re.search(r"@[\w.]+", intrinsic).group(0)
+        if not re.search(rf"^declare .*{re.escape(name)}\(", text, re.M):
+            out.append(f"declare {intrinsic}\n")
+    return "".join(out)
 
 
 def is_power_of_two(operand):
@@ -366,7 +390,8 @@ def rewrite_function(lines, modes, inline_add=False):
     """lines: the body of one function (after `define`, up to and including `}`)."""
     st = Fn()
     div_call = "p4pc_ee_div_inl" if "divnear" in modes else "p4pc_ee_div"
-    do_div, do_sqrt, do_add = "div" in modes or "divnear" in modes, "sqrt" in modes, "add" in modes or any(m.startswith("addhw") for m in modes)
+    sqrt_call = "p4pc_ee_sqrt_inl" if "sqrtnear" in modes else "p4pc_ee_sqrt"
+    do_div, do_sqrt, do_add = "div" in modes or "divnear" in modes, "sqrt" in modes or "sqrtnear" in modes, "add" in modes or any(m.startswith("addhw") for m in modes)
     out = []
     for line in lines:
         if do_add:
@@ -396,7 +421,7 @@ def rewrite_function(lines, modes, inline_add=False):
         m = RE_SQRT.match(line) if do_sqrt else None
         if m:
             ind, res, a, tail = m.groups()
-            out.append(f"{ind}{res} = call float @p4pc_ee_sqrt(float {a}){tail}\n")
+            out.append(f"{ind}{res} = call float @{sqrt_call}(float {a}){tail}\n")
             st.sqrt += 1
             continue
         out.append(line)
@@ -432,10 +457,8 @@ def rewrite_ir(text, modes, report):
         if key == "add" and cls is not None:
             out.append(addhw_ir(cls, addhw_debug_ids(text), "addhwchk" in modes, addhw_sign_test(cls, modes), addhw_symbol_prefix(text)))
             continue
-        if key == "div" and "divnear" in modes:
-            out.append(divnear_ir(text))
-            if not re.search(r"^declare .*@llvm\.expect\.i1\(", text, re.M):
-                out.append("declare i1 @llvm.expect.i1(i1, i1)\n")
+        if key in NEAR and NEAR[key][0] in modes:
+            out.append(near_ir(key, text))
             continue
         for decl in DECLS[key].splitlines(keepends=True):
             name = re.search(r"@(\w+)\(", decl).group(1)
