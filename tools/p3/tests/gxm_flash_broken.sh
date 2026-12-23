@@ -25,6 +25,8 @@ variants=(
   "a shadow with alpha 0 drawn@(d->date && d->kind != MESH)@d->date"
   "the alpha a shadow reads not kept@    if (d->date && wholly_unseen(d)) return;@    if (d->date) return;"
   "a shadow left out that still reads@    if (d->date && wholly_unseen(d)) return;@"
+  "a run's own marks not kept@    read_alpha(a, readsBox ? d->box : whole);@    if (!d->date || !d->alphaKnown) read_alpha(a, readsBox ? d->box : whole);"
+  "the unknown alpha before a run not kept@        read_alpha(beforeRun, unknown);@"
   "a seed over the shadows left out@if (left_out(i, pass, skip) || (d->date && wholly_unseen(d))) continue;@if (left_out(i, pass, skip)) continue;"
 )
 check() {

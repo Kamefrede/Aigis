@@ -2289,8 +2289,11 @@ def alpha_reads(cap):
     a cut layer then leaves out its alpha redraw."""
     known_alphas(cap)
     ahead = {t: [(0, 0) + size, {}, [], reads_add([], (0, 0) + size)] if t != 0 else [(0, 0, 0, 0), {}, [], []] for t, size in cap.targets.items()}
+    before_run = {}  # gxm.c alpha_reads beforeRun: a DATE run reads its own draws' alpha whole, and of what was before it the unknown part
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
+        if not d.date and d.target in before_run:
+            ahead[d.target] = before_run.pop(d.target)
         a = ahead[d.target]
         w, h = cap.targets[d.target]
         empty = a[0][2] <= a[0][0] or a[0][3] <= a[0][1]
@@ -2340,10 +2343,14 @@ def alpha_reads(cap):
         if d.date and d.seen == []:
             continue
         if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp):
-            box = d.box if not d.date or d.alpha_stain is None else overlap(d.box, d.alpha_stain)
-            if box[2] <= box[0] or box[3] <= box[1]:
+            if d.date:
+                b = before_run.setdefault(d.target, [a[0], dict(a[1]), list(a[2]), list(a[3])])
+                box = d.box if d.alpha_stain is None else overlap(d.box, d.alpha_stain)
+                if box[2] > box[0] and box[3] > box[1]:
+                    b[0], b[1], b[2], b[3] = box_union(b[0], box), {}, [], reads_add(b[3], box)
+            if d.box[2] <= d.box[0] or d.box[3] <= d.box[1]:
                 continue
-            a[0], a[3] = box_union(a[0], box), reads_add(a[3], box)
+            a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
         elif d.blend in (5, 6, 7) and not d.after_stamp:
             a[0], a[3] = (0, 0, w, h), reads_add(a[3], (0, 0, w, h))
         else:

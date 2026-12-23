@@ -3051,6 +3051,7 @@ typedef struct {
     GxmCornerTriangle corner[4];
     uint8_t corners;
     GxmBoxes rects;
+    uint8_t inRun; /* the walk is inside a DATE run */
 } AlphaAhead;
 
 static void box_union(uint16_t box[4], const uint16_t add[4])
@@ -3075,8 +3076,17 @@ static void leave_out(Draw *d)
     d->seenCount = 0;
 }
 
+static void read_alpha(AlphaAhead *a, const uint16_t box[4])
+{
+    if (box[2] <= box[0] || box[3] <= box[1]) return;
+    box_union(a->read, box);
+    gxm_reads_add(&a->reads, box);
+    a->corners = 0;
+    a->rects.count = 0;
+}
+
 /* Draw d's alpha writes, then its reads, into what the draws from d on read of the alpha before d. */
-static void alpha_ahead(AlphaAhead *a, const Draw *d)
+static void alpha_ahead(AlphaAhead *a, AlphaAhead *beforeRun, const Draw *d)
 {
     unsigned width, height;
     target_size(d->pass, &width, &height);
@@ -3104,20 +3114,18 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
     if (d->date && wholly_unseen(d)) return;
     const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
     if (!readsBox && !reads_dest_alpha(d)) return;
-    const uint16_t *read = readsBox ? d->box : whole;
-    uint16_t stained[4];
-    if (d->date && d->alphaKnown) {
-        for (int k = 0; k < 2; k++) {
-            stained[k] = d->alphaStain[k] > d->box[k] ? d->alphaStain[k] : d->box[k];
-            stained[k + 2] = d->alphaStain[k + 2] < d->box[k + 2] ? d->alphaStain[k + 2] : d->box[k + 2];
+    if (d->date) {
+        if (!a->inRun) *beforeRun = *a;
+        a->inRun = 1;
+        uint16_t unknown[4];
+        memcpy(unknown, d->box, sizeof unknown);
+        for (int k = 0; k < 2 && d->alphaKnown; k++) {
+            unknown[k] = d->alphaStain[k] > d->box[k] ? d->alphaStain[k] : d->box[k];
+            unknown[k + 2] = d->alphaStain[k + 2] < d->box[k + 2] ? d->alphaStain[k + 2] : d->box[k + 2];
         }
-        if (stained[2] <= stained[0] || stained[3] <= stained[1]) return;
-        read = stained;
+        read_alpha(beforeRun, unknown);
     }
-    box_union(a->read, read);
-    gxm_reads_add(&a->reads, read);
-    a->corners = 0;
-    a->rects.count = 0;
+    read_alpha(a, readsBox ? d->box : whole);
 }
 
 /* drop_unseen for a list of sprites, each of one colour. */
@@ -3752,7 +3760,9 @@ static void known_alphas(void)
  * cells (cut_to_cells), and learns whether its alpha is written again after it (restoreAlpha). */
 static void alpha_reads(void)
 {
-    static AlphaAhead ahead[MAX_PASSES];
+    /* A DATE run's draws read what the run's own draws before them wrote, a shadow that shows nothing included, but of the alpha before the run only
+     * what is not known (known_alphas): beforeRun is what ahead becomes once the walk has passed the run's first draw. */
+    static AlphaAhead ahead[MAX_PASSES], beforeRun[MAX_PASSES];
     find_depth_geometries();
     known_alphas();
     sQuadSteps = sLive ? QUAD_STEPS : UINT32_MAX; /* a capture's one reading takes them all */
@@ -3768,11 +3778,13 @@ static void alpha_reads(void)
         }
         ahead[p].corners = 0;
         ahead[p].rects.count = 0;
+        ahead[p].inRun = 0;
     }
     for (unsigned i = sDrawCount; i-- > 0;) {
         Draw *d = &sDraws[i];
         if (d->pass >= MAX_PASSES) continue;
         AlphaAhead *a = &ahead[d->pass];
+        if (a->inRun && !d->date) *a = beforeRun[d->pass];
         if (d->afterStamp) d->alphaRewritten = a->read[2] <= a->read[0] || a->read[3] <= a->read[1];
         const int stamp = i + 1 < sDrawCount && sDraws[i + 1].afterStamp;
         if (writes_alpha_alone(d) && d->clip == CLIP_NONE && !stamp) {
@@ -3802,7 +3814,7 @@ static void alpha_reads(void)
         }
         if (thinned && d->cellRuns != 0) keep_seen_runs(d);
         d->restoreAlpha = d->cellRuns != 0 && !unread;
-        alpha_ahead(a, d);
+        alpha_ahead(a, &beforeRun[d->pass], d);
     }
 }
 

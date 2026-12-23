@@ -2,7 +2,7 @@
  * Flashes: over random lists of one-colour layers added over the whole target, fused pairs that add, cut or not, and draws that keep two
  * flashes apart, the draws marked give each pixel what the list gave it, but for the roundings left out.
  * Shadows: over random lists of DATE meshes, those left out for their alpha of 0, with the stencil seed over the box of those left, leave
- * every colour as the whole list does. */
+ * every colour as the whole list does, also when a run takes the alpha before it for 1 outside a stain (known_alphas). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -188,7 +188,11 @@ static void draw_shadows(Target t, int leaveOut)
                 CHECK(memcmp(box, kept, sizeof box) == 0, "a seed not over the shadows drawn alone");
             }
             for (int y = 0; y < SIZE; y++)
-                for (int x = 0; x < SIZE; x++) seed[y][x] = x >= box[0] && y >= box[1] && x < box[2] && y < box[3] && t[y][x][3] == 255;
+                for (int x = 0; x < SIZE; x++) {
+                    const int in = x >= box[0] && y >= box[1] && x < box[2] && y < box[3];
+                    const int stained = x >= d->alphaStain[0] && y >= d->alphaStain[1] && x < d->alphaStain[2] && y < d->alphaStain[3];
+                    seed[y][x] = in && ((leaveOut && d->alphaKnown && !stained) || t[y][x][3] == 255);
+                }
             seeded = 1;
         }
         const float a = d->alphaMin;
@@ -208,6 +212,12 @@ static void shadows(void)
     for (sList = 0; sList < LISTS; sList++) {
         Target want, got;
         for (size_t k = 0; k < sizeof want; k++) ((uint8_t *)want)[k] = (uint8_t)(k % 4 == 3 ? (below(4) ? 255 : 0) : below(256));
+        const int known = below(2);
+        uint16_t stain[4] = {(uint16_t)below(8), (uint16_t)below(8), 0, 0};
+        stain[2] = (uint16_t)(stain[0] + below(8)), stain[3] = (uint16_t)(stain[1] + 1 + below(8));
+        for (int y = 0; y < SIZE && known; y++)
+            for (int x = 0; x < SIZE; x++)
+                if (x < stain[0] || y < stain[1] || x >= stain[2] || y >= stain[3]) want[y][x][3] = 255;
         memcpy(got, want, sizeof got);
         sDrawCount = 1 + below(8);
         for (unsigned i = 0; i < sDrawCount; i++) {
@@ -220,13 +230,21 @@ static void shadows(void)
             d->box[0] = (uint16_t)below(10), d->box[1] = (uint16_t)below(10), d->box[2] = (uint16_t)(d->box[0] + 1 + below(6)), d->box[3] = (uint16_t)(d->box[1] + 1 + below(6));
             if (d->blend == 3) d->noAlpha = 0, d->alphaMin = 1.0f;
         }
+        for (unsigned i = 0; i < sDrawCount && known; i++) {
+            Draw *d = &sDraws[i];
+            const Draw *before = i > 0 && sDraws[i - 1].date ? &sDraws[i - 1] : NULL;
+            if (d->date) d->alphaKnown = 1, memcpy(d->alphaStain, before != NULL ? before->alphaStain : stain, sizeof stain);
+            uint16_t full[4] = {0, 0, SIZE, SIZE};
+            gxm_full_after(full, stain, d->alphaMin, NULL, d->box);
+        }
         const int readAfter = below(8) == 0; /* as a camera-texture target's alpha */
-        AlphaAhead ahead = {0};
+        AlphaAhead ahead = {0}, beforeRun = {0};
         if (readAfter) ahead.read[2] = ahead.read[3] = SIZE;
         for (unsigned i = sDrawCount; i-- > 0;) {
             Draw *d = &sDraws[i];
+            if (ahead.inRun && !d->date) ahead = beforeRun;
             if (ahead.read[2] <= ahead.read[0] || ahead.read[3] <= ahead.read[1]) drop_unseen(d);
-            alpha_ahead(&ahead, d);
+            alpha_ahead(&ahead, &beforeRun, d);
         }
         for (unsigned i = 0; i < sDrawCount; i++) left += sDraws[i].date && wholly_unseen(&sDraws[i]), kept += sDraws[i].date && sDraws[i].noAlpha && !wholly_unseen(&sDraws[i]);
         const Draw *end = &sDraws[sDrawCount - 1];
