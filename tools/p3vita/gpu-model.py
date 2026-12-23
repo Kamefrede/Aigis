@@ -1548,6 +1548,9 @@ def cut_to_cells(d, prim, idx, pos, uv, alpha, r, data, size, any_alpha=False):
         disjoint = [quad(u0 - a, v0 - (0 if k and bands[k - 1][3] == v0 else b), u1 + a, v1 + (0 if k + 1 < len(bands) and bands[k + 1][1] == v1 else b))
                     for k, (u0, v0, u1, v1) in enumerate(bands)]
         # support.h gxm_strip_open: each band and the seam to the next, a quarter of a texel high in the narrower one at each end
+        pixels = sum(abs((screen_uv[q][0] - screen_uv[p][0]) * (screen_uv[t][1] - screen_uv[p][1]) -
+                         (screen_uv[t][0] - screen_uv[p][0]) * (screen_uv[q][1] - screen_uv[p][1])) / 2 for p, q, t in corners[first:end])
+        bands = band_cut(bands, pixels)
         edges, seam = [], 0.25 / h
         for k, (u0, v0, u1, v1) in enumerate(bands):
             def inside(n):
@@ -2099,17 +2102,44 @@ QUAD_MAX_SHARE = 0.9  # quadcut.h GXM_QUAD_MAX_SHARE
 QUAD_PIXEL_NS, QUAD_VERTEX_NS = 1.9, 100.0  # quadcut.h: a pixel left out against a vertex added
 
 
+BAND_PIXELS, BAND_CUTS = 174.0, 7  # quadcut.h GXM_BAND_PIXELS, GXM_BAND_CUTS
+
+
+def fewer_bands(bands, most):
+    """quadcut.h gxm_quad_fewer: neighbours joined at the least added area until at most `most` are left."""
+    own = list(bands)
+    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    both = lambda a, b: (min(a[0], b[0]), a[1], max(a[2], b[2]), b[3])
+    while len(own) > most:
+        k = min(range(len(own) - 1), key=lambda k: size(both(own[k], own[k + 1])) - size(own[k]) - size(own[k + 1]))
+        own[k:k + 2] = [both(own[k], own[k + 1])]
+    return own
+
+
+BAND_CUTS_OF = {}
+
+
+def band_cut(bands, pixels):
+    """quadcut.h gxm_band_cut: a sprite's bands as they are, or joined to half as many, a quarter and so on, whichever costs its pixels and
+    the render thread least."""
+    if not bands:
+        return bands
+    cuts = BAND_CUTS_OF.get(tuple(bands))
+    if cuts is None:
+        cuts = [list(bands)]
+        while len(cuts[-1]) > 1 and len(cuts) < BAND_CUTS:
+            cuts.append(fewer_bands(cuts[-1], len(cuts[-1]) // 2))
+        BAND_CUTS_OF[tuple(bands)] = cuts
+    return min(cuts, key=lambda c: sum((b[2] - b[0]) * (b[3] - b[1]) for b in c) * pixels + len(c) * BAND_PIXELS)
+
+
 def quad_shape(bands, rect):
     """quadcut.h gxm_quad_shape: the texture's alpha bands inside the rectangle, joined two and two at the least added area while more than
     QUAD_BANDS, as a mesh without cracks: (share of the rectangle, points in fractions of it, triangles)."""
     u0, v0, u1, v1 = rect
     own = [(max(b[0], u0), max(b[1], v0), min(b[2], u1), min(b[3], v1)) for b in bands]
-    own = [b for b in own if b[0] < b[2] and b[1] < b[3]]
+    own = fewer_bands([b for b in own if b[0] < b[2] and b[1] < b[3]], QUAD_BANDS)
     size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
-    both = lambda a, b: (min(a[0], b[0]), a[1], max(a[2], b[2]), b[3])
-    while len(own) > QUAD_BANDS:
-        k = min(range(len(own) - 1), key=lambda k: size(both(own[k], own[k + 1])) - size(own[k]) - size(own[k + 1]))
-        own[k:k + 2] = [both(own[k], own[k + 1])]
     share = sum(map(size, own)) / size(rect)
     points, triangles = {}, []
     ends = lambda y: {x for b in own if y in (b[1], b[3]) for x in (b[0], b[2])}
