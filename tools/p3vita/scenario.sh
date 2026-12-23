@@ -36,7 +36,7 @@ runs="${P3VITA_SCENARIO_RUNS:-$cache/work/scenarios}"
 iso="${P3VITA_ISO:?set P3VITA_ISO to the retail ISO}"
 limit="${P3VITA_SCENARIO_LIMIT:-600}"
 
-# NAME|SAVE (a directory of $saves, - for none)|what the scene is. The route is tools/p3/routes/scenario-NAME.route.
+# NAME|SAVE (a directory of $saves, - for none)|what the scene is|the environment lines it needs, space separated (test hooks). The route is tools/p3/routes/scenario-NAME.route.
 scenarios=(
     "title|-|the title menu (title/menus), from boot"
     "dorm|dorm-4-18-evening|the 1F lounge of the dorm, 4/18 Evening (field)"
@@ -50,6 +50,12 @@ scenarios=(
     "fullmoon|dorm-5-8-evening|the High Priestess on the monorail, 5/9 Dark Hour, her whole fight (the first full-moon boss)"
     "june|dorm-6-6-evening|the Emperor and the Empress, 6/8 full moon, by a party kept standing (debug-assisted)"
     "movie|-|the opening movie, from boot: a picture 300 and 900 flips in, then skipped (movies)"
+    "nyx|gf-15756-Save0-1-31|the Nyx Avatar on Thebel 2F, five turns (test hook)|P4PC_TEST_ENCOUNTER=0x1ad"
+    "spells|gf-15756-Save0-1-31|the five dearest spells on three giants, Thebel 2F (test hooks)|P4PC_TEST_ENCOUNTER=0x2ce P4PC_TEST_SKILLS=0x119,0x116,0x60,0x171,0x11a"
+    "takaya|gf-15756-Save0-1-31|Takaya on Thebel 2F, five turns (test hook)|P4PC_TEST_ENCOUNTER=0x1ab"
+    "answer|gf-18286-SaveG0-3-31|The Answer's guardian 0x1f5 in the Abyss, two turns (test hook)|P4PC_TEST_ENCOUNTER=0x1f5"
+    "kyoto|gf-15539-Save8-11-19|the hot spring of the Kyoto inn, 11/19 Evening, until he is caught (field)"
+    "longplay|gf-15538-Save7-11-1|the days from 11/1 and a walk, 72,000 flips: set P3VITA_SCENARIO_LIMIT (the hardware session's long play)"
 )
 
 usage() { echo "usage: $0 NAME [--vita] [--record] | --list" >&2; exit 2; }
@@ -65,17 +71,17 @@ for arg in "$@"; do
     esac
 done
 [[ -n "$name" ]] || usage
-save=
+save= hooks=()
 for row in "${scenarios[@]}"; do
-    IFS='|' read -r n s _ <<<"$row"
-    [[ "$n" == "$name" ]] && save="$s"
+    IFS='|' read -r n s _ lines <<<"$row"
+    [[ "$n" != "$name" ]] || { save="$s"; read -ra hooks <<<"$lines"; }
 done
 route="$routes/scenario-$name.route"
 [[ -n "$save" ]] || { echo "no scenario $name (--list)" >&2; exit 2; }
 # The game's settings a scenario needs on both platforms. The movie's tick clock (docs/platform/movies.md) steps the movie per flip, so
 # Linux and Vita3K shoot the same pictures at their different speeds.
-scenario_env=()
-[[ "$name" != movie ]] || scenario_env=(P4PC_MOVIE_CLOCK=tick)
+scenario_env=(${hooks[@]+"${hooks[@]}"})
+[[ "$name" != movie ]] || scenario_env+=(P4PC_MOVIE_CLOCK=tick)
 card=
 if [[ "$save" != - ]]; then
     card="$saves/$save"

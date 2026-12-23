@@ -1,0 +1,23 @@
+# Scenario `kyoto` (tools/p3vita/scenario.sh, save gf-15539-Save8-11-19): the hot spring of the Kyoto inn, 11/19 Evening, measured from the control in the bath: he walks about until
+# the girls find him, then event 303 to its end. kyoto-hotspring.route with a `measure`.
+include lib/load_slot1_any.route
+include lib/w4_kyoto_bath.route
+measure
+label walk
+hold left 40
+sleep 200
+hold up 40
+sleep 200
+hold right 40
+sleep 200
+hold down 40
+sleep 200
+log W4 walked
+goto walk if control
+log W4 caught
+talk idle=60 until field=f014_002 or field=f014_003 or field=f014_004 timeout=20000 else=stuck
+log W4 left-bath
+exit 0
+label stuck
+log W4 stuck
+exit 3

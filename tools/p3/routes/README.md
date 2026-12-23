@@ -27,7 +27,7 @@ and the High Priestess (won on the first attempt of the old build) lost on the f
 | `lib/boot_newgame.route` | boot | NEW GAME on a fresh card, notices, transfer No, NORMAL, opening, name "A A", the dorm lobby (Yukari) |
 | `save-entrance-4-20-return.route` | `tartarus-entrance-4-20` of `tools/p3vita/make-saves.sh` (the Entrance of 4/20 before the tutorial floor) | the tutorial floor's two scripted fights (boxes 3402, 3404), the escape point (3401), the Entrance: Save slot 1 (fixture `tartarus-entrance-4-20-return`, the state of the old `tartarus-entrance-4-20` fixture the rows below start from) |
 | `encounter.route` | `entrance-1-31` (`FROM=abyss`: `gf-18286-SaveG0-3-31`) | any battle by its encounter number, `P4PC_TEST_ENCOUNTER=<number>` (docs/platform/testing.md "Title and battle drivers"): 5 turns of the hero, `exit 0` |
-| `spells.route` | `entrance-1-31` | every skill of the game, one a turn: `P4PC_TEST_SKILLS=0-0x1cf P4PC_TEST_ENCOUNTER=0x2ce` (docs/platform/testing.md "Title and battle drivers"), `exit 0` |
+| `spells.route` (its fight: `lib/spells_fight.route`; `encounter.route`'s: `lib/encounter_fight.route`, both shared with the `scenario-` routes) | `entrance-1-31` | every skill of the game, one a turn: `P4PC_TEST_SKILLS=0-0x1cf P4PC_TEST_ENCOUNTER=0x2ce` (docs/platform/testing.md "Title and battle drivers"), `exit 0` |
 | `scenario-*.route` | the saves of `tools/p3vita/make-saves.sh` | the scenes of `tools/p3vita/scenario.sh` (docs/platform/testing.md "Scenarios") |
 | `entrance-4-20-to-lounge-4-21.route` | `tartarus-entrance-4-20` | 1F Lounge, 4/21 Evening, control |
 | `save-lounge-4-21.route` | `tartarus-entrance-4-20` | the same, then the sign-in sheet: Save slot 1 (fixture `dorm-4-21-evening`) |

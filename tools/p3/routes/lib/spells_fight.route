@@ -1,0 +1,41 @@
+# lib/spells_fight.route (spells.route, scenario-spells): on a floor with control, touches the first Shadow and plays the skills of P4PC_TEST_SKILLS (spells.route has the log lines and the exits).
+label find
+goto touch if enemy
+goto nofight if ctr0>=10
+inc 0
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000 else=nofight
+hold up 6
+goto find
+label touch
+goto nofight if ctr0>=10
+inc 0
+teleport enemy off=0,120 nudge=up post=3 press=cross
+talk idle=60 until battle timeout=200 else=touch
+log spells started
+label turn
+talk idle=60 nomenu until battle=command or nobattle or log=p3_test_skills_done timeout=6000 else=stuck
+goto over if nobattle
+goto done if !battle=command
+wait wheel_ready stable=3 timeout=1500 else=turn
+partyhp 999
+foehp $FOEHP
+include bt_attack.route
+include bt_first.route
+goto turn
+label fail
+goto over if nobattle
+include bt_backout.route
+goto turn
+label done
+log spells done
+exit 0
+label over
+log spells over
+exit 3
+label nofight
+log spells no-fight
+exit 3
+label stuck
+log spells stuck
+exit 4

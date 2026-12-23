@@ -1,0 +1,12 @@
+# Scenario `takaya` (tools/p3vita/scenario.sh): Takaya (P4PC_TEST_ENCOUNTER=0x1ab) on Thebel 2F, save gf-15756-Save0-1-31, five turns of the hero.
+# DEBUG-ASSISTED as encounter.route is, whose parameters these are; measured from the floor's first steps, the way to the Shadow included.
+default FROM thebel
+default SKILL 44
+default ROUNDS 5
+default FOEHP 30000
+default EVERY 150
+include lib/encounter_to_$FROM.route
+hold up 6
+measure
+zero 0
+include lib/encounter_fight.route

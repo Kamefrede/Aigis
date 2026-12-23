@@ -1,0 +1,23 @@
+# Scenario `longplay` (tools/p3vita/scenario.sh, save gf-15538-Save7-11-1): 40 minutes of play at 30 flips a second, 72,000 flips. story-days.route's day loop from 11/1, up to $N days (the
+# class trip to Kyoto stops it on 11/17), then a walk about where it ended until the 40 minutes are over: a story night that stops the loop early does not make the play short.
+default N 15
+include lib/load_slot1_any.route
+measure
+zero 0
+include lib/w4_days.route
+label done
+log W4 days-done
+goto walk
+label stop
+log W4 stop
+label walk
+hold left 40
+sleep 200
+hold up 40
+sleep 200
+hold right 40
+sleep 200
+hold down 40
+sleep 200
+goto walk if !flip=72000
+exit 0
