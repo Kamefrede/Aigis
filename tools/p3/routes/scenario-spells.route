@@ -7,3 +7,6 @@ hold up 6
 measure
 zero 0
 include lib/spells_fight.route
+label nofight
+log spells no-fight
+exit 3

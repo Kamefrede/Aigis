@@ -11,3 +11,6 @@ hold up 6
 measure
 zero 0
 include lib/encounter_fight.route
+label nofight
+log encounter no-fight
+exit 3

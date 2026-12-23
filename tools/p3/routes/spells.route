@@ -9,3 +9,6 @@ include lib/encounter_to_$FROM.route
 hold up 6
 zero 0
 include lib/spells_fight.route
+label nofight
+log spells no-fight
+exit 3
