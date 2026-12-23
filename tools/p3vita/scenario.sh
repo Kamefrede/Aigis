@@ -55,7 +55,7 @@ scenarios=(
     "takaya|gf-15756-Save0-1-31|Takaya on Thebel 2F, five turns (test hook)|P4PC_TEST_ENCOUNTER=0x1ab"
     "answer|gf-18286-SaveG0-3-31|The Answer's guardian 0x1f5 in the Abyss, two turns (test hook)|P4PC_TEST_ENCOUNTER=0x1f5"
     "kyoto|gf-15539-Save8-11-19|the hot spring of the Kyoto inn, 11/19 Evening, until he is caught (field)"
-    "longplay|gf-15538-Save7-11-1|the days from 11/1 and a walk, 72,000 flips: set P3VITA_SCENARIO_LIMIT (the hardware session's long play)"
+    "longplay|dorm-5-11-evening|27 days from 5/11, 71,000 flips: set P3VITA_SCENARIO_LIMIT (the hardware session's long play)"
 )
 
 usage() { echo "usage: $0 NAME [--vita] [--record] | --list" >&2; exit 2; }

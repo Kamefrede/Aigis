@@ -31,7 +31,7 @@ data=ux0:data/Orpheus/Persona3FES # the player's own saves in $data/save are nev
 declare -A save=([title]=- [movie]=- [dorm]=dorm-4-18-evening [tartarus]=tartarus-entrance-4-20 [battle]=tartarus-entrance-4-20
     [sheet]=dorm-4-7-evening [rooftop]=dorm-4-7-evening [town]=dorm-4-21-evening [date94]=entrance-1-31 [boss]=tartarus-entrance-4-30
     [nyx]=gf-15756-Save0-1-31 [spells]=gf-15756-Save0-1-31 [takaya]=gf-15756-Save0-1-31 [answer]=gf-18286-SaveG0-3-31 [kyoto]=gf-15539-Save8-11-19
-    [longplay]=gf-15538-Save7-11-1)
+    [longplay]=dorm-5-11-evening)
 # The env.txt lines a scene needs (test hooks), as scenario.sh lists them.
 declare -A hooks=([nyx]="P4PC_TEST_ENCOUNTER=0x1ad" [takaya]="P4PC_TEST_ENCOUNTER=0x1ab" [answer]="P4PC_TEST_ENCOUNTER=0x1f5"
     [spells]="P4PC_TEST_ENCOUNTER=0x2ce P4PC_TEST_SKILLS=0x119,0x116,0x60,0x171,0x11a")
