@@ -1,0 +1,10 @@
+# A player's start (tools/p3vita/hw-suite/finish-session.sh first-start and second-start): boot, Start through the opening movie, the title's first menu, out. `measure` only stamps the
+# menu's time in the log (`p4diag: window restarted t=<seconds since the start>`).
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready stable=3
+measure
+log first-start title
+exit 0

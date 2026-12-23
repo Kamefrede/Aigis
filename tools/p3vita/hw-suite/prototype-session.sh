@@ -29,7 +29,12 @@ export VITA_AGENT_CONFIG_DIR="${VITA_AGENT_CONFIG_DIR:-$HOME/.config/vita-agent-
 data=ux0:data/Orpheus/Persona3FES
 # Each scene's save, as scenario.sh lists them; - boots without one (the save folder is emptied).
 declare -A save=([title]=- [movie]=- [dorm]=dorm-4-18-evening [tartarus]=tartarus-entrance-4-20 [battle]=tartarus-entrance-4-20
-    [sheet]=dorm-4-7-evening [rooftop]=dorm-4-7-evening [town]=dorm-4-21-evening [date94]=entrance-1-31 [boss]=tartarus-entrance-4-30)
+    [sheet]=dorm-4-7-evening [rooftop]=dorm-4-7-evening [town]=dorm-4-21-evening [date94]=entrance-1-31 [boss]=tartarus-entrance-4-30
+    [nyx]=gf-15756-Save0-1-31 [spells]=gf-15756-Save0-1-31 [takaya]=gf-15756-Save0-1-31 [answer]=gf-18286-SaveG0-3-31 [kyoto]=gf-15539-Save8-11-19
+    [longplay]=gf-15538-Save7-11-1)
+# The env.txt lines a scene needs (test hooks), as scenario.sh lists them.
+declare -A hooks=([nyx]="P4PC_TEST_ENCOUNTER=0x1ad" [takaya]="P4PC_TEST_ENCOUNTER=0x1ab" [answer]="P4PC_TEST_ENCOUNTER=0x1f5"
+    [spells]="P4PC_TEST_ENCOUNTER=0x2ce P4PC_TEST_SKILLS=0x119,0x116,0x60,0x171,0x11a")
 
 va_ok() { "$agent" "$@" | tail -n 1 | jq -e 'if has("status") then .status | IN("ok", "accepted") else (.code // 0) == 0 end' >/dev/null || { echo "vita-agent $* failed" >&2; exit 1; }; }
 exists() { [[ "$("$agent" fs stat "$1" | tail -n 1 | jq -r .status)" == ok ]]; }
@@ -73,9 +78,10 @@ for run in "${runs[@]}"; do
     [[ -n "${save[$scene]:-}" && "$route" =~ ^(stencil|native)$ ]] || { echo "unknown run $run" >&2; exit 2; }
     echo "== $run: save ${save[$scene]}, $(date +%T)"
     upload_save "${save[$scene]}"
+    read -ra scene_env <<<"${hooks[$scene]:-}"
     "$here/run-vita-hw.sh" "$out/$run" "$here/../p3/routes/scenario-$scene.route" \
         P4PC_DIAG=1 P3VITA_DIAG=gpu,gpuslow,pmu,heartbeat,powertick P4PC_TURBO=2 ${pacing[@]+"${pacing[@]}"} "P4PC_SAVE_DIR=$data/save" P4PC_ASPECT=16:9 P4PC_RESOLUTION=960x544 \
-        "P4PC_GXM_DATE=$route" ${extra[@]+"${extra[@]}"} || echo "$run: run-vita-hw.sh failed (exit $?)"
+        "P4PC_GXM_DATE=$route" ${scene_env[@]+"${scene_env[@]}"} ${extra[@]+"${extra[@]}"} || echo "$run: run-vita-hw.sh failed (exit $?)"
     [[ -f "$out/$run/outcome" ]] || echo error >"$out/$run/outcome"
     dirs+=("$out/$run")
 done
