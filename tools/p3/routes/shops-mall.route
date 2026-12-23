@@ -106,3 +106,4 @@ sleep 100
 include lib/shop_pages.route
 talk idle=60 until control timeout=3000
 log MALL antique-left
+exit 0
