@@ -26,7 +26,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 saves="${P3VITA_SAVES:-$HOME/.cache/p3vita/saves}"
 agent="${VITA_AGENT_USE:-$HOME/tools/vita-agent-use}/vita-agent"
 export VITA_AGENT_CONFIG_DIR="${VITA_AGENT_CONFIG_DIR:-$HOME/.config/vita-agent-use}"
-data=ux0:data/Orpheus/Persona3FES
+data=ux0:data/Orpheus/Persona3FES # the player's own saves in $data/save are never touched: a run plays from $data/test-save
 # Each scene's save, as scenario.sh lists them; - boots without one (the save folder is emptied).
 declare -A save=([title]=- [movie]=- [dorm]=dorm-4-18-evening [tartarus]=tartarus-entrance-4-20 [battle]=tartarus-entrance-4-20
     [sheet]=dorm-4-7-evening [rooftop]=dorm-4-7-evening [town]=dorm-4-21-evening [date94]=entrance-1-31 [boss]=tartarus-entrance-4-30
@@ -49,23 +49,23 @@ files_under() { # every file below a Vita directory, recursively
         if [[ "$kind" == directory ]]; then files_under "$1/$name"; else echo "$1/$name"; fi
     done
 }
-# The save's files under $data/save/, as scenario.sh lays them out (P4PC_SAVE_DIR). Every file an earlier save left there is removed first.
+# The save's files under $data/test-save/, as scenario.sh lays them out (P4PC_SAVE_DIR). Every file an earlier save left there is removed first.
 # Each upload gets a fresh resume state and is read back byte for byte: vita-agent reuses a completed state per source and destination, and
 # a second upload of the same pair replied verified without writing anything (2026-12-17: every run loaded the same save).
 upload_save() {
     local dir="$saves/$1" file path state back
     [[ "$1" == - || -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }
-    if exists "$data/save"; then
-        while IFS= read -r path; do remove "$path"; done < <(files_under "$data/save")
+    if exists "$data/test-save"; then
+        while IFS= read -r path; do remove "$path"; done < <(files_under "$data/test-save")
     fi
     [[ "$1" != - ]] || return 0
-    for path in ux0:data/Orpheus "$data" "$data/save" $(cd "$dir" && find . -mindepth 1 -type d | sed "s|^\./|$data/save/|"); do
+    for path in ux0:data/Orpheus "$data" "$data/test-save" $(cd "$dir" && find . -mindepth 1 -type d | sed "s|^\./|$data/test-save/|"); do
         exists "$path" || va_ok fs mkdir "$path"
     done
     while IFS= read -r file; do
         state="$(mktemp -u)" back="$(mktemp -u)"
-        va_ok fs upload "$dir/$file" "$data/save/$file" --transfer-state "$state"
-        va_ok fs download "$data/save/$file" "$back"
+        va_ok fs upload "$dir/$file" "$data/test-save/$file" --transfer-state "$state"
+        va_ok fs download "$data/test-save/$file" "$back"
         cmp -s "$dir/$file" "$back" || { rm -f "$state" "$back"; echo "save $1: the Vita's $file differs from the upload" >&2; exit 1; }
         rm -f "$state" "$back"
     done < <(cd "$dir" && find . -type f | sed 's|^\./||')
@@ -80,7 +80,7 @@ for run in "${runs[@]}"; do
     upload_save "${save[$scene]}"
     read -ra scene_env <<<"${hooks[$scene]:-}"
     "$here/run-vita-hw.sh" "$out/$run" "$here/../p3/routes/scenario-$scene.route" \
-        P4PC_DIAG=1 P3VITA_DIAG=gpu,gpuslow,pmu,heartbeat,powertick P4PC_TURBO=2 ${pacing[@]+"${pacing[@]}"} "P4PC_SAVE_DIR=$data/save" P4PC_ASPECT=16:9 P4PC_RESOLUTION=960x544 \
+        P4PC_DIAG=1 P3VITA_DIAG=gpu,gpuslow,pmu,heartbeat,powertick P4PC_TURBO=2 ${pacing[@]+"${pacing[@]}"} "P4PC_SAVE_DIR=$data/test-save" P4PC_ASPECT=16:9 P4PC_RESOLUTION=960x544 \
         "P4PC_GXM_DATE=$route" ${scene_env[@]+"${scene_env[@]}"} ${extra[@]+"${extra[@]}"} || echo "$run: run-vita-hw.sh failed (exit $?)"
     [[ -f "$out/$run/outcome" ]] || echo error >"$out/$run/outcome"
     dirs+=("$out/$run")
