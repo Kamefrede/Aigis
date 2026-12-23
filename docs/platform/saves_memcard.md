@@ -34,6 +34,16 @@ Wine can expose a Unix directory link in path attributes while reporting its tar
 through the directory handle. Paths whose link status the platform conceals cannot
 be identified by these Windows APIs.
 
+A write never touches the last good file (`kept_save.c`). The bytes go to `<file>.part` and are flushed to the card. The
+file is then renamed `<file>.new`, and that takes the old one's place. A cut leaves at most one of the two: opening the
+card (CreateSocket) removes a `.part`, which may be half written, and puts a `.new`, which is always whole, in place.
+On the Vita newlib's rename removes the old file first, so for a moment only the `.new` is there. The files of a slot are
+replaced one at a time: the icon files hold no progress, so an old icon beside new data is a good save. CreateFile makes
+no file of its own: the write that follows does, so a cut between them leaves no empty slot in the list.
+A full card fails the write with `0x8101001C`, for which the game shows its own "insufficient free space" message. Saving over
+a file needs room for both. GetInfo gives the host's free space in KB, up to 4,096.
+`tools/p3vita/kept-save-test/run.sh` tests this: cuts at every step and byte, and a full card.
+
 The game writes `BASLUS-21782Save<N>/` containing its matching data file (171112 bytes),
 `icon.ico` (53542 bytes) and `icon.sys` (964 bytes). Its own save builder and
 `datSaveVerifyChecksum` produce/verify the format; the platform does not invent a new save.
