@@ -70,6 +70,25 @@ static void check_tipsify(const uint16_t *tri, uint32_t count, uint32_t vertexCo
     free(want), free(got);
 }
 
+/* The buckets' ends against a count of each material's triangles, in order or not. */
+static void check_order(void)
+{
+    for (uint32_t round = 0; round < 4000; round++) {
+        static uint16_t tri[300 * 4];
+        const uint32_t count = 1u + pick(300), materials = 1u + pick(5);
+        uint32_t end[6], want[6] = {0}, material = 0, inOrder = 1;
+        for (uint32_t t = 0; t < count; t++) {
+            if (pick(20) == 0 && material < materials) material++;
+            const uint32_t stray = round % 3u == 0 && pick(100) == 0 ? pick(materials) : material;
+            tri[t * 4] = tri[t * 4 + 1] = tri[t * 4 + 2] = (uint16_t)pick(50), tri[t * 4 + 3] = (uint16_t)stray;
+            inOrder &= t == 0 || tri[t * 4 - 1] <= stray;
+            for (uint32_t b = stray; b <= materials; b++) want[b] += 3;
+        }
+        assert(gxm_buckets_in_order(tri, count, materials, 50, end) == (int)inOrder);
+        assert(!inOrder || memcmp(end, want, (materials + 1u) * sizeof *end) == 0);
+    }
+}
+
 /* A wall as town's: triangles of three alphas each, solid when all three are 254 or 255. */
 static void check_solid(void)
 {
@@ -84,7 +103,15 @@ static void check_solid(void)
             prelit[v * 4 + 3] = alphas[pick(few)];
         }
         for (uint32_t i = 0; i < count * 3u; i++) tri[i] = (uint16_t)pick(vertices);
-        const GxmBucketAlpha a = gxm_bucket_alpha(tri, count, prelit);
+        uint8_t range[4], spans[4] = {0};
+        const GxmBucketAlpha a = gxm_bucket_colours(tri, count, 0, vertices - 1u, prelit, range), alone = gxm_bucket_colours(tri, count, 0, vertices - 1u, prelit, NULL);
+        assert(memcmp(&a, &alone, sizeof a) == 0);
+        for (uint32_t i = 0; i < count * 3u; i++)
+            for (uint32_t k = i / 3u * 3u, c = 0; c < 12u; c++) {
+                const int apart = prelit[tri[i] * 4u + c % 4u] - prelit[tri[k + c / 4u] * 4u + c % 4u];
+                if (apart > spans[c % 4u]) spans[c % 4u] = (uint8_t)apart;
+            }
+        assert(memcmp(range, spans, sizeof range) == 0);
         uint32_t solid = 0, least = 255, most = 0, othersMost = 0;
         for (uint32_t t = 0; t < count; t++) {
             uint32_t low = 255, high = 0;
@@ -115,9 +142,9 @@ static void check_solid(void)
         assert(s == a.solid && o == count);
     }
     assert(mixed > 1000);
-    const GxmBucketAlpha none = gxm_bucket_alpha(tri, 7, NULL);
+    const GxmBucketAlpha none = gxm_bucket_colours(tri, 7, 0, 0, NULL, NULL);
     const uint8_t faded[12] = {[3] = 90, [7] = 200, [11] = 254};
-    const GxmBucketAlpha noSolid = gxm_bucket_alpha((const uint16_t[6]){0, 1, 2, 2, 1, 0}, 2, faded);
+    const GxmBucketAlpha noSolid = gxm_bucket_colours((const uint16_t[6]){0, 1, 2, 2, 1, 0}, 2, 0, 2, faded, NULL);
     assert(noSolid.solid == 0 && !noSolid.mixed && gxm_reorderable(&noSolid, 2) == 2 && gxm_reorderable(&none, 7) == 7);
     assert(none.least == 255 && none.most == 255 && !none.mixed && none.solid == 7);
 }
@@ -125,6 +152,7 @@ static void check_solid(void)
 int main(void)
 {
     check_solid();
+    check_order();
     static uint16_t tri[3000 * 3], list[3000 * 4], out[3000 * 3];
     for (int round = 0; round < 4000; round++) {
         /* A soup of any indices (degenerate triangles too), or a grid, whose vertices are shared as a mesh's are. */

@@ -38,10 +38,10 @@ static inline GxmSupportBand gxm_quad_both(const GxmSupportBand *a, const GxmSup
     return (GxmSupportBand){gxm_minf(a->u0, b->u0), a->v0, gxm_maxf(a->u1, b->u1), b->v1};
 }
 
-/* Joins neighbours at the least added area until at most GXM_QUAD_BANDS are left; returns how many. */
-static inline int gxm_quad_fewer(GxmSupportBand *band, int count)
+/* Joins neighbours at the least added area until at most `most` are left; returns how many. */
+static inline int gxm_quad_fewer(GxmSupportBand *band, int count, int most)
 {
-    if (count <= GXM_QUAD_BANDS) return count;
+    if (count <= most) return count;
     float *added = malloc((size_t)count * sizeof *added); /* by joining a band with its next */
     int *next = malloc((size_t)count * sizeof *next), left = count;
 #define GXM_QUAD_ADDED(a, b) (both = gxm_quad_both(&band[a], &band[b]), gxm_quad_size(&both) - gxm_quad_size(&band[a]) - gxm_quad_size(&band[b]))
@@ -50,7 +50,7 @@ static inline int gxm_quad_fewer(GxmSupportBand *band, int count)
         next[k] = k + 1;
         added[k] = k + 1 < count ? GXM_QUAD_ADDED(k, k + 1) : INFINITY;
     }
-    for (; left > GXM_QUAD_BANDS; left--) {
+    for (; left > most; left--) {
         int best = 0, before = -1;
         for (int k = 0, last = -1; next[k] < count; last = k, k = next[k])
             if (k == 0 || added[k] < added[best]) best = k, before = last;
@@ -65,6 +65,70 @@ static inline int gxm_quad_fewer(GxmSupportBand *band, int count)
     free(added);
     free(next);
     return left;
+}
+
+/* A texture's bands, and the same joined to half as many, a quarter and so on to one, each cut holding all the finer one's: a small sprite's
+ * bands cost the CPU more than the pixels between the fewer ones cost the GPU. */
+#define GXM_BAND_CUTS 7
+typedef struct {
+    GxmSupportBand *band; /* every cut's, one after another; the first cut's are the texture's own */
+    int cuts;
+    uint16_t first[GXM_BAND_CUTS], count[GXM_BAND_CUTS];
+    float area[GXM_BAND_CUTS]; /* the share of the unit square a cut's bands hold, what they join included */
+    GxmSupportBand hull;       /* the rectangle that holds them */
+} GxmBandCuts;
+
+/* The cuts of `count` bands, at least one; band: room for twice as many. */
+static inline void gxm_band_cuts(GxmSupportBand *band, int count, GxmBandCuts *c)
+{
+    *c = (GxmBandCuts){.band = band, .hull = band[0]};
+    int first = 0;
+    for (;; c->cuts++) {
+        float area = 0.0f;
+        for (int k = first; k < first + count; k++) area += gxm_quad_size(&band[k]);
+        c->first[c->cuts] = (uint16_t)first, c->count[c->cuts] = (uint16_t)count, c->area[c->cuts] = area;
+        if (c->cuts == 0)
+            for (int k = 1; k < count; k++) c->hull = gxm_quad_both(&c->hull, &band[k]);
+        if (count == 1 || c->cuts + 1 == GXM_BAND_CUTS) break;
+        memcpy(band + first + count, band + first, (size_t)count * sizeof *band);
+        first += count;
+        count = gxm_quad_fewer(band + first, count, count / 2);
+    }
+    c->cuts++;
+}
+
+/* The pixels a band costs: 71 render-thread instructions at 4.645 ns, against 1.9 ns for a textured blended pixel. */
+#define GXM_BAND_PIXELS 174.0f
+
+/* The cut that costs a sprite of `pixels` least, the finer of two alike. */
+static inline int gxm_band_cut(const GxmBandCuts *c, float pixels)
+{
+    int best = 0;
+    float least = INFINITY;
+    for (int k = 0; k < c->cuts; k++) {
+        const float cost = c->area[k] * pixels + (float)c->count[k] * GXM_BAND_PIXELS;
+        if (cost < least) least = cost, best = k;
+    }
+    return best;
+}
+
+/* The bands of `count`, top to bottom, that can reach the target, a pixel to spare; returns how many, the first in *first. map, growV:
+ * gxm_support_map's. */
+static inline uint32_t gxm_bands_shown(const float map[6], float growV, const GxmSupportBand *band, uint32_t count, float width, float height, uint32_t *first)
+{
+    const float size[2] = {width, height};
+    float low = -INFINITY, high = INFINITY;
+    for (int k = 0; k < 2; k++) {
+        const float at = map[k * 3], u = map[k * 3 + 1], v = map[k * 3 + 2];
+        if (!(fabsf(v) > 1e-3f)) continue;
+        const float from = (-1.0f - at - gxm_maxf(u, 0.0f)) / v, to = (size[k] + 1.0f - at - gxm_minf(u, 0.0f)) / v;
+        low = gxm_maxf(low, gxm_minf(from, to)), high = gxm_minf(high, gxm_maxf(from, to));
+    }
+    uint32_t from = 0;
+    while (count > 0 && band[from].v1 + growV < low) from++, count--;
+    while (count > 0 && band[from + count - 1u].v0 - growV > high) count--;
+    *first = from;
+    return count;
 }
 
 /* The points of the shape on the line v that lie from u0 to u1, left to right, into out. */
@@ -89,7 +153,7 @@ static inline void gxm_quad_shape(const GxmSupportBand *bands, int count, const 
         const GxmSupportBand b = {gxm_maxf(bands[k].u0, uv->u0), gxm_maxf(bands[k].v0, uv->v0), gxm_minf(bands[k].u1, uv->u1), gxm_minf(bands[k].v1, uv->v1)};
         if (b.u0 < b.u1 && b.v0 < b.v1) own[kept++] = b;
     }
-    kept = gxm_quad_fewer(own, kept);
+    kept = gxm_quad_fewer(own, kept, GXM_QUAD_BANDS);
     *s = (GxmQuadShape){.uv = *uv};
     float place[GXM_QUAD_POINTS][2], area = 0.0f;
     for (int k = 0; k < kept; k++) {

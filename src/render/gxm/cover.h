@@ -684,10 +684,27 @@ static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint
     for (uint32_t i = 0; i < bones; i++) box[i][0] = gxm_point_all(INFINITY), box[i][1] = gxm_point_all(-INFINITY);
     uint32_t slots = 1; /* bit k: a vertex uses weight slot k */
     int negative = 0;
+    /* Nearly every vertex moves with one bone, and the ones beside it with the same: their box stays in registers until the bone changes. */
+    GxmPoint lo = gxm_point_all(INFINITY), hi = gxm_point_all(-INFINITY);
+    uint32_t held = 0; /* its bone */
+    int32_t least = INT32_MAX, most = 0; /* of those vertices' weights, as bits: positive floats compare as whole numbers do */
     for (uint32_t v = first; v < first + count; v++) {
         const GxmPoint p = gxm_point(positions + v * 3u);
         const uint8_t *bone = boneIndices + v * 4u;
         const float *weight = boneWeights + v * 4u;
+        int32_t whole[4];
+        memcpy(whole, weight, sizeof whole);
+        if (whole[0] > 0 && (uint32_t)(whole[1] | whole[2] | whole[3]) << 1 == 0u && bone[0] < bones) {
+            least = whole[0] < least ? whole[0] : least;
+            most = whole[0] > most ? whole[0] : most;
+            if (bone[0] != held) {
+                box[held][0] = gxm_point_min(box[held][0], lo), box[held][1] = gxm_point_max(box[held][1], hi);
+                held = bone[0], lo = p, hi = p;
+                continue;
+            }
+            lo = gxm_point_min(lo, p), hi = gxm_point_max(hi, p);
+            continue;
+        }
         float sum = 0.0f;
 #pragma GCC unroll 4
         for (uint32_t k = 0; k < 4u; k++) {
@@ -703,6 +720,13 @@ static inline GxmBucketBones gxm_bucket_bones(const float *positions, const uint
         }
         b.weightMin = gxm_minf(b.weightMin, sum);
         b.weightMax = gxm_maxf(b.weightMax, sum);
+    }
+    if (bones > 0) box[held][0] = gxm_point_min(box[held][0], lo), box[held][1] = gxm_point_max(box[held][1], hi);
+    if (most > 0) {
+        float ends[2];
+        memcpy(&ends[0], &least, sizeof least);
+        memcpy(&ends[1], &most, sizeof most);
+        b.weightMin = gxm_minf(b.weightMin, ends[0]), b.weightMax = gxm_maxf(b.weightMax, ends[1]);
     }
     if (negative) b.weightMin = -1.0f;
     while (slots >> b.weights != 0u) b.weights++;

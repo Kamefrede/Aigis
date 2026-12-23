@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../../../src/render/gxm/support.h"
+#include "../../../src/render/gxm/quadcut.h"
 
 #define WIDTH 480
 #define HEIGHT 272
@@ -13,8 +13,8 @@
 #define BROKEN_LAYERS 100
 
 /* The cells as gxm.c haze_cells draws them, and what each part of the rule prevents. */
-enum { STRIP, QUADS, NO_SEAM_HEIGHT, SEAM_IN_WIDER, VARIANTS };
-static const char *const kVariant[VARIANTS] = {"strip", "a quad a band", "seams of no height", "seams in the wider band"};
+enum { STRIP, QUADS, NO_SEAM_HEIGHT, SEAM_IN_WIDER, CUT_SHORT, SHOWN_SHORT, VARIANTS };
+static const char *const kVariant[VARIANTS] = {"strip", "a quad a band", "seams of no height", "seams in the wider band", "a cut without its last band", "the first band on the target left out"};
 
 typedef struct { int64_t x, y; } Point;
 
@@ -98,17 +98,30 @@ static long wrong_pixels(int variant, int sub)
     float map[6], growth[2];
     assert(gxm_support_map(w, h, (const float (*)[2])screen, (const float (*)[2])uv, corner, 2, 0.5f, map, &growth[0], &growth[1]));
 
+    /* What gxm.c fit_strip draws of them: a cut, and of that the bands on the target. */
+    GxmSupportBand cutBand[(ROWS + 1) * 2];
+    memcpy(cutBand, band, count * sizeof *band);
+    GxmBandCuts cuts;
+    gxm_band_cuts(cutBand, (int)count, &cuts);
+    const int cut = variant == STRIP || variant >= CUT_SHORT ? below(cuts.cuts) : 0;
+    const GxmSupportBand *drawn = cutBand + cuts.first[cut];
+    uint32_t from = 0, bands = cuts.count[cut];
+    if (variant == CUT_SHORT && bands > 1) bands--;
+    if (variant == STRIP || variant >= CUT_SHORT) bands = gxm_bands_shown(map, growth[1], drawn, bands, WIDTH, HEIGHT, &from);
+    if (variant == SHOWN_SHORT && bands > 1) from++, bands--;
+    drawn += from;
+
     const GxmCellClip clip = gxm_cell_clip(map, WIDTH * 0.5f, HEIGHT * 0.5f);
     static Point strip[(ROWS + 2) * 4];
     GxmStrip walk;
-    for (uint32_t k = 0; k <= count; k++) {
+    for (uint32_t k = 0; bands > 0 && k <= bands; k++) {
         GxmFour u, v;
-        if (k == 0) walk = gxm_strip_open(&band[0], growth[0], growth[1], h, &u, &v);
-        else if (k == count) gxm_strip_close(&walk, &u, &v);
+        if (k == 0) walk = gxm_strip_open(&drawn[0], growth[0], growth[1], h, &u, &v);
+        else if (k == bands) gxm_strip_close(&walk, &u, &v);
         else {
             if (variant == NO_SEAM_HEIGHT || variant == QUADS) walk.seam = gxm_two(0.0f, 0.0f);
             if (variant == SEAM_IN_WIDER) walk.seam = gxm_two(-0.25f / (float)h, -0.25f / (float)h);
-            gxm_strip_between(&walk, &band[k], &u, &v);
+            gxm_strip_between(&walk, &drawn[k], &u, &v);
         }
         const GxmFour x = gxm_cell_x(&clip, u, v), y = gxm_cell_y(&clip, u, v);
         for (int i = 0; i < 4; i++) {
@@ -118,7 +131,7 @@ static long wrong_pixels(int variant, int sub)
         }
     }
     /* Triangles 4k + 2 and 4k + 3 are band k's, 4k and 4k + 1 the seam's before it. */
-    for (uint32_t t = 0; t + 2 < (count + 1) * 4; t++)
+    for (uint32_t t = 0; bands > 0 && t + 2 < (bands + 1) * 4; t++)
         if (variant != QUADS || t % 4 >= 2) draw(covered, strip[t], strip[t + 1], strip[t + 2], sub);
 
     const double jacobian = (double)map[1] * map[5] - (double)map[2] * map[4];

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../../src/render/gxm/gouraud.h"
+#include "../../../src/render/gxm/indices.h"
 
 static uint32_t sSeed = 7;
 static float random_in(float lo, float hi)
@@ -171,6 +172,7 @@ static void may_bend(void)
     int bends = 0, ruledOut = 0, asked = 0, byOwn = 0;
     for (int n = 0; n < 60000; n++) {
         const float depth[4] = {random_in(-1, 1), random_in(-1, 1), random_in(-1, 1), random_in(0, 12)}, front[4] = {random_in(-1, 1), random_in(-1, 1), random_in(-1, 1), random_in(1, 14)}, scale = random_in(0.2f, 1);
+        const float factor[4] = {scale, scale * 0.5f, scale, scale * 0.2f};
         const int spread = 1 + (int)random_in(0, 255), triangles = 1 + (int)random_in(0, 3);
         const float size = random_in(0.1f, 6);
         float positions[8][3];
@@ -182,7 +184,7 @@ static void may_bend(void)
             for (int i = 0; i < 4; i++) prelit[k][i] = i == n % 4 ? (uint8_t)random_in(0, (float)spread) : 90;
             v[k] = corner(depth[0] * positions[k][0] + depth[1] * positions[k][1] + depth[2] * positions[k][2] + depth[3]);
             v[k].pos[2] = front[0] * positions[k][0] + front[1] * positions[k][1] + front[2] * positions[k][2] + front[3] - v[k].pos[3];
-            for (int i = 0; i < 4; i++) v[k].col[i] = scale * (float)prelit[k][i] / 255.0f;
+            for (int i = 0; i < 4; i++) v[k].col[i] = factor[i] * (float)prelit[k][i] / 255.0f;
         }
         for (int k = 0; k < triangles * 3; k++) index[k] = (uint16_t)random_in(0, 7.99f);
         float bend = 0.0f;
@@ -191,9 +193,13 @@ static void may_bend(void)
             const int count = gxm_gouraud_near(&v[index[t * 3]], &v[index[t * 3 + 1]], &v[index[t * 3 + 2]], out);
             for (int k = 0; k < count; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(&out[k], &out[k + 1], &out[k + 2]));
         }
-        const float range = scale * gxm_gouraud_range(index, (uint32_t)triangles, prelit[0]);
-        const int own = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, prelit[0], scale, 0.0f);
-        const int without = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, NULL, scale, 0.0f);
+        uint8_t spans[4];
+        gxm_bucket_colours(index, (uint32_t)triangles, 0, 7, prelit[0], spans);
+        float range = 0.0f;
+        GxmGouraudReach reach;
+        for (int i = 0; i < 4; i++) reach.scale[i] = factor[i], reach.step[i] = 0.0f, range = gxm_maxf(range, factor[i] * (float)spans[i] / 255.0f);
+        const int own = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, prelit[0], &reach);
+        const int without = gxm_gouraud_may_bend(index, (uint32_t)triangles, positions[0], depth, front, range, NULL, &reach);
         expect(bend <= GXM_GOURAUD_BEND_MOST || (own && without), "a mesh that bends ruled out");
         expect(without || !own, "a triangle's own colours rule out less than the mesh's");
         byOwn += without && !own;
@@ -206,14 +212,46 @@ static void may_bend(void)
     expect(bends > 2000 && byOwn > 500 && ruledOut > asked * 9 / 10, "meshes that cannot bend are asked again");
 }
 
+/* gxm_gouraud_corners against the mesh program's arithmetic, a value at a time. */
+static void corners(void)
+{
+#ifdef __ARM_NEON
+    for (int n = 0; n < 20000; n++) {
+        float at[4] = {0}, normal[4] = {0}, uv[2], bones[12], u[60];
+        uint8_t prelit[4];
+        GxmGouraudMesh m = {at, normal, uv, prelit, bones, u, {{0}}, {0.0f, 0.0f, 0.0f, 1.0f}};
+        for (int i = 0; i < 3; i++) at[i] = random_in(-9, 9), normal[i] = random_in(-1, 1);
+        for (int i = 0; i < 4; i++) prelit[i] = (uint8_t)random_in(0, 255.9f);
+        for (int i = 0; i < 2; i++) uv[i] = random_in(-2, 2);
+        for (int i = 0; i < 12; i++) bones[i] = random_in(-1, 1);
+        for (int i = 0; i < 60; i++) u[i] = random_in(-1, 1);
+        for (int i = 0; i < 16; i++) m.clip[i / 4][i % 4] = random_in(-2, 2);
+        u[19] = n & 1 ? 1.0f : 0.0f, u[43] = n & 2 ? 1.0f : 0.0f;
+        if (n & 4) m.prelit = NULL;
+        if (n & 8) memset(u + 24, 0, 3 * sizeof *u), memset(u + 32, 0, 3 * sizeof *u);
+        GxmImVertex got;
+        const uint16_t which = 0;
+        const int front = gxm_gouraud_corners(&m, &which, 1, &got);
+        float turned[3], facing[2];
+        for (int i = 0; i < 3; i++) turned[i] = bones[i * 4] * normal[0] + bones[i * 4 + 1] * normal[1] + bones[i * 4 + 2] * normal[2];
+        const float unit = 1.0f / sqrtf(gxm_maxf(turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2], 1e-12f));
+        for (int l = 0; l < 2; l++) facing[l] = gxm_maxf(-(turned[0] * u[20 + l * 8] + turned[1] * u[21 + l * 8] + turned[2] * u[22 + l * 8]) * unit, 0.0f);
+        int same = 1;
+        for (int c = 0; c < 4; c++) {
+            float colour = m.prelit == NULL ? m.plain[c] : (float)prelit[c] / 255.0f;
+            if (m.prelit != NULL && c < 3 && (n & 2)) colour = gxm_minf((float)((prelit[c] * 255 + 64) >> 7), 255.0f) / 255.0f;
+            if (c < 3 && (n & 1)) colour = gxm_minf(colour + u[16 + c] + u[24 + c] * facing[0] + u[32 + c] * facing[1], 1.0f);
+            same &= got.col[c] == colour * u[36 + c] && got.pos[c] == m.clip[c][0] * at[0] + m.clip[c][1] * at[1] + m.clip[c][2] * at[2] + m.clip[c][3];
+        }
+        for (int i = 0; i < 2; i++) same &= got.uv[i] == u[52 + i] * uv[0] + u[54 + i] * uv[1] + u[56 + i];
+        expect(same && front == (got.pos[2] + got.pos[3] >= 0.0f), "a corner other than the mesh program's");
+    }
+#endif
+}
+
 int main(void)
 {
-    const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
-    const uint8_t prelit[16] = {10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 35, 40, 10, 20, 30, 140};
-    expect(gxm_gouraud_range(index, 1, prelit) == 5.0f / 255.0f && gxm_gouraud_range(index, 2, prelit) == 100.0f / 255.0f &&
-               gxm_gouraud_range(index, 2, NULL) == 0.0f, "the range of a mesh's colours");
-    const uint8_t alphaFirst[16] = {0, 0, 0, 9, 0, 0, 0, 200, 0, 0, 0, 9, 0, 0, 0, 9};
-    expect(gxm_gouraud_range(index, 1, alphaFirst) == 191.0f / 255.0f, "the range of a mesh's colours");
+    corners();
     triangles();
     may_bend();
     rays();

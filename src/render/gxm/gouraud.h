@@ -29,53 +29,30 @@ static inline float gxm_gouraud_share(float near, float far)
     return (b - a) / (b + a);
 }
 
-#ifdef __ARM_NEON
-static inline uint8x8_t gxm_gouraud_colour(const uint8_t *prelit, uint32_t vertex)
-{
-    return vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)(prelit + vertex * 4u)));
-}
-#endif
+/* How far apart two vertices' colours can be, a channel each: `scale` times the bytes' own distance over 255, and `step` more. */
+typedef struct {
+    float scale[4], step[4];
+} GxmGouraudReach;
 
-/* The widest range of a channel, alpha too, over one of the triangles, 0 to 1; prelit NULL: the geometry has no colours. */
-static inline float gxm_gouraud_range(const uint16_t *indices, uint32_t triangles, const uint8_t *prelit)
-{
-#ifdef __ARM_NEON
-    uint8x8_t widest = vdup_n_u8(0);
-    for (uint32_t t = 0; prelit != NULL && t < triangles; t++) {
-        const uint8x8_t a = gxm_gouraud_colour(prelit, indices[t * 3u]), b = gxm_gouraud_colour(prelit, indices[t * 3u + 1u]),
-                        c = gxm_gouraud_colour(prelit, indices[t * 3u + 2u]);
-        widest = vmax_u8(widest, vsub_u8(vmax_u8(vmax_u8(a, b), c), vmin_u8(vmin_u8(a, b), c)));
-    }
-    uint8_t channel[8];
-    vst1_u8(channel, widest);
-    int most = 0;
-    for (int i = 0; i < 4; i++) most = channel[i] > most ? channel[i] : most;
-#else
-    int most = 0;
-    for (uint32_t t = 0; prelit != NULL && t < triangles; t++) {
-        const uint8_t *a = prelit + indices[t * 3u] * 4u, *b = prelit + indices[t * 3u + 1u] * 4u, *c = prelit + indices[t * 3u + 2u] * 4u;
-        for (int i = 0; i < 4; i++) {
-            const int high = a[i] > b[i] ? (a[i] > c[i] ? a[i] : c[i]) : (b[i] > c[i] ? b[i] : c[i]);
-            const int low = a[i] < b[i] ? (a[i] < c[i] ? a[i] : c[i]) : (b[i] < c[i] ? b[i] : c[i]);
-            if (high - low > most) most = high - low;
-        }
-    }
-#endif
-    return (float)most / 255.0f;
-}
-
-/* 1 when a side of the triangle may part by more than `most`, each side held against its own depths and step of colour: for the few whose widest step of colour lies along another side than the deepest. */
-static inline int gxm_gouraud_side_bends(const uint8_t *const colour[3], const float w[3], float scale, float step, float most)
+/* 1 when a side of the triangle may part by more than `most`, each side held against its own depths and step of colour: for the few whose
+ * widest step of colour lies along another side than the deepest. */
+static inline int gxm_gouraud_side_bends(const uint8_t *const colour[3], const float w[3], const GxmGouraudReach *reach, float most)
 {
     for (int k = 0; k < 3; k++) {
         const int n = k == 2 ? 0 : k + 1;
-        int range = 0;
-        for (int i = 0; i < 4; i++) {
-            const int apart = abs(colour[k][i] - colour[n][i]);
-            range = apart > range ? apart : range;
-        }
+#ifdef __ARM_NEON
+        const uint8x8_t a = vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)colour[k]));
+        const uint8x8_t b = vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)colour[n]));
+        const float32x4_t apart = vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(vabd_u8(a, b)))));
+        const float32x4_t each = vaddq_f32(vmulq_n_f32(vmulq_f32(apart, vld1q_f32(reach->scale)), 1.0f / 255.0f), vld1q_f32(reach->step));
+        const float32x2_t two = vmax_f32(vget_low_f32(each), vget_high_f32(each));
+        const float range = vget_lane_f32(vpmax_f32(two, two), 0);
+#else
+        float range = 0.0f;
+        for (int i = 0; i < 4; i++) range = gxm_maxf(range, (float)abs(colour[k][i] - colour[n][i]) * reach->scale[i] / 255.0f + reach->step[i]);
+#endif
         const float near = w[k] < w[n] ? w[k] : w[n], far = w[k] < w[n] ? w[n] : w[k];
-        if (((float)range * scale / 255.0f + step) * gxm_gouraud_share(near, far) > most) return 1;
+        if (range * gxm_gouraud_share(near, far) > most) return 1;
     }
     return 0;
 }
@@ -83,9 +60,10 @@ static inline int gxm_gouraud_side_bends(const uint8_t *const colour[3], const f
 /* 0 when no triangle can part by more than GXM_GOURAUD_BEND_MOST levels, seen from its corners' depths alone: a colour parts by at most the
  * triangle's range times gxm_gouraud_share of its nearest and farthest corners, and what the near plane leaves of it lies between them.
  * `depth` is the clip matrix's w row over a position, `front` its z row and w row together, `range` the most a channel spans over a triangle,
- * 0 to 1; prelit, when two colours part by at most `scale` times the vertices' own and `step`, tells each side's of a triangle not cut. 1 for a triangle not wholly in front of the eye. */
+ * 0 to 1; prelit, whose colours part by at most `reach`, tells each side's of a triangle not cut. Else the first triangle that may, from 1:
+ * one not wholly in front of the eye does. */
 static inline int gxm_gouraud_may_bend(const uint16_t *indices, uint32_t triangles, const float *positions, const float depth[4], const float front[4],
-                                       float range, const uint8_t *prelit, float scale, float step)
+                                       float range, const uint8_t *prelit, const GxmGouraudReach *reach)
 {
     const float most = GXM_GOURAUD_BEND_MOST * 0.999f / 255.0f; /* the depths are rounded, and so are the levels they are held against */
     if (range <= most) return 0;
@@ -96,14 +74,14 @@ static inline int gxm_gouraud_may_bend(const uint16_t *indices, uint32_t triangl
         const float q = depth[0] * b[0] + depth[1] * b[1] + depth[2] * b[2] + depth[3];
         const float r = depth[0] * c[0] + depth[1] * c[1] + depth[2] * c[2] + depth[3];
         const float low = p < q ? p : q, high = p < q ? q : p, near = low < r ? low : r, far = high > r ? high : r;
-        if (!(near > 0.0f)) return 1;
+        if (!(near > 0.0f)) return (int)t + 1;
         if (far <= near * times) continue;
-        if (prelit == NULL) return 1;
+        if (prelit == NULL) return (int)t + 1;
         const float *const corner[3] = {a, b, c};
         const uint8_t *const colour[3] = {prelit + indices[0] * 4u, prelit + indices[1] * 4u, prelit + indices[2] * 4u};
         for (int k = 0; k < 3; k++) /* the near plane may cut it: that makes a side of its own */
-            if (!(front[0] * corner[k][0] + front[1] * corner[k][1] + front[2] * corner[k][2] + front[3] > 1e-4f * far)) return 1;
-        if (gxm_gouraud_side_bends(colour, (const float[3]){p, q, r}, scale, step, most)) return 1;
+            if (!(front[0] * corner[k][0] + front[1] * corner[k][1] + front[2] * corner[k][2] + front[3] > 1e-4f * far)) return (int)t + 1;
+        if (gxm_gouraud_side_bends(colour, (const float[3]){p, q, r}, reach, most)) return (int)t + 1;
     }
     return 0;
 }
@@ -157,11 +135,91 @@ static inline int gxm_gouraud_near(const GxmImVertex *a, const GxmImVertex *b, c
     return 6;
 }
 
+#ifdef __ARM_NEON
+/* A rigid mesh's vertices as the mesh program makes them (gxm.c mesh_program_source), their colour times the material's: bones the world's
+ * rows, u the program's uniforms, clip the geometry's own clip rows; an array the geometry lacks NULL, and plain then its colour. */
+typedef struct {
+    const float *positions, *normals, *uv;
+    const uint8_t *prelit;
+    const float *bones, *u;
+    float clip[4][4], plain[4];
+} GxmGouraudMesh;
+
+/* A byte over 255, to the bit: 257 / 65536 of it is exact, and what is left of 1 / 255 rounds the sum once. */
+static inline float32x4_t gxm_gouraud_bytes(uint8x8_t bytes)
+{
+    const float32x4_t whole = vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(bytes))));
+    return vaddq_f32(vmulq_n_f32(whole, 0x1.01p-8f), vmulq_n_f32(whole, 0x1.010102p-24f));
+}
+
+/* The vertices `which` in clip space, into out; returns 1 when all are in front of the near plane (z = -w), what gxm_gouraud_near keeps whole. */
+static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *which, uint32_t count, GxmImVertex *out)
+{
+    const float *u = m->u, *b = m->bones;
+    const float32x4_t clipX = {m->clip[0][0], m->clip[1][0], m->clip[2][0], m->clip[3][0]}, clipY = {m->clip[0][1], m->clip[1][1], m->clip[2][1], m->clip[3][1]},
+                      clipZ = {m->clip[0][2], m->clip[1][2], m->clip[2][2], m->clip[3][2]}, clipAt = {m->clip[0][3], m->clip[1][3], m->clip[2][3], m->clip[3][3]};
+    const float32x4_t material = vld1q_f32(u + 36), one = vdupq_n_f32(1.0f), plain = vld1q_f32(m->plain);
+    const int doubled = u[43] > 0.5f, lit = u[19] > 0.5f; /* MV_PRELIT_SCALE */
+    const uint8x8_t alpha = vreinterpret_u8_u32(vdup_n_u32(0xff000000u)), most = vdup_n_u8(255);
+    const float32x4_t ambient = vsetq_lane_f32(0.0f, vld1q_f32(u + 16), 3), light0 = vsetq_lane_f32(0.0f, vld1q_f32(u + 24), 3),
+                      light1 = vsetq_lane_f32(0.0f, vld1q_f32(u + 32), 3);
+    const float32x4_t world0 = {b[0], b[4], b[8], 0.0f}, world1 = {b[1], b[5], b[9], 0.0f}, world2 = {b[2], b[6], b[10], 0.0f};
+    const float32x2_t towardX = {u[20], u[28]}, towardY = {u[21], u[29]}, towardZ = {u[22], u[30]}, none = vdup_n_f32(0.0f);
+    const float32x2_t uvU = vld1_f32(u + 52), uvV = vld1_f32(u + 54), uvAt = vld1_f32(u + 56);
+    const int shines = m->normals != NULL && (u[24] != 0.0f || u[25] != 0.0f || u[26] != 0.0f || u[32] != 0.0f || u[33] != 0.0f || u[34] != 0.0f);
+    float32x2_t front = vdup_n_f32(0.0f);
+    for (uint32_t k = 0; k < count; k++, out++) {
+        const uint32_t v = which[k];
+        const float *p = m->positions + v * 3u;
+        const float32x2_t xy = vld1_f32(p);
+        const float32x4_t moved = vmlaq_lane_f32(vmlaq_lane_f32(vmulq_lane_f32(clipX, xy, 0), clipY, xy, 1), clipZ, vld1_dup_f32(p + 2), 0);
+        const float32x4_t place = vaddq_f32(moved, clipAt);
+        const float32x2_t zw = vget_high_f32(place);
+        front = vmin_f32(front, vpadd_f32(zw, zw));
+        float32x4_t colour = plain;
+        if (m->prelit != NULL) {
+            uint8x8_t bytes = vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)(m->prelit + v * 4u)));
+            if (doubled) bytes = vorr_u8(vand_u8(bytes, alpha), vbic_u8(vqrshrn_n_u16(vmull_u8(bytes, most), 7), alpha));
+            colour = gxm_gouraud_bytes(bytes);
+        }
+        if (lit) {
+            colour = vaddq_f32(colour, ambient);
+            if (shines) {
+                const float *n = m->normals + v * 3u;
+                const float32x2_t nxy = vld1_f32(n);
+                const float32x4_t turned = vmlaq_lane_f32(vmlaq_lane_f32(vmulq_lane_f32(world0, nxy, 0), world1, nxy, 1), world2, vld1_dup_f32(n + 2), 0);
+                const float32x2_t low = vget_low_f32(turned), high = vget_high_f32(turned), squares = vmul_f32(low, low);
+                const float length = vget_lane_f32(vpadd_f32(squares, squares), 0) + vget_lane_f32(high, 0) * vget_lane_f32(high, 0);
+                const float unit = 1.0f / sqrtf(gxm_maxf(length, 1e-12f));
+                const float32x2_t along = vmla_lane_f32(vmla_lane_f32(vmul_lane_f32(towardX, low, 0), towardY, low, 1), towardZ, high, 0);
+                const float32x2_t facing = vmax_f32(vmul_n_f32(vneg_f32(along), unit), none);
+                colour = vmlaq_lane_f32(vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 1);
+            }
+            colour = vminq_f32(colour, one);
+        }
+        vst1q_f32(out->pos, place);
+        vst1q_f32(out->col, vmulq_f32(colour, material));
+        float32x2_t at = none;
+        if (m->uv != NULL) {
+            const float32x2_t uv = vld1_f32(m->uv + v * 2u);
+            at = vadd_f32(vmla_lane_f32(vmul_lane_f32(uvU, uv, 0), uvV, uv, 1), uvAt);
+        }
+        vst1_f32(out->uv, at);
+        out->fog = 1.0f;
+    }
+    return vget_lane_f32(front, 0) >= 0.0f;
+}
+#endif
+
 /* The vertex on the screen: its position and texture coordinates over w, and 1 / w in the fog factor's place (kProjectedSource). */
 static inline void gxm_gouraud_project(GxmImVertex *v)
 {
     const float q = 1.0f / v->pos[3];
+#ifdef __ARM_NEON
+    vst1q_f32(v->pos, vmulq_n_f32(vld1q_f32(v->pos), q));
+#else
     for (int i = 0; i < 3; i++) v->pos[i] *= q;
+#endif
     v->pos[3] = 1.0f;
     v->uv[0] *= q, v->uv[1] *= q;
     v->fog = q;

@@ -14,8 +14,8 @@ variants=(
   "a run's first triangle alone@if (!anyAlpha && alpha[t]@if (!anyAlpha && t == first && alpha[t]"
   "a level above 0 for a cut at any alpha@slot, anyAlpha ? 0 : runLargest == largest@slot, anyAlpha ? 9 : runLargest == largest"
   "a level's count left out@*count = levels->count[dead];@"
-  "corners for a run with no cell@d->cellMaps[g].bands == 0 ? 0u : (d@(d"
-  "a run with no cell written@if (m->bands == 0) continue;@"
+  "corners for a run with no cell@d->cellMaps[g].strips == 0 ? 0u : (d@(d"
+  "a run with no cell written@if (m->strips == 0) continue;@"
   "a thinned list's cells not moved@d->cellMaps[runs] = d->cellMaps[g];@"
 )
 check() {

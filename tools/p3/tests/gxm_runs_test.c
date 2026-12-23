@@ -31,8 +31,8 @@ static void texture(void)
             sPlane[y * SIZE + x] = left <= 0.0f ? 0 : (uint8_t)(left * 254.0f + 1.0f);
         }
     static GxmSupportBand whole[SIZE + 1];
-    for (int level = 0; sDeadBands[0] != NULL && level < 256; level++) free(sDeadBands[0]->band[level]); /* the last list's texture's */
-    free(sDeadBands[0]), free(sAlphaPlane[0]), free(sBands[0]);
+    for (int level = 0; sDeadBands[0] != NULL && level < 256; level++) free(sDeadBands[0]->cuts[level]); /* the last list's texture's */
+    free(sDeadBands[0]), free(sAlphaPlane[0]), free(sBands[0].band);
     sDeadBands[0] = NULL;
     sIndexKey[index_home(ASSET)] = ASSET + 1u, sIndexSlot[index_home(ASSET)] = 0;
     sceGxmTextureInitLinear(&sTexture[0], sTexels, SCE_GXM_TEXTURE_FORMAT_P8_ABGR, SIZE, SIZE, 0);
@@ -40,8 +40,9 @@ static void texture(void)
     sAlphaPlane[0] = malloc(sizeof sPlane);
     memcpy(sAlphaPlane[0], sPlane, sizeof sPlane);
     sBandCount[0] = (uint16_t)gxm_alpha_bands(sIdentity, sPlane, 8, SIZE, SIZE, 0, whole, &sBandArea[0]);
-    sBands[0] = malloc(sizeof whole);
-    memcpy(sBands[0], whole, sizeof whole);
+    GxmSupportBand *all = malloc(2u * sizeof whole);
+    memcpy(all, whole, sizeof whole);
+    gxm_band_cuts(all, (int)(sizeof whole / sizeof *whole), &sBands[0]);
 }
 
 static float sample(float u, float v)

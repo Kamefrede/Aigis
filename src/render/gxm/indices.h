@@ -83,6 +83,15 @@ static inline int gxm_buckets_in_order(const uint16_t *triangles, uint32_t count
     if (count > 0 && most >= vertexCount) return 0;
     uint32_t material = ~0u;
     for (t = 0; t < count; t++) {
+#ifdef __ARM_NEON
+        for (; material != ~0u && t + 8u <= count; t += 8u) { /* past the triangles of the one before's material */
+            const uint16x8_t differ = veorq_u16(vld4q_u16(triangles + t * 4u).val[3], vdupq_n_u16((uint16_t)material));
+            const uint32x4_t words = vreinterpretq_u32_u16(differ);
+            const uint32x2_t half = vorr_u32(vget_low_u32(words), vget_high_u32(words));
+            if ((vget_lane_u32(half, 0) | vget_lane_u32(half, 1)) != 0u) break;
+        }
+        if (t == count) break;
+#endif
         const uint32_t m = triangles[t * 4u + 3u];
         if (m == material) continue;
         material = m;
@@ -109,21 +118,75 @@ static inline int gxm_solid(const uint16_t *t, const uint8_t *prelit)
     return (prelit[t[0] * 4u + 3u] & prelit[t[1] * 4u + 3u] & prelit[t[2] * 4u + 3u] & 254u) == 254u;
 }
 
-/* The alphas of a bucket of count triangles. prelit: RGBA per vertex, NULL for a geometry without vertex colours, whose alpha is 255. */
-static inline GxmBucketAlpha gxm_bucket_alpha(const uint16_t *triangles, uint32_t count, const uint8_t *prelit)
+/* The alphas of a bucket of count triangles, whose indices go from first to last, and into range, unless it is NULL, the most each channel
+ * spans over a triangle. prelit: RGBA per vertex, NULL for a geometry without vertex colours, whose alpha is 255. */
+static inline GxmBucketAlpha gxm_bucket_colours(const uint16_t *triangles, uint32_t count, uint32_t first, uint32_t last, const uint8_t *prelit, uint8_t range[4])
 {
     GxmBucketAlpha a = {255, 255, 0, 0, count};
+    if (range != NULL) memset(range, 0, 4);
     if (prelit == NULL || count == 0) return a;
-    uint32_t solid = 0, least = 255, most = 0; /* not in `a`, which prelit might alias */
+    uint32_t solid = 0, least = 255, most = 0;
+#ifdef __ARM_NEON
+    /* Most buckets are opaque, which their vertices tell four at a time. */
+    uint32x4_t allOf = vdupq_n_u32(~0u), anyOf = vdupq_n_u32(0);
+    uint32_t v = first;
+    for (; v + 4u <= last + 1u; v += 4u) {
+        const uint32x4_t four = vreinterpretq_u32_u8(vld1q_u8(prelit + v * 4u));
+        allOf = vandq_u32(allOf, four), anyOf = vorrq_u32(anyOf, four);
+    }
+    uint32x2_t all = vand_u32(vget_low_u32(allOf), vget_high_u32(allOf)), any = vorr_u32(vget_low_u32(anyOf), vget_high_u32(anyOf));
+    for (; v <= last; v++) {
+        const uint32x2_t one = vld1_dup_u32((const uint32_t *)(const void *)(prelit + v * 4u));
+        all = vand_u32(all, one), any = vorr_u32(any, one);
+    }
+    const uint32_t shared = vget_lane_u32(all, 0) & vget_lane_u32(all, 1), some = vget_lane_u32(any, 0) | vget_lane_u32(any, 1);
+    if (shared >= 254u << 24 && (range == NULL || shared == some)) return a;
+
+    uint8x8_t widest = vdup_n_u8(0), low = vdup_n_u8(255), high = vdup_n_u8(0);
+    uint32x2_t solids = vdup_n_u32(0);
+    for (uint32_t t = 0; t < count; t += 2u, triangles += 6) { /* two at a time, an odd last one twice */
+        const uint32_t other = t + 1u < count ? 3u : 0u;
+        uint32x2_t corner[3];
+#pragma GCC unroll 3
+        for (int k = 0; k < 3; k++) {
+            corner[k] = vld1_dup_u32((const uint32_t *)(const void *)(prelit + triangles[k] * 4u));
+            corner[k] = vld1_lane_u32((const uint32_t *)(const void *)(prelit + triangles[other + (uint32_t)k] * 4u), corner[k], 1);
+        }
+        const uint8x8_t x = vreinterpret_u8_u32(corner[0]), y = vreinterpret_u8_u32(corner[1]), z = vreinterpret_u8_u32(corner[2]);
+        const uint8x8_t lo = vmin_u8(vmin_u8(x, y), z), hi = vmax_u8(vmax_u8(x, y), z), isSolid = vcge_u8(lo, vdup_n_u8(254));
+        widest = vmax_u8(widest, vsub_u8(hi, lo));
+        low = vmin_u8(low, lo);
+        high = vmax_u8(high, vbic_u8(hi, isSolid));
+        solids = vsra_n_u32(solids, vreinterpret_u32_u8(isSolid), 31);
+    }
+    uint8_t widestOf[8], lowOf[8], highOf[8];
+    vst1_u8(widestOf, widest);
+    vst1_u8(lowOf, low);
+    vst1_u8(highOf, high);
+    for (int c = 0; c < 4 && range != NULL; c++) range[c] = widestOf[c] > widestOf[c + 4] ? widestOf[c] : widestOf[c + 4];
+    solid = vget_lane_u32(solids, 0) + vget_lane_u32(solids, 1);
+    if (count % 2u != 0u) solid -= (uint32_t)gxm_solid(triangles - 6, prelit);
+    if (solid < count) {
+        least = lowOf[3] < lowOf[7] ? lowOf[3] : lowOf[7];
+        most = highOf[3] > highOf[7] ? highOf[3] : highOf[7];
+    }
+#else
+    (void)first, (void)last;
     for (uint32_t t = 0; t < count; t++, triangles += 3) {
-        const uint32_t x = prelit[triangles[0] * 4u + 3u], y = prelit[triangles[1] * 4u + 3u], z = prelit[triangles[2] * 4u + 3u];
-        if ((x & y & z & 254u) == 254u) { /* gxm_solid */
+        const uint8_t *x = prelit + triangles[0] * 4u, *y = prelit + triangles[1] * 4u, *z = prelit + triangles[2] * 4u;
+        for (int c = 0; c < 4 && range != NULL; c++) {
+            const int high = x[c] > y[c] ? (x[c] > z[c] ? x[c] : z[c]) : (y[c] > z[c] ? y[c] : z[c]);
+            const int low = x[c] < y[c] ? (x[c] < z[c] ? x[c] : z[c]) : (y[c] < z[c] ? y[c] : z[c]);
+            if (high - low > range[c]) range[c] = (uint8_t)(high - low);
+        }
+        if (gxm_solid(triangles, prelit)) {
             solid++;
             continue;
         }
-        least = x < least ? x : least, least = y < least ? y : least, least = z < least ? z : least;
-        most = x > most ? x : most, most = y > most ? y : most, most = z > most ? z : most;
+        least = x[3] < least ? x[3] : least, least = y[3] < least ? y[3] : least, least = z[3] < least ? z[3] : least;
+        most = x[3] > most ? x[3] : most, most = y[3] > most ? y[3] : most, most = z[3] > most ? z[3] : most;
     }
+#endif
     a.solid = solid, a.least = (uint8_t)least, a.othersMost = (uint8_t)most;
     a.mixed = a.solid > 0 && a.solid < count;
     if (a.solid == 0) a.most = a.othersMost;

@@ -344,8 +344,42 @@ static void same_words(void)
     assert(gxm_same_words(a, b, 9) && gxm_same_words(a, a + 1, 0));
 }
 
+/* Bones' bounds and weights over runs of vertices, against a vertex and a slot at a time. */
+static void bone_runs(void)
+{
+    enum { COUNT = 60, BONE = 5 };
+    for (int round = 0; round < 3000; round++) {
+        float at[COUNT * 3 + 1], weight[COUNT * 4], box[BONE][6], least = INFINITY, most = -INFINITY;
+        uint8_t bone[COUNT * 4];
+        for (int b = 0; b < BONE; b++) for (int k = 0; k < 6; k++) box[b][k] = k < 3 ? INFINITY : -INFINITY;
+        for (int v = 0; v < COUNT; v++) {
+            const int single = rand() % 8 != 0, same = v > 0 && rand() % 4 != 0;
+            float sum = 0.0f;
+            for (int k = 0; k < 3; k++) at[v * 3 + k] = random_in(-9.0f, 9.0f);
+            for (int k = 0; k < 4; k++) {
+                bone[v * 4 + k] = same ? bone[v * 4 - 4 + k] : (uint8_t)(rand() % (BONE + 1));
+                weight[v * 4 + k] = k == 0 || (!single && rand() % 2) ? random_in(0.1f, 1.0f) : 0.0f;
+                const int b = bone[v * 4 + k];
+                if (weight[v * 4 + k] == 0.0f || b == BONE) continue;
+                sum += weight[v * 4 + k];
+                for (int c = 0; c < 3; c++) box[b][c] = gxm_minf(box[b][c], at[v * 3 + c]), box[b][c + 3] = gxm_maxf(box[b][c + 3], at[v * 3 + c]);
+            }
+            least = gxm_minf(least, sum), most = gxm_maxf(most, sum);
+        }
+        at[COUNT * 3] = 0.0f;
+        GxmBucketBones got = gxm_bucket_bones(at, bone, weight, BONE, 0, COUNT);
+        assert(got.weightMin == least && got.weightMax == most);
+        for (uint32_t i = 0; i < got.count; i++) assert(memcmp(got.box[i], box[got.sphere[i].bone], sizeof *box) == 0);
+        uint32_t moving = 0;
+        for (int b = 0; b < BONE; b++) moving += box[b][0] <= box[b][3];
+        assert(got.count == moving);
+        free(got.sphere);
+    }
+}
+
 int main(void)
 {
+    bone_runs();
     bounds_hold();
     same_words();
     random_fog();

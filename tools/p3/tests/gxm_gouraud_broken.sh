@@ -20,16 +20,16 @@ variants=(
         float range@for (int k = 0; k < 2; k++) {
         const GxmImVertex *p = corner[k], *q = corner[k + 1];
         float range"
-  "a mesh's range without alpha@for (int i = 0; i < 4; i++) {
-            const int high@for (int i = 0; i < 3; i++) {
-            const int high"
   "the nearest corner of two@near = low < r ? low : r@near = low"
   "the farthest corner of two@far = high > r ? high : r@far = high"
-  "corners behind the eye ruled out@if (!(near > 0.0f)) return 1;@if (!(near > 0.0f)) continue;"
+  "corners behind the eye ruled out@if (!(near > 0.0f)) return (int)t + 1;@if (!(near > 0.0f)) continue;"
   "the share held against itself@times = apart * apart;@times = apart * apart * apart;"
-  "the colours without their factor@(float)range * scale / 255.0f@(float)range * 0.5f * scale / 255.0f"
+  "the colours without their factor@vmulq_f32(apart, vld1q_f32(reach->scale))@vmulq_n_f32(apart, 0.1f)"
+  "a light's own direction twice@vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 1)@vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 0)"
+  "alpha doubled@if (doubled) bytes = vorr_u8(vand_u8(bytes, alpha), @if (doubled) bytes = vorr_u8(vqrshrn_n_u16(vmull_u8(bytes, most), 7), "
+  "a byte by a rounded share@vmulq_n_f32(whole, 0x1.010102p-24f)@vmulq_n_f32(whole, 0.0f)"
   "a side by the third corner's depth@near = w[k] < w[n] ? w[k] : w[n], far = w[k] < w[n] ? w[n] : w[k];@near = w[k], far = w[k];"
-  "every deep triangle asked again@if (prelit == NULL) return 1;@return 1;"
+  "every deep triangle asked again@if (prelit == NULL) return (int)t + 1;@return (int)t + 1;"
   "a ray's colour in perspective@return far / (near + far);@return t;"
   "the other diagonal's colour@    if (rising) {@    if (!rising) {"
   "a ray cut along the other diagonal@side[k] = rising ?@side[k] = !rising ?"
@@ -49,7 +49,7 @@ text = open(sys.argv[1]).read()
 if os.environ['FROM'] not in text: sys.exit(1)
 open(sys.argv[1], 'w').write(text.replace(os.environ['FROM'], os.environ['TO'], 1))
 P
-    cc -std=c11 -O2 -w "$dir/tools/p3/tests/gxm_gouraud_test.c" -lm -o "$dir/test" || { echo "NOT BUILT: $name"; return 1; }
+    cc -std=gnu11 -O2 -w -D__ARM_NEON -Itools/p3vita/gxm-host "$dir/tools/p3/tests/gxm_gouraud_test.c" -lm -o "$dir/test" || { echo "NOT BUILT: $name"; return 1; }
     if timeout 60 "$dir/test" >"$dir/out" 2>&1; then echo "NOT CAUGHT: $name"; return 1; fi
     grep -q '^wrong: ' "$dir/out" || { echo "FAILED ELSEWHERE: $name"; return 1; }
     echo "caught: $name"

@@ -14,6 +14,8 @@ variants=(
   "the last sphere alone@least = gxm_lanes_min(least, gxm_lanes_sub(at, extent))@least = gxm_lanes_sub(at, extent)"
   "the least weight alone@high = gxm_lanes_add(gxm_lanes_max(gxm_lanes_mul(weightMin, high), gxm_lanes_mul(weightMax, high)), by[3])@high = gxm_lanes_add(gxm_lanes_mul(weightMin, high), by[3])"
   "a box seen without the view's constants@GxmLanes low = gxm_lanes_add(through[3], by[3]), high = low;@GxmLanes low = through[3], high = low;"
+  "a run's box dropped when its bone changes@box[held][0] = gxm_point_min(box[held][0], lo), box[held][1] = gxm_point_max(box[held][1], hi);@"
+  "the runs' weights lost@if (most > 0) {@if (0) {"
   "every camera the same@return differ == 0;@return 1;"
 )
 check() {

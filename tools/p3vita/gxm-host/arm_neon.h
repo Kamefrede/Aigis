@@ -88,7 +88,9 @@ ARITHMETIC(q, u8, uint8x16_t)
     NEON T vmvn##q##_##suffix(T a) { return ~a; }
 BITS(, u32, uint32x2_t)
 BITS(q, u32, uint32x4_t)
+BITS(, u8, uint8x8_t)
 BITS(q, u8, uint8x16_t)
+BITS(q, u16, uint16x8_t)
 
 #define COMPARE(q, suffix, T, M)                                                                                                                     \
     NEON M vceq##q##_##suffix(T a, T b) { return (M)(a == b); }                                                                                      \
@@ -102,6 +104,7 @@ COMPARE(, s32, int32x2_t, uint32x2_t)
 COMPARE(q, s32, int32x4_t, uint32x4_t)
 COMPARE(, u32, uint32x2_t, uint32x2_t)
 COMPARE(q, u32, uint32x4_t, uint32x4_t)
+COMPARE(, u8, uint8x8_t, uint8x8_t)
 COMPARE(q, u8, uint8x16_t, uint8x16_t)
 NEON uint32x4_t vcagtq_f32(float32x4_t a, float32x4_t b) { EACH(uint32x4_t, fabsf(a[i]) > fabsf(b[i]) ? ~0u : 0u); }
 
@@ -198,5 +201,20 @@ NEON float32x4_t vmlaq_f32(float32x4_t a, float32x4_t b, float32x4_t c) { const 
 /* Off by 2^-9, as the CPU's estimate may be. */
 NEON float32x4_t vrsqrteq_f32(float32x4_t v) { EACH(float32x4_t, 1.001953125f / sqrtf(v[i])); }
 NEON float32x4_t vrsqrtsq_f32(float32x4_t a, float32x4_t b) { EACH(float32x4_t, (3.0f - a[i] * b[i]) * 0.5f); }
+
+NEON uint8x8_t vabd_u8(uint8x8_t a, uint8x8_t b) { EACH(uint8x8_t, (uint8_t)(a[i] > b[i] ? a[i] - b[i] : b[i] - a[i])); }
+NEON uint16x8_t vmovl_u8(uint8x8_t v) { EACH(uint16x8_t, v[i]); }
+NEON uint32x4_t vmovl_u16(uint16x4_t v) { EACH(uint32x4_t, v[i]); }
+NEON uint16x8_t vmull_u8(uint8x8_t a, uint8x8_t b) { EACH(uint16x8_t, (uint16_t)(a[i] * b[i])); }
+NEON uint8x8_t vqrshrn_n_u16(uint16x8_t v, int n) { EACH(uint8x8_t, (uint8_t)LEAST((v[i] + (1 << (n - 1))) >> n, 255)); }
+NEON float32x4_t vcvtq_f32_u32(uint32x4_t v) { EACH(float32x4_t, (float)v[i]); }
+NEON uint32x2_t vsra_n_u32(uint32x2_t a, uint32x2_t b, int n) { EACH(uint32x2_t, a[i] + (b[i] >> n)); }
+NEON uint32x2_t vreinterpret_u32_u8(uint8x8_t v) { return (uint32x2_t)v; }
+NEON uint8x16_t vreinterpretq_u8_u32(uint32x4_t v) { return (uint8x16_t)v; }
+NEON uint32x4_t vreinterpretq_u32_u16(uint16x8_t v) { return (uint32x4_t)v; }
+NEON float32x2_t vmul_lane_f32(float32x2_t a, float32x2_t v, int k) { return a * vdup_n_f32(v[k]); }
+NEON float32x2_t vmla_lane_f32(float32x2_t a, float32x2_t b, float32x2_t v, int k) { const float32x2_t product = b * vdup_n_f32(v[k]); return a + product; }
+NEON float32x2_t vmul_n_f32(float32x2_t a, float x) { return a * vdup_n_f32(x); }
+NEON float32x2_t vneg_f32(float32x2_t v) { return -v; }
 
 #endif

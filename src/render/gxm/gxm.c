@@ -1027,16 +1027,15 @@ static uint8_t sSupportCount[MAX_ASSETS];
 static float sSupportArea[MAX_ASSETS];
 /* The same support as rectangles of UV (support.h gxm_alpha_bands), concave edges kept out; their count (0: none) and their share of the
  * unit square. */
-static GxmSupportBand *sBands[MAX_ASSETS];
+static GxmBandCuts sBands[MAX_ASSETS];
 static uint16_t sBandCount[MAX_ASSETS];
 static float sBandArea[MAX_ASSETS];
-/* The bands of the texels with alpha above each level (gxm_dead_alpha) an Im3D draw of the raster asked for (band NULL: not asked yet), their
- * count and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), from a cached copy of its GPU memory
+/* The bands of the texels with alpha above each level (gxm_dead_alpha) an Im3D draw of the raster asked for (NULL: not asked yet), their
+ * cuts and share; and the raster's texel alphas (doubled, a byte a texel, rows of its width), from a cached copy of its GPU memory
  * (raster_copy) when a draw first asks for a level. The boss's haze asks for a new level at nearly every draw, and a frame asks for dozens: keeping only the
  * last level rebuilt the bands at 53 of its 65 draws (Vita3K block counts, bossfine-2819: 0.46 M instructions a flip). */
 typedef struct {
-    GxmSupportBand *band[256];
-    uint16_t count[256];
+    GxmBandCuts *cuts[256]; /* their bands behind them; cuts 0: no texel is above the level */
     float area[256];
 } DeadBands;
 static DeadBands *sDeadBands[MAX_ASSETS];
@@ -1344,10 +1343,10 @@ static void alpha_facts(int slot)
     int *lo = malloc((size_t)(2 * (h + 1)) * sizeof *lo), *hi = lo + h + 1;
     gxm_alpha_cells(copy, copy + 1024, depth, w, h, 0, lo, hi);
     free(copy);
-    GxmSupportBand *bands = malloc((size_t)(h + 1) * sizeof *bands);
+    GxmSupportBand *bands = malloc((size_t)(h + 1) * 2u * sizeof *bands);
     const int bandCount = gxm_cells_bands(lo, hi, w, h, bands, &sBandArea[slot]);
     if (bandCount > 0) {
-        sBands[slot] = realloc(bands, (size_t)bandCount * sizeof *bands);
+        gxm_band_cuts(bands, bandCount, &sBands[slot]);
         sBandCount[slot] = (uint16_t)bandCount;
     } else {
         free(bands);
@@ -1378,6 +1377,9 @@ typedef struct {
     float map[6], growU, growV;
     const GxmSupportBand *cells;
     uint32_t bands;
+    const GxmSupportBand *strip; /* what haze_cells draws of them: a cut of the same cells, those on the target (fit_strip) */
+    uint32_t strips;
+    const GxmSupportBand *hull;
     float area, box[4]; /* its triangles' area in pixels, and the box that holds them */
 } CellMap;
 
@@ -1527,7 +1529,7 @@ static void test_pair_free(TestPair *p)
     free(p);
 }
 
-/* Per bucket: its vertex alphas (gxm_bucket_alpha); and, with an index block, its triangles as bucket_indices keeps them, first and
+/* Per bucket: its vertex alphas (gxm_bucket_colours); and, with an index block, its triangles as bucket_indices keeps them, first and
  * reordered; and, for a bucket with solid triangles and others, its triangles in RW's order in a span of sIndexPool of their own, made for
  * the first draw whose order shows. */
 typedef struct {
@@ -1535,7 +1537,7 @@ typedef struct {
     GxmBucketAlpha alpha;
     GxmFogBend fogBend; /* a rigid geometry's, as far as fog_bend has read it */
     const uint16_t *fogIndices; /* the order it reads them in */
-    float colourRange;  /* the widest range of a channel, alpha too, over a triangle of its prelit colours, 0 to 1; 1 past GXM_GOURAUD_TRIANGLES */
+    uint8_t colourRange[4]; /* the most a channel of its prelit colours spans over a triangle; 0 past GXM_GOURAUD_TRIANGLES, where none asks */
     uint16_t *asRecorded;
     TestPair *pair;     /* a two-pass test's (test_pairs), made at its first draw */
 } Bucket;
@@ -1920,21 +1922,18 @@ static void mesh_index_block(int slot, const Geometry *g)
             if (named[i]) sNamedBones[slot][sNamedBoneCount[slot]++] = (uint8_t)i;
     }
     sMeshBuckets[slot] = calloc(buckets, sizeof *sMeshBuckets[slot]);
+    float (*box)[6] = malloc(buckets * sizeof *box);
     for (uint32_t b = 0, first = 0; b < buckets; first = end[b++]) {
         const uint32_t triangleCount = (end[b] - first) / 3u;
         const uint8_t *prelit = h->prelitBytes ? g->prelit : NULL;
-        sMeshBuckets[slot][b].alpha = gxm_bucket_alpha(all + first, triangleCount, prelit);
-        /* bent_corners asks it of small buckets alone */
-        sMeshBuckets[slot][b].colourRange = triangleCount > GXM_GOURAUD_TRIANGLES ? 1.0f : gxm_gouraud_range(all + first, triangleCount, prelit);
-    }
-    /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own, which
-     * its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull less. */
-    float (*box)[6] = malloc(buckets * sizeof *box);
-    for (uint32_t b = 0, first = 0; b < buckets; first = end[b++]) {
         uint32_t least = 0, most = 0;
-        const uint32_t count = end[b] - first;
-        if (count > 0) gxm_index_range(all + first, count, &least, &most);
-        const uint32_t vertices = count > 0 ? most - least + 1u : 0u;
+        if (triangleCount > 0) gxm_index_range(all + first, end[b] - first, &least, &most);
+        /* bent_corners asks small buckets alone for the range */
+        sMeshBuckets[slot][b].alpha = gxm_bucket_colours(all + first, triangleCount, least, most, prelit, triangleCount > GXM_GOURAUD_TRIANGLES ? NULL : sMeshBuckets[slot][b].colourRange);
+        /* Each bucket's bounds, over every vertex from its least to its largest index: RW gives a material's vertices a run of their own,
+         * which its triangles name whole (every bucket of the captures). A vertex no triangle names would only widen the bounds, so cull
+         * less. */
+        const uint32_t vertices = triangleCount > 0 ? most - least + 1u : 0u;
         gxm_position_box(g->positions + least * 3u, vertices, box[b]);
         if (h->boneCount > 0) sMeshBucketBones[slot][b] = gxm_bucket_bones(g->positions, g->boneIndices, g->boneWeights, h->boneCount, least, vertices);
     }
@@ -2109,8 +2108,14 @@ static MeshVertex *mesh_vertices(const Geometry *g)
         bone = g->boneIndices;
         weight = g->boneWeights;
         boneStep = 4u;
-        uint32_t past = 0;
-        for (uint32_t i = 0; i < count * 4u && !past; i++) past = bone[i] >= h->boneCount;
+        uint32_t past = 0, seen = 0;
+        uint8x16_t highest = vdupq_n_u8(0);
+        for (; seen + 16u <= count * 4u; seen += 16u) highest = vmaxq_u8(highest, vld1q_u8(bone + seen));
+        uint8x8_t eight = vmax_u8(vget_low_u8(highest), vget_high_u8(highest));
+#pragma GCC unroll 3
+        for (int k = 0; k < 3; k++) eight = vpmax_u8(eight, eight);
+        past = vget_lane_u8(eight, 0) >= h->boneCount;
+        for (; seen < count * 4u && !past; seen++) past = bone[seen] >= h->boneCount;
         if (past) {
             ownBones = malloc(count * 4u * (1u + sizeof(float)));
             float *ownWeights = (float *)ownBones;
@@ -2140,7 +2145,19 @@ static MeshVertex *mesh_vertices(const Geometry *g)
         normal += normalStep;
         uv += uvStep;
     }
-    for (float *out = (float *)v + 8; out < end; out += 16) {
+    float *out = (float *)v + 8;
+    if (boneStep == 0 && uv2Step == 0) { /* a rigid geometry with one UV set: the colour alone changes */
+        const uint32x2_t noBones = vdup_n_u32(0);
+        const float32x4_t rest = vcombine_f32(vld1_f32(weight + 2), vld1_f32(uv2));
+        uint32x4_t first = vcombine_u32(noBones, vreinterpret_u32_f32(vld1_f32(weight)));
+        for (; out < end; out += 16) {
+            first = vld1q_lane_u32((const uint32_t *)colour, first, 0);
+            vst1q_f32(out, vreinterpretq_f32_u32(first));
+            vst1q_f32(out + 4, rest);
+            colour += colourStep;
+        }
+    }
+    for (; out < end; out += 16) {
         const uint32x2_t bytes = vld1_lane_u32((const uint32_t *)bone, vld1_dup_u32((const uint32_t *)colour), 1);
         vst1q_f32(out, vcombine_f32(vreinterpret_f32_u32(bytes), vld1_f32(weight)));
         vst1q_f32(out + 4, vcombine_f32(vld1_f32(weight + 2), vld1_f32(uv2)));
@@ -2729,25 +2746,44 @@ static int bits_dead(int32_t bits)
     return gxm_dead_alpha(alpha);
 }
 
-/* The bands of a raster's texels with alpha above a dead level (sBands, sDeadBands), their count and share of the texture. */
-static const GxmSupportBand *dead_bands(int slot, int dead, int texW, int texH, uint32_t *count, float *area)
+/* The bands of a raster's texels with alpha above a dead level (sBands, sDeadBands), and their share of the texture; NULL when there is
+ * none. */
+static const GxmBandCuts *dead_bands(int slot, int dead, int texW, int texH, float *area)
 {
-    *count = dead == 0 ? sBandCount[slot] : 0u;
     *area = dead == 0 ? sBandArea[slot] : 0.0f;
-    if (dead == 0) return sBands[slot];
+    if (dead == 0) return &sBands[slot];
     if (dead == 255) return NULL;
     if (sDeadBands[slot] == NULL) sDeadBands[slot] = calloc(1, sizeof *sDeadBands[slot]);
     DeadBands *levels = sDeadBands[slot];
-    if (levels->band[dead] == NULL) {
+    if (levels->cuts[dead] == NULL) {
         /* The plane is a P8 texture whose palette entry i has alpha i. */
         static uint8_t identity[256 * 4];
         for (int i = 0; i < 256; i++) identity[i * 4 + 3] = (uint8_t)i;
-        levels->band[dead] = malloc((size_t)(texH + 1) * sizeof *levels->band[dead]);
-        levels->count[dead] = (uint16_t)gxm_alpha_bands(identity, alpha_plane(slot), 8, texW, texH, dead, levels->band[dead], &levels->area[dead]);
+        GxmBandCuts *cuts = calloc(1, sizeof *cuts + (size_t)(texH + 1) * 2u * sizeof *cuts->band);
+        GxmSupportBand *band = (GxmSupportBand *)(cuts + 1);
+        const int count = gxm_alpha_bands(identity, alpha_plane(slot), 8, texW, texH, dead, band, &levels->area[dead]);
+        if (count > 0) gxm_band_cuts(band, count, cuts);
+        levels->cuts[dead] = cuts;
     }
-    *count = levels->count[dead];
     *area = levels->area[dead];
-    return levels->band[dead];
+    return levels->cuts[dead]->cuts == 0 ? NULL : levels->cuts[dead];
+}
+
+/* A run's cells, its map and area known; box: its triangles' on a target of width by height pixels. */
+static void fit_strip(CellMap *m, const GxmBandCuts *cuts, float width, float height)
+{
+    m->bands = m->strips = 0;
+    if (cuts == NULL) return;
+    m->cells = cuts->band;
+    m->bands = cuts->count[0];
+    m->hull = &cuts->hull;
+    const int cut = gxm_band_cut(cuts, m->area);
+    m->strip = cuts->band + cuts->first[cut];
+    m->strips = cuts->count[cut];
+    if (m->box[0] >= 0.0f && m->box[1] >= 0.0f && m->box[2] <= width && m->box[3] <= height) return;
+    uint32_t first;
+    m->strips = gxm_bands_shown(m->map, m->growV, m->strip, m->strips, width, height, &first);
+    m->strip += first;
 }
 
 /* The sprites of d on its target, worked out once a frame. */
@@ -2781,11 +2817,12 @@ static void cut_sprites(Draw *d, int slot, int anyAlpha)
     }
     const int dead = anyAlpha ? 0 : bits_dead(largest);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
-    uint32_t bands;
     float area;
-    dead_bands(slot, dead, texW, texH, &bands, &area);
+    dead_bands(slot, dead, texW, texH, &area);
     if (covered * (1.0f - area) < CLIP_MIN_PIXELS) return;
     d->cutPixels = covered * area;
+    unsigned width, height;
+    target_size(d->pass, &width, &height);
     CellMap *maps = frame_alloc(sprites * sizeof *maps);
     uint8_t *runEnd = frame_alloc(sprites);
     int32_t lastAlpha = largest;
@@ -2797,7 +2834,7 @@ static void cut_sprites(Draw *d, int slot, int anyAlpha)
         gxm_sprite_box(&placed[s], m->box);
         if (alpha[s] != lastAlpha) lastAlpha = alpha[s], lastDead = bits_dead(lastAlpha);
         float share;
-        m->cells = dead_bands(slot, lastDead, texW, texH, &m->bands, &share);
+        fit_strip(m, dead_bands(slot, lastDead, texW, texH, &share), (float)width, (float)height);
         if (m->bands * 4u > QUAD_CORNERS) return;
         runEnd[s] = (uint8_t)(s * 2u + 2u);
     }
@@ -2847,9 +2884,8 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         }
     const int dead = anyAlpha ? 0 : bits_dead(largest);
     const int texW = (int)sceGxmTextureGetWidth(&d->texture), texH = (int)sceGxmTextureGetHeight(&d->texture);
-    uint32_t bands;
     float area;
-    dead_bands(slot, dead, texW, texH, &bands, &area);
+    dead_bands(slot, dead, texW, texH, &area);
     float screen[CUT_TRIANGLES * 3][2], uv[CUT_TRIANGLES * 3][2];
     uint16_t local[CUT_TRIANGLES][3];
     float covered = 0.0f, covers[CUT_TRIANGLES];
@@ -2901,7 +2937,7 @@ static void cut_to_cells(Draw *d, uint32_t texture, int pixelsW, int pixelsH, in
         vst1_f32(m->box, low);
         vst1_f32(m->box + 2, high);
         float share;
-        m->cells = dead_bands(slot, anyAlpha ? 0 : runLargest == largest ? dead : bits_dead(runLargest), texW, texH, &m->bands, &share);
+        fit_strip(m, dead_bands(slot, anyAlpha ? 0 : runLargest == largest ? dead : bits_dead(runLargest), texW, texH, &share), (float)pixelsW, (float)pixelsH);
         if (m->bands * 4u > QUAD_CORNERS) return;
         runEnd[runs++] = (uint8_t)end;
     }
@@ -3252,112 +3288,115 @@ static void geometry_to_clip(const Draw *d, float clip[4][4])
     }
 }
 
-/* A byte over 255, from a table: the beams' corners take 12,000 a frame in a busy fight, and a division is 14 cycles or more. */
-static float byte_share(uint8_t byte)
-{
-    static float share[256];
-    if (share[255] == 0.0f)
-        for (int i = 0; i < 256; i++) share[i] = (float)i / 255.0f;
-    return share[byte];
-}
+/* A mesh to be drawn straight across the screen: its vertices in clip space, those in front of the near plane at least once in index. */
+typedef struct {
+    ImVertex *vertex;
+    uint16_t *index;
+    uint32_t vertices, indices; /* 0: drawn as it is */
+} BentMesh;
 
-/* A vertex of d's geometry as the mesh program makes it (mesh_program_source), its colour times the material's. */
-static ImVertex mesh_corner(const Draw *d, const Geometry *g, const float clip[4][4], uint32_t v)
+/* The bucket's triangles over vertices of their own, each made once, into made; those cut by the near plane are taken as what is left of
+ * them. `first`: no triangle before it bends. Leaves made empty when none does. */
+static void bend_mesh(const Draw *d, const uint16_t *index, uint32_t corners, uint32_t first, const float clip[4][4], BentMesh *made)
 {
+    static uint16_t place[65536]; /* of a geometry's vertex among the mesh's own */
+    const uint16_t unmade = 0xffffu;
+    const Geometry *g = &sGeometry[d->geometry];
     const P4PktGeometry *h = g->head;
-    const float *p = g->positions + v * 3u, *uv = g->uv + v * 2u, *u = d->u;
-    ImVertex out = {.fog = 1.0f};
-    float colour[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    for (int c = 0; c < 4 && h->prelitBytes != 0; c++) colour[c] = byte_share(g->prelit[v * 4u + (uint32_t)c]);
-    for (int c = 0; c < 3 && h->prelitBytes == 0 && !geometry_lit(h); c++) colour[c] = 1.0f;
-    if (u[43] > 0.5f) /* MV_PRELIT_SCALE */
-        for (int c = 0; c < 3; c++) colour[c] = gxm_minf((float)((g->prelit[v * 4u + (uint32_t)c] * 255 + 64) >> 7), 255.0f) / 255.0f;
-    if (u[19] > 0.5f) {
-        float n[3] = {0.0f, 0.0f, 0.0f}, facing[2];
-        for (int i = 0; i < 3 && h->normalBytes != 0; i++)
-            for (int k = 0; k < 3; k++) n[i] += d->bones[i * 4 + k] * g->normals[v * 3u + (uint32_t)k];
-        const float unit = 1.0f / sqrtf(gxm_maxf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2], 1e-12f));
-        for (int l = 0; l < 2; l++) facing[l] = gxm_maxf(-(n[0] * u[20 + l * 8] + n[1] * u[21 + l * 8] + n[2] * u[22 + l * 8]) * unit, 0.0f);
-        for (int c = 0; c < 3; c++) colour[c] = gxm_minf(colour[c] + u[16 + c] + u[24 + c] * facing[0] + u[32 + c] * facing[1], 1.0f);
+    uint16_t which[GXM_GOURAUD_TRIANGLES * 3], *order = frame_alloc(corners * sizeof *order);
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < corners; k++) place[index[k]] = unmade;
+    for (uint32_t k = 0; k < corners; k++) {
+        uint16_t *at = &place[index[k]];
+        if (*at == unmade) {
+            which[count] = index[k];
+            *at = (uint16_t)count++;
+        }
+        order[k] = *at;
     }
-    for (int c = 0; c < 4; c++) {
-        out.pos[c] = clip[c][0] * p[0] + clip[c][1] * p[1] + clip[c][2] * p[2] + clip[c][3];
-        out.col[c] = colour[c] * u[36 + c];
+    const float plain = h->prelitBytes == 0 && !geometry_lit(h) ? 1.0f : 0.0f;
+    GxmGouraudMesh mesh = {g->positions, h->normalBytes != 0 ? g->normals : NULL, h->uvBytes != 0 ? g->uv : NULL, h->prelitBytes != 0 ? g->prelit : NULL,
+                           d->bones, d->u, {{0}}, {plain, plain, plain, 1.0f}};
+    memcpy(mesh.clip, clip, sizeof mesh.clip);
+    ImVertex *v = frame_alloc(count * sizeof *v);
+    float bend = 0.0f;
+    if (gxm_gouraud_corners(&mesh, which, count, v)) {
+        for (uint32_t k = first * 3u; k < corners && bend <= GXM_GOURAUD_BEND_MOST; k += 3u) /* one triangle is enough */
+            bend = gxm_gouraud_bend(&v[order[k]], &v[order[k + 1u]], &v[order[k + 2u]]);
+        if (bend > GXM_GOURAUD_BEND_MOST) *made = (BentMesh){v, order, count, corners};
+        return;
     }
-    if (h->uvBytes != 0)
-        for (int i = 0; i < 2; i++) out.uv[i] = u[52 + i] * uv[0] + u[54 + i] * uv[1] + u[56 + i];
-    return out;
+    ImVertex *out = frame_alloc(corners / 3u * GXM_GOURAUD_CORNERS * sizeof *out);
+    uint32_t kept = 0;
+    for (uint32_t k = 0; k < corners; k += 3u) {
+        const int left = gxm_gouraud_near(&v[order[k]], &v[order[k + 1u]], &v[order[k + 2u]], out + kept);
+        for (int c = 0; c < left && k >= first * 3u && bend <= GXM_GOURAUD_BEND_MOST; c += 3)
+            bend = gxm_gouraud_bend(out + kept + c, out + kept + c + 1, out + kept + c + 2);
+        kept += (uint32_t)left;
+    }
+    if (bend <= GXM_GOURAUD_BEND_MOST) return;
+    uint16_t *each = frame_alloc(kept * sizeof *each);
+    for (uint32_t k = 0; k < kept; k++) each[k] = (uint16_t)k;
+    *made = (BentMesh){out, each, kept, kept};
 }
 
 /* The triangles of a mesh whose colour in perspective parts from the GS's by more than GXM_GOURAUD_BEND_MOST levels, in clip space and cut at
- * the near plane; returns their corners, 0 for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
+ * the near plane; none for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
  * colour: another pass must not meet its depth again, as the CPU's may differ from the mesh program's in the last bit. The bucket's range of
- * colour, its box and then its triangles' depths (gxm_gouraud_may_bend) settle nearly every mesh before a vertex is lit. */
-static uint32_t bent_corners(const Draw *d, ImVertex **corners)
+ * colour, its box and then its triangles' depths (gxm_gouraud_may_bend) settle nearly every mesh that does not bend before a vertex is
+ * lit. */
+static BentMesh bent_corners(const Draw *d)
 {
+    BentMesh made = {NULL, NULL, 0, 0};
     const uint32_t triangles = d->indexCount / 3u;
-    if (d->blend == 0 || d->depthWrite || d->date || d->fog || d->dual || d->weights != 0 || d->u[58] > 0.0f || d->u[59] > 0.0f || d->fix != 1.0f ||
+    const float *u = d->u;
+    if (d->blend == 0 || d->depthWrite || d->date || d->fog || d->dual || d->weights != 0 || u[58] > 0.0f || u[59] > 0.0f || d->fix != 1.0f ||
         d->mask == SCE_GXM_COLOR_MASK_A || d->heapIndices || triangles > GXM_GOURAUD_TRIANGLES)
-        return 0;
-    const int black = d->u[36] == 0.0f && d->u[37] == 0.0f && d->u[38] == 0.0f;
-    const float recorded = sMeshBuckets[d->geometry][d->bucket].colourRange;
-    const float range = d->u[19] > 0.5f && !black ? 1.0f : d->u[43] > 0.5f ? gxm_minf(2.0f * recorded, 1.0f) : recorded;
-    if (range * 255.0f <= GXM_GOURAUD_BEND_MOST) return 0;
+        return made;
+    /* A channel's own factor: a faint mesh's alpha parts by little, however far its bytes do. */
+    const int lit = u[19] > 0.5f, doubled = u[43] > 0.5f;
+    const uint8_t *recorded = sMeshBuckets[d->geometry][d->bucket].colourRange;
+    float bright[2] = {0.0f, 0.0f}; /* the most of each light a vertex takes: its direction's length */
+    for (int l = 0; l < 2 && lit; l++) bright[l] = sqrtf(u[20 + l * 8] * u[20 + l * 8] + u[21 + l * 8] * u[21 + l * 8] + u[22 + l * 8] * u[22 + l * 8]);
+    GxmGouraudReach reach;
+    float range = 0.0f;
+    for (int c = 0; c < 4; c++) {
+        const float factor = u[36 + c];
+        reach.scale[c] = factor;
+        reach.step[c] = 0.0f;
+        if (c < 3 && doubled) /* MV_PRELIT_SCALE takes a byte's step to 1.99 times it and a level of rounding */
+            reach.scale[c] = 2.0f * factor, reach.step[c] = factor / 255.0f;
+        if (c < 3 && lit) reach.step[c] += factor * (fabsf(u[24 + c]) * bright[0] + fabsf(u[32 + c]) * bright[1]);
+        const float widest = (float)recorded[c] * reach.scale[c] / 255.0f + reach.step[c];
+        range = gxm_maxf(range, lit ? widest : gxm_minf(widest, factor));
+    }
+    if (range * 255.0f <= GXM_GOURAUD_BEND_MOST) return made;
     const float *box = sMeshBucketBox[d->geometry][d->bucket];
     float toward[16];
-    for (int k = 0; k < 16; k++) toward[k] = -d->u[k];
-    const float nearest = -gxm_box_farthest(box, box + 3, d->bones, toward), farthest = gxm_box_farthest(box, box + 3, d->bones, d->u);
-    if (nearest > 0.0f && range * 255.0f * gxm_gouraud_share(nearest, farthest) <= GXM_GOURAUD_BEND_MOST) return 0;
-    if (geometry_writes_depth(d)) return 0;
+    for (int k = 0; k < 16; k++) toward[k] = -u[k];
+    const float nearest = -gxm_box_farthest(box, box + 3, d->bones, toward), farthest = gxm_box_farthest(box, box + 3, d->bones, u);
+    if (nearest > 0.0f && range * 255.0f * gxm_gouraud_share(nearest, farthest) <= GXM_GOURAUD_BEND_MOST) return made;
+    if (geometry_writes_depth(d)) return made;
 
     const Geometry *g = &sGeometry[d->geometry];
     uint16_t index[GXM_GOURAUD_TRIANGLES * 3];
     memcpy(index, d->indices, triangles * 3u * sizeof *index);
     float clip[4][4];
     geometry_to_clip(d, clip);
-    float strongest = 0.0f; /* the material's factor on a channel */
-    for (int c = 0; c < 4; c++) strongest = gxm_maxf(strongest, d->u[36 + c]);
-    /* MV_PRELIT_SCALE takes a byte's step to 1.99 times it and a level of rounding */
-    const int doubled = d->u[43] > 0.5f;
-    const float widest = strongest * (doubled ? gxm_minf(range + 1.0f / 255.0f, 1.0f) : range);
     const float front[4] = {clip[2][0] + clip[3][0], clip[2][1] + clip[3][1], clip[2][2] + clip[3][2], clip[2][3] + clip[3][3]};
-    const uint8_t *own = g->head->prelitBytes != 0 && (d->u[19] <= 0.5f || black) ? g->prelit : NULL;
-    if (!gxm_gouraud_may_bend(index, triangles, g->positions, clip[3], front, widest, own, doubled ? 2.0f * strongest : strongest, doubled ? 1.0f / 255.0f : 0.0f)) return 0;
-    ImVertex *out = frame_alloc(triangles * GXM_GOURAUD_CORNERS * sizeof *out);
-    uint32_t count = 0;
-    float bend = 0.0f;
-    ImVertex known[16]; /* a quad's triangles share corners */
-    uint32_t held[16];
-    memset(held, 0xff, sizeof held);
-    for (uint32_t t = 0; t < triangles; t++) {
-        ImVertex v[3];
-        for (int k = 0; k < 3; k++) {
-            const uint32_t at = index[t * 3u + (uint32_t)k], place = at & 15u;
-            if (held[place] != at) known[place] = mesh_corner(d, g, clip, at), held[place] = at;
-            v[k] = known[place];
-        }
-        const int made = gxm_gouraud_near(&v[0], &v[1], &v[2], out + count);
-        for (int k = 0; k < made && bend <= GXM_GOURAUD_BEND_MOST; k += 3) /* one triangle is enough */
-            bend = gxm_maxf(bend, gxm_gouraud_bend(out + count + k, out + count + k + 1, out + count + k + 2));
-        count += (uint32_t)made;
-    }
-    if (bend <= GXM_GOURAUD_BEND_MOST) return 0;
-    *corners = out;
-    return count;
+    const int may = gxm_gouraud_may_bend(index, triangles, g->positions, clip[3], front, range, g->head->prelitBytes != 0 ? g->prelit : NULL, &reach);
+    if (may != 0) bend_mesh(d, index, triangles * 3u, (uint32_t)may - 1u, clip, &made);
+    return made;
 }
 
-/* Draws the mesh from corners already in clip space and in front of the eye, a triangle every three, straight across the screen (gouraud.h). */
-static void draw_projected(Draw *d, ImVertex *corners, uint32_t count)
+/* Draws the mesh from corners already in clip space and in front of the eye, straight across the screen (gouraud.h). */
+static void draw_projected(Draw *d, const BentMesh *mesh)
 {
-    uint16_t *order = frame_alloc(count * sizeof *order);
-    for (uint32_t k = 0; k < count; k++) {
-        gxm_gouraud_project(&corners[k]);
-        order[k] = (uint16_t)k;
-    }
-    d->vertices = corners;
-    d->indices = order;
-    d->vertexBytes = count * (uint32_t)sizeof *corners;
-    d->indexCount = count;
+    for (uint32_t k = 0; k < mesh->vertices; k++) gxm_gouraud_project(&mesh->vertex[k]);
+    d->vertices = mesh->vertex;
+    d->indices = mesh->index;
+    d->vertexBytes = mesh->vertices * (uint32_t)sizeof *mesh->vertex;
+    d->indexCount = mesh->indices;
     d->rays = d->projected = 1;
 }
 
@@ -3479,7 +3518,12 @@ static void cut_rays(Draw *d, int bent)
         for (int k = 0; k < shape->indices; k++) *order++ = (uint16_t)(base + shape->index[k]);
         base += (uint32_t)shape->points;
     }
-    if (bent) draw_projected(d, first, (uint32_t)(vertex - first));
+    if (bent) {
+        const uint32_t made = (uint32_t)(vertex - first);
+        const BentMesh mesh = {first, frame_alloc(made * sizeof *mesh.index), made, made};
+        for (uint32_t k = 0; k < made; k++) mesh.index[k] = (uint16_t)k;
+        draw_projected(d, &mesh);
+    }
 }
 
 /* Outside mapBox every fragment has the edge texel's alpha, 0: it leaves the colour as it is. */
@@ -3551,7 +3595,7 @@ static const GxmQuadShape *quad_shape(int slot, const GxmSupportBand *uv, int *l
     *later = 0;
     if (sBandCount[slot] == 0) return NULL;
     sQuadSteps--;
-    gxm_quad_shape(sBands[slot], sBandCount[slot], uv, &s->shape[s->count]);
+    gxm_quad_shape(sBands[slot].band, sBandCount[slot], uv, &s->shape[s->count]);
     return &s->shape[s->count++];
 }
 
@@ -3668,10 +3712,9 @@ static void alpha_reads(void)
         if (d->map) map_box(d);
         if (unread) drop_unseen(d);
         if (d->kind == MESH && d->seen == NULL) {
-            ImVertex *corners = NULL;
-            const uint32_t count = bent_corners(d, &corners);
-            if (unread) cut_rays(d, count != 0);
-            if (count != 0 && !d->rays && d->seen == NULL) draw_projected(d, corners, count);
+            const BentMesh bent = bent_corners(d);
+            if (unread) cut_rays(d, bent.indices != 0);
+            if (bent.indices != 0 && !d->rays && d->seen == NULL) draw_projected(d, &bent);
             if (unread && !d->rays && d->seen == NULL) cut_quad(d);
         }
         /* Cut once, then kept to its runs that keep a triangle when drop_unseen leaves some out (keep_seen_runs); an Im2D draw only
@@ -4111,11 +4154,11 @@ static void asset_free(int slot)
     free(sSupport[slot]);
     sSupport[slot] = NULL;
     sSupportCount[slot] = 0;
-    free(sBands[slot]);
-    sBands[slot] = NULL;
+    free(sBands[slot].band);
+    sBands[slot] = (GxmBandCuts){0};
     sBandCount[slot] = 0;
     if (sDeadBands[slot] != NULL)
-        for (int level = 0; level < 256; level++) free(sDeadBands[slot]->band[level]);
+        for (int level = 0; level < 256; level++) free(sDeadBands[slot]->cuts[level]);
     free(sDeadBands[slot]);
     sDeadBands[slot] = NULL;
     free(sAlphaPlane[slot]);
@@ -6096,15 +6139,8 @@ static float segment_reach(float x0, float y0, float x1, float y1)
 /* The box in pixels of the rectangle of UV that holds a run's cells, of which it has some. */
 static void run_cells_box(const CellMap *m, float box[4])
 {
-    float32x4_t least = vld1q_f32(&m->cells[0].u0), most = least;
-    for (uint32_t k = 1; k < m->bands; k++) {
-        const float32x4_t band = vld1q_f32(&m->cells[k].u0);
-        least = vminq_f32(least, band), most = vmaxq_f32(most, band);
-    }
-    GxmSupportBand uv;
-    vst1_f32(&uv.u0, vget_low_f32(least));
-    vst1_f32(&uv.u1, vget_high_f32(most));
-    const float u0 = uv.u0 - m->growU, u1 = uv.u1 + m->growU, v0 = uv.v0 - m->growV, v1 = uv.v1 + m->growV;
+    const GxmSupportBand *uv = m->hull;
+    const float u0 = uv->u0 - m->growU, u1 = uv->u1 + m->growU, v0 = uv->v0 - m->growV, v1 = uv->v1 + m->growV;
     for (int k = 0; k < 2; k++) {
         const float at = m->map[k * 3], u = m->map[k * 3 + 1], v = m->map[k * 3 + 2];
         box[k] = at + gxm_minf(u * u0, u * u1) + gxm_minf(v * v0, v * v1);
@@ -6674,7 +6710,7 @@ static int batches(const Draw *d)
 static uint32_t haze_corners(const Draw *d)
 {
     uint32_t corners = 0;
-    for (uint32_t g = 0; g < d->cellRuns; g++) corners += d->cellMaps[g].bands == 0 ? 0u : (d->cellMaps[g].bands + 1u) * 4u;
+    for (uint32_t g = 0; g < d->cellRuns; g++) corners += d->cellMaps[g].strips == 0 ? 0u : (d->cellMaps[g].strips + 1u) * 4u;
     return corners;
 }
 
@@ -6690,15 +6726,15 @@ static void haze_cells(const Draw *d, ImVertex *corner)
     for (uint32_t g = 0; g < d->cellRuns; g++) {
         const ImVertex *a = &vertices[d->indices[g == 0 ? 0u : d->cellRunEnd[g - 1] * 3u]];
         const CellMap *m = &d->cellMaps[g];
-        if (m->bands == 0) continue;
-        const GxmSupportBand *end = m->cells + m->bands;
+        if (m->strips == 0) continue;
+        const GxmSupportBand *end = m->strip + m->strips;
         const GxmCellClip clip = gxm_cell_clip(m->map, (float)width * 0.5f, (float)height * 0.5f);
         const float32x2_t zw = vld1_f32(a->pos + 2);
         const float32x4_t colour = vld1q_f32(a->col);
         float32x4_t u, v;
-        GxmStrip strip = gxm_strip_open(m->cells, m->growU, m->growV, texH, &u, &v);
+        GxmStrip strip = gxm_strip_open(m->strip, m->growU, m->growV, texH, &u, &v);
         corner = write_corners(corner, &clip, u, v, zw, colour);
-        for (const GxmSupportBand *band = m->cells + 1; band < end; band++) {
+        for (const GxmSupportBand *band = m->strip + 1; band < end; band++) {
             gxm_strip_between(&strip, band, &u, &v);
             corner = write_corners(corner, &clip, u, v, zw, colour);
         }
