@@ -270,7 +270,7 @@ static void random_full(void)
  * lies clear of a side is, and the bounds on clip x, y and w hold every point, a box's no looser than its corners. */
 static void bounds_hold(void)
 {
-    unsigned out[2] = {0, 0}, clear[2] = {0, 0};
+    unsigned out[2] = {0, 0}, clear[2] = {0, 0}, ahead = 0;
     for (int round = 0; round < 60000; round++) {
         float clip[16], palette[3 * 12], box[6];
         for (int k = 0; k < 16; k++) clip[k] = random_in(-1.0f, 1.0f);
@@ -280,9 +280,13 @@ static void bounds_hold(void)
         const int skinned = round & 1;
         GxmBoneSphere sphere[3];
         for (int b = 0; b < 3; b++) sphere[b] = (GxmBoneSphere){{random_in(-2.0f, 2.0f), random_in(-2.0f, 2.0f), random_in(-2.0f, 2.0f)}, random_in(0.0f, 1.0f), (uint32_t)b};
-        const GxmBucketBones skin = {sphere, NULL, 3, random_in(0.5f, 1.0f), random_in(1.0f, 1.5f), 3};
+        float around[3][6]; /* a bone's box: what its sphere is around */
+        for (int b = 0; b < 3; b++)
+            for (int k = 0; k < 3; k++) around[b][k] = sphere[b].centre[k] - sphere[b].radius, around[b][k + 3] = sphere[b].centre[k] + sphere[b].radius;
+        const GxmBucketBones skin = {sphere, around, 3, random_in(0.5f, 1.0f), random_in(1.0f, 1.5f), 3};
         float least[4], most[4];
         double low[3] = {INFINITY, INFINITY, INFINITY}, high[3] = {-INFINITY, -INFINITY, -INFINITY}, side[4] = {INFINITY, INFINITY, INFINITY, INFINITY};
+        double ndc[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
         for (int i = 0; i < (skinned ? 60 : 8); i++) {
             double world[3] = {0, 0, 0};
             const double sum = skinned ? (i & 1 ? skin.weightMin : skin.weightMax) : 1.0;
@@ -310,6 +314,7 @@ static void bounds_hold(void)
                 at[a] = row[0] * world[0] + row[1] * world[1] + row[2] * world[2] + row[3];
                 low[a] = fmin(low[a], at[a]), high[a] = fmax(high[a], at[a]);
             }
+            for (int a = 0; a < 2; a++) ndc[a] = fmin(ndc[a], at[a] / at[2]), ndc[a + 2] = fmax(ndc[a + 2], at[a] / at[2]);
             side[0] = fmin(side[0], at[0] - at[2]), side[1] = fmin(side[1], -at[0] - at[2]);
             side[2] = fmin(side[2], at[1] - at[2]), side[3] = fmin(side[3], -at[1] - at[2]);
         }
@@ -318,14 +323,22 @@ static void bounds_hold(void)
         if (farthest <= 0.0) assert(!outside);
         if (!skinned && farthest > 0.01) assert(outside);
         out[skinned] += outside != 0, clear[skinned] += farthest > 0.0;
-        if (skinned) gxm_spheres_ends(&skin, palette, clip, least, most);
-        else gxm_box_ends(box, box + 3, palette, clip, least, most);
+        if (skinned) {
+            float view[4];
+            if (!gxm_skin_seen(&skin, palette, clip, view)) continue;
+            ahead++;
+            assert(low[2] > 0.0 && "skin_seen");
+            for (int a = 0; a < 2; a++) assert(view[a] <= ndc[a] + 1e-4 && view[a + 2] >= ndc[a + 2] - 1e-4 && "skin_seen");
+            continue;
+        }
+        gxm_box_ends(box, box + 3, palette, clip, least, most);
         for (int a = 0; a < 3; a++) {
             const double loose = skinned ? 0.0 : 1e-4;
             assert(least[a] <= low[a] + loose && most[a] >= high[a] - loose);
             if (!skinned) assert(least[a] >= low[a] - loose && most[a] <= high[a] + loose);
         }
     }
+    assert(ahead > 1000);
     assert(out[0] > 1000 && out[1] > 1000 && out[1] * 2 > clear[1]);
     const float one[16] = {1, 2, 3}, other[16] = {1, 2, 3, [15] = 1};
     assert(gxm_same_clip(one, one) && !gxm_same_clip(one, other));

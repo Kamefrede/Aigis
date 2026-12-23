@@ -313,6 +313,7 @@ class Geometry:
         self.buckets = None
         self.bucket_alphas = {}
         self.bone_bounds = {}  # bone_bounds per bucket, None for every vertex
+        self.bone_halves = {}      # material -> per bone the half sides of its box, None for a bone that holds no vertex (cover.h GxmBoneSphere.half)
         self.fog_bends = {}
         self.pairs = {}  # split_pair's classes and facts
         self.uvs = self.positions + positionBytes + normalBytes if uvBytes else None
@@ -1014,6 +1015,7 @@ def bone_bounds(g, material=None):
         centre = [0.5 * (lo[b][c] + hi[b][c]) for c in range(3)]
         half = [0.5 * (hi[b][c] - lo[b][c]) for c in range(3)]
         spheres.append((centre, math.sqrt(sum(h * h for h in half)) + 1e-5 * sum(abs(centre[c]) + half[c] for c in range(3))))
+    g.bone_halves[material] = [[0.5 * (h - l) + 1e-5 * (abs(l) + abs(h)) for l, h in zip(lo[b], hi[b])] if lo[b][0] <= hi[b][0] else None for b in range(n)]
     g.bone_bounds[material] = (spheres, wmin, wmax, slots)
     return g.bone_bounds[material]
 
@@ -1042,26 +1044,25 @@ def mesh_box(g, bones, clip, size, material=None):
     if wmin < 0.0:
         return full_box(size)
     rows = (clip[0], clip[1], clip[3])
-    lo, hi = [math.inf] * 3, [-math.inf] * 3
-    for sphere, m in zip(spheres, bones):
+    box = None
+    for sphere, half, m in zip(spheres, g.bone_halves[material], bones):
         if sphere is None:
             continue
         m = m or [[0.0] * 4] * 3
-        (cx, cy, cz), r = sphere
+        cx, cy, cz = sphere[0]
         world = [m[k][0] * cx + m[k][1] * cy + m[k][2] * cz + m[k][3] for k in range(3)]
-        for a, c in enumerate(rows):
+        ends = []
+        for c in rows:
             centre = c[0] * world[0] + c[1] * world[1] + c[2] * world[2] + c[3]
-            length = math.sqrt(sum((c[0] * m[0][col] + c[1] * m[1][col] + c[2] * m[2][col]) ** 2 for col in range(3)))
-            lo[a], hi[a] = min(lo[a], centre - r * length), max(hi[a], centre + r * length)
-    if lo[0] > hi[0]:
-        return (0, 0, 0, 0)
-    x = []
-    for a in range(3):
-        t = rows[a][3]
-        v = [s * e + (1.0 - s) * t for s in (wmin, wmax) for e in (lo[a], hi[a])]
-        slack = 1e-5 * (abs(min(v)) + abs(max(v)))
-        x.append((min(v) - slack, max(v) + slack))
-    return clip_box(x[0], x[1], x[2], size)
+            reach = sum(abs(c[0] * m[0][col] + c[1] * m[1][col] + c[2] * m[2][col]) * half[col] for col in range(3))
+            v = [s * e + (1.0 - s) * c[3] for s in (wmin, wmax) for e in (centre - reach, centre + reach)]
+            slack = 1e-5 * (abs(min(v)) + abs(max(v)))
+            ends.append((min(v) - slack, max(v) + slack))
+        if not ends[2][0] > 1e-6:
+            return full_box(size)
+        own = clip_box(*ends, size)
+        box = own if box is None else (min(box[0], own[0]), min(box[1], own[1]), max(box[2], own[2]), max(box[3], own[3]))
+    return (0, 0, 0, 0) if box is None or box[2] <= box[0] or box[3] <= box[1] else box
 
 
 def mesh_reach(g, bones, clip, size, material):
@@ -2258,6 +2259,27 @@ def quad_rewrites(d, size, box):
     return True
 
 
+def overlap(a, b):
+    return max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+
+
+def known_alphas(cap):
+    """gxm.c known_alphas: what each DATE run's draws know of the alpha before the run: Draw.alpha_stain, the box outside which every pixel of the
+    run's box holds alpha 1 (empty: all do), None when that is not known, or not of enough pixels to be worth a draw (full_parts)."""
+    state = {}  # target -> [full, stain, the stain of the run going on, or False]
+    for n, d in enumerate(cap.draws):
+        full, stain, run = state.get(d.target, (None, None, False))
+        d.alpha_stain = None
+        if d.date and run is False:
+            box = run_box(cap, n)
+            run = (stain or (0, 0, 0, 0)) if box is not None and full_parts(full, stain, box)[0] else None
+        elif not d.date:
+            run = False
+        if d.date:
+            d.alpha_stain = run
+        state[d.target] = full_after(cap, d, full, stain) + (run,)
+
+
 def alpha_reads(cap):
     """gxm.c alpha_reads: walking each target backwards from its end (a camera-texture target's alpha still to be read whole, the frame's not), the pixel box
     whose alpha some later draw reads before a rewrite: a colour clear, two corner triangles missing opposite corners on one diagonal, or
@@ -2265,6 +2287,7 @@ def alpha_reads(cap):
     blended by Ad other than a stamp's layer, reads its box; a mesh draw blended by Ad the whole target. A draw
     writing alpha alone that no stamp's layer reads gets it as tile boxes (alpha_read, reads_add); a stamp's layer learns whether it is empty (alpha_rewritten):
     a cut layer then leaves out its alpha redraw."""
+    known_alphas(cap)
     ahead = {t: [(0, 0) + size, {}, [], reads_add([], (0, 0) + size)] if t != 0 else [(0, 0, 0, 0), {}, [], []] for t, size in cap.targets.items()}
     for n in range(len(cap.draws) - 1, -1, -1):
         d = cap.draws[n]
@@ -2317,7 +2340,10 @@ def alpha_reads(cap):
         if d.date and d.seen == []:
             continue
         if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp):
-            a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
+            box = d.box if not d.date or d.alpha_stain is None else overlap(d.box, d.alpha_stain)
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            a[0], a[3] = box_union(a[0], box), reads_add(a[3], box)
         elif d.blend in (5, 6, 7) and not d.after_stamp:
             a[0], a[3] = (0, 0, w, h), reads_add(a[3], (0, 0, w, h))
         else:
@@ -3344,7 +3370,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if d.date:
             if not seeded[d.target]:
                 seed = seed_draw(cap, d.target, n if as_of == "main" else None)
-                parts, rest = full_parts(*full_before(cap, n), seed.box) if as_of == "main" and not bench and seed.triangles else ([], seed.box)
+                parts, rest = full_parts(seed.box, d.alpha_stain, seed.box, 0) if as_of == "main" and not bench and seed.triangles and d.alpha_stain is not None else ([], seed.box)
                 if parts:
                     known = with_triangles(seed, [t for b in parts for t in box_triangles(b, 0.5)])
                     known.indices, known.vertices = 6 * len(parts), 4 * len(parts)
@@ -3500,24 +3526,23 @@ def main_blend(d):
     return d.recorded_blend
 
 
-def full_before(cap, n):
-    """gxm.c full_before: the box of draw n's target whose alpha is 1 at every pixel before draw n, or None, but those of a
-    second box, None when there is none."""
-    target, full, stain = cap.draws[n].target, None, None
-    for d in cap.draws[:n]:
-        if d.target != target or not (d.mask_all or d.mask_alpha):
-            continue
-        if d.kind == CLEAR or d.dual or d.extra is not None or not d.alpha_min >= 1.0:
-            if full is not None:
-                reach = d.reach(cap.targets[target])
-                if reach[2] > reach[0] and reach[3] > reach[1]:
-                    stain = reach if stain is None else (min(stain[0], reach[0]), min(stain[1], reach[1]), max(stain[2], reach[2]), max(stain[3], reach[3]))
-            continue
-        rect = rect_pixels(d, cap.targets[target])
-        if rect is not None and stain is not None and full_holds(rect, stain):
-            stain = None
-        if rect is not None and (full is None or (rect[2] - rect[0]) * (rect[3] - rect[1]) >= (full[2] - full[0]) * (full[3] - full[1])):
-            full = rect
+def full_after(cap, d, full, stain):
+    """cover.h gxm_full_after: the box of draw d's target whose alpha is 1 at every pixel, or None, but those of a second box, None when there is
+    none, from what they were before it."""
+    size = cap.targets[d.target]
+    if not (d.mask_all or d.mask_alpha):
+        return full, stain
+    if d.kind == CLEAR or d.dual or d.extra is not None or not d.alpha_min >= 1.0:
+        if full is not None:
+            reach = d.box if d.date else d.reach(size)
+            if reach[2] > reach[0] and reach[3] > reach[1]:
+                stain = reach if stain is None else (min(stain[0], reach[0]), min(stain[1], reach[1]), max(stain[2], reach[2]), max(stain[3], reach[3]))
+        return full, stain
+    rect = rect_pixels(d, size)
+    if rect is not None and stain is not None and full_holds(rect, stain):
+        stain = None
+    if rect is not None and (full is None or (rect[2] - rect[0]) * (rect[3] - rect[1]) >= (full[2] - full[0]) * (full[3] - full[1])):
+        full = rect
     return full, stain
 
 
@@ -3526,7 +3551,7 @@ def full_holds(full, box):
     return full is not None and box[0] >= full[0] and box[1] >= full[1] and box[2] <= full[2] and box[3] <= full[3]
 
 
-def full_parts(full, stain, box):
+def full_parts(full, stain, box, least=SEED_PART_PIXELS):
     """cover.h gxm_full_parts: (the boxes of the seed's box that hold alpha 1, the box of its other pixels or None)."""
     if not full_holds(full, box):
         return [], box
@@ -3535,7 +3560,20 @@ def full_parts(full, stain, box):
         return [box], None
     around = ((box[0], box[1], box[2], rest[1]), (box[0], rest[3], box[2], box[3]), (box[0], rest[1], rest[0], rest[3]), (rest[2], rest[1], box[2], rest[3]))
     parts = [b for b in around if b[2] > b[0] and b[3] > b[1]]
-    return (parts, rest) if sum((b[2] - b[0]) * (b[3] - b[1]) for b in parts) >= SEED_PART_PIXELS else ([], box)
+    return (parts, rest) if sum((b[2] - b[0]) * (b[3] - b[1]) for b in parts) >= least else ([], box)
+
+
+def run_box(cap, first):
+    """gxm.c run_box: the union of the boxes of the DATE run draw `first` starts, None when it holds no pixel."""
+    boxes = []
+    for e in cap.draws[first:]:
+        if e.target != cap.draws[first].target or (e.date and e.seen == []):
+            continue
+        if not e.date:
+            break
+        if e.box[2] > e.box[0] and e.box[3] > e.box[1]:
+            boxes.append(e.box)
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else None
 
 
 def seed_draw(cap, target, first=None):
@@ -3544,19 +3582,11 @@ def seed_draw(cap, target, first=None):
     d = Draw(SEED, target)
     d.triangles = quad_triangles(cap.targets[target], 0.5)
     if first is not None:
-        boxes = []
-        for e in cap.draws[first:]:
-            if e.target != target or (e.date and e.seen == []):
-                continue
-            if not e.date:
-                break
-            if e.box[2] > e.box[0] and e.box[3] > e.box[1]:
-                boxes.append(e.box)
-        if not boxes:
+        box = run_box(cap, first)
+        if box is None:
             d.triangles = []
             return d
-        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
-        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        x0, y0, x1, y1 = box
         d.triangles = [(x0, y0, 0.5, x1, y0, 0.5, x0, y1, 0.5), (x1, y0, 0.5, x0, y1, 0.5, x1, y1, 0.5)]
         d.box = (x0, y0, x1, y1)
     d.indices = d.vertices = 4

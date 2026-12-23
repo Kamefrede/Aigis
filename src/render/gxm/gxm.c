@@ -1424,6 +1424,8 @@ typedef struct {
     float fix;           /* the fragment colour's factor: GS ALPHA FIX / 128 when C = FIX, else 1 */
     uint16_t box[4];     /* DATE, a mesh on a target whose edge is clear, and an Im draw blended by Ad (reads_dest_alpha): x0, y0, x1, y1 (ends exclusive), pixels of its target
                           * holding every fragment it can draw */
+    uint16_t alphaStain[4]; /* DATE, alphaKnown: every pixel of its run's box outside this one holds alpha 1 before the run (known_alphas) */
+    uint8_t alphaKnown;
     uint8_t textureOpaque; /* every texel alpha the texture can give is 1 (or no texture) */
     float alphaMin;        /* the smallest alpha a fragment of the draw can have (the texel's times the vertex colour's), -1 unknown */
     uint8_t clip;          /* enum Clip */
@@ -2330,13 +2332,10 @@ static void clip_box(Draw *d, const float x[2], const float y[2], const float w[
 }
 
 /* A mesh draw's box. The vertex program puts a vertex at clip row . (sum of w_k B_k g, 1) for its bones' palette rows B_k and geometry-space
- * position g: with s the weight sum and x_k = row . (B_k g, 1), that is s * (a mix of the x_k with weights w_k / s) + (1 - s) * t, t the
- * row's constant. Bone k's g lie in its sphere, so x_k lies within the row through B_k of the sphere's centre, give or take the radius
- * times the length of the row's linear part through B_k; the mix lies within the bones' extremes, and the whole is bilinear in s and the
- * mix, so its extremes are at the corners of the weight sums' range. */
+ * position g: with s the weight sum and x_k = row . (B_k g, 1), that is a mix, with weights w_k / s, of s * x_k + (1 - s) * t, t the row's
+ * constant. Bone k's g lie in its box (gxm_skin_seen). */
 static void mesh_box(Draw *d, const GxmBucketBones *b)
 {
-    float least[4], most[4];
     if (b->weightMin < 0.0f) {
         full_box(d);
         return;
@@ -2345,8 +2344,12 @@ static void mesh_box(Draw *d, const GxmBucketBones *b)
         memset(d->box, 0, sizeof d->box);
         return;
     }
-    gxm_spheres_ends(b, d->bones, d->u, least, most);
-    clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
+    float seen[4];
+    if (!gxm_skin_seen(b, d->bones, d->u, seen)) {
+        full_box(d);
+        return;
+    }
+    clip_box(d, (const float[2]){seen[0], seen[2]}, (const float[2]){seen[1], seen[3]}, (const float[2]){1.0f, 1.0f});
 }
 
 /* Cuts a rigid mesh draw's box to its bucket's own: its geometry's one sphere reaches far past a long flat mesh (the October arena's
@@ -3096,12 +3099,21 @@ static void alpha_ahead(AlphaAhead *a, const Draw *d)
         a->corners = 0;
         a->rects.count = 0;
     }
-    /* A DATE draw reads the alpha over its box (its run's stencil seed, or the native read in its fragments), and so does an Im draw
+    /* A DATE draw reads the alpha over its box where it is not known (its run's stencil seed), and so does an Im draw over its own when
      * blended by Ad, other than a stamp's layer (im_box); a mesh draw blended by Ad wherever it lands. */
     if (d->date && wholly_unseen(d)) return;
     const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
     if (!readsBox && !reads_dest_alpha(d)) return;
     const uint16_t *read = readsBox ? d->box : whole;
+    uint16_t stained[4];
+    if (d->date && d->alphaKnown) {
+        for (int k = 0; k < 2; k++) {
+            stained[k] = d->alphaStain[k] > d->box[k] ? d->alphaStain[k] : d->box[k];
+            stained[k + 2] = d->alphaStain[k + 2] < d->box[k + 2] ? d->alphaStain[k + 2] : d->box[k + 2];
+        }
+        if (stained[2] <= stained[0] || stained[3] <= stained[1]) return;
+        read = stained;
+    }
     box_union(a->read, read);
     gxm_reads_add(&a->reads, read);
     a->corners = 0;
@@ -3670,6 +3682,68 @@ static void cut_quad(Draw *d)
     d->quadCut = 1;
 }
 
+/* A box that holds every fragment of a draw: a mesh's from its bucket's bounds. */
+static void reach_box(Draw *d)
+{
+    if (d->kind == CLEAR) {
+        full_box(d);
+    } else if (d->kind != MESH) {
+        im_box(d);
+    } else if (d->weights != 0) {
+        mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
+    } else {
+        const float *b = sMeshBucketBox[d->geometry][d->bucket];
+        float least[4], most[4];
+        gxm_box_ends(b, b + 3, d->bones, d->u, least, most);
+        clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
+    }
+}
+
+/* The pixels the shader leaves the seed that pay for a second draw: 3.7 ns each against 0.06 ms (gpu-model.py). */
+#define SEED_PART_PIXELS 16384u
+
+static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4]);
+
+/* What each DATE run knows of the alpha before it: alphaKnown when every pixel of its box holds alpha 1 but those of alphaStain (gxm_full_after), and
+ * they are enough to pay for their own seed draw. The run then reads the stain's pixels alone, which is all the alpha kept for it (alpha_ahead).
+ * It walks every draw rather than those draw_pass issues one by one, so a draw joined to another or drawn with the haze counts. A two-texture
+ * draw writes its second texture's alpha, which its alphaMin does not bound. */
+static void known_alphas(void)
+{
+    static struct {
+        uint16_t full[4], stain[4];
+        const Draw *run; /* the first draw of the DATE run going on, or NULL */
+    } before[MAX_PASSES];
+    unsigned end = sDrawCount;
+    while (end > 0 && !sDraws[end - 1].date) end--;
+    memset(before, 0, sizeof before);
+    for (unsigned i = 0; i < end; i++) {
+        Draw *d = &sDraws[i];
+        if (d->pass >= MAX_PASSES) continue;
+        uint16_t *full = before[d->pass].full, *stain = before[d->pass].stain;
+        const Draw *run = d->date ? before[d->pass].run : NULL;
+        if (run != NULL) {
+            d->alphaKnown = run->alphaKnown;
+            memcpy(d->alphaStain, run->alphaStain, sizeof d->alphaStain);
+        } else if (d->date) {
+            uint16_t box[4], part[4][4], rest[4];
+            run_box(i, d->pass, 0, box);
+            run = d;
+            d->alphaKnown = box[2] > box[0] && box[3] > box[1] && gxm_full_parts(full, stain, box, SEED_PART_PIXELS, part, rest) != 0;
+            memcpy(d->alphaStain, stain, sizeof d->alphaStain);
+        }
+        before[d->pass].run = run;
+        if (!(d->mask & SCE_GXM_COLOR_MASK_A)) continue;
+        const float least = d->kind == CLEAR || d->dual != DUAL_NONE ? -1.0f : d->alphaMin;
+        uint16_t rect[4];
+        if (!(least >= 1.0f)) {
+            if (full[2] <= full[0]) continue;
+            if (!d->date) reach_box(d);
+        }
+        gxm_full_after(full, stain, least, least >= 1.0f && rect_pixels(d, rect) ? rect : NULL, d->box);
+    }
+}
+
 /* Walking each pass backwards from its end, where a camera-texture target's alpha is still to be read whole and the frame's is not (the next
  * frame reads its colour alone: FRAME_FORMAT): each draw writing alpha alone that no stamp's layer reads (alphaAlone) learns the pixels where its alpha is read before a rewrite (alphaRead), and is drawn only there; each
  * stamp's layer whether no later draw reads its alpha before a rewrite (alphaRewritten), when a cut layer leaves out its alpha redraw and
@@ -3680,6 +3754,7 @@ static void alpha_reads(void)
 {
     static AlphaAhead ahead[MAX_PASSES];
     find_depth_geometries();
+    known_alphas();
     sQuadSteps = sLive ? QUAD_STEPS : UINT32_MAX; /* a capture's one reading takes them all */
     for (unsigned p = 0; p < MAX_PASSES; p++) {
         unsigned width, height;
@@ -5750,41 +5825,6 @@ static void run_box(unsigned first, unsigned pass, unsigned skip, uint16_t box[4
     }
 }
 
-/* A box that holds every fragment of a draw: a mesh's from its bucket's bounds. */
-static void reach_box(Draw *d)
-{
-    if (d->kind == CLEAR) {
-        full_box(d);
-    } else if (d->kind != MESH) {
-        im_box(d);
-    } else if (d->weights != 0) {
-        mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
-    } else {
-        const float *b = sMeshBucketBox[d->geometry][d->bucket];
-        float least[4], most[4];
-        gxm_box_ends(b, b + 3, d->bones, d->u, least, most);
-        clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
-    }
-}
-
-/* The box of the pass's target whose alpha is 1 at every pixel outside stain before draw `end` (gxm_full_after), from what it was before draw `*from`. It
- * walks every draw of the pass rather than those draw_pass issues one by one, so a draw joined to another or drawn with the haze counts. A
- * two-texture draw writes its second texture's alpha, which its alphaMin does not bound. */
-static void full_before(unsigned end, unsigned pass, unsigned *from, uint16_t full[4], uint16_t stain[4])
-{
-    for (; *from < end; ++*from) {
-        Draw *d = &sDraws[*from];
-        if (d->pass != pass || !(d->mask & SCE_GXM_COLOR_MASK_A)) continue;
-        const float least = d->kind == CLEAR || d->dual != DUAL_NONE ? -1.0f : d->alphaMin;
-        uint16_t rect[4];
-        if (!(least >= 1.0f)) {
-            if (full[2] <= full[0]) continue;
-            reach_box(d);
-        }
-        gxm_full_after(full, stain, least, least >= 1.0f && rect_pixels(d, rect) ? rect : NULL, d->box);
-    }
-}
-
 /* Stencil quads over boxes of the pass's target, stencil always replaced by `ref`, but for the bits `keep`; ref stays the reference: the DATE seed (ref > 0), where
  * the seed program keeps only fragments whose live alpha has GS bit 7; or, with the fragment program disabled, so the ISP alone, a seed
  * where every pixel's has (`whole`) or a reset to 0. A disabled draw binds a program that keeps every fragment: Vita3K runs the bound one with
@@ -5820,9 +5860,6 @@ static void stencil_quad(const uint16_t box[4], unsigned pass, unsigned ref, int
     memcpy(one[0], box, sizeof one[0]);
     stencil_quads((const uint16_t (*)[4])one, 1, pass, ref, 0, whole, used);
 }
-
-/* The pixels the shader leaves the seed that pay for a second draw: 3.7 ns each against 0.06 ms (gpu-model.py). */
-#define SEED_PART_PIXELS 16384u
 
 /* A stencil value no earlier DATE run or clipped pair of the scene used, from *ref, the last one taken. Past 255 the whole target goes
  * back to the background value, 0, and the values start again. */
@@ -7301,8 +7338,6 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
     unsigned restoreFrom = ~0u; /* the first of the run of cut draws whose alpha restore_alpha writes again after its last */
     int seeded = 0;
     unsigned stencilRef = 0; /* the stencil value the scene took last (next_stencil_ref) */
-    unsigned fullFrom = 0;     /* the draw full_before goes on from, and its boxes before it */
-    uint16_t full[4] = {0, 0, 0, 0}, stain[4] = {0, 0, 0, 0};
     unsigned clippedLayer = 0; /* the layer after the stamp cut last: cut with it (draw 0, the frame clear, is never one) */
     /* alpha_reads holds when every draw is drawn: a variant that leaves one out may leave out a draw that rewrites or reads alpha */
     const int everyDraw = skip == 0 && sSkipBlend == 0 && sSkipKind == 0 && sOv.only == ~0u && sLimit == ~0u;
@@ -7378,8 +7413,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                  * the box) holds no earlier value equal to it, so it fails as on the GS. The scene starts at the background stencil, 0. */
                 uint16_t box[4], part[4][4], rest[4];
                 run_box(i, pass, skip, box);
-                full_before(i, pass, &fullFrom, full, stain);
-                const uint32_t parts = everyDraw && !bench_draws_differ() ? gxm_full_parts(full, stain, box, SEED_PART_PIXELS, part, rest) : 0;
+                const uint32_t parts = everyDraw && !bench_draws_differ() && d->alphaKnown ? gxm_full_parts(box, d->alphaStain, box, 0, part, rest) : 0;
                 const unsigned ref = next_stencil_ref(pass, &stencilRef, &used);
                 if (parts != 0) stencil_quads((const uint16_t (*)[4])part, parts, pass, ref, 0, 1, &used);
                 stencil_quad(parts != 0 ? rest : box, pass, ref, 0, &used);
@@ -7421,7 +7455,7 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 bench_issue(d, &sImProg, idx);
                 continue;
             }
-            if (d->alphaAlone && everyDraw) {
+            if (d->alphaAlone && everyDraw && dateRoute == DATE_STENCIL) { /* the native read takes the alpha over the whole of its boxes */
                 if (d->alphaReads == 0) continue;
                 /* The region clip works in whole tiles, as the boxes are: no rounding of their edges can drop a pixel they hold (Vita3K
                  * rounds an inclusive end on a tile edge down to the tile before). Where two boxes meet, the same alpha is written twice. */

@@ -375,6 +375,13 @@ static inline GxmLanes gxm_lanes_root(GxmLanes a)
     r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(some, r), r));
     return vmulq_f32(some, r);
 }
+/* 1 / a (a above 0), by the CPU's estimate and two of its steps: within 1e-6 of it. */
+static inline GxmLanes gxm_lanes_inverse(GxmLanes a)
+{
+    float32x4_t r = vrecpeq_f32(a);
+    r = vmulq_f32(r, vrecpsq_f32(a, r));
+    return vmulq_f32(r, vrecpsq_f32(a, r));
+}
 /* By the bits of b - a as an integer, below 0 for a negative float alone (a NaN of NEON's is positive): GCC makes a float compare of vectors four of the VFP's. */
 static inline int gxm_lanes_any_above(GxmLanes a, GxmLanes b)
 {
@@ -402,6 +409,7 @@ static inline GxmLanes gxm_lanes_max(GxmLanes a, GxmLanes b) { return (GxmLanes)
 static inline GxmLanes gxm_lanes_abs(GxmLanes a) { return (GxmLanes){fabsf(a[0]), fabsf(a[1]), fabsf(a[2]), fabsf(a[3])}; }
 #define GXM_LANES_AT(a, k) gxm_lanes_all((a)[k])
 static inline GxmLanes gxm_lanes_root(GxmLanes a) { return (GxmLanes){sqrtf(a[0]), sqrtf(a[1]), sqrtf(a[2]), sqrtf(a[3])}; }
+static inline GxmLanes gxm_lanes_inverse(GxmLanes a) { return gxm_lanes_all(1.0f) / a; }
 static inline int gxm_lanes_any_above(GxmLanes a, GxmLanes b) { return a[0] > b[0] || a[1] > b[1] || a[2] > b[2] || a[3] > b[3]; }
 static inline void gxm_lanes_turn(GxmLanes row[4])
 {
@@ -599,7 +607,7 @@ typedef struct {
 } GxmBoneSphere;
 typedef struct {
     GxmBoneSphere *sphere;
-    float (*box)[6]; /* what sphere i is around (lo, hi), in the block sphere heads: gxm_bones_union's input */
+    float (*box)[6]; /* what sphere i is around (lo, hi), in the block sphere heads */
     uint32_t count;
     float weightMin, weightMax;
     uint32_t weights;
@@ -792,24 +800,40 @@ static inline int gxm_spheres_outside(const GxmBucketBones *b, const float *pale
     return 1;
 }
 
-/* The least and the most of clip x, y and w over the bucket's vertices, skinned and seen as in gxm_spheres_outside, of weights 0 or more and
- * at least one sphere: the whole is bilinear in the weight sum and in the mix of the bones' extremes, so its own lie at the ends of both. */
-static inline void gxm_spheres_ends(const GxmBucketBones *b, const float *palette, const float clip[16], float least[4], float most[4])
+/* The least and the most of x / w and y / w over the bucket's vertices (seen: x, y, x, y), skinned and seen as in gxm_spheres_outside, of weights 0
+ * or more and at least one bone. 0 when one may lie at the eye or behind it. A vertex is a mix of points of its bones' boxes, all times its weight
+ * sum: with every w above 0 it lands within the box around where theirs do, however far apart the bones are. Bounding clip x, y and w over all
+ * the bones first sets the nearest bone's w against the farthest one's x: a boss' shadow of 170 rows took 430. */
+static inline int gxm_skin_seen(const GxmBucketBones *b, const float *palette, const float clip[16], float seen[4])
 {
-    GxmLanes by[4], low = gxm_lanes_all(INFINITY), high = gxm_lanes_all(-INFINITY);
+    GxmLanes by[4], left = gxm_lanes_all(INFINITY), right = gxm_lanes_all(-INFINITY), nearest = left;
     gxm_view_axes(clip, by);
-    for (const GxmBoneSphere *s = b->sphere, *end = s + b->count; s < end; s++) {
-        GxmLanes at, extent;
-        gxm_sphere_through(by, palette + s->bone * 12u, s, &at, &extent);
-        low = gxm_lanes_min(low, gxm_lanes_sub(at, extent));
-        high = gxm_lanes_max(high, gxm_lanes_add(at, extent));
-    }
     const GxmLanes weightMin = gxm_lanes_all(b->weightMin), weightMax = gxm_lanes_all(b->weightMax);
-    low = gxm_lanes_add(gxm_lanes_min(gxm_lanes_mul(weightMin, low), gxm_lanes_mul(weightMax, low)), by[3]);
-    high = gxm_lanes_add(gxm_lanes_max(gxm_lanes_mul(weightMin, high), gxm_lanes_mul(weightMax, high)), by[3]);
-    const GxmLanes slack = gxm_lanes_mul(gxm_lanes_all(1e-5f), gxm_lanes_add(gxm_lanes_abs(low), gxm_lanes_abs(high))); /* this arithmetic's rounding against the vertex program's */
-    gxm_lanes_store(least, gxm_lanes_sub(low, slack));
-    gxm_lanes_store(most, gxm_lanes_add(high, slack));
+    for (uint32_t i = 0; i < b->count; i++) {
+        const float *lo = b->box[i], *hi = lo + 3;
+        GxmLanes through[4];
+        gxm_rows_through(by, palette + b->sphere[i].bone * 12u, through);
+        GxmLanes low = through[3], high = low;
+        for (int k = 0; k < 3; k++) {
+            const GxmLanes one = gxm_lanes_mul(through[k], gxm_lanes_all(lo[k])), other = gxm_lanes_mul(through[k], gxm_lanes_all(hi[k]));
+            low = gxm_lanes_add(low, gxm_lanes_min(one, other));
+            high = gxm_lanes_add(high, gxm_lanes_max(one, other));
+        }
+        low = gxm_lanes_add(gxm_lanes_min(gxm_lanes_mul(weightMin, low), gxm_lanes_mul(weightMax, low)), by[3]);
+        high = gxm_lanes_add(gxm_lanes_max(gxm_lanes_mul(weightMin, high), gxm_lanes_mul(weightMax, high)), by[3]);
+        const GxmLanes slack = gxm_lanes_mul(gxm_lanes_all(1e-5f), gxm_lanes_add(gxm_lanes_abs(low), gxm_lanes_abs(high))); /* this arithmetic's rounding against the vertex program's */
+        low = gxm_lanes_sub(low, slack), high = gxm_lanes_add(high, slack);
+        nearest = gxm_lanes_min(nearest, low);
+        const GxmLanes near = gxm_lanes_inverse(GXM_LANES_AT(low, 2)), far = gxm_lanes_inverse(GXM_LANES_AT(high, 2));
+        left = gxm_lanes_min(left, gxm_lanes_min(gxm_lanes_mul(low, near), gxm_lanes_mul(low, far)));
+        right = gxm_lanes_max(right, gxm_lanes_max(gxm_lanes_mul(high, near), gxm_lanes_mul(high, far)));
+    }
+    float least[4], most[4], w[4];
+    gxm_lanes_store(least, left);
+    gxm_lanes_store(most, right);
+    gxm_lanes_store(w, nearest);
+    for (int k = 0; k < 2; k++) seen[k] = least[k], seen[k + 2] = most[k];
+    return w[2] > 1e-6f;
 }
 
 /* gxm_box_farthest for the bucket's vertices, skinned by the palette as in gxm_spheres_outside. INFINITY when no sphere bounds them. */
