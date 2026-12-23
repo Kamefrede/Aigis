@@ -1,8 +1,8 @@
-# Scenario `kyoto` (tools/p3vita/scenario.sh, save gf-15539-Save8-11-19): the hot spring of the Kyoto inn, 11/19 Evening, measured from the control in the bath: he walks about until
+# Scenario `kyoto` (tools/p3vita/scenario.sh, save gf-15539-Save8-11-19): the hot spring of the Kyoto inn, 11/19 Evening, measured from the load: the way to the bath and its steam, the heaviest frames known, then he walks about until
 # the girls find him, then event 303 to its end. kyoto-hotspring.route with a `measure`.
 include lib/load_slot1_any.route
-include lib/w4_kyoto_bath.route
 measure
+include lib/w4_kyoto_bath.route
 label walk
 hold left 40
 sleep 200
