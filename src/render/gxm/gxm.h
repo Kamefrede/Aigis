@@ -70,10 +70,10 @@ void p3gxm_movie_use(int picture, uint32_t flip);
 void p3gxm_shot_request(const char *path);
 int p3gxm_shot_written(void);
 
-/* P3VITA_DIAG=memory: the back half's holdings in bytes. Geometry copies sit in geometry blocks (geometryBlocks bytes, part of gpuBlocks),
- * GPU blocks in their own memblocks; none of it is in the newlib heap. */
+/* P3VITA_DIAG=memory: the back half's holdings in bytes. Geometry copies sit in geometry blocks (geometryBlocks bytes, part of gpuBlocks)
+ * and textures in texel blocks (texelBlocks, likewise), GPU blocks in their own memblocks; none of it is in the newlib heap. */
 typedef struct {
-    size_t geometryCopies, geometryCopiesPeak, geometryBlocks, gpuBlocks, gpuBlocksPeak;
+    size_t geometryCopies, geometryCopiesPeak, geometryBlocks, texelBlocks, gpuBlocks, gpuBlocksPeak;
     uint32_t rastersReleased, geometriesReleased, assetsReplaced;
 } P3GxmMemory;
 P3GxmMemory p3gxm_memory(void);

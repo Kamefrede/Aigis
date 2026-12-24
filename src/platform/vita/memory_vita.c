@@ -311,8 +311,8 @@ static void report(const char *why)
     }
     if (n < (int)sizeof line) {
         const P3GxmMemory gxm = p3gxm_memory();
-        n += snprintf(line + n, sizeof line - (size_t)n, " gxm geometry copies %u/%u in blocks %u, gpu blocks %u/%u, released %u rasters %u geometries, replaced %u |",
-                      (unsigned)(gxm.geometryCopies / 1024u), (unsigned)(gxm.geometryCopiesPeak / 1024u), (unsigned)(gxm.geometryBlocks / 1024u),
+        n += snprintf(line + n, sizeof line - (size_t)n, " gxm geometry copies %u/%u in blocks %u, textures in blocks %u, gpu blocks %u/%u, released %u rasters %u geometries, replaced %u |",
+                      (unsigned)(gxm.geometryCopies / 1024u), (unsigned)(gxm.geometryCopiesPeak / 1024u), (unsigned)(gxm.geometryBlocks / 1024u), (unsigned)(gxm.texelBlocks / 1024u),
                       (unsigned)(gxm.gpuBlocks / 1024u),
                       (unsigned)(gxm.gpuBlocksPeak / 1024u), (unsigned)gxm.rastersReleased, (unsigned)gxm.geometriesReleased, (unsigned)gxm.assetsReplaced);
     }

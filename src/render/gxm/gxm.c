@@ -155,9 +155,11 @@ static void gpu_free(void *base)
 }
 
 /* A pool: first fit over mapped blocks, so many small copies stay out of newlib's heap (os_vita.c) and cost no memblock each. A span's
- * first 16 bytes hold its size; free spans are kept in address order per block and merge with their free neighbours. */
+ * first 16 bytes hold its size; free spans are kept in address order per block and merge with their free neighbours. What a span holds
+ * starts at a multiple of 64 bytes, as GXM wants a palette. */
 #define POOL_BLOCKS 32
 #define SPAN_HEADER 16
+#define SPAN_ALIGN 64
 
 typedef struct Span { size_t size; struct Span *next; } Span;
 typedef struct {
@@ -174,6 +176,10 @@ static Pool sIndexPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blo
 /* Mesh vertices (mesh_vertices), uncached for the same reason. Vertex-animating effects send their geometry again every flip: a memblock
  * each cost an allocation, a map, an unmap and a free per send (scratch-resend: about 10 sends per flip in Tartarus). */
 static Pool sVertexPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blockSize = 1024 * 1024};
+/* Textures and their palettes (raster_alloc). The kernel took about 0.44 ms for each block and 17 ms for each MiB it cleared, so a scene's
+ * 48 new textures held the render thread 22 ms (Kyoto, 24 December): the first block is taken as the renderer opens. */
+#define TEXEL_RESERVE (8 * 1024 * 1024)
+static Pool sTexelPool = {.type = SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, .blockSize = 1024 * 1024};
 
 /* The triangles of quads of four vertices each, corners 0 to 3 around a quad: two a quad, in order, for as many as 16-bit indices reach. */
 #define QUAD_CORNERS 65536u
@@ -184,12 +190,13 @@ static const uint16_t *sStripIndices;
 static int pool_grow(Pool *p, size_t need)
 {
     if (p->count == POOL_BLOCKS) return 0;
-    const size_t size = need > p->blockSize ? (need + 4095) & ~(size_t)4095 : p->blockSize;
+    const size_t lead = SPAN_ALIGN - SPAN_HEADER;
+    const size_t size = need + lead > p->blockSize ? (need + lead + 4095) & ~(size_t)4095 : p->blockSize;
     int err = 0;
     uint8_t *base = gpu_try_alloc(p->type, size, SCE_GXM_MEMORY_ATTRIB_READ, &err);
     if (base == NULL) return 0;
-    Span *all = (Span *)base;
-    all->size = size;
+    Span *all = (Span *)(base + lead);
+    all->size = (size - lead) & ~(size_t)(SPAN_ALIGN - 1);
     all->next = NULL;
     p->block[p->count].base = base;
     p->block[p->count].size = size;
@@ -202,7 +209,7 @@ static int pool_grow(Pool *p, size_t need)
 /* NULL when the pool is out of blocks or the kernel out of memory. */
 static void *pool_alloc(Pool *p, size_t bytes)
 {
-    const size_t need = (bytes + SPAN_HEADER + 15) & ~(size_t)15;
+    const size_t need = (bytes + SPAN_HEADER + SPAN_ALIGN - 1) & ~(size_t)(SPAN_ALIGN - 1);
     for (int b = 0;; b++) {
         if (b == p->count && !pool_grow(p, need)) return NULL;
         for (Span **link = &p->block[b].free; *link != NULL; link = &(*link)->next) {
@@ -304,6 +311,7 @@ static int pool_holds(const Pool *p, const uint8_t *at, size_t bytes)
 P3GxmMemory p3gxm_memory(void)
 {
     sMemory.geometryBlocks = sGeomPool.bytes;
+    sMemory.texelBlocks = sTexelPool.bytes;
     return sMemory;
 }
 
@@ -1187,11 +1195,20 @@ static uint32_t *target_alloc(int32_t width, int32_t height, SceSize bytes)
     return gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, bytes, SCE_GXM_MEMORY_ATTRIB_RW);
 }
 
-/* Frees a raster's texels: a map's row, or the memory they own. */
+/* A texture's texels and palette. At a width that is not a multiple of 16 GXM's row stride may differ from the copy's, and the sampler read
+ * past the copy: such a texture keeps a block of its own, whose rest is zero. */
+static uint8_t *raster_alloc(int32_t width, size_t bytes)
+{
+    uint8_t *texels = width % 16 == 0 ? pool_alloc(&sTexelPool, bytes) : NULL;
+    return texels != NULL ? texels : gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+}
+
+/* Frees a raster's texels: a map's row, a pool's span, or the memory they own. */
 static void texels_free(void *texels)
 {
     const int row = map_row(texels);
     if (row >= 0) sMapHeld[row] = 0;
+    else if (pool_holds(&sTexelPool, texels, 1)) pool_free(&sTexelPool, texels);
     else gpu_free(texels);
 }
 
@@ -1248,7 +1265,7 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     /* PSMCT16 (format 0x1): A1B5G5R5 with red in the low bits, GXM's U1U5U5U5_ABGR; the GS alpha bit expands to 0x80, 1.0 doubled. */
     if (r->depth == 16 && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height && r->stride >= r->width * 2) {
         const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
-        uint8_t *texels = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, rowTexels * 2u * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_READ);
+        uint8_t *texels = raster_alloc(r->width, rowTexels * 2u * (uint32_t)r->height);
         sAssetGpu[asset] = texels;
         for (int32_t y = 0; y < r->height; y++) memcpy(texels + (uint32_t)y * rowTexels * 2u, pixels + (uint32_t)y * (uint32_t)r->stride, (size_t)r->width * 2u);
         const int err = sceGxmTextureInitLinearStrided(&sTexture[asset], texels, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR, (unsigned)r->width, (unsigned)r->height, rowTexels * 2u);
@@ -1273,7 +1290,7 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
         say("p3replay: raster %u: depth %d format 0x%x not uploaded\n", (unsigned)asset, (int)depth, (unsigned)r->format);
         return;
     }
-    uint8_t *gxmPalette = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 1024 + rowBytes * (uint32_t)r->height, SCE_GXM_MEMORY_ATTRIB_READ);
+    uint8_t *gxmPalette = raster_alloc(r->width, 1024 + rowBytes * (uint32_t)r->height);
     uint8_t *texels = gxmPalette + 1024;
     sAssetGpu[asset] = gxmPalette;
     if ((uint32_t)r->stride == rowBytes) memcpy(texels, pixels, rowBytes * (uint32_t)r->height);
@@ -4192,7 +4209,7 @@ static void add_clear(const P4PktClear *c)
     d->mask = (c->flags & 1u) ? SCE_GXM_COLOR_MASK_ALL : SCE_GXM_COLOR_MASK_NONE;
 }
 
-/* What the GPU may still read of a freed asset: its memblock, its vertex span and its index span. A frame still in flight may draw an asset the stream
+/* What the GPU may still read of a freed asset: its texels, its vertex span and its index span. A frame still in flight may draw an asset the stream
  * being read releases or replaces (a release comes only in the stream after the last one that could draw the asset), so asset_free
  * queues them on the context being built, and the context frees them when it is next acquired: after its fence, so after every frame
  * that could have drawn them. */
@@ -8284,6 +8301,7 @@ int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits)
     if (whiteErr < 0) fail("sceGxmTextureInitLinear white", whiteErr);
     for (int c = 0; c < CONTEXTS; c++) sRing[c] = gpu_alloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, RING_SIZE, SCE_GXM_MEMORY_ATTRIB_READ);
     live_surfaces();
+    if (!pool_grow(&sTexelPool, TEXEL_RESERVE - SPAN_ALIGN)) fail("texture block", sTexelPool.count);
     build_programs();
     sNotify = sceGxmGetNotificationRegion();
     for (int i = 0; i < 2 + CONTEXTS; i++) sNotify[i] = 0;
@@ -8367,7 +8385,9 @@ static void poison(uint32_t *base, uint32_t word)
 {
     SceKernelMemBlockInfo info = {.size = sizeof info};
     if (sceKernelGetMemBlockInfoByAddr(base, &info) < 0) return;
-    const SceSize bytes = map_row(base) >= 0 ? MAP_BYTES : info.mappedSize;
+    const SceSize bytes = map_row(base) >= 0 ? MAP_BYTES
+                          : pool_holds(&sTexelPool, (const uint8_t *)base, 1) ? ((const Span *)((const uint8_t *)base - SPAN_HEADER))->size - SPAN_HEADER
+                                                                             : info.mappedSize;
     for (SceSize i = 0; i < bytes / 4; i++) base[i] = word;
 }
 
