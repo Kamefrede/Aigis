@@ -1,7 +1,9 @@
 /* The Vita's libraries as src/render/gxm/ calls them, for the replay app on an x86 host (run.sh): nothing is drawn. It counts the sceGxm
  * calls of a frame by function, and hashes every triangle with all the state its pixels depend on (the programs, the uniforms' and
- * palette's values, the textures, the depth, stencil, cull and clip state, the vertices' bytes), in order. Two builds whose traces are
- * equal ask GXM for the same pixels. The pixel hash is the same for the order each pixel gets its triangles in, whatever draws they come in:
+ * palette's values, the textures' texels, palettes and other fields, the depth, stencil, cull and clip state, the vertices' bytes), in
+ * order. Two builds whose traces are equal ask GXM for the same pixels, wherever each keeps its memory: no address is hashed. A surface goes
+ * by its turn among the blocks made surfaces, as nothing is drawn into it here. Not seen: a write to memory that a frame in flight still
+ * reads, texels past a row's width, and the frames between the traced ones. The pixel hash is the same for the order each pixel gets its triangles in, whatever draws they come in:
  * equal ones ask for the same pixels even when triangles that share no pixel change places. Nothing GXM leaves open is taken for granted: a scene starts with every state unset, and a program
  * set drops the default uniform buffer reserved for the one before. A draw that needs a state then unset is an error, and fails the run. */
 #include <psp2/display.h>
@@ -54,20 +56,22 @@ static void broken(const char *what)
 
 /* ---- Kernel ---- */
 
-/* Blocks at the same addresses in every run, so the texture words of two builds compare. */
-static struct { uint8_t *base; SceSize size; } sBlocks[4096];
-static unsigned sBlockCount;
-static uint8_t *sNext = (uint8_t *)0x50000000;
+static struct { uint8_t *base; SceSize size; unsigned surface; } sBlocks[4096]; /* size 0: freed; surface: its turn among the surfaces, 0 for none */
+static unsigned sBlockCount, sSurfaces;
 
 SceUID sceKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOpt *opt)
 {
     (void)name; (void)type; (void)opt;
-    void *base = mmap(sNext, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    if (base == MAP_FAILED || sBlockCount == 4096) return -1;
-    sNext += (size + 0x3ffffu) & ~0x3ffffu;
-    sBlocks[sBlockCount].base = base;
-    sBlocks[sBlockCount].size = size;
-    return (SceUID)++sBlockCount;
+    unsigned b = 0;
+    while (b < sBlockCount && sBlocks[b].size != 0) b++;
+    if (b == sizeof sBlocks / sizeof *sBlocks) return -1;
+    void *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return -1;
+    if (b == sBlockCount) sBlockCount++;
+    sBlocks[b].base = base;
+    sBlocks[b].size = size;
+    sBlocks[b].surface = 0;
+    return (SceUID)b + 1;
 }
 
 int sceKernelGetMemBlockBase(SceUID id, void **base) { *base = sBlocks[id - 1].base; return 0; }
@@ -325,13 +329,21 @@ int sceGxmTextureSetMagFilter(SceGxmTexture *t, SceGxmTextureFilter f) { CALL();
 int sceGxmTextureSetUAddrMode(SceGxmTexture *t, SceGxmTextureAddrMode m) { CALL(); t->generic.uaddr_mode = m; return 0; }
 int sceGxmTextureSetVAddrMode(SceGxmTexture *t, SceGxmTextureAddrMode m) { CALL(); t->generic.vaddr_mode = m; return 0; }
 int sceGxmTextureSetData(SceGxmTexture *t, const void *data) { CALL(); t->data_addr = (uintptr_t)data >> 2; return 0; }
-int sceGxmTextureSetPalette(SceGxmTexture *t, const void *palette) { CALL(); t->palette_addr = (uintptr_t)palette >> 6; return 0; }
+int sceGxmTextureSetPalette(SceGxmTexture *t, const void *palette)
+{
+    CALL();
+    if ((uintptr_t)palette % 64u != 0) broken("a palette not at a multiple of 64 bytes");
+    t->palette_addr = (uintptr_t)palette >> 6;
+    return 0;
+}
+static unsigned texture_width(const SceGxmTexture *t) { return swizzled(t) ? 1u << t->swizzled_cube.width_pot : t->generic2.width + 1u; }
+static unsigned texture_height(const SceGxmTexture *t) { return swizzled(t) ? 1u << t->swizzled_cube.height_pot : t->generic2.height + 1u; }
 SceGxmTextureFilter sceGxmTextureGetMinFilter(const SceGxmTexture *t) { CALL(); return strided(t) ? t->generic.mag_filter : t->generic.min_filter; }
 SceGxmTextureFilter sceGxmTextureGetMagFilter(const SceGxmTexture *t) { CALL(); return t->generic.mag_filter; }
 SceGxmTextureAddrMode sceGxmTextureGetUAddrMode(const SceGxmTexture *t) { CALL(); return t->generic.uaddr_mode; }
 SceGxmTextureAddrMode sceGxmTextureGetVAddrMode(const SceGxmTexture *t) { CALL(); return t->generic.vaddr_mode; }
-unsigned int sceGxmTextureGetWidth(const SceGxmTexture *t) { CALL(); return swizzled(t) ? 1u << t->swizzled_cube.width_pot : t->generic2.width + 1u; }
-unsigned int sceGxmTextureGetHeight(const SceGxmTexture *t) { CALL(); return swizzled(t) ? 1u << t->swizzled_cube.height_pot : t->generic2.height + 1u; }
+unsigned int sceGxmTextureGetWidth(const SceGxmTexture *t) { CALL(); return texture_width(t); }
+unsigned int sceGxmTextureGetHeight(const SceGxmTexture *t) { CALL(); return texture_height(t); }
 void *sceGxmTextureGetData(const SceGxmTexture *t) { CALL(); return (void *)(uintptr_t)(t->data_addr << 2); }
 void *sceGxmTextureGetPalette(const SceGxmTexture *t) { CALL(); return (void *)(uintptr_t)(t->palette_addr << 6); }
 SceGxmTextureFormat sceGxmTextureGetFormat(const SceGxmTexture *t)
@@ -340,12 +352,59 @@ SceGxmTextureFormat sceGxmTextureGetFormat(const SceGxmTexture *t)
     return (SceGxmTextureFormat)((unsigned)t->generic2.base_format << 24 | (unsigned)t->generic.format0 << 31 | (unsigned)t->swizzle_format << 12);
 }
 
+/* Where a surface is, or a texture over one: its block's turn among the surfaces and the bytes into it; 0 and 0 for any other memory. */
+static uint64_t surface_hash(uint64_t h, const uint8_t *at)
+{
+    const SceUID id = sceKernelFindMemBlockByAddr(at, 0);
+    uint32_t place[2] = {0, 0};
+    if (id > 0 && sBlocks[id - 1].surface != 0) place[0] = sBlocks[id - 1].surface, place[1] = (uint32_t)(at - sBlocks[id - 1].base);
+    return hash(h, place, sizeof place);
+}
+
+static uint64_t memory_hash(uint64_t h, const uint8_t *at, size_t row, size_t stride, unsigned rows, const char *outside)
+{
+    const SceUID id = sceKernelFindMemBlockByAddr(at, 0);
+    if (id < 0 || stride * (rows - 1u) + row > (size_t)(sBlocks[id - 1].base + sBlocks[id - 1].size - at)) {
+        broken(outside);
+        return h;
+    }
+    for (unsigned y = 0; y < rows; y++) h = hash(h, at + y * stride, row);
+    return h;
+}
+
+/* What a texture gives its samples: its fields but the two addresses, the texels of each row, and the palette's entries. A linear texture's
+ * rows start at multiples of 8 texels. */
+static uint64_t texture_hash(const SceGxmTexture *t)
+{
+    SceGxmTexture fields = *t;
+    fields.data_addr = fields.palette_addr = 0;
+    const uint8_t *texels = (const uint8_t *)(uintptr_t)(t->data_addr << 2), *palette = (const uint8_t *)(uintptr_t)(t->palette_addr << 6);
+    uint64_t h = surface_hash(hash(4, &fields, sizeof fields), texels);
+    unsigned bits, entries = 0;
+    switch ((unsigned)t->generic.format0 << 31 | (unsigned)t->generic2.base_format << 24) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P4: bits = 4, entries = 16; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_P8: bits = 8, entries = 256; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5: bits = 16; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8: bits = 32; break;
+    default: broken("a texture format whose texels are not hashed"); return h;
+    }
+    const unsigned width = texture_width(t);
+    const size_t row = (width * bits + 7u) / 8u;
+    size_t stride = swizzled(t) ? row : ((width + 7u) & ~7u) * bits / 8u;
+    if (strided(t)) stride = ((unsigned)t->linear_strided.stride << 5 | (unsigned)t->linear_strided.stride_low << 2 | t->linear_strided.stride_ext) * 4u + 4u;
+    h = memory_hash(h, texels, row, stride, texture_height(t), "texels outside their memory block");
+    if (entries != 0) h = memory_hash(h, palette, entries * 4u, 0, 1, "a palette outside its memory block");
+    return h;
+}
+
 int sceGxmColorSurfaceInit(SceGxmColorSurface *s, SceGxmColorFormat f, SceGxmColorSurfaceType t, SceGxmColorSurfaceScaleMode m, SceGxmOutputRegisterSize r,
                            unsigned int w, unsigned int h, unsigned int stride, void *data)
 {
     (void)f; (void)t; (void)m; (void)r; (void)stride;
     memset(s, 0, sizeof *s);
     s->pbeEmitWords[0] = w, s->pbeEmitWords[1] = h, s->pbeEmitWords[2] = (unsigned)(uintptr_t)data;
+    const SceUID id = sceKernelFindMemBlockByAddr(data, 0);
+    if (id > 0 && sBlocks[id - 1].surface == 0) sBlocks[id - 1].surface = ++sSurfaces;
     return 0;
 }
 int sceGxmDepthStencilSurfaceInit(SceGxmDepthStencilSurface *s, SceGxmDepthStencilFormat f, SceGxmDepthStencilSurfaceType t, unsigned int stride, void *d, void *st)
@@ -374,6 +433,8 @@ static struct {
     float uniforms[2][64], lastUniforms[2][64];
     int lastReserved[2];
 } sGxm;
+static struct { SceGxmTexture texture; uint64_t hash; } sSampled[1024]; /* the scene's textures so far */
+static unsigned sSampledCount;
 static volatile unsigned int sNotifications[512];
 static SceGxmDisplayQueueCallback *sDisplayed;
 
@@ -458,7 +519,8 @@ int sceGxmBeginScene(SceGxmContext *c, unsigned int flags, const SceGxmRenderTar
     if (sGxm.scene) broken("a scene begun within a scene");
     memset(&sGxm, 0, sizeof sGxm);
     sGxm.scene = 1;
-    sGxm.surface = hash(3, colour->pbeEmitWords, 12);
+    sGxm.surface = surface_hash(hash(3, colour->pbeEmitWords, 8), (const uint8_t *)(uintptr_t)colour->pbeEmitWords[2]);
+    sSampledCount = 0;
     return 0;
 }
 static void paint_scene(void);
@@ -543,6 +605,16 @@ static void paint_scene(void)
     sSceneCount = 0;
 }
 
+static uint64_t sampled_hash(const SceGxmTexture *t)
+{
+    unsigned k = 0;
+    while (k < sSampledCount && memcmp(&sSampled[k].texture, t, sizeof *t) != 0) k++;
+    if (k < sSampledCount) return sSampled[k].hash;
+    const uint64_t h = texture_hash(t);
+    if (k < sizeof sSampled / sizeof *sSampled) sSampled[k].texture = *t, sSampled[k].hash = h, sSampledCount++;
+    return h;
+}
+
 /* What the draw's pixels depend on besides its vertices. */
 static uint64_t state_hash(int shaded)
 {
@@ -570,8 +642,9 @@ static uint64_t state_hash(int shaded)
     }
     for (int unit = 0; unit < 2; unit++) {
         if (!sGxm.fp->texture[unit]) continue;
-        if (!sGxm.textured[unit]) broken("no texture");
-        h = hash(h, &sGxm.texture[unit], sizeof sGxm.texture[unit]);
+        if (!sGxm.textured[unit]) { broken("no texture"); continue; }
+        const uint64_t texture = sampled_hash(&sGxm.texture[unit]);
+        h = hash(h, &texture, sizeof texture);
     }
     return h;
 }
