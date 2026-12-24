@@ -4,11 +4,13 @@
 
     session-table.py RUN_DIR...       each RUN_DIR named SCENE-ROUTE, as prototype-session.sh makes them
 
-frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when at most
-5 % of the flips took more than two 60 Hz ticks (the perf lines' cad= counts): a frame is on time within two screen refreshes, 33.37 ms
-at the Vita's 59.94 Hz, which the integer p95 rounds to 34. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
+frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when at
+most 1 % of the frames were shown late (see late), or, without p3gxm: perf lines, took more than two 60 Hz ticks (the perf lines' cad= counts):
+a frame is on time within two screen refreshes, 33.37 ms at the Vita's 59.94 Hz, which the integer p95 rounds to 34. The old line, 5 % by the game's
+own clock, called scenes steady that stuttered at every crossing of the two clocks. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
 the flips of the same windows) and its cycles per instruction (CPI) from the clean pmu spans; the clean spans cover only part of the
-thread's time, so their counts per flip would read low. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
+thread's time, so their counts per flip would read low. cover: the share of the game and the render thread's CPU time those clean spans hold, in %; under 20 the
+CPI stands for little, and something keeps the thread from a core to itself. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of
 the main scene and the GPU's frame-to-frame period (p3gxm: perf, P3VITA_DIAG=gpu): mean / p95 / max, the p95 and max being the worst
 window's. gxm draws/calls: the mean sceGxmDraw calls and calls to the GXM context a frame (gxmdraws, gxmcalls), "-" for a build that does
 not print them. late: the flips that came more than two vblanks after the flip before, summed.
@@ -21,6 +23,7 @@ import sys
 from pathlib import Path
 
 PERF = re.compile(r'p4diag: perf t=\d+s area="[^"]*" fps=[\d.]+ n=(\d+) avg=([\d.]+)ms p50=\d+ p95=(\d+) p99=\d+ max=([\d.]+)ms')
+COVER = re.compile(r'p3vita: pmu t=\d+s .*thread=(game|render) .*cover=([\d.]+)% cpu_ms=([\d.]+)')
 PMU = re.compile(r'p3vita: pmu t=\d+s .*thread=game .*cpu_ms=([\d.]+) .*cycles=(\d+) ev68=(\d+)')
 GXM = re.compile(r'p3gxm: perf frames=\S+ stamped=(\d+) .*')
 SLOW = re.compile(r'p3gxm: gpuslow flip=(\d+) gpu=([\d.]+)ms')
@@ -84,8 +87,12 @@ def row(run):
     cpu_ms = 0.0
     cycles = instructions = 0
     render, gpu, gpu_period, gxm = [], [], [], []
-    late = 0
+    late = shown = 0
+    clean = {"game": [0.0, 0.0], "render": [0.0, 0.0]}
     for line in measured(run):
+        if m := COVER.search(line):
+            clean[m[1]][0] += float(m[2]) * float(m[3])
+            clean[m[1]][1] += float(m[3])
         if m := PERF.search(line):
             n = int(m[1])
             flips += n
@@ -104,20 +111,23 @@ def row(run):
             gxm.append(counts(line))
             gpu.append((int(m[1]), stat(line, "gpu")))
             gpu_period.append((int(m[1]), stat(line, "gpuperiod")))
-            late += int(n[1]) if (n := re.search(r' late=(\d+)', line)) else 0
+            if n := re.search(r' late=(\d+)', line):
+                late += int(n[1])
+                shown += 150
     scene, _, route = run.name.partition("-")
     frame = f"{wall / flips:.1f}/{p95:.0f}/{worst:.0f}" if flips else "-"
     ticked = within_two + over_two
-    holds = ("yes" if over_two <= 0.05 * ticked else "no") if ticked else "-"
+    holds = ("yes" if late <= 0.01 * shown else "no") if shown else ("yes" if over_two <= 0.01 * ticked else "no") if ticked else "-"
+    cover = "/".join(f"{share / ms:.0f}" if ms else "-" for share, ms in clean.values())
     game = f"{cpu_ms / flips:.1f} {cycles / instructions:.2f}" if flips and instructions else "-"
-    return [scene, route, outcome, str(flips), frame, holds, game, merge(render), mean_counts(gxm), merge(gpu), merge(gpu_period), str(late)]
+    return [scene, route, outcome, str(flips), frame, holds, game, cover, merge(render), mean_counts(gxm), merge(gpu), merge(gpu_period), f"{late} of {shown}"]
 
 
 def main():
     if len(sys.argv) < 2:
         print(__doc__, file=sys.stderr)
         return 2
-    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game ms/flip CPI", "render ms", "gxm draws/calls", "gpu ms", "gpuperiod ms", "late"]
+    head = ["scene", "route", "outcome", "flips", "frame ms mean/p95/max", "30fps", "game ms/flip CPI", "cover %", "render ms", "gxm draws/calls", "gpu ms", "gpuperiod ms", "late"]
     rows = [head] + [row(Path(r)) for r in sys.argv[1:]]
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     for r in rows:

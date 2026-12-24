@@ -161,7 +161,7 @@ def table(path, log):
         ratio = f"{meas / mod:10.2f}" if meas is not None and mod > 0.05 else " " * 10
         print(f"  {f'{a}-{b - 1}' if b else '-':>9}  {fmt(meas):>8}  {mod:7.2f}  {ratio}  {label}")
     end = len(cap.draws)
-    sweep_full = got.get(end)
+    sweep_full = got.get(end, sum(full) / len(full) if full else None)  # the frame whole, where the draw indices do not line up
     print(f"  {'all':>9}  {fmt(sweep_full):>8}  {total:7.2f}  {'' if sweep_full is None else f'{sweep_full / total:10.2f}'}  "
           f"whole frame (upto-{end}); bench full and full-again {' and '.join(f'{v:.2f}' for v in full) or 'MISSING'} ms")
     gaps.sort(reverse=True)
