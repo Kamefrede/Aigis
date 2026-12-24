@@ -186,6 +186,8 @@ For example `P3VITA_DIAG=heartbeat,memory`. The code is `src/platform/vita/diag_
 
 - `P3VITA_GAME_CORE=0` (or 1, 2, or several, as `02`) keeps the game thread to those user cores; unset, the kernel runs it on any. One line logs the masks
   (`src/platform/vita/power_vita.c`).
+- `P3VITA_PACE=0` shows each frame at the first refresh after it is ready and runs the game's step at 60 Hz, as before; unset, the screen follows the step
+  (`src/render/gxm/pace.h`).
 - `P3VITA_PMU_EVENTS=68,83,82,81,85,84` picks the six Cortex-A9 events `pmu` counts, in hexadecimal; unset, the six below (`src/platform/vita/pmu_vita.c`).
 
 - `P3VITA_AUDIO_CORE=0|1|2` pins the audio thread to that user core; unset, its affinity stays SDL's, every user core. Only a real-time run (`P4PC_TURBO=0`, with
