@@ -1,0 +1,59 @@
+# From a loaded August day (or dorm days before 8/6) through 8/6's operation (the bunker: the Justice and the Chariot) and on by the day loop to the first place it cannot take home (`log W4 stop`).
+# DEBUG-ASSISTED fights, as operation-7-7.route.
+default N 40
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+include lib/w4_talk_npc.route X=-212 Z=-1720
+include lib/w4_talk_npc.route X=323 Z=-1887
+include lib/w4_talk_npc.route X=268 Z=-1507
+zero 1
+label step
+goto fight if battle
+inc 1
+goto end if ctr1>=12
+log STEP
+goto over8 if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto unknown if !field=f035_001
+include lib/op_walk.route HIT=3400
+goto step if battle
+goto step if !field=f035_001
+goto step
+label unknown
+log UNKNOWN
+sleep 20
+hold up 6
+sleep 10
+include lib/op_walk.route HIT=3400
+goto step if battle
+goto step
+label fight
+log FIGHT
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=4000 else=over
+goto over if nobattle
+goto allout if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=over
+partyhp 999
+foehp 1
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label fail
+include lib/bt_backout.route
+goto turn
+label allout
+press cross
+goto turn
+label over
+talk idle=60 until control or battle timeout=20000
+goto step
+label over8
+log OPERATION-OVER
+include lib/op_days.route N=$N
+exit 0
+label end
+log STUCK
+exit 3

@@ -1,0 +1,5 @@
+# lib/op_walk.route HIT= : onto hit box $HIT of a scene that has it (a walk-in trigger), then the pages it opens, to the control or a fight.
+goto end if nohit=$HIT
+teleport hit $HIT nudge=up post=3
+talk idle=60 until control or battle timeout=40000 else=end
+label end

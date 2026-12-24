@@ -22,6 +22,7 @@ inc 2
 goto ^stop if ctr2>=40
 goto fight if battle
 goto home if field=f007_002 control
+goto downstairs if field=f007_001 control time=6
 goto freeday if field=f007_001 control
 goto school if field=f006_003 control flag=3680
 goto school if field=f006_003 control
@@ -39,6 +40,13 @@ wait field=f007_001 control timeout=600
 teleport -85 3 -101 nudge=down post=0
 wait prompt timeout=60 stable=1
 press cross
+talk idle=60 until control or battle timeout=40000 else=^stop
+goto top
+label downstairs
+# an evening that begins in his room ("You are not yet sleepy."): the hallway, the stairs, the lounge
+include op_box.route HIT=3400
+goto top if !field=f007_003
+teleport hit 3401 nudge=up post=3
 talk idle=60 until control or battle timeout=40000 else=^stop
 goto top
 label school

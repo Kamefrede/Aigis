@@ -1,0 +1,41 @@
+include lib/load_slot1_any.route
+default N 40
+zero 1
+label step
+inc 1
+goto end if ctr1>=16
+log STEP
+goto out if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto other if !field=f033_001
+include lib/op_walk.route HIT=3402
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3403
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3404
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3405
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3406
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3401
+goto step if battle
+goto step if !field=f033_001
+include lib/op_walk.route HIT=3400
+goto step if battle
+goto step if !field=f033_001
+goto step
+label other
+include lib/op_walk.route HIT=3400
+goto step
+label out
+log BEACH-OVER
+include lib/op_days.route N=$N
+exit 0
+label end
+log STUCK
+exit 3

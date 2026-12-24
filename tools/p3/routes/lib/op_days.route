@@ -4,14 +4,26 @@ zero 0
 zero 2
 goto lounge if field=f007_002 control
 goto school if field=f006_003 control
+label room
 goto stop if !field=f007_001
+goto stop if ctr2>=40
+inc 2
+goto down if time=6
 teleport -85 3 -101 nudge=down post=0
 wait prompt timeout=60 stable=1
 press cross
 talk idle=60 until control or battle timeout=40000 else=stop
+goto stop if battle
+goto after
+label down
+include op_box.route HIT=3400
+goto room if field=f007_001
+teleport hit 3401 nudge=up post=3
+talk idle=60 until control or battle timeout=40000 else=stop
+label after
 goto lounge if field=f007_002 control
 goto school if field=f006_003 control
-goto stop
+goto room
 label school
 include school_to_lounge.route
 label lounge
