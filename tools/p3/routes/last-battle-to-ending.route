@@ -1,0 +1,42 @@
+# From the Tartarus Entrance of 1/31: the warp to floor 262, Takaya, the last floors, the Nyx Avatar, February and the ending to the staff roll (92,209 flips). DEBUG-ASSISTED fights (lib/op_fight.route).
+include lib/encounter_to_adamah.route
+zero 0
+zero 1
+label up
+goto fight if battle
+goto won if field=f006_003 control or field=f007_001 control or field=f007_002 control
+goto end if ctr0>=60
+goto end if ctr1>=8
+inc 0
+goto odd if nohit=3400
+log FLOOR
+include lib/op_any.route HIT=3401
+goto up if battle
+goto odd if floor=262
+
+talk idle=60 until control or battle timeout=6000 else=end
+hold up 6
+goto up
+label odd
+inc 1
+log ODD
+include lib/op_any.route HIT=3402
+goto up if battle
+include lib/op_any.route HIT=3403
+goto up if battle
+include lib/op_any.route HIT=3400
+sleep 20
+hold up 10
+goto up
+label fight
+log FIGHT
+include lib/op_fight.route
+goto up
+label won
+log WORLD-SAVED
+include lib/op_days.route N=40
+goto end
+label nofight
+label end
+log at-stop
+exit 0
