@@ -4,14 +4,17 @@ set -euo pipefail
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # name @ the text @ what replaces its first match
 variants=(
-  "every side an outline@side[slot].count == 1@side[slot].count != 0"
-  "sides told apart by vertex@gxm_haze_same_place(a, p[n]) && gxm_haze_same_place(b, p[k])@0"
-  "the material's alpha left out@ * material[3] * 255.0f@ * 255.0f"
-  "alpha left out@whole * alpha@whole"
-  "a doubled colour as it is@m->doubled ? 2.0f : 1.0f@1.0f"
-  "a lit colour as recorded@m->lit || c == NULL@c == NULL"
-  "the texel left out@texel = m->level[index]@(void)index"
-  "the high half first@(x & 1) * 4@(~x & 1) * 4"
+  "any light taken@>= GXM_HAZE_WASH)) return 0;@>= 0.0f)) return 0;"
+  "the alpha left out@gxm_minf(v->col[c], 1.0f) * gxm_minf(v->col[3], 1.0f)@gxm_minf(v->col[c], 1.0f)"
+  "more light than whole counted@gxm_minf(v->col[c], 1.0f) * @v->col[c] * "
+  "two channels looked at@c < 3; c++@c < 2; c++"
+  "a side short on the left@box[0] > -1.0f || @"
+  "a side short above@ || box[1] > -1.0f@"
+  "a side short on the right@box[2] < 1.0f || @"
+  "a side short below@ || box[3] < 1.0f@"
+  "a corner inside the box@(p[0] != box[0] && p[0] != box[2])@0"
+  "a depth of its own@if (v->pos[3] != 1.0f) return 0;@"
+  "any two triangles@left[0] * left[1] == 8u@1"
   "any run taken@passes && worthSolids@passes"
   "the meshes never put back@GXM_HAZE_TAKEN : GXM_HAZE_AGAIN@GXM_HAZE_TAKEN : GXM_HAZE_LEFT"
 )
@@ -19,7 +22,7 @@ check() {
     local dir="$work/$1" name from to
     IFS=@ read -r name from to <<<"$2"
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
-    cp src/render/gxm/{hazejoin,hazemesh,cover}.h "$dir/src/render/gxm/"
+    cp src/render/gxm/*.h "$dir/src/render/gxm/"
     cp tools/p3/tests/gxm_hazemesh_test.c "$dir/tools/p3/tests/"
     FROM=$from TO=$to python3 - "$dir"/src/render/gxm/haze{mesh,join}.h <<'P' || { echo "NOT APPLIED: $name"; return 1; }
 import os, sys
