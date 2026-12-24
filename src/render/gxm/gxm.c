@@ -1748,6 +1748,8 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
     return t;
 }
 
+#define IM_ALPHA_MAX_INDICES 64u /* a picture, not a cloud of particles: what looking at each vertex may cost */
+
 /* The draw's alpha test and blending, by its depth write and the range its fragments' alpha lies in: alphaMin (Draw), and alphaMax. */
 static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
 {
@@ -4117,7 +4119,14 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     }
     /* The HUD slides its panels in from beyond the screen: most frames of a fight draw 10 to 13 there. */
     if (primitive != SCE_GXM_PRIMITIVE_LINES && gxm_clip_outside(out, sizeof *out, vertexCount)) return 0;
-    Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, 1.0f);
+    /* A picture that writes depth is drawn twice for its alpha test unless none of it can pass, and is left out only when it writes none: a speaker's
+     * portrait fades out and then stays, its three layers unseen, over the last scenes of The Answer. */
+    float alphaMax = 1.0f;
+    if (im->state.zWrite && count <= IM_ALPHA_MAX_INDICES) {
+        alphaMax = 0.0f;
+        for (uint32_t k = 0; k < count; k++) alphaMax = gxm_maxf(alphaMax, out[order[k]].col[3]);
+    }
+    Draw *d = new_draw(&im->state, tag == P4PKT_DRAW_IM2D ? IM2D : IM3D, alphaMin, alphaMax);
     /* The capture records RW's CULLMODE for Im2D (2, back, on every date94 Im2D draw), but p4gl_im2d.c draws Im2D with culling off; the HUD's
      * and the vignette's triangles are back-facing under that mode, so they were all culled. */
     if (tag == P4PKT_DRAW_IM2D) d->cull = SCE_GXM_CULL_NONE;

@@ -727,7 +727,7 @@ class Capture:
         tsize = self.targets.get(target, (WIDTH, HEIGHT))
         canvas = (self.canvasW, self.canvasH) if target == 0 else tsize
         mat = [((s.materialColour >> (8 * k)) & 0xFF) / 255.0 for k in range(4)]
-        pos, alpha_min = [], 1.0
+        pos, alphas, alpha_min = [], [], 1.0
         for i in range(vc):
             f = struct.unpack_from("<12f", data, verts + i * vsize)
             if tag == 9:
@@ -743,6 +743,7 @@ class Capture:
                 pos.append(f[0:4])
                 va = f[7]
             va = f32(va * mat[3])
+            alphas.append(va)
             if alpha_min >= 0.0:
                 alpha_min = min(alpha_min, va) if va >= 0.0 else -1.0
         d = Draw(IM2D if tag == 9 else IM3D, target)
@@ -755,6 +756,8 @@ class Capture:
             idx = [i if i < vc else 0 for i in struct.unpack_from(fmt, data, idx_at)]
         else:
             idx = list(range(vc))
+        if s.zWrite and len(idx) <= IM_ALPHA_MAX_INDICES:
+            d.alpha_max = max((alphas[i] for i in idx), default=0.0)
         d.indices, d.vertices = len(idx), vc
         d.triangles = triangles_from(prim, idx, pos, tsize, d.cull)
         d.im_order = (prim, tuple(idx), tuple(tuple(p) for p in pos))
@@ -2531,6 +2534,7 @@ def walk_buckets(cap, as_of, entry=False):
 
 # ---- A two-pass test by triangle (testpair.h, gxm.c test_pairs) ------------------------------------------------------------------------------
 
+IM_ALPHA_MAX_INDICES = 64  # gxm.c: an Im draw of more has 1 for its largest vertex alpha
 PAIR_TRIANGLES = 256
 PAIR_GROUPS = 48
 PAIR_DRAW_PIXELS = 2048.0
