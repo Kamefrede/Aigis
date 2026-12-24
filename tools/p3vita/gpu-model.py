@@ -3011,10 +3011,10 @@ def one_way_mesh(d, blend):
         (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2])
 
 
-# A trial gxm.c does not draw (--haze-meshes): one_way_mesh draws as layers of a segment tested against the solids' depth. "soft": those whose
+# gxm.c P3GXM_HAZE_MESHES draws "edge": one_way_mesh draws as layers of a segment tested against the solids' depth. "soft": those whose
 # open edges are at most HAZE_MESH_EDGE levels and whose texels pass the additive layers' rule; "edge": by their edges alone; "all": every
-# one, the most there is to save. None: as gxm.c draws them.
-HAZE_MESHES = None
+# one, the most there is to save. None: all at full size.
+HAZE_MESHES = "edge"
 HAZE_MESH_EDGE = 16.0
 HAZE_MESH_PIXELS = 65536.0  # a smaller one saves about 0.1 ms at most
 
@@ -3090,14 +3090,22 @@ def find_haze(cap, scale):
     meshes = {n for n, d in enumerate(cap.draws) if d.target == 0 and d.kind == MESH and mesh_layer(cap, d)} if HAZE_MESHES else set()
     if not meshes or haze_frame_ns(cap, segments) < HAZE_HEAVY_NS:
         return segments
-    trial = find_segments(cap, scale, meshes)
-    for g in trial:
-        rows = g.composite()
-        box = (min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3])
-        g.solids = [d for d in g.find_solids(cap) if haze_solid_in(d, box, 1.0)]
-        if g.saves_ns() - len(g.solids) * HAZE_SOLID_NS - sum(d.indices for d in g.solids) * HAZE_INDEX_NS < HAZE_DEPTH_LEAST_NS:
-            return segments
-    return trial if any(meshes & set(g.members) for g in trial) else segments
+    while meshes:  # gxm.c close_segment: a segment not worth its solids gives its meshes back, and is then judged without them
+        trial = find_segments(cap, scale, meshes)
+        failed = set()
+        for g in trial:
+            if not meshes & set(g.members):
+                continue
+            rows = g.composite()
+            box = (min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3])
+            g.solids = [d for d in g.find_solids(cap) if haze_solid_in(d, box, 1.0)]
+            if g.saves_ns() - len(g.solids) * HAZE_SOLID_NS - sum(d.indices for d in g.solids) * HAZE_INDEX_NS < HAZE_DEPTH_LEAST_NS:
+                failed |= meshes & set(g.members)
+        if not failed:
+            choose_depths(cap, [g for g in trial if g.solids is None])
+            return trial if any(meshes & set(g.members) for g in trial) else segments
+        meshes -= failed
+    return segments
 
 
 def find_segments(cap, scale, meshes):
