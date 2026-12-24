@@ -22,6 +22,10 @@ int main(void)
     colour[4] = 51, colour[7] = 255;
     gxm_haze_edges(&m, fan, 5, most);
     assert(fabsf(most[0] - 0.2f) < 1e-6f && most[1] == 0.0f && !gxm_haze_edge_soft(most, white) && gxm_haze_edge_soft(most, faint));
+    colour[7] = 51; /* a faint alpha dims the outline as much as a faint colour */
+    gxm_haze_edges(&m, fan, 5, most);
+    assert(fabsf(most[0] - 0.04f) < 1e-6f && gxm_haze_edge_soft(most, white));
+    colour[7] = 255;
     m.doubled = 1;
     gxm_haze_edges(&m, square, 2, most);
     assert(fabsf(most[0] - 0.4f) < 1e-6f);
