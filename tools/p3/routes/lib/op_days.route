@@ -1,0 +1,24 @@
+# lib/op_days.route [N=]: the day loop (lib/w4_days.route) from wherever an operation left control with it: the school after class, the room, the lounge. Its ends are logged, and it goes on.
+default N 40
+zero 0
+zero 2
+goto lounge if field=f007_002 control
+goto school if field=f006_003 control
+goto stop if !field=f007_001
+teleport -85 3 -101 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until control or battle timeout=40000 else=stop
+goto lounge if field=f007_002 control
+goto school if field=f006_003 control
+goto stop
+label school
+include school_to_lounge.route
+label lounge
+include w4_days.route N=$N
+label done
+log W4 days-done
+goto end
+label stop
+log W4 stop
+label end

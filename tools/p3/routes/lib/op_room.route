@@ -1,0 +1,8 @@
+# lib/op_room.route DOOR= HERE= BOX= : from the corridor $HERE into the room behind hit box $DOOR, what its hit box $BOX does, and out again.
+include op_box.route HIT=$DOOR
+goto ^step if battle
+goto out if field=$HERE
+include op_box.route HIT=$BOX
+goto ^step if battle
+include op_leave.route HERE=$HERE
+label out

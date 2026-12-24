@@ -1,0 +1,22 @@
+# lib/op_leave.route HERE= : out of a room by its door (hit box 3400), whichever way it wants to be faced, to the corridor $HERE with control.
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until field=$HERE control timeout=240 else=l2
+goto end
+label l2
+spam circle every=30 until control timeout=900
+goto end if field=$HERE
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until field=$HERE control timeout=240 else=l3
+goto end
+label l3
+spam circle every=30 until control timeout=900
+goto end if field=$HERE
+teleport hit 3400 nudge=left post=3 press=cross
+talk idle=60 until field=$HERE control timeout=240 else=l4
+goto end
+label l4
+spam circle every=30 until control timeout=900
+goto end if field=$HERE
+teleport hit 3400 nudge=right post=3 press=cross
+talk idle=60 until field=$HERE control timeout=2000
+label end

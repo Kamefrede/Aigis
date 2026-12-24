@@ -1,0 +1,170 @@
+# dorm-7-6-evening through 7/7's operation (the love hotel: the Hierophant, the Lovers' voice, the mirrors of rooms 305 and 404, the Lovers) and on by the day loop up to $N days or the first place it cannot take home
+# (`log W4 stop`). DEBUG-ASSISTED (foehp 1, partyhp): it shows that the story goes through, not how hard its fights are. ROUTE_PARAMS="N=40".
+default N 40
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=1
+label done
+label stop
+# the briefing room: Akihiko, Junpei and Yukari are asked along, then the door
+include lib/w4_talk_npc.route X=-424 Z=299
+log A
+include lib/w4_talk_npc.route X=-206 Z=276
+log B
+include lib/w4_talk_npc.route X=-425 Z=92
+log C
+include lib/w4_talk_npc.route X=71 Z=-153
+log D
+include lib/w4_talk_npc.route X=-211 Z=48
+log E
+include lib/w4_talk_npc.route X=-294 Z=344
+log F
+sleep 20
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until battle or field=f034_001 control timeout=20000
+zero 1
+label step
+goto fight if battle
+goto voice if field=f034_005 !control
+inc 1
+goto end if ctr1>=60
+log STEP
+goto f1 if field=f034_001 control
+goto f3 if field=f034_003 control
+goto f4 if field=f034_004 control
+goto over7 if field=f007_002 control or field=f007_001 control or field=f007_003 control or field=f006_003 control
+goto g20 if field=f034_020 control
+zero 2
+goto step if nohit=3400
+include lib/op_box.route HIT=3400
+goto step if battle
+goto step if nohit=3401
+include lib/op_box.route HIT=3401
+goto step if battle
+goto step if nohit=3402
+include lib/op_box.route HIT=3402
+goto step if battle
+goto step if nohit=3403
+include lib/op_box.route HIT=3403
+goto step if battle
+goto step if nohit=3404
+include lib/op_box.route HIT=3404
+goto step if battle
+goto step if nohit=3405
+include lib/op_box.route HIT=3405
+goto step if battle
+goto step if nohit=3406
+include lib/op_box.route HIT=3406
+goto step if battle
+goto step if nohit=3407
+include lib/op_box.route HIT=3407
+goto step if battle
+goto step
+label g20
+# the mirror, the door that will not open, the mirror again: the Lovers' voice; its answers refuse it
+include lib/op_box.route HIT=3402
+goto step if battle
+goto step if !field=f034_020
+include lib/op_box.route HIT=3400
+goto step if !field=f034_020
+goto step
+label voice
+talk idle=60 until choice_ready or control or battle timeout=9000 stable=1
+goto step if control
+goto step if battle
+spam down every=12 until choice_cursor=1 timeout=200
+sleep 12
+press cross
+wait nochoice timeout=60
+talk idle=60 until choice_ready or control or battle timeout=9000 stable=1
+goto step if control
+goto step if battle
+spam down every=12 until choice_cursor=1 timeout=200
+sleep 12
+press cross
+wait nochoice timeout=60
+talk idle=60 until choice_ready or control or battle timeout=9000 stable=1
+goto step if control
+goto step if battle
+spam down every=12 until choice_cursor=0 timeout=200
+sleep 12
+press cross
+wait nochoice timeout=60
+talk idle=60 until choice_ready or control or battle timeout=9000 stable=1
+goto step if control
+goto step if battle
+spam down every=12 until choice_cursor=2 timeout=200
+sleep 12
+press cross
+wait nochoice timeout=60
+talk idle=60 until control or battle timeout=20000
+log VOICE-DONE
+label tour
+# the hero comes to in room 101 or its corridor: down there first, then every room's mirror from 3F to 4F; the ones that show nothing are the Lovers'
+goto t1 if field=f034_001 control
+include lib/op_box.route HIT=3400
+label t1
+log TOUR-1F
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control or battle timeout=8000 else=end
+goto step if battle
+log TOUR-3F
+include lib/op_room.route DOOR=3406 HERE=f034_003 BOX=3401
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control or battle timeout=8000 else=end
+goto step if battle
+log TOUR-4F
+include lib/op_room.route DOOR=3404 HERE=f034_004 BOX=3401
+log TOUR-DONE
+include lib/op_box.route HIT=3405
+goto step if battle
+log BACK
+goto step
+label over7
+log OPERATION-OVER
+goto after
+label f1
+teleport hit 3400 nudge=up post=3 press=cross
+goto went
+label f3
+teleport hit 3400 nudge=up post=3 press=cross
+goto went
+label f4
+log F4
+goto g2 if flag=9999
+include lib/op_box.route HIT=3405
+goto step if battle
+goto step if !field=f034_004
+include lib/op_box.route HIT=3404
+goto step
+label g2
+label went
+talk idle=60 until control or battle timeout=8000 else=end
+goto step
+label fight
+log FIGHT
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=4000 else=over
+goto over if nobattle
+goto allout if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=over
+partyhp 999
+foehp 1
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label fail
+include lib/bt_backout.route
+goto turn
+label allout
+press cross
+goto turn
+label over
+talk idle=60 until control or battle timeout=20000
+goto step
+label end
+log END
+exit 0
+label after
+include lib/op_days.route N=$N
+exit 0

@@ -1,0 +1,31 @@
+# lib/op_box.route HIT= (a full moon's operation): Cross on hit box $HIT facing each way until its prompt shows, then the pages it opens, to the control or the fight it ends in.
+# `log OP no-prompt` when none showed: the step loop of lib/operation.route goes on.
+teleport hit $HIT nudge=up post=3
+wait prompt timeout=24 stable=1 else=b2
+goto press
+label b2
+teleport hit $HIT nudge=left post=3
+wait prompt timeout=24 stable=1 else=b3
+goto press
+label b3
+teleport hit $HIT nudge=down post=3
+wait prompt timeout=24 stable=1 else=b4
+goto press
+label b4
+teleport hit $HIT nudge=right post=3
+wait prompt timeout=24 stable=1 else=none
+label press
+press cross
+sleep 10
+talk idle=60 until control or battle or field=f034_005 timeout=1200 else=menu
+goto end
+label menu
+# a companion's menu answers `talk` for ever: Circle leaves it; an event goes on under it
+spam circle every=30 until control or battle or field=f034_005 timeout=400 else=event
+goto end
+label event
+talk idle=60 until control or battle or field=f034_005 timeout=30000 else=none
+goto end
+label none
+log OP no-prompt $HIT
+label end

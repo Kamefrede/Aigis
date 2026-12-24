@@ -17,6 +17,6 @@ press cross
 wait field=f007_009 control timeout=3000
 hold left 11
 hold up 42
-talk idle=60 until field=f007_002 or field=f006_003 flag=3680 timeout=6000          # the dorm door (script gointo_home) loads the lounge; on 6/8 (flag 3680 is set by e175_1toKF) the Command Room event
+talk idle=60 until field=f007_002 or field=f006_003 flag=3680 timeout=20000          # the dorm door (script gointo_home) loads the lounge; on 6/8 (flag 3680 is set by e175_1toKF) the Command Room event
                                                          # (172_001) and the school at night follow instead: Classroom 2-F again, lib/school_night.route
 talk idle=60 until control timeout=14000                 # its arrival event; the control comes back there (Evening), on 4/30 at the Tartarus Entrance, on 6/8 in Classroom 2-F
