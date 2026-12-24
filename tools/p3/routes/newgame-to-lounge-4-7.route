@@ -11,6 +11,6 @@ talk idle=60 until field=f007_002 control timeout=20000
 shot ng-lounge-4-7
 # the sign-in sheet on the front desk: up 40, right 14 from where the walk home ends
 hold up 40
-hold right 14
+hold right until prompt timeout=100
 spam cross every=40 until choice_ready timeout=1500      # "What will you do?" Save / Go back to your room / Do nothing
 shot ng-sheet
