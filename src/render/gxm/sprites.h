@@ -16,21 +16,23 @@
 /* The fog factor of a vertex at clip w: 1 at w = farPlane - span and nearer, 0 at farPlane; span 0 is no fog. */
 typedef struct { float farPlane, span; } GxmSpriteFog;
 
-/* A list of indices whose every six are one sprite's two triangles (0 2 1, 0 3 2) over four vertices of one z, one w > 0 and one colour,
+/* A list of indices whose every six are one sprite's two triangles (0 2 1, 0 3 2) over four vertices of one z, one w and one colour,
  * with texture coordinates (0, 0), (1, 0), (1, 1), (0, 1): writes each sprite's own four vertices, colours times material, one sprite after
- * another, and their order. Vertices no index names are left behind. alphaMin: as gxm_alpha_min over what it writes. Returns 0 for any other
- * list, with out and order undefined. */
+ * another, and their order. Vertices no index names are left behind, and so is a sprite in front of the near plane (z < -w, or w <= 0), which has
+ * one depth and so shows nowhere: a bath's steam drifts through the camera, and one puff behind it kept the whole list from the quarter-size target
+ * (Kyoto, 21 ms of a frame's 47 on a Vita). kept: the sprites written. alphaMin: as gxm_alpha_min over them. Returns 0 for any other list, with
+ * out, order and kept undefined. */
 static inline int gxm_sprites_read(GxmImVertex *out, uint16_t *order, const float *vertices, uint32_t vertexCount, const uint32_t *indices,
-                                   uint32_t sprites, GxmFour material, GxmSpriteFog fog, float *alphaMin)
+                                   uint32_t sprites, GxmFour material, GxmSpriteFog fog, uint32_t *kept, float *alphaMin)
 {
     if (sprites == 0 || vertexCount < GXM_SPRITE_CORNERS) return 0;
     const uint32_t lastFirst = vertexCount - GXM_SPRITE_CORNERS;
     const GxmFour leftUv = gxm_four(0.0f, 0.0f, 1.0f, 0.0f), rightUv = gxm_four(1.0f, 1.0f, 0.0f, 1.0f);
     GxmBits other = gxm_four_differ(leftUv, leftUv);
-    GxmFour leastPosition = gxm_four_all(INFINITY), leastColour = leastPosition;
+    GxmFour leastColour = gxm_four_all(INFINITY);
     uint32_t otherOrder = 0, pair = 0; /* the sprite's first vertex, in both halves */
     float factor = 1.0f, *to = out->pos;
-    for (uint32_t s = 0; s < sprites; s++, indices += GXM_SPRITE_INDICES, order += GXM_SPRITE_INDICES) {
+    for (uint32_t s = 0; s < sprites; s++, indices += GXM_SPRITE_INDICES) {
         const uint32_t first = indices[0];
         if (first > lastFirst) return 0;
         otherOrder |= (indices[1] - first) ^ 2u;
@@ -38,9 +40,6 @@ static inline int gxm_sprites_read(GxmImVertex *out, uint16_t *order, const floa
         otherOrder |= indices[3] ^ first;
         otherOrder |= (indices[4] - first) ^ 3u;
         otherOrder |= indices[5] ^ indices[1];
-        const uint32_t two[3] = {pair + (2u << 16), pair + 1u, pair + 3u + (2u << 16)};
-        memcpy(order, &two[0], 4), memcpy(order + 2, &two[1], 4), memcpy(order + 4, &two[2], 4);
-        pair += GXM_SPRITE_CORNERS * 0x10001u;
 
         const float *v = vertices + first * GXM_SPRITE_FLOATS;
         const GxmFour p0 = gxm_four_load(v);
@@ -70,10 +69,15 @@ static inline int gxm_sprites_read(GxmImVertex *out, uint16_t *order, const floa
         other = gxm_bits_or(other, gxm_bits_or(gxm_four_differ(depths, gxm_four_halves(depths)), gxm_four_differ(depths, gxm_four_highs(p2, p3))));
         other = gxm_bits_or(other, gxm_bits_or(gxm_four_differ(c0, c1), gxm_bits_or(gxm_four_differ(c0, c2), gxm_four_differ(c0, c3))));
         other = gxm_bits_or(other, gxm_bits_or(gxm_four_differ(gxm_two_beside(t0, t1), leftUv), gxm_four_differ(gxm_two_beside(t2, t3), rightUv)));
+        const float w = gxm_four_get(p0, 3);
+        if (!(w > 0.0f) || gxm_four_get(p0, 2) < -w) continue;
+        const uint32_t two[3] = {pair + (2u << 16), pair + 1u, pair + 3u + (2u << 16)};
+        memcpy(order, &two[0], 4), memcpy(order + 2, &two[1], 4), memcpy(order + 4, &two[2], 4);
+        pair += GXM_SPRITE_CORNERS * 0x10001u;
+        order += GXM_SPRITE_INDICES;
         const GxmFour colour = gxm_four_mul(c0, material);
-        leastPosition = gxm_four_min(leastPosition, p0);
         leastColour = gxm_four_min(leastColour, colour);
-        if (fog.span != 0.0f) factor = gxm_minf(gxm_maxf((fog.farPlane - gxm_four_get(p0, 3)) / fog.span, 0.0f), 1.0f);
+        if (fog.span != 0.0f) factor = gxm_minf(gxm_maxf((fog.farPlane - w) / fog.span, 0.0f), 1.0f);
 
 #define GXM_SPRITE_CORNER(p, t)                                                                                                                      \
     gxm_four_store(to, p), to = gxm_moved(to + 4);                                                                                                   \
@@ -87,7 +91,8 @@ static inline int gxm_sprites_read(GxmImVertex *out, uint16_t *order, const floa
 #undef GXM_SPRITE_CORNER
     }
     *alphaMin = gxm_alpha_min(1.0f, gxm_four_get(leastColour, 3));
-    return otherOrder == 0 && !gxm_bits_any(other) && gxm_four_get(leastPosition, 3) > 0.0f;
+    *kept = (pair & 0xffffu) / GXM_SPRITE_CORNERS;
+    return otherOrder == 0 && !gxm_bits_any(other);
 }
 
 /* A sprite on its target: its corners in pixels, and twice the area of each of its triangles. */

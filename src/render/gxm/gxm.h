@@ -48,6 +48,8 @@ extern void (*p3gxm_failed)(const char *what, int code);
 extern const char *p3gxm_shader_dir;
 int p3gxm_live_open(int gpuTiming, int gpuSlow, int waits);
 void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip);
+/* The refresh of the game's own clock the next p3gxm_live_frame belongs to, for the screen to follow (pace.h); -1 shows it as soon as it is ready. */
+extern int64_t p3gxm_live_step;
 int p3gxm_live_shot(const char *path);
 void p3gxm_live_close(void);
 /* The replay app's churn loop only: the next stream's assets take the numbers, and so the slots, of the last stream's. */

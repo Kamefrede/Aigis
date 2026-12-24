@@ -166,6 +166,65 @@ static void rays(void)
     assert(compared > 3000);
 }
 
+/* A split triangle in the SGX's perspective is the GS's within the levels a mesh may part by, each pixel in one piece; and the colour times w over
+ * w beside it (gxm_gouraud_share_w, kProjectedSource) is the GS's itself. */
+static void splits(void)
+{
+    static GxmImVertex out[GXM_GOURAUD_SPLIT_CORNERS];
+    int split = 0, refused = 0, compared = 0;
+    for (int n = 0; n < 4000; n++) {
+        GxmImVertex v[3];
+        const float deep = n % 4 ? 5.0f : 40.0f;
+        for (int k = 0; k < 3; k++) v[k] = corner(random_in(1.01f, deep));
+        uint32_t count = 0;
+        const uint32_t room = n % 7 == 0 ? 12u : GXM_GOURAUD_SPLIT_CORNERS;
+        const int fits = gxm_gouraud_split(&v[0], &v[1], &v[2], GXM_GOURAUD_SPLIT_DEPTH, out, &count, room);
+        expect(count <= room && count % 3 == 0, "the room of a split");
+        GxmImVertex shared[3] = {v[0], v[1], v[2]};
+        gxm_gouraud_share_w(shared, 3);
+        for (int k = 0; k < 3; k++) expect(shared[k].pos[3] > 0.0f && shared[k].pos[3] <= 1.00001f && shared[k].fog == 1.0f, "a depth's share");
+        for (int k = 0; k < 60; k++) {
+            const double x = random_in(-1, 1), y = random_in(-1, 1);
+            double gs[4], gsUv[2], own[4], ownUv[2], p[3][2], share[3];
+            if (!gs_shows(v, x, y, gs, gsUv)) continue;
+            for (int c = 0; c < 3; c++) for (int i = 0; i < 2; i++) p[c][i] = shared[c].pos[i] / shared[c].pos[3];
+            if (shares(p, x, y, share)) {
+                double q = 0, times = 0, depth = 0;
+                for (int c = 0; c < 3; c++) q += share[c] / shared[c].pos[3];
+                for (int c = 0; c < 3; c++) times += share[c] / shared[c].pos[3] / q * shared[c].pos[3] * shared[c].col[0], depth += share[c] / q;
+                expect(fabs(times / depth - gs[0]) * 255.0 < 0.5, "a colour over its depth");
+            }
+            if (!fits) continue;
+            int in = 0;
+            for (uint32_t t = 0; t < count; t += 3) {
+                for (int c = 0; c < 3; c++) for (int i = 0; i < 2; i++) p[c][i] = out[t + (uint32_t)c].pos[i] / out[t + (uint32_t)c].pos[3];
+                const double area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+                if (fabs(area) < 2e-3) { in = -1; break; } /* shares gives up on slivers */
+                if (!shares(p, x, y, share)) continue;
+                in++;
+                double q = 0;
+                for (int c = 0; c < 3; c++) q += share[c] / out[t + (uint32_t)c].pos[3];
+                for (int i = 0; i < 4; i++) {
+                    own[i] = 0;
+                    for (int c = 0; c < 3; c++) own[i] += share[c] / out[t + (uint32_t)c].pos[3] / q * out[t + (uint32_t)c].col[i];
+                    expect(fabs(own[i] - gs[i]) * 255.0 < 2.0 * GXM_GOURAUD_BEND_MOST, "a split pixel's colour");
+                }
+                for (int i = 0; i < 2; i++) {
+                    ownUv[i] = 0;
+                    for (int c = 0; c < 3; c++) ownUv[i] += share[c] / out[t + (uint32_t)c].pos[3] / q * out[t + (uint32_t)c].uv[i];
+                    expect(fabs(ownUv[i] - gsUv[i]) < 5e-3, "a split pixel's texture coordinates");
+                }
+            }
+            if (in >= 0) expect(in == 1, "a pixel in one piece"), compared++;
+        }
+        split += fits && count > 3, refused += !fits;
+        /* a side splits at one point from both its triangles */
+        const GxmImVertex one = gxm_gouraud_middle(&v[0], &v[1]), other = gxm_gouraud_middle(&v[1], &v[0]);
+        expect(memcmp(&one, &other, sizeof one) == 0, "a shared side's point");
+    }
+    assert(split > 500 && refused > 100 && compared > 1000);
+}
+
 /* gxm_gouraud_may_bend says no only of meshes no triangle of which parts by too much, as drawn, and of most of those. */
 static void may_bend(void)
 {
@@ -255,6 +314,7 @@ int main(void)
     triangles();
     may_bend();
     rays();
+    splits();
     puts("gxm_gouraud_test: ok");
     return 0;
 }

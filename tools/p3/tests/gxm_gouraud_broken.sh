@@ -35,6 +35,14 @@ variants=(
   "a ray cut along the other diagonal@side[k] = rising ?@side[k] = !rising ?"
   "a ray left whole@if (alone < 0) {@if (1) {"
   "a piece of a ray lost@return GXM_GOURAUD_RAY_CORNERS;@return 6;"
+  "a side split halfway across the screen@t = a / (a + b), screen@t = 0.5f, screen"
+  "a split point's colour in perspective@screen = b / (a + b);@screen = a / (a + b);"
+  "a side split from its first end@p->pos[3] <= q->pos[3] ? p : q, *far@1 ? p : q, *far"
+  "a piece of a split lost@gxm_gouraud_split(p, &pq, r, depth - 1, out, count, room) &&
+           gxm_gouraud_split@1 &&
+           gxm_gouraud_split"
+  "more than the room written@if (*count + 3u > room) return 0;@"
+  "a depth no share@const float scale = most > 0.0f ? 1.0f / most : 1.0f;@const float scale = 1.0f;"
 )
 check() {
     local dir="$work/$1" name from to

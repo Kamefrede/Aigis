@@ -518,6 +518,10 @@ static void kt_host_sleep(uint64_t ns) {
         p4_os_sleep_ns(ns);
 }
 
+/* Host time a carried wait takes for 1000 of the scheduler's: 1001 where the screen refreshes at 59.94 Hz and the game's step follows it (the Vita,
+ * src/render/gxm/live.c), as the PS2's did. */
+unsigned p4pc_kt_host_per_mille = 1000u;
+
 /* The host instant at which carried scheduler time `due` is served. The first call anchors at `host`. */
 static uint64_t kt_carry_target(uint64_t due, uint64_t host) {
     const uint64_t rate = kt_pace_quarters ? kt_pace_quarters : 4u;
@@ -526,7 +530,7 @@ static uint64_t kt_carry_target(uint64_t due, uint64_t host) {
         kt_cy_host = host;
         kt_cy_sched = kt_virtual_ns;
     }
-    return kt_cy_host + (due - kt_cy_sched) * 4u / rate;
+    return kt_cy_host + (due - kt_cy_sched) * 4u / rate * p4pc_kt_host_per_mille / 1000u;
 }
 
 /* Carried time: the host serves the scheduler time `due` at its anchored instant, and no earlier. Late by more than
@@ -621,6 +625,13 @@ static void kt_idle(void) {
  * that period's audio: the SPU2 plays in real time, so a game update that spans two vsyncs hears
  * two periods), whether or not the VBLANK interrupt is enabled. */
 void (*p4pc_vblank_period_hook)(void);
+static uint32_t kt_vsyncs;
+
+/* The scheduler's VBLANK periods until now, and 1 when a carried wait serves them at the host's pace. */
+int p4pc_vsync_step(uint32_t *step) {
+    *step = kt_vsyncs;
+    return kt_carry() && (kt_pace_quarters == 0 || kt_pace_quarters == 4u);
+}
 
 static void kt_service_timers(void) {
     uint64_t now;
@@ -642,6 +653,7 @@ static void kt_service_timers(void) {
             while (periods-- > 0)
                 p4pc_vblank_period_hook();
         }
+        kt_vsyncs = (uint32_t)(kt_vsync_next_ns / KT_VSYNC_NS);
         p4pc_intc_raise(KT_VBLANK_START);
         if (kt_pace_pending)
             kt_pace_apply();

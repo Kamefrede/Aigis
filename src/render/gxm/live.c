@@ -20,10 +20,14 @@ typedef struct {
     size_t size;
     int picture;   /* the movie picture the flip draws (p3gxm_movie_latest at submit) */
     uint32_t flip; /* the game's flip number at submit */
+    int64_t step;  /* p3gxm_live_step */
 } Slot;
 
 static Slot sSlot[2];
 extern uint32_t p4pc_flip_count(void);
+extern int p4pc_vsync_step(uint32_t *step);
+extern unsigned p4pc_kt_host_per_mille;
+static int sFollow; /* the screen follows the game's steps; P3VITA_PACE=0 shows each frame as soon as it is ready, on a 60 Hz clock */
 static unsigned sWrite;
 static int sWaits; /* P3VITA_DIAG=waits */
 static int sHeld; /* the game thread records into slot sWrite */
@@ -72,6 +76,7 @@ static int render_thread(SceSize args, void *argp)
         /* The pmu counts the render thread between these points, so its idle wait for the game thread stays out of the span. */
         p3vita_pmu_mark_render();
         p3gxm_movie_use(sSlot[read].picture, sSlot[read].flip);
+        p3gxm_live_step = sSlot[read].step;
         p3gxm_live_frame(sSlot[read].stream.data, sSlot[read].size, sSlot[read].flip);
         p3vita_notice_release();
         p3vita_pmu_mark_render();
@@ -107,6 +112,9 @@ static void stop_at_exit(void)
 static void start(void)
 {
     sWaits = p3vita_diag("waits");
+    const char *pace = getenv("P3VITA_PACE");
+    sFollow = pace == NULL || pace[0] != '0';
+    if (sFollow) p4pc_kt_host_per_mille = 1001u;
     sFree = sceKernelCreateSema("p3gxm-free", 0, 2, 2, NULL);
     sFull = sceKernelCreateSema("p3gxm-full", 0, 0, 2, NULL);
     const SceUID thread = sceKernelCreateThread("p3gxm-render", render_thread, 0x10000100, 256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
@@ -149,6 +157,8 @@ void p3gxm_submit(size_t size)
     s->size = size;
     s->picture = p3gxm_movie_latest();
     s->flip = p4pc_flip_count();
+    uint32_t step;
+    s->step = sFollow && p4pc_vsync_step(&step) ? (int64_t)step : -1;
     sWrite ^= 1u;
     sHeld = 0;
     sceKernelSignalSema(sFull, 1);

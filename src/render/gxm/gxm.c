@@ -37,6 +37,7 @@
 #include "maps.h"
 
 #include "png.h"
+#include "pace.h"
 #include "quadcut.h"
 #include "raycut.h"
 #include "sprites.h"
@@ -471,7 +472,9 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * FP_SUBTRACT's whole alpha, but for FP_SUBTRACT_SCALED: its vertex program (kImSubtractSource) hands it the alpha times 128, which makes it 4
  * instructions for 6. The other variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
  * untextured FP_SUBTRACT with fog would take one fewer.
- * FP_PROJECTED takes its texture coordinates over w, and 1 / w, from kProjectedSource (gouraud.h). It comes with a texture and the test alone. */
+ * FP_PROJECTED takes its colour times w, and w, from kProjectedSource (gouraud.h). It comes with a texture and the test alone. Texture
+ * coordinates over w for tex2Dproj to divide cost a Vita 2.7 ns a pixel more than the plain program's 2.1 (hw-session-finish: f-nyx-3419's draws
+ * 220 and 221, the same mesh by both). */
 enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_PROJECTED = 32, FP_TEST_SHIFT = 6 };
 #define FP_SUBTRACT_SCALED (FP_TEXTURE | FP_SUBTRACT)
 static int fragment_variant_built(unsigned v)
@@ -516,10 +519,10 @@ static const char *fragment_source(unsigned v)
     const unsigned test = v >> FP_TEST_SHIFT;
     const int textured = v & FP_TEXTURE, halves = shaded_in_halves(v), floatAlpha = halves && test != TEST_NONE;
     const char *type = halves ? "half" : "float", *shade = shade_source(v, halves);
-    const char *texel = v & FP_PROJECTED ? "tex2Dproj(tex, uv)" : "tex2D(tex, uv)";
+    const char *texel = "tex2D(tex, uv)";
     char lookup[40], product[40];
     snprintf(lookup, sizeof lookup, "    half4 t = %s;\n", texel);
-    snprintf(product, sizeof product, "%s * col", texel);
+    snprintf(product, sizeof product, "%s * %s", texel, v & FP_PROJECTED ? "(col / w)" : "col");
     const char *discard = test == TEST_KEEP_PASSING ? "    if (%s < test) discard;\n" : test == TEST_KEEP_FAILING ? "    if (%s > test) discard;\n" : "";
     char fix[24], fog[32], fogColour[32], tested[40], body[320];
     snprintf(fix, sizeof fix, ", uniform %s fix", type);
@@ -527,14 +530,14 @@ static const char *fragment_source(unsigned v)
     snprintf(fogColour, sizeof fogColour, ", uniform %s4 fogColour", fog_type(v, halves));
     snprintf(tested, sizeof tested, discard, floatAlpha ? "alpha" : "c.a");
     if (floatAlpha)
-        snprintf(body, sizeof body, "%s    float alpha = %scol.a;\n%s    half4 c;\n    c.rgb = %shalf3(col.rgb);\n%s    c.a = half(alpha);\n",
-                 textured ? lookup : "", textured ? "float(t.a) * " : "", tested, textured ? "t.rgb * " : "", shade);
+        snprintf(body, sizeof body, "%s%s    float alpha = %scol.a;\n%s    half4 c;\n    c.rgb = %shalf3(col.rgb);\n%s    c.a = half(alpha);\n",
+                 v & FP_PROJECTED ? "    col = col / w;\n" : "", textured ? lookup : "", textured ? "float(t.a) * " : "", tested, textured ? "t.rgb * " : "", shade);
     else
         snprintf(body, sizeof body, "    %s4 c = %s;\n%s%s%s", type, textured ? product : "col", tested, shade,
                  v == FP_SUBTRACT_SCALED ? "    c.a = " GXM_GS_SUBTRACT_ALPHA_SCALED ";\n"
                  : v & FP_SUBTRACT       ? "    c.a = " GXM_TEXT(GXM_GS_SUBTRACT_ALPHA(c.a)) ";\n" : "");
     snprintf(sFragmentText[v], sizeof sFragmentText[v], "%s4 main(%s4 col : TEXCOORD2%s%s%s%s%s%s) : COLOR\n{\n%s    return c;\n}\n", type, floatAlpha ? "float" : type,
-             !textured ? "" : v & FP_PROJECTED ? ", float3 uv : TEXCOORD0" : ", float2 uv : TEXCOORD0", v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
+             !textured ? "" : ", float2 uv : TEXCOORD0", v & FP_PROJECTED ? floatAlpha ? ", float w : TEXCOORD1" : ", half w : TEXCOORD1" : v & FP_FOG_ADDED ? ", half3 fogAdded : TEXCOORD1" : v & FP_FOG ? fog : "",
              textured ? ", uniform sampler2D tex" : "", v & FP_FOG ? fogColour : "", test != TEST_NONE ? ", uniform float test" : "",
              v & FP_FIX ? fix : "", body);
     return sFragmentText[v];
@@ -886,14 +889,16 @@ static const char kImSubtractSource[] =
     "    oFog = fog;\n"
     "}\n";
 
-/* A mesh projected on the CPU (gouraud.h): its fog factor's place holds 1 / w, which its texture coordinates, over w, are divided by. */
+/* A textured mesh whose colour goes straight across the screen (gouraud.h): the texture coordinates in the SGX's own perspective, and the colour
+ * times w beside w, which the fragment divides it by. w is a share of the mesh's largest (gxm_gouraud_share_w), for halves to hold it. */
 static const char kProjectedSource[] =
     "void main(float4 position, float4 colour, float2 uv, float fog,\n"
-    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float3 out oUv : TEXCOORD0)\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float out oW : TEXCOORD1)\n"
     "{\n"
     "    oPos = position;\n"
-    "    oCol = colour;\n"
-    "    oUv = float3(uv, fog);\n"
+    "    oCol = colour * position.w;\n"
+    "    oUv = uv;\n"
+    "    oW = position.w * fog;\n"
     "}\n";
 
 /* A fused pair: kImSource's outputs from the layer's vertices (stream 0), and the stamp's colour and texture coordinates from the stamp's
@@ -3397,15 +3402,42 @@ static BentMesh bent_corners(const Draw *d)
     return made;
 }
 
-/* Draws the mesh from corners already in clip space and in front of the eye, straight across the screen (gouraud.h). */
+/* The mesh's triangles, split until each can be drawn in perspective (gxm_gouraud_split); no indices when that takes too many. */
+static BentMesh split_bent(const BentMesh *mesh)
+{
+    BentMesh split = {0};
+    float bend = 0.0f;
+    for (uint32_t k = 0; k + 2u < mesh->indices; k += 3u) {
+        const ImVertex *a = &mesh->vertex[mesh->index[k]], *b = &mesh->vertex[mesh->index[k + 1u]], *c = &mesh->vertex[mesh->index[k + 2u]];
+        const float near = gxm_minf(a->pos[3], gxm_minf(b->pos[3], c->pos[3])), far = gxm_maxf(a->pos[3], gxm_maxf(b->pos[3], c->pos[3]));
+        if (far > near * GXM_GOURAUD_SPLIT_RATIO) return split;
+        bend = gxm_maxf(bend, gxm_gouraud_bend(a, b, c));
+    }
+    if (bend <= GXM_GOURAUD_BEND_MOST) return *mesh;
+    ImVertex *out = frame_alloc(GXM_GOURAUD_SPLIT_CORNERS * sizeof *out);
+    uint32_t count = 0;
+    for (uint32_t k = 0; k + 2u < mesh->indices; k += 3u) {
+        const uint16_t *i = mesh->index + k;
+        if (!gxm_gouraud_split(&mesh->vertex[i[0]], &mesh->vertex[i[1]], &mesh->vertex[i[2]], GXM_GOURAUD_SPLIT_DEPTH, out, &count, GXM_GOURAUD_SPLIT_CORNERS)) return split;
+    }
+    split = (BentMesh){out, frame_alloc(count * sizeof *split.index), count, count};
+    for (uint32_t k = 0; k < count; k++) split.index[k] = (uint16_t)k;
+    return split;
+}
+
+/* Draws the mesh from corners already in clip space and in front of the eye, its colour straight across the screen (gouraud.h). */
 static void draw_projected(Draw *d, const BentMesh *mesh)
 {
-    for (uint32_t k = 0; k < mesh->vertices; k++) gxm_gouraud_project(&mesh->vertex[k]);
+    const BentMesh split = textured(&d->texture) ? split_bent(mesh) : (BentMesh){0};
+    d->projected = split.indices == 0;
+    if (!d->projected) mesh = &split;
+    else if (textured(&d->texture)) gxm_gouraud_share_w(mesh->vertex, mesh->vertices);
+    else for (uint32_t k = 0; k < mesh->vertices; k++) gxm_gouraud_project(&mesh->vertex[k]);
     d->vertices = mesh->vertex;
     d->indices = mesh->index;
     d->vertexBytes = mesh->vertices * (uint32_t)sizeof *mesh->vertex;
     d->indexCount = mesh->indices;
-    d->rays = d->projected = 1;
+    d->rays = 1;
 }
 
 /* A ray's vertex at (s, t) of its quad, its colour `far` of the way from the near end's to the far end's. */
@@ -3977,7 +4009,7 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
         say("p3replay: Im draw primitive %u, index size %u skipped\n", (unsigned)im->primitive, (unsigned)im->indexSize);
         return 0;
     }
-    const uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
+    uint32_t count = im->indexCount > 0 ? im->indexCount : im->vertexCount;
     float material[4];
     for (int k = 0; k < 4; k++) material[k] = (float)((im->state.materialColour >> (8 * k)) & 0xffu) / 255.0f;
     float alphaMin = 1.0f;
@@ -3988,11 +4020,13 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     if (tag == P4PKT_DRAW_IM3D && primitive == SCE_GXM_PRIMITIVE_TRIANGLES && im->indexSize == 4 && im->indexCount % GXM_SPRITE_INDICES == 0 &&
         im->vertexSize == GXM_SPRITE_FLOATS * sizeof(float)) {
         const uint32_t each = count / GXM_SPRITE_INDICES;
+        uint32_t kept = 0;
         const GxmSpriteFog fog = {cam->farPlane, im->state.fog ? gxm_maxf(cam->farPlane - cam->fogPlane, 1e-3f) : 0.0f};
         ImVertex *own = each * GXM_SPRITE_CORNERS <= vertexCount ? frame_alloc(each * GXM_SPRITE_CORNERS * sizeof *own) : NULL;
         sprites = own != NULL && gxm_sprites_read(own, order, (const float *)(const void *)vertices, vertexCount, (const uint32_t *)(const void *)indices, each,
-                                                  gxm_four_load(material), fog, &alphaMin);
-        if (sprites) out = own, vertexCount = each * GXM_SPRITE_CORNERS;
+                                                  gxm_four_load(material), fog, &kept, &alphaMin);
+        if (sprites && kept == 0) return 0;
+        if (sprites) out = own, vertexCount = kept * GXM_SPRITE_CORNERS, count = kept * GXM_SPRITE_INDICES;
         else alphaMin = 1.0f;
     }
     if (sprites) {
@@ -4642,7 +4676,8 @@ static SceGxmDepthStencilSurface sFusedHazeDepth;
 static uint32_t *sColourMem;
 static SceGxmSyncObject *sLiveSync[LIVE_SURFACES];
 
-typedef struct { void *address; } DisplayData;
+int64_t p3gxm_live_step = -1;
+typedef struct { void *address; int64_t step; } DisplayData;
 
 extern uint64_t p4_os_now_ns(void);
 #define CLOCK_LOG_FLIPS 9000
@@ -4650,14 +4685,19 @@ static unsigned sFlips; /* the display queue thread's flips */
 static int sFlipVcount;
 static unsigned sLate; /* flips that came more than 2 vblanks after the flip before: a frame held past 30 fps; read and reset by the perf line */
 
-/* The display queue's thread: show the finished surface at the next vblank and wait for it. Holding no frame longer: the game paces 30 Hz
- * on its own host clock (kernel_thread.c), the one lock (design-pipeline addendum 1). A full queue (two swaps pending) blocks the render
+/* The display queue's thread: show the finished surface at the vblank its game step asks for (pace.h), or the next one, and wait for it. The game
+ * paces its steps on the host clock (kernel_thread.c), at the screen's 59.94 Hz. A full queue (two swaps pending) blocks the render
  * thread in sceGxmDisplayQueueAddEntry. The vblank count against the host clock at flip 0 and every CLOCK_LOG_FLIPS flips measures how
  * the two clocks drift, for deciding whether the game's frame boundary should follow the vblank. */
 static void display_callback(const void *data)
 {
     const DisplayData *d = data;
     if (d->address == NULL) return;
+    if (d->step >= 0) {
+        static GxmPace pace;
+        const int show = gxm_pace_show(&pace, (uint32_t)d->step, sceDisplayGetVcount() + 1);
+        while (sceDisplayGetVcount() + 1 < show) sceDisplayWaitVblankStart();
+    }
     SceDisplayFrameBuf fb = {sizeof fb, d->address, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
@@ -5015,7 +5055,7 @@ static const Program *added_fog_program(void) { return &sMeshPrograms[MV_LIT | M
 /* Draw d takes its fog from the vertex program: not one with two textures (no program), nor one writing alpha alone. */
 static int fog_added(const Draw *d) { return d->kind == MESH && d->fogAdded && !d->dual && d->mask != SCE_GXM_COLOR_MASK_A && textured(&d->texture); }
 
-/* Draw d divides its texture coordinates by the 1 / w beside them: one with no texture has none, and is an Im draw like any other. */
+/* Draw d divides its colour by the w beside it: one with no texture is flat on the screen (gxm_gouraud_project), and an Im draw like any other. */
 static int projects_texture(const Draw *d) { return d->projected && textured(&d->texture); }
 
 /* The program whose outputs draw d's fragment programs read. */
@@ -7912,7 +7952,24 @@ static void live_say_haze(int haze)
         lastFlip = sLiveFlip;
         return;
     }
-    if (sIm3dBest.count < 8) return;
+    const Draw *refused = NULL; /* the largest particle draw haze_draw turns away */
+    float refusedArea = 0.0f;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        if (d->kind != IM3D || d->primitive != SCE_GXM_PRIMITIVE_TRIANGLES || haze_draw(d)) continue;
+        float fine = 0.0f;
+        const float area = haze_area(d, &fine, P3GXM_HAZE_SCALE);
+        if (area > refusedArea) refused = d, refusedArea = area;
+    }
+    if (refusedArea > (float)(WIDTH * HEIGHT)) {
+        say("p3gxm: haze refused flip=%u: draw %u, %.2fM pixels: blend %d, pass %d, test %d, writes depth %d, date %d, mask %x, program %x, runs %u, alpha again %d, "
+            "alpha unread %d, sprites %d\n", (unsigned)sLiveFlip, (unsigned)(refused - sDraws), (double)refusedArea / 1e6, refused->blend, refused->pass,
+            refused->depthTest, refused->depthWrite, refused->date, (unsigned)refused->mask, (unsigned)refused->variant[0], (unsigned)refused->cellRuns,
+            refused->restoreAlpha, refused->alphaUnread, refused->sprites != 0);
+        said = 1;
+        lastFlip = sLiveFlip;
+    }
+    if (sIm3dBest.count < 8 && sIm3dBest.pixels < 2.0f * (float)(WIDTH * HEIGHT)) return;
     say("p3gxm: haze none flip=%u: segment from draw %u, %u draws, %.2fM cut pixels, saves %.2f of %.2f ms, fine %.4f of %.4f, runs %u\n",
         (unsigned)sLiveFlip, sIm3dBest.first, sIm3dBest.count, (double)sIm3dBest.pixels / 1e6, (double)segment_saves(&sIm3dBest) / 1e6,
         (double)HAZE_SCENE_NS / 1e6, sIm3dBest.area > 0.0f ? (double)(sIm3dBest.fine / sIm3dBest.area) : 0.0, (double)HAZE_FINE_SHARE,
@@ -8251,7 +8308,7 @@ void p3gxm_live_frame(const uint8_t *data, size_t size, uint32_t flip)
     sSceneSync = sLiveSync[back];
     replay_frame(0, sLiveDate, NULL);
     gxm_reorder(&sReorder, P3GXM_REORDER_TRIANGLES, index_span, write_reordered);
-    const DisplayData shown = {sLiveMem[back]};
+    const DisplayData shown = {sLiveMem[back], p3gxm_live_step};
     const SceUInt64 queued = sceKernelGetProcessTimeWide();
     const int err = sceGxmDisplayQueueAddEntry(sLiveSync[sLiveBuffer], sLiveSync[back], &shown);
     if (err < 0) say("p3gxm: sceGxmDisplayQueueAddEntry 0x%08x\n", (unsigned)err);
@@ -8662,7 +8719,7 @@ static void bench_variant(const BenchVariant *v)
         scenes = sBench.scenes;
         fragments = sBench.fragments;
         if (v->present) {
-            const DisplayData shown = {sLiveMem[back]};
+            const DisplayData shown = {sLiveMem[back], -1};
             const int err = sceGxmDisplayQueueAddEntry(sLiveSync[front], sLiveSync[back], &shown);
             if (err < 0) fail("sceGxmDisplayQueueAddEntry", err);
             front = back;

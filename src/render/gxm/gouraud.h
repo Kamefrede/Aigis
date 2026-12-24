@@ -2,8 +2,8 @@
  * both in perspective. Over a triangle that runs away from the eye the two part: the school gate's sun beams, whose near end has alpha 0 and
  * whose far end is up to forty times as deep, showed their texture's rainbow over half the screen. A mesh whose colour parts by more than
  * GXM_GOURAUD_BEND_MOST levels is therefore projected on the CPU: cut at the near plane as the front half cuts it (p4gl_atomic.c
- * clip_near_prepare), then divided by w, so that everything goes straight, with the texture coordinates over w and 1 / w beside them for the
- * texture unit to divide. */
+ * clip_near_prepare), then, with no texture, divided by w, so that everything goes straight. With one it stays in perspective, for the
+ * texture unit to take its coordinates as the SGX interpolates them, and its colour goes straight as (colour * w) / w, both in perspective. */
 #ifndef P3_GXM_GOURAUD_H
 #define P3_GXM_GOURAUD_H
 
@@ -211,7 +211,78 @@ static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *w
 }
 #endif
 
-/* The vertex on the screen: its position and texture coordinates over w, and 1 / w in the fog factor's place (kProjectedSource). */
+/* Dividing the colour by w at every pixel costs a Vita 1.3 ns a pixel over the plain program (hw-session-finish: 3.4 against 2.1), so triangles that
+ * bend a little, or can be split into some that do, are drawn in the SGX's perspective instead, the GS's colour at each corner. */
+#define GXM_GOURAUD_SPLIT_RATIO 10.0f /* the deepest side over its nearest depth worth splitting */
+#define GXM_GOURAUD_SPLIT_DEPTH 4
+#define GXM_GOURAUD_SPLIT_CORNERS (512u * 3u)
+
+/* The levels one side's colour parts by. */
+static inline float gxm_gouraud_side_bend(const GxmImVertex *p, const GxmImVertex *q)
+{
+    float range = 0.0f;
+    for (int i = 0; i < 4; i++) range = gxm_maxf(range, fabsf(p->col[i] - q->col[i]));
+    return 255.0f * range * gxm_gouraud_share(gxm_minf(p->pos[3], q->pos[3]), gxm_maxf(p->pos[3], q->pos[3]));
+}
+
+/* The point of a side where its depth is the geometric mean of its ends', which halves the bend best, with the GS's colour there. Taken from the
+ * nearer end always, so that two triangles that share the side split it at the same point. */
+static inline GxmImVertex gxm_gouraud_middle(const GxmImVertex *p, const GxmImVertex *q)
+{
+    const GxmImVertex *near = p->pos[3] <= q->pos[3] ? p : q, *far = near == p ? q : p;
+    const float a = sqrtf(near->pos[3]), b = sqrtf(far->pos[3]), t = a / (a + b), screen = b / (a + b);
+    GxmImVertex v = *near;
+    for (int i = 0; i < 4; i++) v.pos[i] += t * (far->pos[i] - near->pos[i]), v.col[i] += screen * (far->col[i] - near->col[i]);
+    for (int i = 0; i < 2; i++) v.uv[i] += t * (far->uv[i] - near->uv[i]);
+    return v;
+}
+
+/* A triangle in front of the eye split until no side bends by more than GXM_GOURAUD_BEND_MOST, a side split or not by itself alone, so that
+ * neighbours agree. Writes the corners at out + *count, at most `room` in all; returns 0 when that takes more room or depth. */
+static inline int gxm_gouraud_split(const GxmImVertex *a, const GxmImVertex *b, const GxmImVertex *c, int depth, GxmImVertex *out, uint32_t *count, uint32_t room)
+{
+    const GxmImVertex *corner[3] = {a, b, c};
+    int bends[3], sides = 0;
+    for (int k = 0; k < 3; k++) sides += bends[k] = gxm_gouraud_side_bend(corner[k], corner[(k + 1) % 3]) > GXM_GOURAUD_BEND_MOST;
+    if (sides == 0) {
+        if (*count + 3u > room) return 0;
+        out[*count] = *a, out[*count + 1u] = *b, out[*count + 2u] = *c;
+        *count += 3u;
+        return 1;
+    }
+    if (depth == 0) return 0;
+    if (sides == 3) {
+        const GxmImVertex ab = gxm_gouraud_middle(a, b), bc = gxm_gouraud_middle(b, c), ca = gxm_gouraud_middle(c, a);
+        return gxm_gouraud_split(a, &ab, &ca, depth - 1, out, count, room) && gxm_gouraud_split(&ab, b, &bc, depth - 1, out, count, room) &&
+               gxm_gouraud_split(&ca, &bc, c, depth - 1, out, count, room) && gxm_gouraud_split(&ab, &bc, &ca, depth - 1, out, count, room);
+    }
+    int first = 0; /* the side split first, and the other one after it when two are */
+    while (sides == 1 ? !bends[first] : !(bends[first] && bends[(first + 1) % 3])) first++;
+    const GxmImVertex *p = corner[first], *q = corner[(first + 1) % 3], *r = corner[(first + 2) % 3], pq = gxm_gouraud_middle(p, q);
+    if (sides == 1) return gxm_gouraud_split(p, &pq, r, depth - 1, out, count, room) && gxm_gouraud_split(&pq, q, r, depth - 1, out, count, room);
+    const GxmImVertex qr = gxm_gouraud_middle(q, r);
+    return gxm_gouraud_split(&pq, q, &qr, depth - 1, out, count, room) && gxm_gouraud_split(p, &pq, r, depth - 1, out, count, room) &&
+           gxm_gouraud_split(&pq, &qr, r, depth - 1, out, count, room);
+}
+
+/* The vertices with w a share of the largest, in 0..1: the same places on the screen, and a w and a colour times w that half floats hold
+ * (kProjectedSource). */
+static inline void gxm_gouraud_share_w(GxmImVertex *v, uint32_t count)
+{
+    float most = 0.0f;
+    for (uint32_t k = 0; k < count; k++) most = gxm_maxf(most, v[k].pos[3]);
+    const float scale = most > 0.0f ? 1.0f / most : 1.0f;
+    for (uint32_t k = 0; k < count; k++, v++) {
+#ifdef __ARM_NEON
+        vst1q_f32(v->pos, vmulq_n_f32(vld1q_f32(v->pos), scale));
+#else
+        for (int i = 0; i < 4; i++) v->pos[i] *= scale;
+#endif
+        v->fog = 1.0f;
+    }
+}
+
+/* The vertex on the screen: its position and texture coordinates over w, and 1 / w in the fog factor's place. */
 static inline void gxm_gouraud_project(GxmImVertex *v)
 {
     const float q = 1.0f / v->pos[3];

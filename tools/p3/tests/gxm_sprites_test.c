@@ -37,7 +37,7 @@ static void random_list(List *l)
     for (int s = 0; s < SPRITES; s++) {
         const uint32_t first = (uint32_t)(place[s] * 4 + (place[s] > SPRITES / 2 ? SPARE : 0));
         const float w = uniform(2.0f, 900.0f), x = uniform(-1.2f, 1.2f) * w, y = uniform(-1.2f, 1.2f) * w, turn = below(3) == 0 ? 0.0f : uniform(0.0f, 6.3f);
-        const float rx = uniform(0.01f, 0.8f) * w, ry = uniform(0.01f, 0.8f) * w, cosine = cosf(turn), sine = sinf(turn), z = uniform(-1.0f, 1.0f) * w;
+        const float rx = uniform(0.01f, 0.8f) * w, ry = uniform(0.01f, 0.8f) * w, cosine = cosf(turn), sine = sinf(turn), z = uniform(-0.99f, 1.0f) * w;
         float colour[4];
         for (int k = 0; k < 4; k++) colour[k] = (float)below(256) / 255.0f;
         for (int k = 0; k < 4; k++) {
@@ -49,9 +49,10 @@ static void random_list(List *l)
     }
 }
 
+static uint32_t sKept;
 static int read_list(const List *l, GxmImVertex *out, uint16_t *order, const float material[4], GxmSpriteFog fog, float *alphaMin)
 {
-    return gxm_sprites_read(out, order, l->at[0], SPRITES * 4 + SPARE, l->index, SPRITES, gxm_four(material[0], material[1], material[2], material[3]), fog, alphaMin);
+    return gxm_sprites_read(out, order, l->at[0], SPRITES * 4 + SPARE, l->index, SPRITES, gxm_four(material[0], material[1], material[2], material[3]), fog, &sKept, alphaMin);
 }
 
 static void reads_as_vertices(void)
@@ -113,16 +114,45 @@ static void refuses_others(void)
         uint32_t last = 0;
         for (int s = 0; s < SPRITES; s++) last = l.index[s * 6] > last ? l.index[s * 6] : last;
         const GxmFour white = gxm_four(1, 1, 1, 1);
-        assert(gxm_sprites_read(out, order, l.at[0], last + 4, l.index, SPRITES, white, none, &alphaMin));
-        assert(!gxm_sprites_read(out, order, l.at[0], last + 3, l.index, SPRITES, white, none, &alphaMin));
+        assert(gxm_sprites_read(out, order, l.at[0], last + 4, l.index, SPRITES, white, none, &sKept, &alphaMin));
+        assert(!gxm_sprites_read(out, order, l.at[0], last + 3, l.index, SPRITES, white, none, &sKept, &alphaMin));
         random_list(&l);
         for (int k = 0; k < 6; k++) l.index[sprite * 6 + k] += SPRITES * 4 + SPARE - 3 - l.index[sprite * 6]; /* one corner past the end */
         assert(!read_list(&l, out, order, material, none, &alphaMin));
-        for (int behind = 0; behind < 2; behind++) {
-            random_list(&l);
-            for (int k = 0; k < 4; k++) l.at[l.index[sprite * 6] + (uint32_t)k][3] = behind ? -5.0f : 0.0f;
-            assert(!read_list(&l, out, order, material, none, &alphaMin));
+    }
+}
+
+/* A sprite in front of the near plane shows nowhere: it is left out, and the others are read as if the list never had it. */
+static void leaves_out_behind(void)
+{
+    static List l;
+    static GxmImVertex all[SPRITES * 4], out[SPRITES * 4];
+    uint16_t order[SPRITES * 6], allOrder[SPRITES * 6];
+    const float material[4] = {1, 1, 1, 1};
+    const GxmSpriteFog none = {0};
+    for (int round = 0; round < 300; round++) {
+        random_list(&l);
+        float alphaMin, least = 1.0f;
+        assert(read_list(&l, all, allOrder, material, none, &alphaMin) && sKept == SPRITES);
+        int gone[SPRITES], left = 0;
+        for (int s = 0; s < SPRITES; s++) {
+            gone[s] = round == 0 || below(3) == 0;
+            const int how = below(3);
+            for (int k = 0; k < 4 && gone[s]; k++) {
+                float *v = l.at[l.index[s * 6] + (uint32_t)k];
+                if (how == 0) v[2] = -1.01f * v[3];
+                else v[3] = how == 1 ? 0.0f : -5.0f;
+            }
         }
+        assert(read_list(&l, out, order, material, none, &alphaMin));
+        for (int s = 0; s < SPRITES; s++) {
+            if (gone[s]) continue;
+            assert(memcmp(&out[left * 4], &all[s * 4], 4 * sizeof *out) == 0);
+            for (int k = 0; k < 6; k++) assert(order[left * 6 + k] == allOrder[s * 6 + k] - (s - left) * 4);
+            least = gxm_alpha_min(least, all[s * 4].col[3]);
+            left++;
+        }
+        assert(sKept == (uint32_t)left && same(alphaMin, least));
     }
 }
 
@@ -242,6 +272,7 @@ int main(void)
 {
     reads_as_vertices();
     refuses_others();
+    leaves_out_behind();
     maps_as_triangles();
     rows_as_one_by_one();
     cells_as_texels();
