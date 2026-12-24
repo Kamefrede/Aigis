@@ -4,11 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "io_worker.h"
+#include "p4pc/profile_trace.h"
 #include "vfs.h"
 
 #define READ_CHUNK (256 * 1024)
 /* A PES packet is at most 6 + 65535 bytes; the buffer holds that plus one read chunk. */
 #define BUF_SIZE (READ_CHUNK + 65536 + 64)
+/* Chunks the disc thread reads ahead: 1 MB, the most a movie of the disc asks for with its first picture (910 KiB) and over a second of any but its
+ * few densest ones. Read on the game thread, each 256 KiB cost a Vita a picture or two, every 0.4 s. */
+#define CHUNKS_AHEAD 4
+
+typedef struct {
+    P4IoJob *job;
+    int bytes;
+    long long file_pos;
+    uint64_t trace_start;
+} AheadRead;
 
 struct SfdDemux {
     int fd;
@@ -21,7 +33,49 @@ struct SfdDemux {
     int mpeg2;          /* -1 unknown */
     int mux_rate;
     int64_t scr;
+    AheadRead ahead[CHUNKS_AHEAD];
+    int first_ahead;
+    int ahead_count;
+    long long unqueued; /* bytes of the file not asked of the disc thread yet; 0 when it cannot read this file */
 };
+
+static void read_ahead(SfdDemux *d) {
+    while (d->ahead_count < CHUNKS_AHEAD && d->unqueued > 0) {
+        AheadRead *a = &d->ahead[(d->first_ahead + d->ahead_count) % CHUNKS_AHEAD];
+        FILE *fp;
+        long long offset;
+        a->bytes = d->unqueued < READ_CHUNK ? (int)d->unqueued : READ_CHUNK;
+        if (vfs_read_extent(d->fd, a->bytes, &fp, &offset, &a->file_pos) != 0) {
+            d->unqueued = 0;
+            return;
+        }
+        a->trace_start = p4pc_prof_span_begin();
+        a->job = p4_io_available(fp) ? p4_io_submit(fp, offset, (size_t)a->bytes) : NULL;
+        if (!a->job) {
+            vfs_seek(d->fd, a->file_pos, 0);
+            d->unqueued = 0;
+            return;
+        }
+        d->unqueued -= a->bytes;
+        d->ahead_count++;
+    }
+}
+
+/* vfs_read's answer for the oldest chunk read ahead. */
+static int take_ahead(SfdDemux *d, uint8_t *dst) {
+    const AheadRead a = d->ahead[d->first_ahead];
+    d->first_ahead = (d->first_ahead + 1) % CHUNKS_AHEAD;
+    d->ahead_count--;
+    if (p4_io_finish(a.job, dst) == 0) {
+        vfs_read_delivered(d->fd, dst, a.bytes, a.file_pos, a.trace_start);
+        return a.bytes;
+    }
+    const long long queued_to = vfs_seek(d->fd, 0, 1);
+    vfs_seek(d->fd, a.file_pos, 0);
+    const int got = vfs_read(d->fd, dst, a.bytes);
+    vfs_seek(d->fd, queued_to, 0);
+    return got;
+}
 
 SfdDemux *sfd_demux_open(const char *path) {
     int fd = vfs_open(path, 0);
@@ -32,11 +86,15 @@ SfdDemux *sfd_demux_open(const char *path) {
     if (!d->buf) { free(d); vfs_close(fd); return NULL; }
     d->fd = fd;
     d->mpeg2 = -1;
+    d->unqueued = vfs_seek(fd, 0, 2);
+    vfs_seek(fd, 0, 0);
+    read_ahead(d);
     return d;
 }
 
 void sfd_demux_close(SfdDemux *d) {
     if (!d) return;
+    for (int i = 0; i < d->ahead_count; i++) p4_io_free(d->ahead[(d->first_ahead + i) % CHUNKS_AHEAD].job);
     vfs_close(d->fd);
     free(d->buf);
     free(d);
@@ -59,10 +117,11 @@ static int ensure(SfdDemux *d, int n) {
         int room = BUF_SIZE - d->end;
         if (room > READ_CHUNK) room = READ_CHUNK;
         if (room <= 0) break;
-        int got = vfs_read(d->fd, d->buf + d->end, room);
+        int got = d->ahead_count > 0 ? take_ahead(d, d->buf + d->end) : vfs_read(d->fd, d->buf + d->end, room);
         if (got < 0) d->failed = 1;
         if (got <= 0) { d->eof = 1; break; }
         d->end += got;
+        read_ahead(d);
     }
     return d->end - d->start;
 }

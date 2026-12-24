@@ -662,6 +662,7 @@ void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
         const char *e = getenv("P4PC_MOVIE_LOG");
         log_open = 1;
         log = e && *e ? fopen(e, "w") : NULL;
+        if (log) setvbuf(log, NULL, _IOFBF, 64 * 1024); /* a write a call would make the memory card part of what is measured */
     }
     if (log && frmp) {
         const uint8_t *frm = frmp;
@@ -681,7 +682,7 @@ void p4pc_mwply_get_cur_frm(void *h, void *frmp) {
             fprintf(log, " | at %.6f mt %.6f src %d played %llu reported %.6f", now_s(), p->last_mt, p->src, (unsigned long long)p->audio_played,
                     p->audio_reported_at);
         fputc('\n', log);
-        fflush(log);
+        if (p && p->stat != STAT_PLAYING) fflush(log);
     }
 }
 

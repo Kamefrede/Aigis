@@ -30,6 +30,8 @@ a virtual scheduler clock (`P4PC_TURBO`), then monotonic time. Tick mode advance
 1/29.97-second step per GetCurFrm, not per host second. An explicit tick outranks the audio
 clock because the audio device plays at wall-clock speed, so pictures per flip would follow
 the host's speed.
+The demuxer's file is read four 256 KiB chunks ahead on the disc thread (`io_worker.h`); a file that thread cannot read (a mod's) is read
+on the game thread.
 Audio is decoded/queued as demux reaches it. After audio ends, fallback time continues
 from its endpoint. Loops restart until `mwPlyReleaseLp`.
 
