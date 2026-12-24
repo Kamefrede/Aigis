@@ -1435,9 +1435,51 @@ static uint32_t findTask(const char *name)
     return 0;
 }
 
-static struct { uint32_t flags; int row, sel, cur, cnt, box0, handle; uint32_t obj; } sMes[16];
+typedef struct {
+    uint32_t flags;
+    int row, sel, cur, cnt, box0, handle;
+    uint32_t obj;
+} Mes;
+static Mes sMes[16];
 
 static int battleUnit(uint32_t listOff, int idx, int *hp, int *sp, int *dead);
+
+/* A fight that ends over its page of advice (The Answer's Metis) leaves the page's object behind, shown nowhere: one that has asked for nothing in 600 flips is no page, for as
+ * long as it lives. */
+static int page_left_behind(const Mes *m, unsigned flip)
+{
+    static struct {
+        uint32_t obj;
+        int handle;
+        unsigned asked, seen;
+        int left;
+    } pages[16];
+    int at = -1;
+
+    for (int i = 0; i < 16; i++) {
+        if (pages[i].obj == m->obj && pages[i].handle == m->handle && flip - pages[i].seen <= 2u) {
+            at = i;
+            break;
+        }
+        if (at < 0 || pages[i].seen < pages[at].seen) {
+            at = i;
+        }
+    }
+    if (pages[at].obj != m->obj || pages[at].handle != m->handle || flip - pages[at].seen > 2u) {
+        pages[at].obj = m->obj;
+        pages[at].handle = m->handle;
+        pages[at].asked = flip;
+        pages[at].left = 0;
+    }
+    pages[at].seen = flip;
+    if ((m->flags & 7u) == 4u || m->sel > 0) {
+        pages[at].asked = flip;
+        pages[at].left = 0;
+    } else if (flip - pages[at].asked >= 600u) {
+        pages[at].left = 1;
+    }
+    return pages[at].left;
+}
 
 static void readState(State *s, unsigned flip)
 {
@@ -1533,7 +1575,7 @@ static void readState(State *s, unsigned flip)
             if (sMes[nm].row > 0 && (sMes[nm].flags & 7u) == 4u) {
                 s->msg_ready = 1;
             }
-            if (sMes[nm].row > 0 || sMes[nm].sel > 0) {
+            if ((sMes[nm].row > 0 || sMes[nm].sel > 0) && !page_left_behind(&sMes[nm], flip)) {
                 s->msg_open = 1;
             }
             nm++;

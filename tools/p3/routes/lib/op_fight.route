@@ -1,16 +1,68 @@
 # lib/op_fight.route: a story fight won by one hit a turn (DEBUG-ASSISTED: foehp 1, partyhp 999), its pages and its results, to the control. With the Persona stock full the results ask which one to
 # give up: Yes to the first row, the new card.
+zero 3
+zero 4
 label turn
-talk idle=60 nomenu until battle=command or battle=allout or nobattle or choice_ready timeout=6000 stable=1 else=over
+partyhp 999
+talk idle=60 nomenu until battle=command or battle=allout or nobattle or choice_ready timeout=40 stable=1 else=wait
+goto now
+# the foes' turns: a party that has skipped its levels does not outlive one of them unhelped
+label wait
+inc 4
+goto over if ctr4>=400
+goto turn
+label now
+zero 4
 goto pick if choice_ready !battle=command
 goto over if nobattle
 goto allout if battle=allout
-wait wheel_ready stable=3 timeout=1500 else=over
+wait wheel_ready stable=3 timeout=300 else=words
 partyhp 999
 foehp 1
+inc 3
+goto skill if ctr3>=5
+label weapon
 include bt_attack.route
 include bt_first.route
 goto turn
+# a foe the weapon does not hurt: each skill he can pay for in turn, one step further down the list every turn, and the weapon again when none is left
+label skill
+goto again if ctr3>=30
+nav down until wheel=1 timeout=900 else=fail
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300 else=fail
+goto s4 if ctr3>=20
+goto s3 if ctr3>=15
+goto s2 if ctr3>=10
+goto s1
+label s4
+press down
+sleep 12
+label s3
+press down
+sleep 12
+label s2
+press down
+sleep 12
+label s1
+nav down until skillok timeout=300 else=fail
+press cross
+wait battle=target timeout=400 else=fail
+wait ui_ready stable=3 timeout=300 else=fail
+include bt_first.route
+goto turn
+label again
+zero 3
+goto weapon
+label words
+# someone speaks over the wheel (Metis explains her Orgia Mode)
+talk idle=40 until wheel_ready or nobattle or choice_ready timeout=3000 stable=1 else=over
+goto turn if !choice_ready
+spam down every=12 until choice_cursor=1 timeout=100 else=turn
+sleep 6
+press cross
+sleep 20
+goto words
 label fail
 include bt_backout.route
 goto turn

@@ -1,0 +1,115 @@
+# lib/ans_door.route X= Z= : a door of The Answer's desert (f039_003) at ($X, $Z): from in front of it at 111 units, on any side, then its pages. `goto ^nodoor` when none opened it.
+teleport {$X+0} 3 {$Z-111} nudge=down post=0
+wait prompt timeout=24 stable=1 else=n1
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n1
+goto in
+label n1
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+0} 3 {$Z-111} nudge=up post=0
+wait prompt timeout=24 stable=1 else=n2
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n2
+goto in
+label n2
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+0} 3 {$Z-111} nudge=left post=0
+wait prompt timeout=24 stable=1 else=n3
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n3
+goto in
+label n3
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+0} 3 {$Z-111} nudge=right post=0
+wait prompt timeout=24 stable=1 else=n4
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n4
+goto in
+label n4
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+111} 3 {$Z+0} nudge=left post=0
+wait prompt timeout=24 stable=1 else=n5
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n5
+goto in
+label n5
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X-111} 3 {$Z+0} nudge=right post=0
+wait prompt timeout=24 stable=1 else=n6
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n6
+goto in
+label n6
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+111} 3 {$Z+0} nudge=up post=0
+wait prompt timeout=24 stable=1 else=n7
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n7
+goto in
+label n7
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X-111} 3 {$Z+0} nudge=up post=0
+wait prompt timeout=24 stable=1 else=n8
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n8
+goto in
+label n8
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+111} 3 {$Z+0} nudge=down post=0
+wait prompt timeout=24 stable=1 else=n9
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n9
+goto in
+label n9
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X-111} 3 {$Z+0} nudge=down post=0
+wait prompt timeout=24 stable=1 else=n10
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n10
+goto in
+label n10
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+111} 3 {$Z+0} nudge=right post=0
+wait prompt timeout=24 stable=1 else=n11
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n11
+goto in
+label n11
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X-111} 3 {$Z+0} nudge=left post=0
+wait prompt timeout=24 stable=1 else=n12
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n12
+goto in
+label n12
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+0} 3 {$Z+111} nudge=up post=0
+wait prompt timeout=24 stable=1 else=n13
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n13
+goto in
+label n13
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+teleport {$X+0} 3 {$Z+111} nudge=down post=0
+wait prompt timeout=24 stable=1 else=n14
+press cross
+talk idle=60 until !field=f039_003 control or battle timeout=1500 else=n14
+goto in
+label n14
+spam circle every=30 until control or battle timeout=900 else=in
+goto in if !field=f039_003
+goto ^nodoor
+label in
