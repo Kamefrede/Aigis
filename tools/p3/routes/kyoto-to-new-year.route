@@ -1,0 +1,92 @@
+# 11/19 at the Kyoto inn (the hot spring, caught) through 11/22's operation and December to New Year's Day at the shrine (135,798 flips). DEBUG-ASSISTED fights (lib/op_fight.route).
+include lib/load_slot1_any.route
+include lib/w4_kyoto_bath.route
+label walk
+hold left 40
+sleep 200
+hold up 40
+sleep 200
+hold right 40
+sleep 200
+hold down 40
+sleep 200
+log W4 walked
+goto walk if control
+log W4 caught
+talk idle=60 until field=f014_002 or field=f014_003 or field=f014_004 timeout=20000 else=stuck
+log W4 left-bath
+talk idle=60 until control or battle timeout=30000
+goto kstep
+label stuck
+log W4 stuck
+exit 3
+label kstep
+zero 1
+label step
+inc 1
+goto end if ctr1>=12
+log STEP
+goto out if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto k2 if field=f014_003 control
+goto k1 if field=f014_002 control
+goto end
+label k1
+include lib/op_any.route HIT=3400
+goto step
+label k2
+include lib/op_any.route HIT=3402
+goto step
+label out
+log KYOTO-OVER
+include lib/op_days.route N=40
+log at-stop
+hold up 6
+sleep 10
+include lib/w4_talk_npc.route X=225 Z=633
+include lib/w4_talk_npc.route X=6 Z=617
+include lib/w4_talk_npc.route X=105 Z=315
+include lib/w4_talk_npc.route X=13 Z=131
+include lib/w4_talk_npc.route X=-146 Z=873
+include lib/w4_talk_npc.route X=105 Z=315 D=60
+include lib/w4_talk_npc.route X=225 Z=633 D=60
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until control or battle timeout=20000 else=end
+zero 1
+label op
+goto fight if battle
+inc 1
+goto end if ctr1>=14
+log OP
+goto back if field=f007_002 control or field=f007_001 control or field=f006_003 control
+sleep 10
+hold up 6
+sleep 10
+include lib/op_any.route HIT=3400
+goto fight if battle
+goto op if !field=f032_002
+include lib/op_any.route HIT=3401
+goto fight if battle
+goto op if !field=f032_002
+include lib/op_any.route HIT=3402
+goto fight if battle
+goto op if !field=f032_002
+include lib/op_any.route HIT=3403
+goto fight if battle
+goto op if !field=f032_002
+include lib/op_any.route HIT=3404
+goto fight if battle
+goto op if !field=f032_002
+include lib/op_any.route HIT=3405
+goto fight if battle
+goto op if !field=f032_002
+goto op
+label fight
+log FIGHT
+include lib/op_fight.route
+goto op
+label back
+log BACK
+include lib/op_days.route N=40
+label end
+log at-end
+exit 0

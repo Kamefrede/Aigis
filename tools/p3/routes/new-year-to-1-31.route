@@ -1,0 +1,26 @@
+# From December's last day through New Year's Day at the shrine and the day loop to the briefing of 1/31 (81,438 flips). DEBUG-ASSISTED fights (lib/op_fight.route).
+include lib/load_slot1_any.route
+include lib/op_days.route N=40
+log SHRINE
+include lib/op_any.route HIT=3401
+log EVENT
+teleport hit 3400 nudge=up post=2
+spam cross every=40 until menu=townmap or nocontrol timeout=600 else=x
+talk idle=60 until menu=townmap or control or battle timeout=30000 else=x
+label x
+log LEFT
+goto map if menu=townmap
+goto days
+label map
+sleep 20
+spam up every=10 hold=1 until slot=5 timeout=300
+press cross
+wait field=f007_009 control timeout=3000
+hold left 11
+hold up 42
+talk idle=60 until control or battle timeout=30000
+label days
+include lib/op_days.route N=40
+label end
+log at-stop
+exit 0
