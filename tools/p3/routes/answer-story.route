@@ -15,7 +15,8 @@ press cross
 zero 0
 zero 1
 label step
-talk idle=60 until control or battle timeout=60000 else=end
+goto done if title=8
+talk idle=60 until control or battle or title=8 timeout=60000 else=end
 goto done if title=8
 goto fight if battle
 inc 1
