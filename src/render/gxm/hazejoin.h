@@ -55,4 +55,15 @@ static inline int gxm_haze_step(GxmHazeRun *run, const GxmHazeStep *d)
     return GXM_HAZE_JOINS | (wasOpen ? GXM_HAZE_ENDS : 0);
 }
 
+/* What becomes of a run once it has ended. One with meshes among its layers is drawn against the solids' depth or not at all; not worth that, it is
+ * walked AGAIN from its first draw with its meshes at full size, for its other layers to be judged as if no mesh had asked. The runs before it
+ * stand: the draw it started with ends them as a mesh at full size too, for one that did what they do would have joined them. */
+enum { GXM_HAZE_LEFT, GXM_HAZE_TAKEN, GXM_HAZE_AGAIN };
+
+static inline int gxm_haze_ended(int meshes, int passes, int worthSolids)
+{
+    if (meshes == 0) return passes ? GXM_HAZE_TAKEN : GXM_HAZE_LEFT;
+    return passes && worthSolids ? GXM_HAZE_TAKEN : GXM_HAZE_AGAIN;
+}
+
 #endif

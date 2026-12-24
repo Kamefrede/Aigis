@@ -30,6 +30,7 @@
 #include "gxm.h"
 #include "hazedepth.h"
 #include "hazejoin.h"
+#include "hazemesh.h"
 #include "im2d.h"
 #include "indices.h"
 #include "join.h"
@@ -581,6 +582,10 @@ static int sFuse = P3GXM_FUSE;
 #define P3GXM_HAZE_LOWRES 1
 #endif
 static const int sHazeLowres = P3GXM_HAZE_LOWRES;
+/* P3GXM_HAZE_MESHES (1 on, 0 off): in a frame heavy enough to need it, meshes that only add or only subtract are layers too (hazemesh.h). */
+#ifndef P3GXM_HAZE_MESHES
+#define P3GXM_HAZE_MESHES 1
+#endif
 /* The target's width and height are a 1/P3GXM_HAZE_SCALE of the frame's: 2 or 4. */
 #ifndef P3GXM_HAZE_SCALE
 #define P3GXM_HAZE_SCALE 4
@@ -1460,6 +1465,7 @@ typedef struct {
     uint32_t test1;
     SceGxmFragmentProgram *pairFp[2]; /* its colour with no test, and the test alone writing no colour */
     uint8_t pairVariant[2];
+    uint16_t hazeFirst, hazeCount; /* MESH: its triangles in sHazeTriangles; 0: no layer (mark_mesh_layers) */
     HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
@@ -1534,6 +1540,7 @@ typedef struct {
     const uint16_t *fogIndices; /* the order it reads them in */
     uint8_t colourRange[4]; /* the most a channel of its prelit colours spans over a triangle; 0 past GXM_GOURAUD_TRIANGLES, where none asks */
     uint16_t *asRecorded;
+    struct { uint32_t texture; uint8_t made, remakes; float most[3]; } edge; /* gxm_haze_edges under a texture (mesh_edge) */
     TestPair *pair;     /* a two-pass test's (test_pairs), made at its first draw */
 } Bucket;
 static Bucket *sMeshBuckets[MAX_ASSETS];
@@ -5030,22 +5037,24 @@ static SceGxmFragmentProgram *sFlashFp;
 static Program sTwiceProg; /* kTwiceSource's */
 static SceGxmFragmentProgram *sTwiceFp;
 
-#define BLENDS 10
+#define BLENDS 11
+#define BLEND_HAZE_SUM 10 /* Cs * As + Cd, the alpha kept: a layer added up on the haze target */
 
 static SceGxmBlendInfo blend_info(uint8_t blend, uint8_t mask)
 {
     /* The Draw.blend table; the subtractive ones as the GL back half draws GS SUB (p4gl_gsblend.h): REVERSE_SUBTRACT, Cd - src. */
     static const SceGxmBlendFactor src[BLENDS] = {SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
         SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA,
-        SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE};
+        SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA};
     static const SceGxmBlendFactor dst[BLENDS] = {SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
         SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
-        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE};
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE};
     const SceGxmBlendFunc func = blend == 0 ? SCE_GXM_BLEND_FUNC_NONE
                                : blend == 4 || blend == 5 || blend == 9 ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD;
     /* The GS writes the source alpha whatever the blend: ONE, ZERO on alpha. */
     const SceGxmBlendInfo info = {mask, func, blend ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE,
-                                  src[blend], dst[blend], SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO};
+                                  src[blend], dst[blend], blend == BLEND_HAZE_SUM ? SCE_GXM_BLEND_FACTOR_ZERO : SCE_GXM_BLEND_FACTOR_ONE,
+                                  blend == BLEND_HAZE_SUM ? SCE_GXM_BLEND_FACTOR_ONE : SCE_GXM_BLEND_FACTOR_ZERO};
     return info;
 }
 
@@ -5274,6 +5283,15 @@ static void build_haze(void)
     sHazeSubtractFp = blended_with(FP_TEXTURE, &sImProg, 9, SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B);
 }
 
+/* Every program a mesh layer can ask for (mesh_may_layer), made at the start: the patcher takes too long inside a frame. */
+static void build_haze_meshes(void)
+{
+    static const uint8_t mesh[] = {0, FP_TEXTURE, FP_FOG, FP_TEXTURE | FP_FOG}, im[] = {0, FP_TEXTURE, FP_TEXTURE | FP_PROJECTED};
+    for (unsigned k = 0; k < sizeof mesh; k++) blended_with(mesh[k], &sMeshProg, BLEND_HAZE_SUM, SCE_GXM_COLOR_MASK_ALL);
+    for (unsigned k = 0; k < sizeof im; k++) blended_with(im[k], im[k] & FP_PROJECTED ? &sProjectedProg : &sImProg, BLEND_HAZE_SUM, SCE_GXM_COLOR_MASK_ALL);
+    blended_with(FP_TEXTURE | FP_FOG_ADDED, added_fog_program(), BLEND_HAZE_SUM, SCE_GXM_COLOR_MASK_ALL);
+}
+
 static void build_programs(void)
 {
     say("p3replay: mesh program: %s (%u bones, uniform buffer 0)\n", kMeshVariants[0].name, MAX_BONES);
@@ -5295,6 +5313,7 @@ static void build_programs(void)
 
     if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
     if (sHazeLowres) build_haze();
+    if (sHazeLowres && P3GXM_HAZE_MESHES) build_haze_meshes();
 }
 
 /* The mesh program for a draw's uniforms, decided as the generic program decides them (mesh_source), less what cannot show: a draw writing
@@ -5462,6 +5481,7 @@ typedef struct {
     float redrawnMost;        /* no more of its pixels are drawn again than these (haze_redrawn) */
     int depth;                /* its layers meet the solids' depth on the haze target, and the composite is all the main target gets (haze_solids) */
     float far;                /* its farthest layer's depth (haze_depth) */
+    unsigned meshes;          /* its layers that are meshes: it is then drawn against the solids' depth (gxm_haze_ended) */
     unsigned solidsFrom;      /* the first draw whose depth its layers can meet (haze_solids_from) */
 } HazeSegment;
 static HazeSegment sSegments[HAZE_SEGMENTS];
@@ -6261,9 +6281,21 @@ static void segment_add_whole(HazeSegment *s, const Draw *d)
     }
 }
 
+/* The mesh layers' triangles in front of the near plane, in pixels. A mesh past the room stays at full size. */
+typedef struct { float area, box[4]; } HazeTriangle;
+#define HAZE_TRIANGLES 2048u
+static HazeTriangle sHazeTriangles[HAZE_TRIANGLES];
+static unsigned sHazeTriangleCount;
+
 static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
 {
     s->count++;
+    if (d->hazeCount != 0) {
+        s->meshes++;
+        for (const HazeTriangle *t = &sHazeTriangles[d->hazeFirst], *end = t + d->hazeCount; t < end; t++)
+            s->pixels += t->area * gxm_minf(1.0f, segment_reach(t->box[0], t->box[1], t->box[2], t->box[3]) / ((t->box[2] - t->box[0]) * (t->box[3] - t->box[1])));
+        return;
+    }
     s->area += area;
     s->fine += fine;
     s->redrawnMost += d->cellRuns != 0 ? d->cutPixels : area;
@@ -6291,22 +6323,6 @@ static float segment_saves(const HazeSegment *s)
     float composite = 0.0f;
     for (int r = 0; r < HAZE_ROWS; r++) composite += (s->row[r][1] - s->row[r][0]) * (float)HAZE_ROW;
     return s->pixels * haze_weight(s) * HAZE_PIXEL_NS - composite * HAZE_COMPOSITE_NS;
-}
-
-/* Takes the segment sSegments[sSegmentCount] when it passes its own tests, else frees its draws. Returns what it saves. */
-static float close_segment(void)
-{
-    HazeSegment *s = &sSegments[sSegmentCount];
-    gxm_rows_spans(&sSegmentRows, HAZE_ROWS, s->row);
-    if (s->pixels >= sIm3dBest.pixels) sIm3dBest = *s;
-    const float saves = segment_saves(s);
-    if (saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE)) {
-        sSegmentCount++;
-        return saves;
-    }
-    for (unsigned i = s->first; i < s->end; i++)
-        if (sDraws[i].segment == sSegmentCount + 1u) sDraws[i].segment = 0;
-    return 0.0f;
 }
 
 /* A mesh that only adds to the frame or only subtracts from it (hazejoin.h). */
@@ -6633,17 +6649,60 @@ static int segment_depth_pays(unsigned segment, float nearer, float least)
     return gxm_haze_depth_gain(nearer, solids, indices) >= least;
 }
 
+/* What a segment must save against the solids' depth, and the frame's cost that makes it heavy (gxm_haze_soft). */
+static GxmHazeHold *haze_hold(void)
+{
+    static GxmHazeHold live, alone;
+    alone = (GxmHazeHold){0};
+    return sLive ? &live : &alone;
+}
+static float haze_least(void) { return haze_hold()->soft ? GXM_HAZE_DEPTH_KEEP_NS : GXM_HAZE_DEPTH_LEAST_NS; }
+
+/* Takes the segment sSegments[sSegmentCount] when it passes its own tests, else frees its draws (gxm_haze_ended). Adds what it saves. */
+static int close_segment(float *saved)
+{
+    HazeSegment *s = &sSegments[sSegmentCount];
+    gxm_rows_spans(&sSegmentRows, HAZE_ROWS, s->row);
+    if (s->pixels >= sIm3dBest.pixels) sIm3dBest = *s;
+    const float saves = segment_saves(s);
+    const int passes = saves > 0.0f && s->fine <= s->area * (sDraws[s->first].blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_FINE_SHARE);
+    int worth = 0;
+    if (s->meshes != 0 && passes) {
+        s->far = 1.0f; /* as far as any solid: its meshes' depths are not looked at */
+        s->solidsFrom = haze_solids_from(s);
+        sHazeViews[sSegmentCount].made = 0;
+        for (unsigned i = s->solidsFrom; i < s->first; i++) sHazeSolid[i] &= (uint8_t)~(1u << sSegmentCount | 1u << (sSegmentCount + HAZE_SEGMENTS));
+        worth = segment_depth_pays(sSegmentCount + 1u, saves / GXM_HAZE_REDRAW_NS, haze_least());
+    }
+    const int ended = gxm_haze_ended((int)s->meshes, passes, worth);
+    if (ended == GXM_HAZE_TAKEN) {
+        sSegmentCount++;
+        *saved += saves;
+        return ended;
+    }
+    for (unsigned i = s->first; i < s->end; i++) {
+        if (sDraws[i].segment != sSegmentCount + 1u) continue;
+        sDraws[i].segment = 0;
+        sDraws[i].hazeCount = 0;
+    }
+    return ended;
+}
+
 /* Which segments' layers are drawn against the solids' depth: those it pays for, in a frame that needs the time (gxm_haze_soft). Its outlines are coarser,
  * so any other frame draws them again at full size. The game's frames remember the one before; a replayed capture decides alone. */
-static void segments_choose_depth(void)
+static void segments_choose_depth(float known)
 {
-    static GxmHazeHold live;
-    GxmHazeHold alone = {0}, *hold = sLive ? &live : &alone;
-    const float least = hold->soft ? GXM_HAZE_DEPTH_KEEP_NS : GXM_HAZE_DEPTH_LEAST_NS, line = hold->soft ? GXM_HAZE_CALM_NS : GXM_HAZE_HEAVY_NS;
+    GxmHazeHold *hold = haze_hold();
+    const float least = haze_least(), line = hold->soft ? GXM_HAZE_CALM_NS : GXM_HAZE_HEAVY_NS;
     float nearer[HAZE_SEGMENTS];
     int may = 0, pays = 0;
     for (unsigned k = 0; k < sSegmentCount; k++) {
         HazeSegment *s = &sSegments[k];
+        nearer[k] = 0.0f;
+        if (s->meshes != 0) {
+            pays = s->depth = 1;
+            continue;
+        }
         s->far = haze_depth(k + 1u, s->first, s->end);
         s->solidsFrom = haze_solids_from(s);
         s->depth = 0;
@@ -6652,7 +6711,7 @@ static void segments_choose_depth(void)
         else nearer[k] = 0.0f;
         may |= nearer[k] >= least;
     }
-    const float frame = may ? haze_frame_ns(line) : 0.0f;
+    const float frame = known > 0.0f ? known : may ? haze_frame_ns(line) : 0.0f; /* known: without the meshes' segments */
     if (may && (hold->soft || frame >= line)) {
         memset(sHazeSolid, 0, sDrawCount * sizeof *sHazeSolid);
         for (unsigned k = 0; k < sSegmentCount; k++) {
@@ -6671,26 +6730,40 @@ static void segments_choose_depth(void)
  * sums them and the composite takes the sum off. An added or subtracted layer joins the segment before it over draws that do the same
  * (hazejoin.h); one finer than the target is itself such a draw, and stays at full size. A coarse over-blended layer after a
  * segment mostly too fine starts its own (gxm_haze_apart). 1 when there is one. */
-static int find_im3d_haze(void)
+static float find_segments(void)
 {
     float saves = 0.0f;
     GxmHazeRun run = {0};
     sSegmentCount = 0;
     memset(&sIm3dBest, 0, sizeof sIm3dBest);
-    for (unsigned i = 0; i < sDrawCount; i++) {
+    for (unsigned i = 0; i <= sDrawCount; i++) {
+        if (i == sDrawCount) {
+            if (!run.open || sSegmentCount == HAZE_SEGMENTS) break;
+            const unsigned first = sSegments[sSegmentCount].first;
+            run = (GxmHazeRun){0};
+            if (close_segment(&saves) == GXM_HAZE_AGAIN) i = first - 1u;
+            continue;
+        }
         Draw *d = &sDraws[i];
         d->segment = 0;
         if (d->pass != 0 || sSegmentCount == HAZE_SEGMENTS) continue;
         float fine = 0.0f;
-        const int layer = haze_draw(d);
+        const int mesh = d->hazeCount != 0, layer = mesh || haze_draw(d);
         if (layer && d->sprites) place_sprites(d);
-        const float area = layer ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
+        const float area = layer && !mesh ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
         const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_ADD_FINE_SHARE);
         const HazeSegment *open = &sSegments[sSegmentCount];
         const int apart = layer && d->blend == 1 && run.open && gxm_haze_apart(open->area, open->fine, area, fine, HAZE_FINE_SHARE);
-        const GxmHazeStep step = {d->blend, (uint8_t)layer, (uint8_t)(tooFine || one_way_mesh(d)), (uint8_t)apart};
+        const GxmHazeStep step = {d->blend, (uint8_t)layer, (uint8_t)(tooFine || (!mesh && one_way_mesh(d))), (uint8_t)apart};
         const int wasOpen = run.open, does = gxm_haze_step(&run, &step);
-        if (does & GXM_HAZE_ENDS) saves += close_segment();
+        if (does & GXM_HAZE_ENDS) {
+            const unsigned first = open->first;
+            if (close_segment(&saves) == GXM_HAZE_AGAIN) {
+                run = (GxmHazeRun){0};
+                i = first - 1u;
+                continue;
+            }
+        }
         if (!(does & GXM_HAZE_JOINS) || sSegmentCount == HAZE_SEGMENTS) continue;
         HazeSegment *s = &sSegments[sSegmentCount];
         if (!wasOpen || (does & GXM_HAZE_ENDS)) {
@@ -6702,14 +6775,140 @@ static int find_im3d_haze(void)
         if (!run.gap) s->solidEnd = i + 1;
         segment_add(s, d, area, d->blend == 2 ? 0.0f : fine);
     }
-    if (run.open && sSegmentCount < HAZE_SEGMENTS) saves += close_segment();
-    if (saves <= HAZE_SCENE_NS) {
+    return saves;
+}
+
+/* A bucket's edge is worked out once for its texture: a copy of the texels and some 600 sides at most. The game's frames take HAZE_EDGE_STEPS new ones
+ * each, by estimate a tenth of a millisecond each, and a mesh waits at full size for its turn. */
+#define HAZE_EDGE_STEPS 2u
+
+static int mesh_may_layer(const Draw *d)
+{
+    return one_way_mesh(d) && d->pass == 0 && d->depthTest && d->mask == SCE_GXM_COLOR_MASK_ALL && d->alphaUnread && d->weights == 0 && !d->dual &&
+           d->fix == 1.0f && !d->heapIndices && d->seen == NULL && !(d->u[58] > 0.0f) && !(d->u[59] > 0.0f) && sMeshIndices[d->geometry] != NULL;
+}
+
+/* The most light on the mesh's outline, read from its recorded triangles: a cut ray's own outline has texel alpha 0, or lies on the recorded one. NULL when
+ * it is not known. */
+static const float *mesh_edge(const Draw *d, unsigned *steps)
+{
+    static const float asRecorded[6] = {1, 0, 0, 1, 0, 0};
+    const Geometry *g = &sGeometry[d->geometry];
+    Bucket *b = &sMeshBuckets[d->geometry][d->bucket];
+    const uint32_t *end = sMeshBucketEnd[d->geometry], from = d->bucket == 0 ? 0u : end[d->bucket - 1], triangles = (end[d->bucket] - from) / 3u;
+    const int slot = textured(&d->texture) ? asset_slot(d->cutTexture) : -1;
+    if (triangles > GXM_HAZE_EDGE_TRIANGLES || b->order.first == NULL) return NULL;
+    if (textured(&d->texture) && (slot < 0 || sAlphaFacts[slot] == ALPHA_FACTS_NONE || !same_texels(&d->texture, &sTexture[slot]) || g->head->uvBytes == 0)) return NULL;
+    const int still = slot >= 0 && memcmp(d->u + 52, asRecorded, sizeof asRecorded) == 0; /* texels that move past the edge count as 1 */
+    const uint32_t texture = still ? d->cutTexture + 1u : 0u;
+    if (b->edge.made && b->edge.texture == texture) return b->edge.most;
+    if (b->edge.remakes > 8u || *steps == 0) return NULL; /* an animated texture's mesh stays at full size */
+    --*steps;
+    uint8_t *copy = still ? raster_copy(slot) : NULL;
+    const int deep = still && sceGxmTextureGetFormat(&sTexture[slot]) == SCE_GXM_TEXTURE_FORMAT_P8_ABGR;
+    float level[256];
+    for (int k = 0; copy != NULL && k < (deep ? 256 : 16); k++) {
+        const uint8_t *c = copy + k * 4;
+        level[k] = gxm_maxf((float)c[0], gxm_maxf((float)c[1], (float)c[2])) * (float)c[3] / 65025.0f;
+    }
+    const GxmHazeMesh mesh = {g->positions, copy != NULL ? g->uv : NULL, g->head->prelitBytes != 0 ? g->prelit : NULL, d->u[19] > 0.5f, d->u[43] > 0.5f,
+                              copy != NULL ? copy + 1024 : NULL, copy != NULL ? (int)sceGxmTextureGetWidth(&sTexture[slot]) : 0,
+                              copy != NULL ? (int)sceGxmTextureGetHeight(&sTexture[slot]) : 0, deep, level};
+    uint16_t index[GXM_HAZE_EDGE_TRIANGLES * 3u];
+    memcpy(index, sMeshIndices[d->geometry] + from, triangles * 3u * sizeof *index);
+    gxm_haze_edges(&mesh, index, triangles, b->edge.most);
+    free(copy);
+    b->edge.texture = texture, b->edge.made = 1, b->edge.remakes++;
+    return b->edge.most;
+}
+
+/* The mesh's triangles into sHazeTriangles, those the cull mode drops left out; returns their area. */
+static float mesh_triangles(Draw *d)
+{
+    uint16_t index[GXM_HAZE_EDGE_TRIANGLES * 3u];
+    if (d->indexCount > sizeof index / sizeof *index) return 0.0f;
+    memcpy(index, d->indices, d->indexCount * sizeof *index);
+    float clip[4][4], area = 0.0f;
+    if (!d->rays) geometry_to_clip(d, clip);
+    d->hazeFirst = (uint16_t)sHazeTriangleCount;
+    unsigned at = sHazeTriangleCount;
+    for (uint32_t k = 0; k + 2u < d->indexCount; k += 3u) {
+        ImVertex corner[3] = {0}, front[GXM_GOURAUD_CORNERS];
+        for (int c = 0; c < 3; c++) {
+            if (d->rays) {
+                corner[c] = ((const ImVertex *)d->vertices)[index[k + (uint32_t)c]];
+                continue;
+            }
+            const float *p = d->quadCut ? ((const MeshVertex *)d->vertices)[index[k + (uint32_t)c]].pos : sGeometry[d->geometry].positions + index[k + (uint32_t)c] * 3u;
+            for (int row = 0; row < 4; row++) corner[c].pos[row] = clip[row][0] * p[0] + clip[row][1] * p[1] + clip[row][2] * p[2] + clip[row][3];
+        }
+        const int corners = gxm_gouraud_near(&corner[0], &corner[1], &corner[2], front);
+        for (int n = 0; n < corners; n += 3) {
+            float x[3], y[3];
+            for (int c = 0; c < 3; c++) {
+                const float *p = front[n + c].pos;
+                x[c] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH, y[c] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
+            }
+            const float twice = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+            if (twice == 0.0f || (d->cull == SCE_GXM_CULL_CW && twice > 0.0f) || (d->cull == SCE_GXM_CULL_CCW && twice < 0.0f)) continue;
+            const float box[4] = {gxm_minf(x[0], gxm_minf(x[1], x[2])), gxm_minf(y[0], gxm_minf(y[1], y[2])), gxm_maxf(x[0], gxm_maxf(x[1], x[2])), gxm_maxf(y[0], gxm_maxf(y[1], y[2]))};
+            if (box[0] >= (float)WIDTH || box[1] >= (float)HEIGHT || box[2] <= 0.0f || box[3] <= 0.0f) continue;
+            if (at == HAZE_TRIANGLES) return 0.0f;
+            sHazeTriangles[at].area = fabsf(twice) * 0.5f;
+            memcpy(sHazeTriangles[at].box, box, sizeof box);
+            area += sHazeTriangles[at++].area;
+        }
+    }
+    d->hazeCount = (uint16_t)(at - sHazeTriangleCount);
+    return area;
+}
+
+static int mark_mesh_layers(void)
+{
+    unsigned steps = sLive ? HAZE_EDGE_STEPS : ~0u;
+    int found = 0;
+    sHazeTriangleCount = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        Draw *d = &sDraws[i];
+        if (!mesh_may_layer(d)) continue;
+        if (mesh_triangles(d) >= GXM_HAZE_MESH_PIXELS) {
+            const float *most = mesh_edge(d, &steps);
+            if (most != NULL && gxm_haze_edge_soft(most, d->u + 36)) {
+                sHazeTriangleCount += d->hazeCount;
+                found = 1;
+                continue;
+            }
+        }
+        d->hazeCount = 0;
+    }
+    return found;
+}
+
+static int find_im3d_haze(void)
+{
+    int meshes = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        sDraws[i].hazeCount = 0;
+        meshes |= P3GXM_HAZE_MESHES && !BENCH_ASKS(hazeNoDepth) && mesh_may_layer(&sDraws[i]);
+    }
+    float saves = find_segments(), frame = 0.0f;
+    const int few = saves <= HAZE_SCENE_NS;
+    if (few) {
         for (unsigned i = 0; i < sDrawCount; i++) sDraws[i].segment = 0;
         sSegmentCount = 0;
-        segments_choose_depth();
-        return 0;
     }
-    segments_choose_depth();
+    if (meshes) {
+        const int soft = haze_hold()->soft;
+        for (unsigned k = 0; k < sSegmentCount; k++) sSegments[k].far = haze_depth(k + 1u, sSegments[k].first, sSegments[k].end), sSegments[k].solidsFrom = haze_solids_from(&sSegments[k]);
+        frame = haze_frame_ns(soft ? GXM_HAZE_CALM_NS : GXM_HAZE_HEAVY_NS);
+        if ((soft || frame >= GXM_HAZE_HEAVY_NS) && mark_mesh_layers()) saves = find_segments();
+        if (saves <= HAZE_SCENE_NS) {
+            for (unsigned i = 0; i < sDrawCount; i++) sDraws[i].segment = 0;
+            sSegmentCount = 0;
+        }
+    }
+    segments_choose_depth(frame);
+    if (sSegmentCount == 0) return 0;
     sHazeFirst = sSegments[0].first;
     sHazeEnd = sSegments[sSegmentCount - 1].end;
     return 1;
@@ -6931,6 +7130,28 @@ static void haze_solids(const HazeSegment *s, SceSize *used)
     sState.want.u = NULL;
 }
 
+/* A mesh layer on the haze target, added up whether it adds or subtracts: its alpha is the one it blends by at full size. */
+static void haze_mesh(const Draw *d, SceSize *used)
+{
+    const ImCopy copy = d->rays ? ring_named(used, d, d->indices, d->indexCount) : (ImCopy){d->vertices, d->indices};
+    const void *palette = d->rays ? NULL : ring(used, d->bones, d->boneCount * 12 * sizeof(float));
+    if (copy.vertices == NULL || copy.indices == NULL || (!d->rays && palette == NULL)) return;
+    set_depth(1, 0);
+    gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
+    gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
+    gxm_want_texture(&sState, sTexUnit, &d->texture);
+    sState.want.vp = d->vp;
+    sState.want.stream[0] = copy.vertices;
+    if (!d->rays) {
+        sState.vertexParameter = d->uniforms;
+        sState.want.u = d->u;
+        sState.want.palette = palette;
+    }
+    sState.want.fp = blended_with(d->variant[0], program_before(d), BLEND_HAZE_SUM, SCE_GXM_COLOR_MASK_ALL);
+    fragment_uniforms(d, 0);
+    gxm_draw(d->primitive, copy.indices, d->indexCount);
+}
+
 /* A segment on its slot of the haze target. A batch (batch_haze) is one draw. Each run of any other cut draw is drawn inside its cells, as
  * draw_pass draws it, with the haze target's own stencil; an uncut one is drawn whole, or only its triangles drop_unseen keeps: the rest
  * have alpha 0, which changes nothing here. A segment that keeps the solids' depth (HazeSegment.depth) is tested against it. */
@@ -6947,6 +7168,10 @@ static void haze_slot(unsigned segment, SceSize *used)
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
+        if (d->hazeCount != 0) {
+            haze_mesh(d, used);
+            continue;
+        }
         SceGxmFragmentProgram *fp = d->blend == 4 ? sHazeSumFp : d->blend == 2 ? sHazeAddFp : sHazeFp;
         if (d->hazeBatch.end != 0) {
             set_depth(s->depth, 0);
@@ -8630,6 +8855,7 @@ static void draw_in_floats(int floats)
         }
         if (sFuse != FUSE_OFF) build_fused((unsigned)sFuse);
         if (sHazeLowres) build_haze();
+    if (sHazeLowres && P3GXM_HAZE_MESHES) build_haze_meshes();
         say_programs("p3replay: bench floats");
     }
     assign_programs();
