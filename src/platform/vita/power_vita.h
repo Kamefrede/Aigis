@@ -1,7 +1,8 @@
 /* The clocks and the power state of a development run on hardware (docs/platform/diagnostics.md, "PS Vita development diagnostics"):
  *   P3VITA_CLOCKS=arm,bus,gpu,xbar in env.txt sets those clocks in MHz at the start (0 or a missing value leaves one as it is) and logs them before and after;
  *   P3VITA_DIAG=powertick calls sceKernelPowerTick once a second, so a run with no input does not reach auto-suspend.
- * Without either only p3vita_power_movie_tick runs. */
+ *   P3VITA_GAME_CORE=0 (or 1, 2, or several, as 02) keeps the game thread to those user cores; unset, the kernel runs it on any.
+ * Without them only p3vita_power_movie_tick runs. */
 #ifndef P4PC_VITA_POWER_VITA_H
 #define P4PC_VITA_POWER_VITA_H
 

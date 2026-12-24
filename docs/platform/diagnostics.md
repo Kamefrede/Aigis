@@ -184,6 +184,10 @@ For example `P3VITA_DIAG=heartbeat,memory`. The code is `src/platform/vita/diag_
   logs what was asked, the results and the clocks before and after: `p3vita: clocks: asked arm=444 bus=0 gpu=0 xbar=0 (0 leaves one), results 0x0 0x0 0x0 0x0;
   before arm=333 ...; after arm=444 ...` (`src/platform/vita/power_vita.c`).
 
+- `P3VITA_GAME_CORE=0` (or 1, 2, or several, as `02`) keeps the game thread to those user cores; unset, the kernel runs it on any. One line logs the masks
+  (`src/platform/vita/power_vita.c`).
+- `P3VITA_PMU_EVENTS=68,83,82,81,85,84` picks the six Cortex-A9 events `pmu` counts, in hexadecimal; unset, the six below (`src/platform/vita/pmu_vita.c`).
+
 - `P3VITA_AUDIO_CORE=0|1|2` pins the audio thread to that user core; unset, its affinity stays SDL's, every user core. Only a real-time run (`P4PC_TURBO=0`, with
   `P4PC_PACING=carry` for a player's pacing) has the thread: under the virtual clock the game thread mixes. One line logs the call:
   `p3vita: audio thread: pin to core 2: result 0x00000000, mask 0x... -> 0x00040000` (`src/platform/vita/audio_vita.c`).

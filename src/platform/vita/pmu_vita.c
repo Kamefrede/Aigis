@@ -35,6 +35,27 @@ static int ask(int *result)
     return *result == P3PMU_ERROR_NO_PMU ? 0 : -1;
 }
 
+/* The six events of P3VITA_PMU_EVENTS=68,03,05,... (hexadecimal), else the plugin's own six: the resident plugin keeps an earlier run's choice. */
+static void choose_events(void)
+{
+    static const uint32_t own[P3PMU_EVENTS] = {0x68, 0x03, 0x01, 0x61, 0x60, 0x10};
+    const char *wanted = getenv("P3VITA_PMU_EVENTS");
+    unsigned e[P3PMU_EVENTS];
+    uint32_t chosen[P3PMU_EVENTS];
+    int result;
+
+    memcpy(chosen, own, sizeof chosen);
+    if (wanted != NULL && sscanf(wanted, "%x,%x,%x,%x,%x,%x", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5]) == P3PMU_EVENTS) {
+        for (int i = 0; i < P3PMU_EVENTS; i++) {
+            chosen[i] = e[i];
+        }
+    }
+    if (memcmp(chosen, sInfo.events, sizeof chosen) != 0) {
+        p3pmuConfigure(chosen);
+        ask(&result);
+    }
+}
+
 int p3vita_pmu_open(char *why, size_t capacity)
 {
     char title[16] = "", path[64];
@@ -43,6 +64,7 @@ int p3vita_pmu_open(char *why, size_t capacity)
 
     answer = ask(&result);
     if (answer > 0) {
+        choose_events();
         return 1;
     }
     if (answer == 0) {
@@ -59,6 +81,7 @@ int p3vita_pmu_open(char *why, size_t capacity)
     }
     answer = ask(&result);
     if (answer > 0) {
+        choose_events();
         return 1;
     }
     if (answer == 0) {

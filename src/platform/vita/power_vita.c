@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -61,9 +62,34 @@ static int powertick_thread(SceSize args, void *argp)
     return 0;
 }
 
+/* The game thread is the main thread, which the kernel may run on any user core. */
+static void pin_game_thread(const char *core)
+{
+    static const int masks[] = {SCE_KERNEL_CPU_MASK_USER_0, SCE_KERNEL_CPU_MASK_USER_1, SCE_KERNEL_CPU_MASK_USER_2};
+    const SceUID thread = sceKernelGetThreadId();
+    const int before = sceKernelGetThreadCpuAffinityMask(thread);
+    int mask = 0, result;
+
+    for (const char *c = core; *c != '\0'; c++) {
+        if (*c < '0' || *c > '2') {
+            fprintf(stderr, "p3vita: game thread: P3VITA_GAME_CORE=%s is not user cores (0, 1, 2 or several, as 02): not pinned\n", core);
+            return;
+        }
+        mask |= masks[*c - '0'];
+    }
+    result = sceKernelChangeThreadCpuAffinityMask(thread, mask);
+    fprintf(stderr, "p3vita: game thread: cores %s: result 0x%08x, mask 0x%08x -> 0x%08x\n", core, (unsigned)result, (unsigned)before,
+            (unsigned)sceKernelGetThreadCpuAffinityMask(thread));
+}
+
 void p3vita_power_start(void)
 {
     const char *clocks = getenv("P3VITA_CLOCKS");
+    const char *core = getenv("P3VITA_GAME_CORE");
+
+    if (core != NULL && core[0] != '\0') {
+        pin_game_thread(core);
+    }
 
     if (clocks != NULL && clocks[0] != '\0') {
         set_clocks(clocks);
