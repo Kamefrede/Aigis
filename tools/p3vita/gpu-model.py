@@ -698,6 +698,7 @@ class Capture:
             d.fix = (s.alphaFix & 0xFF) / 128.0
         d.fog = bool(s.fog)
         tex_min, d.textured, d.texture = self._sampled(s.texture, slot_of, assets)
+        d.tint = [((s.materialColour >> (8 * k)) & 0xFF) / 255.0 for k in range(4)]
         d.texture_opaque = tex_min == 1.0
         d.test1 = s.test1
         d.alpha_min = -1.0 if tex_min < 0.0 or vertex_alpha_min < 0.0 else f32(tex_min * vertex_alpha_min)
@@ -2866,6 +2867,12 @@ class Segment:
         d = cap.draws[n]
         self.members.append(n)
         self.subtracts = d.blend == 4
+        if d.kind == MESH:
+            for t in mesh_triangles(d):
+                if triangle_area(t):
+                    whole, shown = self.reach([(t[k], t[k + 1]) for k in (0, 3, 6)])
+                    self.pixels += triangle_area(t) * min(1.0, shown / whole)
+            return
         a, f = haze_area(d, MAIN_HAZE)
         self.area, self.fine = self.area + a, self.fine + (0.0 if d.blend == 2 else f)
         if d.cells is None:
@@ -3004,7 +3011,96 @@ def one_way_mesh(d, blend):
         (not d.depthWrite or alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[2])
 
 
+# A trial gxm.c does not draw (--haze-meshes): one_way_mesh draws as layers of a segment tested against the solids' depth. "soft": those whose
+# open edges are at most HAZE_MESH_EDGE levels and whose texels pass the additive layers' rule; "edge": by their edges alone; "all": every
+# one, the most there is to save. None: as gxm.c draws them.
+HAZE_MESHES = None
+HAZE_MESH_EDGE = 16.0
+HAZE_MESH_PIXELS = 65536.0  # a smaller one saves about 0.1 ms at most
+
+
+def mesh_triangles(d):
+    return d.ray_cut[0] if d.ray_cut is not None else d.quad_cut[0] if d.quad_cut is not None else d.triangles
+
+
+def raster_levels(data, r):
+    """Per texel its largest colour channel times its alpha, 0 to 1; None for a raster without a palette."""
+    if not hasattr(r, "levels"):
+        depth = 8 if r.format == 0x25 else 4 if r.format == 0x45 else r.depth
+        r.levels = None
+        if depth in (4, 8) and not r.target and not r.frame:
+            source = [((i & ~0x18) | ((i & 8) << 1) | ((i & 16) >> 1)) if depth == 8 else i for i in range(256 if depth == 8 else 16)]
+            lut = [max(data[r.palette + i * 4:r.palette + i * 4 + 3]) * data[r.palette + i * 4 + 3] / 65025.0 for i in source]
+            r.levels = [[lut[data[r.pixels + y * r.stride + x] if depth == 8 else data[r.pixels + y * r.stride + x // 2] >> 4 * (x & 1) & 15]
+                         for x in range(r.width)] for y in range(r.height)]
+    return r.levels
+
+
+def mesh_edge(cap, d):
+    """The most levels a fragment on an edge only one of the mesh's triangles has can add or take: vertex colour, material and texel, looked at
+    in nine places an edge. A lit vertex counts as white. Infinite where the texels are not known."""
+    g, _, r, _ = d.ray_source
+    levels = raster_levels(cap.data, r) if d.textured and isinstance(r, Raster) else None
+    if d.textured and (levels is None or g.uvs is None):
+        return math.inf
+    scale = 2.0 if d.mesh_switches & MV_PRELIT_SCALE else 1.0
+
+    def vertex(v):
+        c = [b / 255.0 for b in cap.data[g.prelit + 4 * v:g.prelit + 4 * v + 4]] if g.prelitBytes else [1.0] * 4
+        return max(m * (1.0 if d.mesh_switches & MV_LIT else min(1.0, x * scale)) for m, x in zip(d.tint, c)) * c[3] * d.tint[3]
+
+    sides = {}
+    for t in d.tris:
+        at = [cap.data[g.positions + 12 * v:g.positions + 12 * v + 12] for v in t]
+        for k in range(3) if len(set(at)) == 3 else ():
+            sides.setdefault(frozenset((at[k], at[(k + 1) % 3])), []).append((t[k], t[(k + 1) % 3]))
+    most = 0.0
+    for a, b in (s[0] for s in sides.values() if len(s) == 1):
+        uv = [struct.unpack_from("<2f", cap.data, g.uvs + 8 * v) for v in (a, b)] if levels else None
+        for k in range(9):
+            x = k / 8.0
+            level = vertex(a) * (1.0 - x) + vertex(b) * x
+            if levels:
+                u, v = (uv[0][c] * (1.0 - x) + uv[1][c] * x for c in (0, 1))
+                level *= levels[int(v * len(levels)) % len(levels)][int(u * len(levels[0])) % len(levels[0])]
+            most = max(most, level * 255.0)
+    return most
+
+
+def mesh_layer(cap, d):
+    if d.blend not in (2, 4) or not one_way_mesh(d, d.blend) or not (d.alpha_unread and d.depthTest and d.mask_all) or d.extra or d.dual or \
+            d.skinned or d.fix != 1.0 or sum(map(triangle_area, mesh_triangles(d))) < HAZE_MESH_PIXELS:
+        return False
+    if HAZE_MESHES == "all":
+        return True
+    if mesh_edge(cap, d) > HAZE_MESH_EDGE:
+        return False
+    if HAZE_MESHES == "edge" or not d.textured:
+        return True
+    g, pos, r, _ = d.ray_source
+    whole = [t for t in d.tris if all(pos[v][3] > 0.0 for v in t)]
+    uv = {v: struct.unpack_from("<2f", cap.data, g.uvs + 8 * v) for t in whole for v in t}
+    spans = texel_spans(whole, pos, uv, r.width, r.height, (WIDTH, HEIGHT))
+    return sum(a for s, a in spans if s < HAZE_ADD_FINE_SCALE) <= sum(a for _, a in spans) * HAZE_ADD_FINE_SHARE
+
+
 def find_haze(cap, scale):
+    """find_segments, with the meshes' segments when HAZE_MESHES asks: in a frame that is heavy without them, each worth its solids."""
+    segments = find_segments(cap, scale, set())
+    meshes = {n for n, d in enumerate(cap.draws) if d.target == 0 and d.kind == MESH and mesh_layer(cap, d)} if HAZE_MESHES else set()
+    if not meshes or haze_frame_ns(cap, segments) < HAZE_HEAVY_NS:
+        return segments
+    trial = find_segments(cap, scale, meshes)
+    for g in trial:
+        rows = g.composite()
+        box = (min(r[0] for r in rows), rows[0][1], max(r[2] for r in rows), rows[-1][3])
+        g.solids = [d for d in g.find_solids(cap) if haze_solid_in(d, box, 1.0)]
+        if g.saves_ns() - len(g.solids) * HAZE_SOLID_NS - sum(d.indices for d in g.solids) * HAZE_INDEX_NS < HAZE_DEPTH_LEAST_NS:
+            return segments
+    return trial if any(meshes & set(g.members) for g in trial) else segments
+
+
+def find_segments(cap, scale, meshes):
     """gxm.c find_im3d_haze: the main target's runs of haze_draw draws that each save more than their composite costs, when together they
     save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area), its
     additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An added or subtracted
@@ -3020,10 +3116,10 @@ def find_haze(cap, scale):
     for n, d in enumerate(cap.draws):
         if d.target != 0:
             continue
-        layer = haze_draw(d)
-        a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale) if layer else (0.0, 0.0)
+        layer = haze_draw(d) or n in meshes
+        a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale) if layer and d.kind != MESH else (0.0, 0.0)
         commutes = now is not None and d.blend == (4 if now.subtracts else 2)
-        if layer and f > a * (HAZE_SUBTRACT_FINE_SHARE if d.blend == 4 else HAZE_ADD_FINE_SHARE) and d.blend != 1 or one_way_mesh(d, d.blend) and d.blend in (2, 4):
+        if layer and f > a * (HAZE_SUBTRACT_FINE_SHARE if d.blend == 4 else HAZE_ADD_FINE_SHARE) and d.blend != 1 or not layer and one_way_mesh(d, d.blend) and d.blend in (2, 4):
             if commutes:
                 now.gap = True
                 continue
@@ -3045,7 +3141,8 @@ def find_haze(cap, scale):
     close()
     if sum(g.saves_ns() for g in segments) <= HAZE_SCENE_NS:
         return []
-    choose_depths(cap, segments)
+    if not meshes:
+        choose_depths(cap, segments)
     return segments
 
 
@@ -3243,7 +3340,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         if segment is segments[0]:
             hz.append(Pass(clear, "fp", 0, 0, 0, features=(False, False, False, False)))
         tex = (True, False, False, False)
-        under = haze_depth(cap.draws[n] for n in segment.members)
+        under = haze_depth(cap.draws[n] for n in segment.members) if segment.solids is None else 0.5
         tested = 1 if segment.solids is not None else 0
         for solid in segment.solids or []:
             d = with_triangles(solid, [shrunk(t, haze) for t in solid.triangles], solid.label + " depth (haze)")
@@ -3256,6 +3353,12 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             c.batch_after, before = before, c
             c.after_gap = previous is not None and any(e.target == 0 for e in cap.draws[previous + 1:n])
             previous = n
+            if c.kind == MESH:
+                run = with_triangles(c, [shrunk(t, haze) for t in mesh_triangles(c)], c.label + " (haze)")
+                if c.ray_cut or c.quad_cut:
+                    run.walk = (c.ray_cut or c.quad_cut)[1]
+                hz.append(Pass(run, "fog-added" if c.fog_added else "fp", 1, tested, 0, features=(c.textured, False, c.fog, False)))
+                continue
             if batches(c):
                 add_batched(hz, c, c.batch_after, haze, blend=1, depth_test=tested, depth_write=0, features=tex)
                 continue
