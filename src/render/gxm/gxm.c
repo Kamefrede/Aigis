@@ -1465,7 +1465,8 @@ typedef struct {
     uint32_t test1;
     SceGxmFragmentProgram *pairFp[2]; /* its colour with no test, and the test alone writing no colour */
     uint8_t pairVariant[2];
-    uint16_t hazeFirst, hazeCount; /* MESH: its triangles in sHazeTriangles; 0: no layer (mark_mesh_layers) */
+    uint8_t hazeMesh;       /* MESH: a layer of a haze segment, which reaches hazeBox (mark_mesh_layers) */
+    uint16_t hazeBox[4];
     HazeBatch hazeBatch;    /* the haze group's draws from this one that one draw draws (batch_haze) */
 } Draw;
 
@@ -6280,19 +6281,12 @@ static void segment_add_whole(HazeSegment *s, const Draw *d)
     }
 }
 
-/* The mesh layers' triangles in front of the near plane, in pixels. A mesh past the room stays at full size. */
-typedef struct { float area, box[4]; } HazeTriangle;
-#define HAZE_TRIANGLES 4096u
-static HazeTriangle sHazeTriangles[HAZE_TRIANGLES];
-static unsigned sHazeTriangleCount;
-
 static void segment_add(HazeSegment *s, const Draw *d, float area, float fine)
 {
     s->count++;
-    if (d->hazeCount != 0) {
+    if (d->hazeMesh) { /* its box once: a fan covers less and laps itself more */
         s->meshes++;
-        for (const HazeTriangle *t = &sHazeTriangles[d->hazeFirst], *end = t + d->hazeCount; t < end; t++)
-            s->pixels += t->area * gxm_minf(1.0f, segment_reach(t->box[0], t->box[1], t->box[2], t->box[3]) / ((t->box[2] - t->box[0]) * (t->box[3] - t->box[1])));
+        s->pixels += segment_reach(d->hazeBox[0], d->hazeBox[1], d->hazeBox[2], d->hazeBox[3]);
         return;
     }
     s->area += area;
@@ -6682,7 +6676,7 @@ static int close_segment(float *saved)
     for (unsigned i = s->first; i < s->end; i++) {
         if (sDraws[i].segment != sSegmentCount + 1u) continue;
         sDraws[i].segment = 0;
-        sDraws[i].hazeCount = 0;
+        sDraws[i].hazeMesh = 0;
     }
     return ended;
 }
@@ -6748,7 +6742,7 @@ static float find_segments(void)
         d->segment = 0;
         if (d->pass != 0 || sSegmentCount == HAZE_SEGMENTS) continue;
         float fine = 0.0f;
-        const int mesh = d->hazeCount != 0, layer = mesh || haze_draw(d);
+        const int mesh = d->hazeMesh, layer = mesh || haze_draw(d);
         if (layer && d->sprites) place_sprites(d);
         const float area = layer && !mesh ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
         const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_ADD_FINE_SHARE);
@@ -6784,47 +6778,6 @@ static int mesh_may_layer(const Draw *d)
            d->fix == 1.0f && !d->heapIndices && d->seen == NULL && !(d->u[58] > 0.0f) && !(d->u[59] > 0.0f) && sMeshIndices[d->geometry] != NULL;
 }
 
-/* The mesh's triangles into sHazeTriangles, those the cull mode drops left out; returns their area. */
-static float mesh_triangles(Draw *d)
-{
-    uint16_t index[GXM_HAZE_MESH_TRIANGLES * 3u];
-    if (d->indexCount > sizeof index / sizeof *index) return 0.0f;
-    memcpy(index, d->indices, d->indexCount * sizeof *index);
-    float clip[4][4], area = 0.0f;
-    if (!d->rays) geometry_to_clip(d, clip);
-    d->hazeFirst = (uint16_t)sHazeTriangleCount;
-    unsigned at = sHazeTriangleCount;
-    for (uint32_t k = 0; k + 2u < d->indexCount; k += 3u) {
-        ImVertex corner[3] = {0}, front[GXM_GOURAUD_CORNERS];
-        for (int c = 0; c < 3; c++) {
-            if (d->rays) {
-                corner[c] = ((const ImVertex *)d->vertices)[index[k + (uint32_t)c]];
-                continue;
-            }
-            const float *p = d->quadCut ? ((const MeshVertex *)d->vertices)[index[k + (uint32_t)c]].pos : sGeometry[d->geometry].positions + index[k + (uint32_t)c] * 3u;
-            for (int row = 0; row < 4; row++) corner[c].pos[row] = clip[row][0] * p[0] + clip[row][1] * p[1] + clip[row][2] * p[2] + clip[row][3];
-        }
-        const int corners = gxm_gouraud_near(&corner[0], &corner[1], &corner[2], front);
-        for (int n = 0; n < corners; n += 3) {
-            float x[3], y[3];
-            for (int c = 0; c < 3; c++) {
-                const float *p = front[n + c].pos;
-                x[c] = (p[0] / p[3] + 1.0f) * 0.5f * (float)WIDTH, y[c] = (1.0f - p[1] / p[3]) * 0.5f * (float)HEIGHT;
-            }
-            const float twice = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
-            if (twice == 0.0f || (d->cull == SCE_GXM_CULL_CW && twice > 0.0f) || (d->cull == SCE_GXM_CULL_CCW && twice < 0.0f)) continue;
-            const float box[4] = {gxm_minf(x[0], gxm_minf(x[1], x[2])), gxm_minf(y[0], gxm_minf(y[1], y[2])), gxm_maxf(x[0], gxm_maxf(x[1], x[2])), gxm_maxf(y[0], gxm_maxf(y[1], y[2]))};
-            if (box[0] >= (float)WIDTH || box[1] >= (float)HEIGHT || box[2] <= 0.0f || box[3] <= 0.0f) continue;
-            if (at == HAZE_TRIANGLES) return 0.0f;
-            sHazeTriangles[at].area = fabsf(twice) * 0.5f;
-            memcpy(sHazeTriangles[at].box, box, sizeof box);
-            area += sHazeTriangles[at++].area;
-        }
-    }
-    d->hazeCount = (uint16_t)(at - sHazeTriangleCount);
-    return area;
-}
-
 /* The last draw that washes out what was drawn before it (gxm_haze_washes); 0 when none does. */
 static unsigned washed_before(void)
 {
@@ -6842,15 +6795,19 @@ static unsigned washed_before(void)
 
 static void mark_mesh_layers(void)
 {
-    sHazeTriangleCount = 0;
-    for (unsigned i = 0; i < sDrawCount; i++) sDraws[i].hazeCount = 0;
+    for (unsigned i = 0; i < sDrawCount; i++) sDraws[i].hazeMesh = 0;
     if (!P3GXM_HAZE_MESHES || BENCH_ASKS(hazeNoDepth)) return;
     const unsigned washed = washed_before();
     for (unsigned i = 0; i < washed; i++) {
         Draw *d = &sDraws[i];
         if (!mesh_may_layer(d)) continue;
-        if (mesh_triangles(d) >= GXM_HAZE_MESH_PIXELS) sHazeTriangleCount += d->hazeCount;
-        else d->hazeCount = 0;
+        uint16_t kept[4];
+        memcpy(kept, d->box, sizeof kept);
+        reach_box(d);
+        memcpy(d->hazeBox, d->box, sizeof kept);
+        memcpy(d->box, kept, sizeof kept);
+        const uint16_t *b = d->hazeBox;
+        d->hazeMesh = b[2] > b[0] && b[3] > b[1] && (float)(b[2] - b[0]) * (float)(b[3] - b[1]) >= GXM_HAZE_MESH_PIXELS;
     }
 }
 
@@ -7122,7 +7079,7 @@ static void haze_slot(unsigned segment, SceSize *used)
     for (unsigned i = s->first; i < s->end; i++) {
         const Draw *d = &sDraws[i];
         if (d->segment != segment) continue;
-        if (d->hazeCount != 0) {
+        if (d->hazeMesh) {
             haze_mesh(d, used);
             continue;
         }

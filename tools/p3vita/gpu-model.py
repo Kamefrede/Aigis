@@ -2871,10 +2871,8 @@ class Segment:
         self.members.append(n)
         self.subtracts = d.blend == 4
         if d.kind == MESH:
-            for t in mesh_triangles(d):
-                if triangle_area(t):
-                    whole, shown = self.reach([(t[k], t[k + 1]) for k in (0, 3, 6)])
-                    self.pixels += triangle_area(t) * min(1.0, shown / whole)
+            x0, y0, x1, y1 = mesh_reach_box(d)
+            self.pixels += self.reach([(x0, y0), (x1, y1)])[1]
             return
         a, f = haze_area(d, MAIN_HAZE)
         self.area, self.fine = self.area + a, self.fine + (0.0 if d.blend == 2 else f)
@@ -3018,11 +3016,16 @@ def one_way_mesh(d, blend):
 # against the solids' depth.
 HAZE_WASH = 0.9
 HAZE_MESH_PIXELS = 65536.0  # a smaller one saves about 0.1 ms at most
-HAZE_MESH_TRIANGLES = 512
 
 
 def mesh_triangles(d):
     return d.ray_cut[0] if d.ray_cut is not None else d.quad_cut[0] if d.quad_cut is not None else d.triangles
+
+
+def mesh_reach_box(d):
+    """gxm.c Draw.hazeBox, from the triangles on the screen for the bucket's bounds."""
+    xs, ys = ([t[k + a] for t in mesh_triangles(d) for k in (0, 3, 6)] or [0.0] for a in (0, 1))
+    return max(0.0, min(xs)), max(0.0, min(ys)), min(float(WIDTH), max(xs)), min(float(HEIGHT), max(ys))
 
 
 def washed_before(cap):
@@ -3040,7 +3043,7 @@ def washed_before(cap):
 
 def mesh_layer(d):
     return d.blend in (2, 4) and one_way_mesh(d, d.blend) and d.alpha_unread and d.depthTest and d.mask_all and not d.extra and not d.dual and \
-        not d.skinned and d.fix == 1.0 and len(mesh_triangles(d)) <= HAZE_MESH_TRIANGLES and sum(map(triangle_area, mesh_triangles(d))) >= HAZE_MESH_PIXELS
+        not d.skinned and d.fix == 1.0 and (lambda b: max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1]))(mesh_reach_box(d)) >= HAZE_MESH_PIXELS
 
 
 def find_haze(cap, scale):

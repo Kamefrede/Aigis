@@ -11,10 +11,8 @@
 
 /* The least a flash adds to every channel: 25 levels are left. Nyx's and Death's add 0.92, the next brightest 0.88 and then 0.39. */
 #define GXM_HAZE_WASH 0.9f
-/* A smaller mesh saves about 0.1 ms at most by gpu-model.py. */
+/* A mesh whose box is smaller saves about 0.1 ms at most by gpu-model.py. */
 #define GXM_HAZE_MESH_PIXELS 65536.0f
-/* The spells' fans and shells have 8 to 216, and rays split for their colour (gxm_gouraud_split) up to 512; more stay at full size. */
-#define GXM_HAZE_MESH_TRIANGLES 512u
 
 /* Two triangles that are the halves of one box over the whole screen, light enough at every corner. */
 static inline int gxm_haze_washes(const GxmImVertex *vertex, const uint16_t corner[6])
