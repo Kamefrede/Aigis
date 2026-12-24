@@ -359,6 +359,8 @@ static int sCompilerLoaded;
 void (*p3gxm_no_compiler)(void);
 void (*p3gxm_compiling)(void);
 const char *p3gxm_shader_dir = DATA_DIR "/gxp";
+/* The programs a package carries (tools/p3vita/pack-shaders.sh): with all of them there, the game never asks for the compiler. */
+#define PACKED_SHADER_DIR "app0:shaders"
 
 static void load_compiler(void)
 {
@@ -381,9 +383,9 @@ static void load_compiler(void)
 
 static char sDiagnostics[1024]; /* the last compile's diagnostics, joined by "; " */
 
-static void cache_path(char *path, size_t size, const char *name, const char *source)
+static void cache_path(char *path, size_t size, const char *dir, const char *name, const char *source)
 {
-    snprintf(path, size, "%s/%s-%08x.gxp", p3gxm_shader_dir, name, (unsigned)gxm_cache_hash(source, strlen(source)));
+    snprintf(path, size, "%s/%s-%08x.gxp", dir, name, (unsigned)gxm_cache_hash(source, strlen(source)));
 }
 
 /* Returns the program, from the cache (unless fresh) or compiled now; NULL when the compiler rejects it (its diagnostics printed and kept in
@@ -393,9 +395,11 @@ static void cache_path(char *path, size_t size, const char *name, const char *so
 static SceGxmProgram *compile(const char *name, const char *source, int fragment, int fresh)
 {
     char path[128];
-    cache_path(path, sizeof path, name, source);
     size_t kept;
+    cache_path(path, sizeof path, PACKED_SHADER_DIR, name, source);
     SceGxmProgram *hit = fresh ? NULL : gxm_cache_read(path, &kept);
+    cache_path(path, sizeof path, p3gxm_shader_dir, name, source);
+    if (hit == NULL && !fresh) hit = gxm_cache_read(path, &kept);
     if (hit != NULL) {
         say("p3replay: shader %s from the cache (%u bytes)\n", name, (unsigned)sceGxmProgramGetSize(hit));
         return hit;

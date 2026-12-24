@@ -131,6 +131,9 @@ cmake -S . -B build-vita -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-vita.cm
 ninja -C build-vita                                                  # p3pc.self, p3pc.vpk
 ```
 
+A player needs `libshacccg.suprx` unless the package carries the compiled shaders: `tools/p3vita/pack-shaders.sh build-vita/p3pc.vpk OUT.vpk` adds them (one run in Vita3K)
+and proves that a start without the compiler reaches the title.
+
 On the maintainers' machine, build through `tools/p3vita/build.sh`: a fresh worktree then reuses every earlier build's compiles and
 generated outputs ([docs/platform/building.md](docs/platform/building.md)).
 
