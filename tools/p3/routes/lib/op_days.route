@@ -2,6 +2,8 @@
 default N 40
 zero 0
 zero 2
+label again
+include op_down.route
 goto lounge if field=f007_002 control
 goto school if field=f006_003 control
 label room
@@ -32,5 +34,9 @@ label done
 log W4 days-done
 goto end
 label stop
+goto really if ctr2>=40
+inc 2
+goto again if field=f007_003 control or field=f007_004 control or field=f007_005 control
+label really
 log W4 stop
 label end

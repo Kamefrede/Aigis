@@ -31,24 +31,7 @@ goto step if battle
 goto step
 label fight
 log FIGHT
-label turn
-talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=4000 else=over
-goto over if nobattle
-goto allout if battle=allout
-wait wheel_ready stable=3 timeout=1500 else=over
-partyhp 999
-foehp 1
-include lib/bt_attack.route
-include lib/bt_first.route
-goto turn
-label fail
-include lib/bt_backout.route
-goto turn
-label allout
-press cross
-goto turn
-label over
-talk idle=60 until control or battle timeout=20000
+include lib/op_fight.route
 goto step
 label over8
 log OPERATION-OVER

@@ -1,0 +1,71 @@
+# 10/4's operation (Fortune and Strength at the station) from a loaded October day. DEBUG-ASSISTED fights (lib/op_fight.route), then the day loop to the first place it
+# cannot take home (`log W4 stop`).
+default N 40
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+include lib/w4_talk_npc.route X=234 Z=890
+include lib/w4_talk_npc.route X=243 Z=594
+include lib/w4_talk_npc.route X=-21 Z=567
+include lib/w4_talk_npc.route X=535 Z=945
+include lib/w4_talk_npc.route X=488 Z=555
+include lib/w4_talk_npc.route X=306 Z=357
+include lib/w4_talk_npc.route X=126 Z=1058
+zero 1
+label step
+goto fight if battle
+inc 1
+goto end if ctr1>=14
+log STEP
+goto over8 if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto unknown if !field=f009_001
+include lib/op_any.route HIT=3401
+goto step if battle
+goto step if !field=f009_001
+include lib/op_any.route HIT=3400
+goto step if battle
+goto step if !field=f009_001
+include lib/op_any.route HIT=3402
+goto step if battle
+goto step if !field=f009_001
+goto step
+label unknown
+log UNKNOWN
+sleep 20
+hold up 6
+sleep 10
+include lib/op_any.route HIT=3400
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3401
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3402
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3403
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3404
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3405
+goto step if battle
+goto step if field=f009_001
+include lib/op_any.route HIT=3406
+goto step if battle
+goto step if field=f009_001
+goto step
+label fight
+log FIGHT
+include lib/op_fight.route
+goto step
+label over8
+log OPERATION-OVER
+include lib/op_days.route N=$N
+exit 0
+label end
+log STUCK
+exit 3

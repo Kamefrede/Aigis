@@ -1,0 +1,10 @@
+# lib/op_any.route HIT= : hit box $HIT of a scene that has it, whether it acts when walked on or when Cross is pressed on it.
+goto end if nohit=$HIT
+teleport hit $HIT nudge=up post=3
+sleep 8
+goto acts if !control
+include op_box.route HIT=$HIT
+goto end
+label acts
+talk idle=60 until control or battle timeout=40000 else=end
+label end

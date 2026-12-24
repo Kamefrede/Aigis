@@ -1,0 +1,33 @@
+# lib/op_fight.route: a story fight won by one hit a turn (DEBUG-ASSISTED: foehp 1, partyhp 999), its pages and its results, to the control. With the Persona stock full the results ask which one to
+# give up: Yes to the first row, the new card.
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or nobattle or choice_ready timeout=6000 stable=1 else=over
+goto pick if choice_ready !battle=command
+goto over if nobattle
+goto allout if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=over
+partyhp 999
+foehp 1
+include bt_attack.route
+include bt_first.route
+goto turn
+label fail
+include bt_backout.route
+goto turn
+label pick
+goto picked if choice_cursor=0
+press up
+sleep 10
+label picked
+press cross
+sleep 30
+goto turn
+label allout
+press cross
+sleep 60
+goto turn
+label over
+goto pick if choice_ready
+talk idle=60 until control or battle=command or choice_ready timeout=40000 stable=1
+goto pick if choice_ready
+goto turn if battle=command

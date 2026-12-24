@@ -1,0 +1,22 @@
+# lib/op_down.route: from the dorm's briefing room or any floor above it down the stairs to the lounge, or to whatever event waits on the way.
+label down
+goto f3 if field=f007_003 control
+goto f4 if field=f007_004 control
+goto f5 if field=f007_005 control
+goto f6 if field=f007_006 control
+goto end
+label f3
+teleport hit 3401 nudge=up post=3
+goto moved
+label f4
+teleport hit 3401 nudge=up post=3
+goto moved
+label f5
+teleport hit 3400 nudge=up post=3
+goto moved
+label f6
+teleport hit 3400 nudge=down post=3 press=cross
+label moved
+talk idle=60 until control or battle timeout=40000 else=end
+goto down
+label end

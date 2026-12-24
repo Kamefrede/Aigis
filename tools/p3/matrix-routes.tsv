@@ -50,6 +50,11 @@ sl69d	story	save-lounge-6-9-debug.route	dorm-6-6-evening	900	exit 0	-	-	-	the de
 chk	story	check-lounge-6-9.route	dorm-6-9-evening	300	exit 0	-	-	-	loads the fixture and asserts 6/9 (12 steps, 805 flips)
 f1old	story	fight1-old-probe.route	dorm-5-8-evening	300	exit 0	-	W=101	-	the class 20 repro: the Monorail's first fight alone (70 steps, 14,576 flips)
 op77	story	operation-7-7.route	dorm-7-6-evening	600	exit 0	-	-	-	7/7: the love hotel, both bosses and the mirrors (debug-assisted fights), then the day loop to the beach of 7/20 (78,109 flips)
+beach	story	beach-7-20.route	gf-17221-Save2-7-20	600	exit 0	-	-	-	the beach trip, then the days to 8/6 (83,588 flips); debug-assisted fights
+op86	story	operation-8-6.route	gf-p3v-15534-Save3-8-4	600	exit 0	-	-	-	8/6: the bunker, then the days to 9/5 (83,308 flips); debug-assisted fights
+op95	story	operation-9-5.route	gf-p3v-15535-Save4-8-26	600	exit 0	-	-	-	8/26 to 9/5, the Hermit, then the days to 10/4 (119,808 flips); debug-assisted fights
+op104	story	operation-10-4.route	gf-p3v-15537-Save6-10-3	600	exit 0	-	-	-	10/4: Fortune and Strength, then the days to 11/3 (106,375 flips); debug-assisted fights
+op113	story	operation-11-3.route	gf-p3v-15538-Save7-11-1	600	exit 0	-	-	-	11/3: Strega, the Hanged Man, the nights after, then the days to Kyoto, 11/17 (87,482 flips); debug-assisted fights
 pic1	pictures	pictures-first-battle.route	-	900	exit 0	-	-	lx,l64	New Game -> the first battle, shots of the wheel and the result, on <picture-host>'s Radeon (P4PC_TURBO=1)	l64=the 64-bit Mesa driver is not the 32-bit one: its CPU-side float code is SSE under the EE's truncating MXCSR (the i386 driver's is x87, which that ignores), so the first-battle shots differ by one level in 0.02 to 2.5 % of the pixels (deterministic per binary; draw lists, state lines and audio equal; docs/platform/linux.md `Pictures`)
 vfuse	facility	velvet-fuse.route	rd-u38az6-1102-Save0-11-2	600	exit 0	-	-	-	the Velvet Room: a normal fusion (Orpheus + Narcissus -> Unicorn) and a Triangle fusion (Principality + Take-Mikazuchi + Lamia -> Loa); its own exit
 vcomp	facility	velvet-compendium.route	rd-u38az6-1102-Save0-11-2	600	exit 0	exit	-	-	the Velvet Room's second menu: one fusion, Accept request, View Compendium (Summon, Yes), Register Persona (Yes), Talk, Done, Leave

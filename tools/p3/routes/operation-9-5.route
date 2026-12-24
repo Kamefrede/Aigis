@@ -1,0 +1,72 @@
+# 9/5's operation (the Hermit under Club Escapade) from a loaded August day. DEBUG-ASSISTED fights (lib/op_fight.route), then the day loop to the first place it
+# cannot take home (`log W4 stop`).
+default N 40
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+include lib/w4_talk_npc.route X=-177 Z=536
+include lib/w4_talk_npc.route X=192 Z=544
+include lib/w4_talk_npc.route X=-55 Z=779
+include lib/w4_talk_npc.route X=270 Z=801
+include lib/w4_talk_npc.route X=478 Z=872
+include lib/w4_talk_npc.route X=-286 Z=1050
+include lib/w4_talk_npc.route X=-540 Z=1177
+zero 1
+label step
+goto fight if battle
+inc 1
+goto end if ctr1>=14
+log STEP
+goto over8 if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto unknown if !field=f008_001
+include lib/w3_npc.route X=-1452 Z=-3 D=80
+talk idle=60 until control or battle timeout=40000 else=end
+goto step if battle
+goto step if !field=f008_001
+include lib/op_any.route HIT=3407
+goto step if battle
+goto step if !field=f008_001
+goto step
+label unknown
+log UNKNOWN
+sleep 20
+hold up 6
+sleep 10
+include lib/op_any.route HIT=3400
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3401
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3402
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3403
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3404
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3405
+goto step if battle
+goto step if field=f008_001
+include lib/op_any.route HIT=3406
+goto step if battle
+goto step if field=f008_001
+goto step
+label fight
+log FIGHT
+include lib/op_fight.route
+goto step
+label nonpc
+log NO-DOOR
+goto end
+label over8
+log OPERATION-OVER
+include lib/op_days.route N=$N
+exit 0
+label end
+log STUCK
+exit 3
