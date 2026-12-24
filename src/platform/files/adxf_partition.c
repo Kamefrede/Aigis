@@ -117,19 +117,23 @@ typedef struct {
 
 static AdxfAsync sAsync[16];
 
+static AdxfAsync *adxf_async_of(const P4AdxfHandle *h)
+{
+    for (size_t i = 0; i < sizeof sAsync / sizeof sAsync[0]; i++) {
+        if (sAsync[i].h == h) {
+            return &sAsync[i];
+        }
+    }
+    return NULL;
+}
+
 /* Puts a queued read's bytes into its buffer: at its frame alarm, or when the game stops or closes the handle first, the moments a synchronous read's
  * bytes could first be seen. Returns 0, or -1 when the read failed (the handle then ends in the error state). */
 static int adxf_async_finish(P4AdxfHandle *h)
 {
-    AdxfAsync *a = NULL;
+    AdxfAsync *a = adxf_async_of(h);
     int result = 0;
 
-    for (size_t i = 0; i < sizeof sAsync / sizeof sAsync[0]; i++) {
-        if (sAsync[i].h == h) {
-            a = &sAsync[i];
-            break;
-        }
-    }
     if (a == NULL) {
         return 0;
     }
@@ -146,8 +150,13 @@ static int adxf_async_finish(P4AdxfHandle *h)
 static uint32_t adxf_read_complete(int32_t id, void *arg)
 {
     P4AdxfHandle *h = arg;
+    const AdxfAsync *a = adxf_async_of(h);
+    const unsigned again = a != NULL ? p4_io_look_again(a->job) : 0;
 
     (void)id;
+    if (again != 0) {
+        return again;
+    }
     h->completion_alarm = 0;
     h->stat = adxf_async_finish(h) == 0 ? ADXF_STAT_READEND : ADXF_STAT_ERROR;
     return 0;

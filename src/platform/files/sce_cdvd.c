@@ -87,8 +87,8 @@ int sceCdSearchFile(sceCdlFILE *fp, const char *name)
     return 1;
 }
 
-/* Host bytes are available immediately, but an accepted read remains busy until
- * the next scheduler frame boundary. This is an ordering fence, not PS2 pacing. */
+/* An accepted read remains busy until the next scheduler frame boundary, and at
+ * the host's pace until the host has its bytes. This is an ordering fence, not PS2 pacing. */
 static int32_t sReadAlarm;
 /* A read that runs on the I/O thread (io_worker.h) while its alarm is pending: the staging buffer's bytes are copied into the guest's buffer when the alarm
  * fires, the frame boundary at which the synchronous read's bytes were published too. */
@@ -117,7 +117,12 @@ static void async_finish(int deliver)
 static uint32_t read_complete(int32_t id, void *arg)
 {
     uint64_t trace_start = p4pc_prof_span_begin();
+    const unsigned again = sAsync.job != NULL ? p4_io_look_again(sAsync.job) : 0;
+
     (void)arg;
+    if (again != 0) {
+        return again;
+    }
     async_finish(1);
     sReadAlarm = 0;
     p4pc_prof_span_end(trace_start, "scecd.async.complete", 0, 0, (uint32_t)id, "disc");

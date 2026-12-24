@@ -633,6 +633,11 @@ int p4pc_vsync_step(uint32_t *step) {
     return kt_carry() && (kt_pace_quarters == 0 || kt_pace_quarters == 4u);
 }
 
+/* 1 in play at the host's pace, where a timer may come later than asked; 0 on a virtual clock, whose runs must repeat. */
+int p4pc_host_paced(void) {
+    return kt_carry() || !kt_virtual_clock();
+}
+
 static void kt_service_timers(void) {
     uint64_t now;
     int32_t i;

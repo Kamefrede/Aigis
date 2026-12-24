@@ -10,6 +10,7 @@
 
 #include "io_worker.h"
 #include "p4pc/os.h"
+#include "p4pc/platform.h"
 #include "p4pc/profile_trace.h"
 
 struct P4IoJob {
@@ -115,6 +116,19 @@ __attribute__((noinline)) P4IoJob *p4_io_submit(FILE *fp, long long offset, size
     SDL_SignalCondition(sCond);
     SDL_UnlockMutex(sMutex);
     return job;
+}
+
+__attribute__((noinline)) unsigned p4_io_look_again(const P4IoJob *job)
+{
+    int done;
+
+    if (!p4pc_host_paced()) {
+        return 0;
+    }
+    SDL_LockMutex(sMutex);
+    done = job->done;
+    SDL_UnlockMutex(sMutex);
+    return done ? 0 : 1000;
 }
 
 static __attribute__((noinline)) int wait_job(P4IoJob *job, int count)

@@ -59,6 +59,7 @@ uint64_t p4pc_thread_context_key(void);
 
 /* Frame flips so far (calls of p4pc_vsync_wait): the frame counter that P4PC_AUTOPRESS_FRAMES=1 scripts against. */
 uint32_t p4pc_flip_count(void);
+int p4pc_host_paced(void);
 
 /* Alarms, the native API behind SetAlarm (src/platform/kernel_thread.c). The callback gets
  * its id and arg, and returns the delay in microseconds until its next run, 0 to stop.

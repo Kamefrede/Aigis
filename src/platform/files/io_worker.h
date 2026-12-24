@@ -15,6 +15,9 @@ typedef struct P4IoJob P4IoJob;
 int p4_io_available(FILE *fp);
 /* Queues the read of `n` bytes at `offset`. NULL when it cannot be queued (no memory, no thread): the caller reads synchronously. */
 P4IoJob *p4_io_submit(FILE *fp, long long offset, size_t n);
+/* The microseconds after which to look again while the thread still reads for the job and the run is at the host's pace, else 0: a read's alarm handler
+ * returns it to come back later. The game waits for a slow disc by itself, frame by frame, as on the PS2; p4_io_finish would stop it. */
+unsigned p4_io_look_again(const P4IoJob *job);
 /* Waits until the job has run, copies its `n` bytes to `dst` and frees it. 0, or -1 when the read failed (nothing copied; the job is freed either way). */
 int p4_io_finish(P4IoJob *job, void *dst);
 /* Frees the job without copying; waits first when the thread still runs it. */
