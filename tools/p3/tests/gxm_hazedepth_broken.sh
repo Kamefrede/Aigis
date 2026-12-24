@@ -42,7 +42,11 @@ variants=(
   "no hold@h->calm >= GXM_HAZE_CALM_FRAMES@frameNs < GXM_HAZE_HEAVY_NS"
   "calm frames not in a row@(uint8_t)(h->calm + 1u) : 0@(uint8_t)(h->calm + 1u) : h->calm"
   "calm at the line@frameNs <= GXM_HAZE_CALM_NS@frameNs <= GXM_HAZE_HEAVY_NS"
-  "soft for good@*h = (GxmHazeHold){0}@(void)0"
+  "soft for good@h->soft = h->calm = 0@(void)0"
+  "calm forgets the finer@h->soft = h->calm = 0@*h = (GxmHazeHold){0}"
+  "finer in any frame@if (frameNs < GXM_HAZE_HEAVY_NS) return 0@(void)frameNs"
+  "finer for one frame@*held = GXM_HAZE_CALM_FRAMES@*held = 0"
+  "finer for good@--*held@(void)held"
 )
 check() {
     local dir="$work/$1" name from to

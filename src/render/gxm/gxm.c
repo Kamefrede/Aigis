@@ -618,6 +618,9 @@ static const int sHazeLowres = P3GXM_HAZE_LOWRES;
 /* A layer that only adds is judged by itself, and finer where a texel spans fewer than HAZE_ADD_FINE_SCALE pixels. */
 #define HAZE_ADD_FINE_SCALE 3
 #define HAZE_ADD_FINE_SHARE (1.0f / 8.0f)
+/* The same in a frame that needs the time (gxm_haze_finer): a blast's sparks and flames, whose texels span two pixels or more. */
+#define HAZE_ADD_FINER_SCALE 2
+#define HAZE_ADD_FINER_SHARE (1.0f / 3.0f)
 /* The same for layers blended Cd - Cs * As. june-28884 to -28908's smoke has 0.4 to 4.6 % of its area finer, and its sum at a quarter is
  * within 12 levels of full size, 0.5 on average. Jin's fight, jin-4643, has a layer with 7 % finer under the summon's flash: at a quarter 428 pixels of
  * the frame move by more than 10 levels, at figures' outlines, and none of june-28864's by more than 6. */
@@ -6723,10 +6726,14 @@ static void segments_choose_depth(void)
  * own: the frame less each in turn, clamped at 0, is the frame less their sum, whole levels both (GXM_GS_SUBTRACT_ALPHA), so the target
  * sums them and the composite takes the sum off. An added or subtracted layer joins the segment before it over draws that do the same
  * (hazejoin.h); one finer than the target is itself such a draw, and stays at full size. A coarse over-blended layer after a
- * segment mostly too fine starts its own (gxm_haze_apart). 1 when there is one. */
-static float find_segments(void)
+ * segment mostly too fine starts its own (gxm_haze_apart). With finer the additive layers' own limits are HAZE_ADD_FINER_SCALE and _SHARE; without,
+ * finerPixels gets the pixels of the layers those would let in. Returns what the segments save, ns. */
+static float find_segments(int finer, float *finerPixels)
 {
+    const int addScale = finer ? HAZE_ADD_FINER_SCALE : HAZE_ADD_FINE_SCALE;
+    const float addShare = finer ? HAZE_ADD_FINER_SHARE : HAZE_ADD_FINE_SHARE;
     float saves = 0.0f;
+    *finerPixels = 0.0f;
     GxmHazeRun run = {0};
     sSegmentCount = 0;
     memset(&sIm3dBest, 0, sizeof sIm3dBest);
@@ -6744,8 +6751,13 @@ static float find_segments(void)
         float fine = 0.0f;
         const int mesh = d->hazeMesh, layer = mesh || haze_draw(d);
         if (layer && d->sprites) place_sprites(d);
-        const float area = layer && !mesh ? haze_area(d, &fine, d->blend == 2 ? HAZE_ADD_FINE_SCALE : P3GXM_HAZE_SCALE) : 0.0f;
-        const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : HAZE_ADD_FINE_SHARE);
+        const float area = layer && !mesh ? haze_area(d, &fine, d->blend == 2 ? addScale : P3GXM_HAZE_SCALE) : 0.0f;
+        const int tooFine = layer && d->blend != 1 && fine > area * (d->blend == 4 ? HAZE_SUBTRACT_FINE_SHARE : addShare);
+        if (tooFine && !finer && d->blend == 2) {
+            float finest = 0.0f;
+            haze_area(d, &finest, HAZE_ADD_FINER_SCALE);
+            if (finest <= area * HAZE_ADD_FINER_SHARE) *finerPixels += drawn_pixels(d);
+        }
         const HazeSegment *open = &sSegments[sSegmentCount];
         const int apart = layer && d->blend == 1 && run.open && gxm_haze_apart(open->area, open->fine, area, fine, HAZE_FINE_SHARE);
         const GxmHazeStep step = {d->blend, (uint8_t)layer, (uint8_t)(tooFine || (!mesh && one_way_mesh(d))), (uint8_t)apart};
@@ -6811,14 +6823,21 @@ static void mark_mesh_layers(void)
     }
 }
 
-static int find_im3d_haze(void)
+static void choose_segments(int finer, float *finerPixels)
 {
-    mark_mesh_layers();
-    if (find_segments() <= HAZE_SCENE_NS) {
+    if (find_segments(finer, finerPixels) <= HAZE_SCENE_NS) {
         for (unsigned i = 0; i < sDrawCount; i++) sDraws[i].segment = 0;
         sSegmentCount = 0;
     }
     segments_choose_depth();
+}
+
+static int find_im3d_haze(void)
+{
+    mark_mesh_layers();
+    float finerPixels;
+    choose_segments(gxm_haze_finer_held(&haze_hold()->finer), &finerPixels);
+    if (finerPixels >= GXM_HAZE_FINER_PIXELS && gxm_haze_finer(&haze_hold()->finer, haze_frame_ns(GXM_HAZE_HEAVY_NS))) choose_segments(1, &finerPixels);
     if (sSegmentCount == 0) return 0;
     sHazeFirst = sSegments[0].first;
     sHazeEnd = sSegments[sSegmentCount - 1].end;

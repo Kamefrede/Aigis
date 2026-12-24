@@ -148,6 +148,16 @@ int main(void)
     assert(gxm_haze_soft(&one, 20.0e6f));
     for (unsigned i = 1; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_soft(&one, 18.0e6f));
     assert(!gxm_haze_soft(&one, 18.0e6f) && !gxm_haze_soft(&one, 20.0e6f));
+
+    /* Finer layers from one heavy frame on, for the frames after it, soft or not in between; then judged anew. */
+    uint8_t held = 0;
+    assert(!gxm_haze_finer_held(&held) && !gxm_haze_finer(&held, 20.9e6f) && !gxm_haze_finer_held(&held));
+    assert(gxm_haze_finer(&held, GXM_HAZE_HEAVY_NS));
+    for (unsigned i = 0; i < GXM_HAZE_CALM_FRAMES; i++) assert(gxm_haze_finer_held(&held));
+    assert(!gxm_haze_finer_held(&held) && !gxm_haze_finer_held(&held));
+    GxmHazeHold both = {.soft = 1, .finer = 7};
+    for (unsigned i = 0; i < GXM_HAZE_CALM_FRAMES; i++) gxm_haze_soft(&both, 0.0f);
+    assert(!both.soft && !both.calm && both.finer == 7);
     printf("gxm_hazedepth_test: ok\n");
     return 0;
 }

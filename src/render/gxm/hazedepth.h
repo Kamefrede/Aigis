@@ -240,13 +240,29 @@ static inline float gxm_haze_frame_ns(const GxmHazeFrame *f)
 #define GXM_HAZE_HEAVY_NS 21.0e6f
 #define GXM_HAZE_CALM_NS 19.0e6f
 #define GXM_HAZE_CALM_FRAMES 30u
-typedef struct { uint8_t soft, calm; } GxmHazeHold;
+typedef struct { uint8_t soft, calm, finer; } GxmHazeHold;
 static inline int gxm_haze_soft(GxmHazeHold *h, float frameNs)
 {
     if (frameNs >= GXM_HAZE_HEAVY_NS) h->soft = 1;
     h->calm = h->soft && frameNs <= GXM_HAZE_CALM_NS ? (uint8_t)(h->calm + 1u) : 0;
-    if (h->calm >= GXM_HAZE_CALM_FRAMES) *h = (GxmHazeHold){0};
+    if (h->calm >= GXM_HAZE_CALM_FRAMES) h->soft = h->calm = 0;
     return h->soft;
+}
+
+/* A heavy frame also draws additive layers of finer texels at a quarter of the size, when they cover the pixels that make it worth looking again.
+ * The frames after it do too, for GXM_HAZE_CALM_FRAMES, so that a blast does not change its look from frame to frame; then one is judged anew. */
+#define GXM_HAZE_FINER_PIXELS 1.0e6f
+static inline int gxm_haze_finer(uint8_t *held, float frameNs)
+{
+    if (frameNs < GXM_HAZE_HEAVY_NS) return 0;
+    *held = GXM_HAZE_CALM_FRAMES;
+    return 1;
+}
+static inline int gxm_haze_finer_held(uint8_t *held)
+{
+    if (*held == 0) return 0;
+    --*held;
+    return 1;
 }
 
 #endif

@@ -124,6 +124,8 @@ HAZE_BEHIND = 0x80
 # gxm.c HAZE_FINE_SHARE: the most of a group's triangles' area where a texel spans fewer pixels than the haze target's scale
 HAZE_FINE_SHARE = 1.0 / 64.0
 HAZE_ADD_FINE_SCALE, HAZE_ADD_FINE_SHARE = 3, 1.0 / 8.0  # an additive layer's own, for texels that span fewer than SCALE pixels
+HAZE_ADD_FINER_SCALE, HAZE_ADD_FINER_SHARE = 2, 1.0 / 3.0  # the same in a heavy frame (gxm_haze_finer), when it lets in HAZE_FINER_PIXELS
+HAZE_FINER_PIXELS = 1.0e6
 SEED_PART_PIXELS = 16384
 HAZE_SUBTRACT_FINE_SHARE = 1.0 / 8.0  # the same for layers blended Cd - Cs * As
 # hazedepth.h: what the solids' depth can save of a segment (a pixel of the layers nearer than its farthest, less a solid's draw and index) and the
@@ -2972,6 +2974,14 @@ def box_nearer(bounds, rows, clip, far):
     return boxes
 
 
+def drawn_pixels(d):
+    """gxm.c drawn_pixels: an Im draw's, or a mesh of light rays', on-screen pixels."""
+    kept = d.ray_cut[0] if d.ray_cut else d.seen if d.seen is not None else d.triangles
+    seen = sum(triangle_area([min(max(v, 0.0), (WIDTH, HEIGHT)[k % 3]) if k % 3 < 2 else v for k, v in enumerate(t)]) for t in kept)
+    whole = sum(triangle_area(t) for t in kept)
+    return d.cut_pixels * seen / whole if d.cells is not None and whole else seen
+
+
 def haze_frame_ns(cap, segments):
     """gxm.c haze_frame_ns (hazedepth.h gxm_haze_frame_ns): the frame's GPU cost with every segment redrawn, from what gxm.c knows of its draws."""
     inside = {n for g in segments for n in g.members}
@@ -2986,10 +2996,7 @@ def haze_frame_ns(cap, segments):
             b = d.reach((WIDTH, HEIGHT))
             boxes += max(0, b[2] - b[0]) * max(0, b[3] - b[1])
         else:
-            kept = d.ray_cut[0] if d.ray_cut else d.seen if d.seen is not None else d.triangles
-            seen = sum(triangle_area([min(max(v, 0.0), (WIDTH, HEIGHT)[k % 3]) if k % 3 < 2 else v for k, v in enumerate(t)]) for t in kept)
-            whole = sum(triangle_area(t) for t in kept)
-            im += d.cut_pixels * seen / whole if d.cells is not None and whole else seen
+            im += drawn_pixels(d)
     return 2.24e6 + meshes * 27.0e3 + im * 2.31 + boxes * 0.714 + sum(g.composite_pixels() for g in segments) * 3.26 + \
         sum(g.pixels for g in segments) * 0.309 + sum(g.redrawn(cap) for g in segments) * 1.056
 
@@ -3047,10 +3054,26 @@ def mesh_layer(d):
 
 
 def find_haze(cap, scale):
-    """gxm.c find_im3d_haze: find_segments, with the meshes a flash washes out among the layers."""
+    """gxm.c find_im3d_haze: choose_segments, again with finer additive layers in a frame that needs the time (gxm_haze_finer)."""
+    segments = choose_segments(cap, scale, False)
+    inside = {n for g in segments for n in g.members}
+    pixels = 0.0
+    for n, d in enumerate(cap.draws):
+        if d.target != 0 or n in inside or d.blend != 2 or d.kind == MESH or not haze_draw(d):
+            continue
+        a, f = haze_area(d, HAZE_ADD_FINE_SCALE)
+        if f > a * HAZE_ADD_FINE_SHARE and haze_area(d, HAZE_ADD_FINER_SCALE)[1] <= a * HAZE_ADD_FINER_SHARE:
+            pixels += drawn_pixels(d)
+    if pixels < HAZE_FINER_PIXELS or haze_frame_ns(cap, segments) < HAZE_HEAVY_NS:
+        return segments
+    return choose_segments(cap, scale, True)
+
+
+def choose_segments(cap, scale, finer):
+    """gxm.c choose_segments: find_segments, with the meshes a flash washes out among the layers."""
     meshes = {n for n, d in enumerate(cap.draws[:washed_before(cap)]) if d.target == 0 and d.kind == MESH and mesh_layer(d)}
     while meshes:  # gxm.c close_segment: a segment not worth its solids gives its meshes back, and is then judged without them
-        trial = find_segments(cap, scale, meshes)
+        trial = find_segments(cap, scale, meshes, finer)
         failed = set()
         for g in trial:
             if not meshes & set(g.members):
@@ -3064,16 +3087,17 @@ def find_haze(cap, scale):
             choose_depths(cap, [g for g in trial if g.solids is None])
             return trial
         meshes -= failed
-    return find_segments(cap, scale, set())
+    return find_segments(cap, scale, set(), finer)
 
 
-def find_segments(cap, scale, meshes):
+def find_segments(cap, scale, meshes, finer):
     """gxm.c find_im3d_haze: the main target's runs of haze_draw draws that each save more than their composite costs, when together they
     save more than the haze target's scene costs, each with at most HAZE_FINE_SHARE of its area finer than the target (haze_area), its
     additive layers left out: each of those has at most HAZE_ADD_FINE_SHARE of its own finer than HAZE_ADD_FINE_SCALE. An added or subtracted
     layer joins the run before it over draws that do the same (hazejoin.h, one_way_mesh); one finer than the target stays at full size, such a
     draw itself. A blended layer after an added one starts a run, and so does a coarse one after a run mostly finer than the target. Draws of other targets leave a run whole. [] when there is none."""
     segments, now = [], None
+    add_scale, add_share = (HAZE_ADD_FINER_SCALE, HAZE_ADD_FINER_SHARE) if finer else (HAZE_ADD_FINE_SCALE, HAZE_ADD_FINE_SHARE)
 
     def close():
         if now is not None and len(segments) < HAZE_SEGMENTS and now.fine <= now.area * (HAZE_SUBTRACT_FINE_SHARE if cap.draws[now.members[0]].blend == 4 else HAZE_FINE_SHARE) and \
@@ -3084,9 +3108,9 @@ def find_segments(cap, scale, meshes):
         if d.target != 0:
             continue
         layer = haze_draw(d) or n in meshes
-        a, f = haze_area(d, HAZE_ADD_FINE_SCALE if d.blend == 2 else scale) if layer and d.kind != MESH else (0.0, 0.0)
+        a, f = haze_area(d, add_scale if d.blend == 2 else scale) if layer and d.kind != MESH else (0.0, 0.0)
         commutes = now is not None and d.blend == (4 if now.subtracts else 2)
-        if layer and f > a * (HAZE_SUBTRACT_FINE_SHARE if d.blend == 4 else HAZE_ADD_FINE_SHARE) and d.blend != 1 or not layer and one_way_mesh(d, d.blend) and d.blend in (2, 4):
+        if layer and f > a * (HAZE_SUBTRACT_FINE_SHARE if d.blend == 4 else add_share) and d.blend != 1 or not layer and one_way_mesh(d, d.blend) and d.blend in (2, 4):
             if commutes:
                 now.gap = True
                 continue
