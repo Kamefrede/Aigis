@@ -1,0 +1,236 @@
+# The Answer from its new game to the title after its credits: the seven doors with the party the lounge offers, every fixed foe, the three duels of the arena, the last battle (about 430,000 flips, 9 minutes).
+# DEBUG-ASSISTED fights (lib/op_fight.route): it shows that the story goes through, not how hard it is.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+press down
+wait title=17 title_cursor=1 stable=3
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+press down
+wait title=9 title_cursor=1 stable=3
+press cross
+zero 0
+zero 1
+label step
+talk idle=60 until control or battle timeout=60000 else=end
+goto done if title=8
+goto fight if battle
+inc 1
+goto end if ctr1>=400
+log STEP
+sleep 20
+hold up 6
+sleep 10
+goto arena if field=f039_001 control
+goto lounge if field=f004_010 control
+goto abyss if field=f039_003 control
+goto mall if field=f005_001 control
+zero 2
+label floor
+goto fight if battle
+goto last if field=f041_050
+goto last if field=f042_050
+goto last if field=f043_050
+goto last if field=f044_050
+goto last if field=f045_050
+goto last if field=f046_050
+goto last if field=f047_050
+goto step if !control
+goto step if field=f039_003 or field=f004_010 or field=f005_001
+goto odd if ctr2>=12
+goto odd if field=f071_002 !flag=3216
+inc 2
+log FLOOR
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control or battle timeout=700 else=c0
+goto went0
+label c0
+spam circle every=30 until control or battle timeout=900 else=long0
+goto went0
+label long0
+talk idle=60 until control or battle timeout=20000 else=end
+label went0
+hold up 4
+goto last if field=f041_050
+goto last if field=f042_050
+goto last if field=f043_050
+goto last if field=f044_050
+goto last if field=f045_050
+goto last if field=f046_050
+goto last if field=f047_050
+goto fight if battle
+goto step if !control
+goto step if field=f039_003 or field=f004_010 or field=f005_001
+goto odd if nohit=3400
+teleport hit 3400 nudge=right post=3 press=cross
+talk idle=60 until control or battle timeout=700 else=c1
+goto went1
+label c1
+spam circle every=30 until control or battle timeout=900 else=long1
+goto went1
+label long1
+talk idle=60 until control or battle timeout=20000 else=end
+label went1
+hold up 4
+goto last if field=f041_050
+goto last if field=f042_050
+goto last if field=f043_050
+goto last if field=f044_050
+goto last if field=f045_050
+goto last if field=f046_050
+goto last if field=f047_050
+goto fight if battle
+goto step if !control
+goto step if field=f039_003 or field=f004_010 or field=f005_001
+goto odd if nohit=3400
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until control or battle timeout=700 else=c2
+goto went2
+label c2
+spam circle every=30 until control or battle timeout=900 else=long2
+goto went2
+label long2
+talk idle=60 until control or battle timeout=20000 else=end
+label went2
+hold up 4
+goto last if field=f041_050
+goto last if field=f042_050
+goto last if field=f043_050
+goto last if field=f044_050
+goto last if field=f045_050
+goto last if field=f046_050
+goto last if field=f047_050
+goto fight if battle
+goto step if !control
+goto step if field=f039_003 or field=f004_010 or field=f005_001
+goto odd if nohit=3400
+teleport hit 3400 nudge=left post=3 press=cross
+talk idle=60 until control or battle timeout=700 else=c3
+goto went3
+label c3
+spam circle every=30 until control or battle timeout=900 else=long3
+goto went3
+label long3
+talk idle=60 until control or battle timeout=20000 else=end
+label went3
+hold up 4
+goto last if field=f041_050
+goto last if field=f042_050
+goto last if field=f043_050
+goto last if field=f044_050
+goto last if field=f045_050
+goto last if field=f046_050
+goto last if field=f047_050
+goto fight if battle
+goto step if !control
+goto step if field=f039_003 or field=f004_010 or field=f005_001
+goto odd if nohit=3400
+goto floor
+label last
+log LAST
+include lib/op_any.route HIT=3401
+goto step
+label odd
+log ODD
+include lib/op_any.route HIT=3401
+goto step if battle
+include lib/op_any.route HIT=3402
+goto step if battle
+include lib/op_any.route HIT=3403
+goto step
+label mall
+log MALL
+include lib/op_box.route HIT=340a
+goto step
+label arena
+log ARENA
+include lib/op_any.route HIT=3401
+goto step
+label lounge
+inc 0
+include lib/w4_talk_npc.route X=738 Z=-1047
+include lib/w4_talk_npc.route X=682 Z=-1410
+include lib/w4_talk_npc.route X=256 Z=-1770
+include lib/w4_talk_npc.route X=386 Z=-1568
+include lib/w4_talk_npc.route X=-25 Z=-1767
+include lib/w4_talk_npc.route X=222 Z=-390
+include lib/w4_talk_npc.route X=649 Z=-165
+include lib/w4_talk_npc.route X=111 Z=-545
+include lib/w4_talk_npc.route X=163 Z=-193
+include lib/w4_talk_npc.route X=-316 Z=251
+log PARTY
+include lib/op_walk.route HIT=3407
+goto step
+label abyss
+log ABYSS
+goto door9 if flag=732
+goto door8 if flag=728
+goto door9 if ctr0>=9
+goto door8 if ctr0>=8
+goto door7 if ctr0>=7
+goto door6 if ctr0>=6
+goto door5 if ctr0>=5
+goto door4 if ctr0>=4
+goto door3 if ctr0>=3
+goto door2 if ctr0>=2
+label door1
+log DOOR1
+zero 3
+include lib/ans_door.route X=-377 Z=-1028
+goto step
+label door2
+log DOOR2
+zero 3
+include lib/ans_door.route X=1090 Z=92
+goto step
+label door3
+log DOOR3
+zero 3
+include lib/ans_door.route X=-701 Z=831
+goto step
+label door4
+log DOOR4
+zero 3
+include lib/ans_door.route X=940 Z=-545
+goto step
+label door5
+log DOOR5
+zero 3
+include lib/ans_door.route X=-1084 Z=82
+goto step
+label door6
+log DOOR6
+zero 3
+include lib/ans_door.route X=713 Z=839
+goto step
+label door7
+log DOOR7
+zero 3
+include lib/ans_door.route X=-942 Z=-540
+goto step
+label door8
+log DOOR8
+zero 3
+include lib/ans_door.route X=382 Z=-1039
+goto step
+label door9
+log DOOR9
+zero 3
+include lib/ans_door.route X=-1 Z=55
+goto step
+label nodoor
+log NODOOR
+goto end
+label fight
+log FIGHT
+include lib/op_fight.route
+goto step
+label end
+log ANSWER stuck
+exit 3
+label done
+log ANSWER ending-title
+exit 0

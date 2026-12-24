@@ -80,6 +80,6 @@ sleep 60
 goto turn
 label over
 goto pick if choice_ready
-talk idle=60 until control or battle=command or choice_ready timeout=40000 stable=1
+talk idle=60 until control or battle=command or choice_ready or title=8 timeout=40000 stable=1
 goto pick if choice_ready
 goto turn if battle=command
