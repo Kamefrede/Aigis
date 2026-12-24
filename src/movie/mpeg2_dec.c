@@ -58,6 +58,7 @@ struct P4Mpeg2 {
     int busy;               /* the thread is decoding a chunk it took */
     size_t chunk_bytes, chunk_peak; /* stream bytes queued for the thread, now and at most (the log at close) */
     int quit, failed;
+    int claiming;           /* a caller waits for the codec (claim_codec): the thread finishes its chunk without waiting for room */
     AVRational framerate;   /* the codec's, as of the last queued picture */
     uint64_t *decode_ns;    /* time to decode each picture, for the log at close */
     int ndecode, decode_cap;
@@ -67,7 +68,7 @@ struct P4Mpeg2 {
  * A movie used to take its pictures from FFmpeg's own buffer pool in newlib's heap: about 4.8 MiB that came and went with each movie and
  * pushed the heap to 19.9 of 20 MiB on rooftop's 4/9 movie. With the decode thread the pictures alive at once are bounded: AHEAD queued,
  * the one p4mpeg2_receive handed out, the one mwply.c holds on screen, the decoder's three (forward and backward reference, the picture
- * being decoded), and one more for a chunk that completes two pictures. So the pool is POOL_SLOTS slots of the largest picture the game
+ * being decoded), and one more for a picture that completes two (wait_for_room asks before each). So the pool is POOL_SLOTS slots of the largest picture the game
  * plays (640x448, docs/platform/movies.md), taken once at the first movie and kept: one block, no churn, no fragmentation. A picture that
  * does not fit, or a full pool, is a bug in that count: the line says so and the movie stops (the game goes on, as with a broken movie). */
 #define POOL_W 640
@@ -227,8 +228,19 @@ static void log_decode_times(const char *what, uint64_t *ns, int n) {
             ns[(n * 95) / 100] / 1e6, ns[n - 1] / 1e6);
 }
 
+/* The decode thread's wait before each picture. A chunk of a film's plain white or black holds dozens of pictures of a few bytes each: decoded at one
+ * go they took every slot of the pool, and the film under the credits stopped after 23. Returns -1 when the movie is closing. */
+static int wait_for_room(P4Mpeg2 *d) {
+    SDL_LockMutex(d->lock);
+    while (!d->quit && !d->claiming && d->qlen >= AHEAD) SDL_WaitCondition(d->cond, d->lock);
+    const int quit = d->quit;
+    SDL_UnlockMutex(d->lock);
+    return quit ? -1 : 0;
+}
+
 /* Sends one parsed picture to the codec and queues what comes out. The decode thread times it. */
 static int decode_packet(P4Mpeg2 *d) {
+    if (d->threaded && wait_for_room(d) < 0) return -1;
     const uint64_t start = d->threaded ? p4_os_now_ns() : 0;
     int r = avcodec_send_packet(d->ctx, d->pkt);
     if (r < 0 && r != AVERROR(EAGAIN)) return -1;
@@ -361,7 +373,10 @@ static void claim_codec(P4Mpeg2 *d, int drop) {
         for (int i = 0; i < d->nchunks; i++) free(d->chunks[i].data);
         d->nchunks = 0;
     }
+    d->claiming = 1;
+    SDL_BroadcastCondition(d->cond);
     while (d->busy) SDL_WaitCondition(d->cond, d->lock);
+    d->claiming = 0;
     d->busy = 1;
     SDL_UnlockMutex(d->lock);
 }
