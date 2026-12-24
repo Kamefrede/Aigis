@@ -670,7 +670,8 @@ all game code with `-mfpmath=sse -msse2 -ffp-contract=off`, so single-precision 
   result (mode `divnear`): the quotient in double precision, rounded to nearest inline, about 8 to 10 instructions more than the plain one.
   Square roots get the same (mode `sqrtnear`, 7 instructions more, 212 a frame in the late fight): the evidence is `func_003dc490`, whose `sqrt.s` feeds all four
   of its results. A truncated root would change half of its calls, and 12 of 12 match with a nearest one (`func_003d6d50` has no root). The retail `sqrtf`
-  (`func_0052c398`) is integer code and to nearest already. `rsqrt` stays the host's: no trace shows whether the EE rounds it once or twice.
+  (`func_0052c398`) is integer code and to nearest already, but only libm calls it: a game unit's `sqrtf` is `sqrt.s` in retail,
+  so `libc_rename.h` gives it the EE's root, which takes the magnitude of a negative number where the library returns a NaN (the damage formulas take the root of attack power less 30). `rsqrt` stays the host's: no trace shows whether the EE rounds it once or twice.
   `tools/p3/tests/ee_div_inline.sh` and `ee_sqrt_inline.sh` compare them with `p4pc_ee_div_bits` and `p4pc_ee_sqrt_bits`.
 - **Add and subtract through the host adder (`P4PC_EE_ADD_HW`).** `p4pc_ee_add`/`p4pc_ee_sub` (the calls the launcher puts in place of every float `fadd`/`fsub`) do
   not run the integer guard-bit adder when the game thread is in the EE mode: they use `p4pc_ee_add_hw_bits` (`include/p4pc/eefloat.h`). Round toward zero with

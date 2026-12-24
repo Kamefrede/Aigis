@@ -14,6 +14,7 @@
 
 float sqrt_unit(float a);
 float sqrt_unit_helper(float a);
+float sqrt_unit_game(float a);
 float func_0052c398(float a);
 
 static uint64_t rng = 0xD1B54A32D192ED03ull;
@@ -58,6 +59,7 @@ static void check(uint32_t a)
 
     expect("sqrt", a, sqrt_unit(flt(a)), want);
     expect("p4pc_ee_sqrt", a, sqrt_unit_helper(flt(a)), want);
+    expect("sqrtf of a game unit", a, sqrt_unit_game(flt(a)), want);
     if (!zero || (a & 0x7FFFFFu) == 0u) {
         expect("func_0052c398", a, func_0052c398(flt(a)), zero ? a : negative ? bits(FLT_MAX) : want);
     }

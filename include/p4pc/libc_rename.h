@@ -70,7 +70,10 @@ void qsort(void *base, size_t count, size_t width, int (*compare)(const void *, 
 #define tanf  func_0052e930
 #define atanf func_0052e408
 #define fabsf func_0052e788
-#define sqrtf func_0052c398
+/* A game unit's sqrtf is the EE's sqrt.s in retail (the root of the magnitude, to nearest), never the library function at 0052c398, which only libm calls and
+ * which gives a NaN for a negative number: the damage formulas take the root of (attack power - 30). */
+float p4pc_ee_sqrt(float a);
+#define sqrtf p4pc_ee_sqrt
 #define __ieee754_sqrtf func_0052c398
 /* Persona 3: libm and runtime entry points the decomp calls by name that Izanagi's table did not rename. Each is a retail function the
  * decomp's own body for is an unverified draft (not compiled), so until a native body exists they bind to the retail address (a trap). */
