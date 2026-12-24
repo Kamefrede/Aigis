@@ -3,6 +3,7 @@
 zero 3
 zero 4
 label turn
+goto over if nobattle
 partyhp 999
 talk idle=60 nomenu until battle=command or battle=allout or nobattle or choice_ready timeout=40 stable=1 else=wait
 goto now
