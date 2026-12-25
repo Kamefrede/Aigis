@@ -1416,7 +1416,8 @@ typedef struct {
 typedef struct {
     SceGxmPrimitiveType primitive;
     uint8_t kind, group, date, blend; /* an index into blended_with()'s table: 0 opaque (clears), 1 (Cs - Cd) * As + Cd, 2 Cs * As + Cd, 3 Cs + Cd,
-                                       * 4 Cd - Cs * As, 5 Cd - Cs * Ad, 6 (Cs - Cd) * Ad + Cd, 7 Cs * Ad + Cd, 8 Cd, 9 Cd - Cs */
+                                       * 4 Cd - Cs * As, 5 Cd - Cs * Ad, 6 (Cs - Cd) * Ad + Cd, 7 Cs * Ad + Cd, 8 Cd, 9 Cd - Cs,
+                                       * 11 Cs - Cd * As, 12 Cs - Cd * Ad (10: BLEND_HAZE_SUM) */
     uint8_t depthTest, depthWrite, mask;
     uint8_t testMode; /* alphatest.h ALPHA_TEST_*: none; the failing half drawn again (FB_ONLY or RGB_ONLY); a plain discard */
     uint8_t failRgbOnly;
@@ -1813,7 +1814,8 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, f
     d->mask = s->frameMask == 0x00ffffffu ? SCE_GXM_COLOR_MASK_A : SCE_GXM_COLOR_MASK_ALL;
     /* rwCULLMODE 2 back, 3 front, with GL's CCW front faces (p4gl_state.c); GXM's winding is the viewport-flipped one, as vitaGL maps it. */
     d->cull = s->cull == 2u ? SCE_GXM_CULL_CW : s->cull == 3u ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_NONE;
-    /* GS ALPHA_1 (A - B) * C + D, with D = Cd. ALPHA 0 (Cs, a PTank with blending off) is opaque. Ad is the destination alpha the surface
+    /* GS ALPHA_1 (A - B) * C + D, with D = Cd but in 0x24 (the camera cuts' crossfade: Cs at F 0), 0x06 and 0x16 (Cs - Cd * C).
+     * ALPHA 0 (Cs, a PTank with blending off) is opaque. Ad is the destination alpha the surface
      * keeps (doubled, as every alpha here). GXM has no blend constant, so C = FIX moves into the fragment colour: Cs * F + Cd and Cd - Cs * F
      * are ONE, ONE blends of Cs scaled by F (the surface's clamp gives the GS's), and the alpha channel still receives the source alpha.
      * (Cs - Cd) * F + Cd needs F on Cd as well: exact at F 0 (Cd) and F 0x80 (Cs), otherwise drawn with As and reported. */
@@ -1822,6 +1824,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, f
     case 0x00u: d->blend = 0; break;
     case 0x44u: d->blend = 1; break;
     case 0x64u: d->blend = s->alphaFix == 0u ? 8 : s->alphaFix == 0x80u ? 0 : 1; break; /* (Cs - Cd) * F + Cd: Cd at F 0, Cs at F 1 */
+    case 0x24u: d->blend = s->alphaFix == 0u ? 0 : 1; break;
     case 0x48u: d->blend = 2; break;
     case 0x68u: d->blend = 3; d->fix = fix; break;
     case 0x42u: d->blend = 4; break;
@@ -1830,9 +1833,12 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, f
     case 0x54u: d->blend = 6; break;
     case 0x58u: d->blend = 7; break;
     case 0x6au: d->blend = 8; break;
+    case 0x06u: d->blend = 11; break; /* Dark Embrace's orb: over, it came out red */
+    case 0x16u: d->blend = 12; break;
     default: d->blend = 1; say("p3replay: GS ALPHA 0x%x drawn as 0x44\n", (unsigned)s->alpha1); break;
     }
-    if ((s->alpha1 & 0xffu) == 0x64u && s->alphaFix != 0u && s->alphaFix != 0x80u) {
+    const uint32_t selectors = s->alpha1 & 0xffu;
+    if ((selectors == 0x64u && s->alphaFix != 0u && s->alphaFix != 0x80u) || (selectors == 0x24u && s->alphaFix != 0u)) {
         static uint8_t told[256];
         if (!told[s->alphaFix & 0xffu]++) say("p3replay: GS ALPHA 0x%x FIX 0x%x drawn with As\n", (unsigned)s->alpha1, (unsigned)s->alphaFix);
     }
@@ -2688,7 +2694,7 @@ static int same_triangles(const Draw *a, const Draw *b)
 /* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before). */
 static int reads_dest_alpha(const Draw *d)
 {
-    return (d->blend == 5 || d->blend == 6 || d->blend == 7) && !d->afterStamp;
+    return (d->blend == 5 || d->blend == 6 || d->blend == 7 || d->blend == 12) && !d->afterStamp;
 }
 
 /* The pair's layer when d follows a stamp with a support polygon; then d's own polygon when d is a stamp candidate. */
@@ -5070,7 +5076,7 @@ static SceGxmFragmentProgram *sFlashFp;
 static Program sTwiceProg; /* kTwiceSource's */
 static SceGxmFragmentProgram *sTwiceFp;
 
-#define BLENDS 11
+#define BLENDS 13
 #define BLEND_HAZE_SUM 10 /* Cs * As + Cd, the alpha kept: a layer added up on the haze target */
 
 static SceGxmBlendInfo blend_info(uint8_t blend, uint8_t mask)
@@ -5078,12 +5084,15 @@ static SceGxmBlendInfo blend_info(uint8_t blend, uint8_t mask)
     /* The Draw.blend table; the subtractive ones as the GL back half draws GS SUB (p4gl_gsblend.h): REVERSE_SUBTRACT, Cd - src. */
     static const SceGxmBlendFactor src[BLENDS] = {SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
         SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA,
-        SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA};
+        SCE_GXM_BLEND_FACTOR_DST_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE};
     static const SceGxmBlendFactor dst[BLENDS] = {SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ONE,
         SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
-        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE};
+        SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE,
+        SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_DST_ALPHA};
     const SceGxmBlendFunc func = blend == 0 ? SCE_GXM_BLEND_FUNC_NONE
-                               : blend == 4 || blend == 5 || blend == 9 ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD;
+                               : blend == 4 || blend == 5 || blend == 9 ? SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT
+                               : blend == 11 || blend == 12 ? SCE_GXM_BLEND_FUNC_SUBTRACT : SCE_GXM_BLEND_FUNC_ADD;
     /* The GS writes the source alpha whatever the blend: ONE, ZERO on alpha. */
     const SceGxmBlendInfo info = {mask, func, blend ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE,
                                   src[blend], dst[blend], blend == BLEND_HAZE_SUM ? SCE_GXM_BLEND_FACTOR_ZERO : SCE_GXM_BLEND_FACTOR_ONE,

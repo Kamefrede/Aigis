@@ -552,7 +552,7 @@ def alpha_test_c0f(test1, date):
     return 0, 0
 
 
-BLEND = {0x00: 0, 0x44: 1, 0x48: 2, 0x68: 3, 0x42: 4, 0x62: 9, 0x52: 5, 0x54: 6, 0x58: 7, 0x6A: 8}
+BLEND = {0x00: 0, 0x44: 1, 0x48: 2, 0x68: 3, 0x42: 4, 0x62: 9, 0x52: 5, 0x54: 6, 0x58: 7, 0x6A: 8, 0x06: 11, 0x16: 12}
 
 
 def cell_edge(x, cells, pixels):
@@ -691,6 +691,8 @@ class Capture:
         a = s.alpha1 & 0xFF
         if a == 0x64:
             d.blend = 8 if s.alphaFix == 0 else 0 if s.alphaFix == 0x80 else 1
+        elif a == 0x24 and s.alphaFix == 0:
+            d.blend = 0
         else:
             d.blend = BLEND.get(a, 1)
         if d.blend == 8:
@@ -825,7 +827,7 @@ class Capture:
                 d.map = [[list(pos[i]) + list(uv[i]) for i in t] for t in zip(idx[0::3], idx[1::3], idx[2::3])]
         if target in self.pass_raster and not (d.date and s.test1 & 0x8000) and any(c[3] != 0.0 for c in cols):
             self.pass_raster[target].edge_clear = False
-        if d.date or d.blend in (5, 6, 7):
+        if d.date or d.blend in (5, 6, 7, 12):
             d.box = clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], tsize)
         d.reach = lambda size, pos=pos: clip_box(*[(min(p[a] for p in pos), max(p[a] for p in pos)) for a in (0, 1, 3)], size)
         d.label = f"{d.kind} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
@@ -2352,7 +2354,7 @@ def alpha_reads(cap):
             a[0], a[1], a[2], a[3] = (0, 0, 0, 0), {}, [], []
         if d.date and d.seen == []:
             continue
-        if d.date or (d.kind != MESH and d.blend in (5, 6, 7) and not d.after_stamp):
+        if d.date or (d.kind != MESH and d.blend in (5, 6, 7, 12) and not d.after_stamp):
             if d.date:
                 b = before_run.setdefault(d.target, [a[0], dict(a[1]), list(a[2]), list(a[3])])
                 box = d.box if d.alpha_stain is None else overlap(d.box, d.alpha_stain)
@@ -2361,7 +2363,7 @@ def alpha_reads(cap):
             if d.box[2] <= d.box[0] or d.box[3] <= d.box[1]:
                 continue
             a[0], a[3] = box_union(a[0], d.box), reads_add(a[3], d.box)
-        elif d.blend in (5, 6, 7) and not d.after_stamp:
+        elif d.blend in (5, 6, 7, 12) and not d.after_stamp:
             a[0], a[3] = (0, 0, w, h), reads_add(a[3], (0, 0, w, h))
         else:
             continue
