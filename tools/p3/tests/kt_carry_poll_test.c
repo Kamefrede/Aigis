@@ -1,6 +1,6 @@
 /* Carried frame pacing (P4PC_PACING=carry, src/platform/kernel_thread.c) and a polled device wait: a disc read completes at the next frame
  * boundary alarm and the game spins on its status (p4pc_poll_devices), which advances the scheduler clock 1 us per poll. On the Vita a poll
- * pass takes ~150 us, so each 16.7 ms wait took 16,700 passes (2.5 s) and the boot reached its first flip after 13 minutes (issue #44).
+ * pass takes ~150 us, so each 16.7 ms wait took 16,700 passes (2.5 s) and the boot reached its first flip after 13 minutes.
  * A poll that finds the host past the alarm's anchored instant must serve the alarm; a host faster than 1 us a poll keeps the poll-advanced clock.
  *
  * Build and run (from the repository root):

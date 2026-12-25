@@ -1,7 +1,7 @@
 /* At which refresh of the screen a frame is shown. The game runs a step every one or two refreshes of its own clock, on the CPU's timer; the
  * screen has a clock of its own, and a frame's work ends sooner or later in its refresh. Shown at the first refresh after it is ready, a frame
  * that takes a millisecond more than the last one waits a whole refresh longer and the next comes a refresh early: at 30 a second, 9 to 20 of 150
- * steady frames of a fight with the GPU a third busy (hw-session-finish, battle). So each frame gets the refresh its own step asks for, a
+ * steady frames of a fight with the GPU a third busy. So each frame gets the refresh its own step asks for, a
  * constant number after the step, with about one refresh to spare; a frame that misses its refresh moves the later ones back, and frames early
  * for long enough bring them forward again. Apart from gxm.c so that a host test reaches it (tools/p3/tests/gxm_pace_test.c). */
 #ifndef P3_GXM_PACE_H

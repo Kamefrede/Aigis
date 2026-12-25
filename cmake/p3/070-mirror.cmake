@@ -120,7 +120,7 @@ if(P4_PORT64)
 endif()
 # m2c-typed pointers through integers, callbacks with a pointer parameter where the callee takes an int, bare `return;` in a
 # non-void function: accepted for the mirror only. -malign-double reproduces MWCC's struct layout. -fno-delete-null-pointer-checks keeps the load that follows a
-# failed `K_ASSERT(p != NULL)`, which clang otherwise deletes so that the function runs on into the next one (tools/port64/unit64.py, issue 105).
+# failed `K_ASSERT(p != NULL)`, which clang otherwise deletes so that the function runs on into the next one (tools/port64/unit64.py).
 target_compile_options(p3decomp PRIVATE -malign-double -Wno-int-conversion -Wno-incompatible-function-pointer-types
   -Wno-return-mismatch -DP4_DECOMP_UNIT=1 -mno-implicit-float -fno-delete-null-pointer-checks)
 # deterministic memory (050-flags.cmake, docs/p3/bug-classes.md class 25): every local of every i386 mirror unit starts as zero (-DP3_AUTO_INIT=none turns it off). The x64 build

@@ -1,5 +1,5 @@
 /* The perf lines' frame-time histogram (src/platform/diag/p4diag_stats.c): 1 ms bins below 100 ms, 10 ms bins below 2 s, one bin above, and percentiles
- * that never exceed the slowest flip. The Vita's title flips take ~285 ms, past the old 255 ms ceiling (#73's plan, B4).
+ * that never exceed the slowest flip. The Vita's title flips take ~285 ms, past the 255 ms ceiling the histogram once had.
  *
  * Build and run (from the repository root):
  *   cc -O1 -Isrc/platform/diag tools/p3/tests/p4diag_hist_test.c src/platform/diag/p4diag_stats.c -o p4diag_hist_test && ./p4diag_hist_test

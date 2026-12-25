@@ -1,5 +1,5 @@
 /* The packet stream between the renderer's front half (reads RW and game structures, no graphics API) and its back half (GXM on the
- * Vita). docs: ~/.cache/p3vita/evidence/design-capture-replay/design-capture-replay.md sections 1, 2 and 4. A capture file is these
+ * Vita). A capture file is these
  * records, little-endian: P4PktChunk {tag, size} then size bytes of payload. Assets are defined once (P4PKT_RASTER, P4PKT_GEOMETRY) and
  * referenced by index; an index of P4PKT_NONE means none. */
 #ifndef P4PKT_H

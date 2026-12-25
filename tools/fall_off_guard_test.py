@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fall_off_guard  # noqa: E402
 
-# itfMesCmdWindowClose of the Vita build at main 9b31e7b (issue 105), shortened: the K_Assert path is the function's last instruction pair.
+# itfMesCmdWindowClose of a Vita build with the fault, shortened: the K_Assert path is the function's last instruction pair.
 WINDOW_CLOSE = """
 00001bf8 <itfMesCmdWindowClose>:
     1bf8:      	push	{r4, r10, r11, lr}

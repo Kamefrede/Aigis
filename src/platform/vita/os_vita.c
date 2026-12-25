@@ -1,5 +1,5 @@
 /* PS Vita implementation of include/p4pc/os.h (the platform layer, compiled by VitaSDK's GCC: cmake/vita-port.cmake). The guest block is a kubridge memory block at the
- * build's fixed base (research/vita-port-lessons.md); coroutines are an ARM switch. The crash marker and restarting the app are not ported yet: those calls stop (unported.c). */
+ * build's fixed base (docs/platform/vita.md); coroutines are an ARM switch. The crash marker and restarting the app are not ported yet: those calls stop (unported.c). */
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
@@ -40,7 +40,7 @@ void (*p4_os_fault_note)(uintptr_t addr);
 
 /* The Vita has no environment: the P4PC_* switches of a development run (docs/platform/settings.md) come from env.txt beside orpheus.ini, one
  * NAME=VALUE a line. A player never has the file. SDL_getenv reads SDL's copy of the environment, taken before main, which a plain setenv does not
- * reach (P4PC_RENDER_THREAD=0 had no effect, #43): SDL_setenv_unsafe sets both. main calls this first: the settings, the log and the video
+ * reach (P4PC_RENDER_THREAD=0 had no effect): SDL_setenv_unsafe sets both. main calls this first: the settings, the log and the video
  * policy are read before p4_os_init runs (P4PC_ASPECT=16:9 left the video policy at 4:3). Its lines reach the tty, not orpheus.log, which
  * opens later: the log's p4diag "environment:" line lists the switches. */
 void p3vita_env_load(void)
@@ -141,11 +141,11 @@ void p4_os_usleep(unsigned us)
 extern char __executable_start[], _end[];
 
 /* The game's threads run as coroutines on stacks in the guest block (p4_coro_create), so the main thread's own stack only carries startup and the
- * switches: 17 KiB of it was ever written in Vita3K, shader compiles from a cold cache included (#55). */
+ * switches: 17 KiB of it was ever written in Vita3K, shader compiles from a cold cache included. */
 const SceSize sceUserMainThreadStackSize = 1024 * 1024;
 
 /* newlib's heap, taken before main, from the same 256 MiB budget as the executable, the stacks, the guest block and the GPU's pools
- * (research/vita-port-lessons.md). It holds the game's state only: movie pictures live in mpeg2_dec.c's frame pool (a memblock), geometry
+ * (docs/platform/vita.md). It holds the game's state only: movie pictures live in mpeg2_dec.c's frame pool (a memblock), geometry
  * copies in gxm.c's blocks, and every block of 1 MiB and up in a memblock of its own (memory_vita.c). Measured on rooftop in Vita3K
  * (P3VITA_DIAG=memory, to the end of the fight): sbrk peak 6,476 KiB, large blocks peak 10.9 MiB. Before the large blocks moved out, the
  * packet streams' growing buffers split the heap until its top passed 17 MiB with 11-13 MiB in use. When it runs out, memory_vita.c

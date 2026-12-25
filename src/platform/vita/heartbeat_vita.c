@@ -183,8 +183,8 @@ static int heartbeat_thread(SceSize args, void *argp)
     return 0;
 }
 
-/* The exit's teardown destroys sLock under a running heartbeat, which then took the dead lock (data abort, midpoint session battle
- * run 2026-12-20): the thread stops before the teardown, within one beat. */
+/* The exit's teardown destroys sLock under a running heartbeat, which then took the dead lock (a data abort on
+ * hardware): the thread stops before the teardown, within one beat. */
 static void stop_at_exit(void)
 {
     SceUInt timeout = 2 * 1000 * 1000;

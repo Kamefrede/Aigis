@@ -14,7 +14,7 @@ a defect when
   * it ends in a call (the body was deleted down to its last call and the call is the end of the function; DCT_AcInit was one): the
     callee is named by the call's relocation in an object and must be one of the known noreturn functions (NORETURN below,
     config/fall_off_noreturn.txt for the rest), whether or not other paths of the function return: one deleted path is enough
-    (issue 105: 25 functions ended in a call of the stub K_Assert after a deleted `K_ASSERT(p != NULL); p->field`);
+    (25 functions ended in a call of the stub K_Assert after a deleted `K_ASSERT(p != NULL); p->field`);
   * (ELF) its symbol has size 0 in a text section: the compiler emitted nothing at all, the next function starts at its address and
     `objdump -d` shows only that one (this is what the NDK clang leaves on arm64 Linux/Android).
 
@@ -25,7 +25,7 @@ The same source is built by the NDK clang for Android arm64 and by Apple clang f
 for the Vita's 32-bit ARM: there a function also ends in a `pop`/`ldm` or `ldr` that loads pc, or a `bx` (`bx lr` returns, another register is a
 tail jump), and `blx` calls; a conditional branch (`bne`, ...) is a mnemonic of its own and falls through. clang for 32-bit ARM also spells a
 call as `mov lr, pc` then `b callee`: lr is the address after the `b`, so the callee returns behind it, and the pair is judged as one call
-(issue 105: itfMesCmdWindowClose ended in `mov lr, pc; b K_Assert` and ran on into itfMesCmdWindowSetValue on the Vita).
+(itfMesCmdWindowClose ended in `mov lr, pc; b K_Assert` and ran on into itfMesCmdWindowSetValue on the Vita).
 Data words the compiler leaves in the text section (Mach-O jump tables: `.long`, `.word`) and ELF mapping symbols (`$x`, `$d`) are
 neither instructions nor function boundaries.
 

@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* The decode thread uses SDL's thread, mutex and condition, as the port's other workers do (src/platform/files/io_worker.c). With VitaSDK's
- * pthread condition variable instead, the decode thread missed its wakeup at the first picture in 4 of 8 Vita3K boots (#49). SDL creates
+ * pthread condition variable instead, the decode thread missed its wakeup at the first picture in 4 of 8 Vita3K boots. SDL creates
  * the thread itself. */
 #define SDL_BeginThreadFunction NULL
 #define SDL_EndThreadFunction NULL
@@ -221,7 +221,7 @@ static int cmp_u64(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-/* One log line with the decode time per picture (median, p95, max) of `n` pictures, for hardware runs (#49). Sorts `ns`. */
+/* One log line with the decode time per picture (median, p95, max) of `n` pictures, for hardware runs. Sorts `ns`. */
 static void log_decode_times(const char *what, uint64_t *ns, int n) {
     qsort(ns, n, sizeof *ns, cmp_u64);
     fprintf(stderr, "p4mpeg2: decode thread: %s %d pictures, median %.2f ms, p95 %.2f ms, max %.2f ms\n", what, n, ns[n / 2] / 1e6,

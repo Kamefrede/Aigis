@@ -1,6 +1,6 @@
 /* The live path's slow-frame summary (P3VITA_DIAG=gpuslow, gxm.c): a run's main-scene GPU times binned by the 30 fps budget, as pure
  * functions so a host test reaches them (tools/p3/tests/gxm_gpuslow_test.c). The bins are display ticks at 60 Hz: one tick, the budget's
- * two, then 40, 50 and three ticks, where the scoreboard's over-budget p95s fall (docs/scoreboard.md). */
+ * two, then 40, 50 and three ticks, where the p95s of the scenes over budget fell. */
 #ifndef P3_GXM_GPUSLOW_H
 #define P3_GXM_GPUSLOW_H
 

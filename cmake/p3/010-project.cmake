@@ -66,7 +66,7 @@ if(P4_GUEST_FIXED_BASE AND (P4_WIN32 OR P4_WIN64 OR P4_ANDROID OR P3_LINUX64))
   message(FATAL_ERROR "P4_GUEST_FIXED_BASE is for the Linux i386 and Vita builds only")
 endif()
 if(P4_VITA AND NOT P4_GUEST_FIXED_BASE)
-  # the Vita has only this model; 0xA0000000 is the fallback base when 0x98000000 is taken (research/vita-port-lessons.md)
+  # the Vita has only this model; 0xA0000000 is the fallback base when 0x98000000 is taken (docs/platform/vita.md)
   set(P4_GUEST_FIXED_BASE "0x98000000")
 endif()
 # The 64-bit guest-memory model: the rewritten mirror (cmake/p3/150-port64.cmake). Its object directory under the generated tree names the target, because the tools that read

@@ -656,7 +656,7 @@ static int resolutionEnd(const char *end)
 const char *p4cfg_default_resolution(int player, int device)
 {
 #ifdef __vita__
-    /* The Vita draws the original 640x448 and scales it on present: the old vitaGL renderer could not draw taller (research/vita-port-lessons.md), and the
+    /* The Vita draws the original 640x448 and scales it on present: the old vitaGL renderer could not draw taller, and the
      * GPU is the budget. The GPU driver decides the resolution again. */
     (void)player;
     (void)device;

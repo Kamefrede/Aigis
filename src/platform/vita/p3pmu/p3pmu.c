@@ -1,4 +1,4 @@
-/* p3pmu.skprx (p3pmu.h): the Cortex-A9 performance monitor (PMU) for the game's development diagnostics (#79). The VPK carries it beside the eboot; the safe
+/* p3pmu.skprx (p3pmu.h): the Cortex-A9 performance monitor (PMU) for the game's development diagnostics. The VPK carries it beside the eboot; the safe
  * eboot cannot load a kernel module itself (taiHEN's taihenUnsafe library refuses a safe self), so it is listed under *KERNEL in ux0:tai/config.txt, as
  * kubridge is, and pmu_vita.c only tries a load at run time when no resident plugin answers. Its syscalls read the calling core's PMU: user code never
  * executes a PMU instruction, so nothing depends on PMUSERENR, which the kernel may set per thread (SceLibKernel has sceKernelGetPMUSERENR).

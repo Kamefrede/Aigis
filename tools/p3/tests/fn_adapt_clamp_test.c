@@ -1,6 +1,6 @@
 /* The indirect-call adapters of the 64-bit model (src/platform/guest.c) convert only the parameters both signatures declare. mdlManager.c hands
  * `(void (*)(void))mdlFindFrameById` (a `ppp` function) to RwFrameForAllChildren, which calls it with two host pointers: the adapter bound for that `v`
- * call site must pass them through. Converting them anyway turned the guest-stack address 0x9a400cc0 into 0x32400cc0 in the fixed-base build (issue #22);
+ * call site must pass them through. Converting them anyway turned the guest-stack address 0x9a400cc0 into 0x32400cc0 in the fixed-base build;
  * on x86-64 the 4 GB-aligned block hides it for pointers into the block, not for one outside it. A site that declares the parameters is still adapted.
  *
  * Build and run (from the repository root), the fixed-base i386 build and the x86-64 one:

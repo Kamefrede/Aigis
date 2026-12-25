@@ -4,7 +4,7 @@
  *
  * The wrappers hand newlib the calling thread's reentrancy struct. VitaSDK builds its libc with __DYNAMIC_REENT__ (one struct per thread, from __getreent),
  * but its installed sys/config.h does not define it, so _REENT in code built against the headers is _impure_ptr, one struct for the whole process. Float
- * formatting keeps its Bigint freelist in that struct, and two threads formatting floats at once corrupted it (#65). The headers declare __getreent only
+ * formatting keeps its Bigint freelist in that struct, and two threads formatting floats at once corrupted it. The headers declare __getreent only
  * with __DYNAMIC_REENT__, which defining here would be too late for: every file has stdio.h through the forced p4pc/compat.h. */
 #include <reent.h>
 #include <stdarg.h>

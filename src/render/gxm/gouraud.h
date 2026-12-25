@@ -211,7 +211,7 @@ static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *w
 }
 #endif
 
-/* Dividing the colour by w at every pixel costs a Vita 1.3 ns a pixel over the plain program (hw-session-finish: 3.4 against 2.1), so triangles that
+/* Dividing the colour by w at every pixel costs a Vita 1.3 ns a pixel over the plain program (3.4 against 2.1), so triangles that
  * bend a little, or can be split into some that do, are drawn in the SGX's perspective instead, the GS's colour at each corner. */
 #define GXM_GOURAUD_SPLIT_RATIO 10.0f /* the deepest side over its nearest depth worth splitting */
 #define GXM_GOURAUD_SPLIT_DEPTH 4

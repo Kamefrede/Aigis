@@ -1,4 +1,4 @@
-/* The render thread (design-ingame-driver.md section 3): the game thread records each flip's packet stream straight into one of two
+/* The render thread: the game thread records each flip's packet stream straight into one of two
  * slots and hands it over at present; the render thread walks it through gxm.c and presents it. The game thread waits, at its flip's
  * first record, only while the render thread is still on the flip two before (a third buffer, the recorder's own, let it wait only at
  * present, at the cost of a multi-MB copy per flip). GXM is touched on the render thread only. */
@@ -94,7 +94,7 @@ static int render_thread(SceSize args, void *argp)
 }
 
 /* Runs at exit: the render thread finishes the flips handed to it, waits for the GPU and returns. A process that exits with the thread inside
- * GXM tears its memory down under it (2026-12-18 hardware session: every clean exit left a data abort in sceGxmFinish). A thread stuck for
+ * GXM tears its memory down under it (on hardware every clean exit left a data abort in sceGxmFinish). A thread stuck for
  * two seconds is left to the exit. */
 static void stop_at_exit(void)
 {

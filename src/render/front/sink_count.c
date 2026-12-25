@@ -1,6 +1,6 @@
 /* The packet build's consumer (P3_RENDER=packet): the front half (packet/p4pkt_front.c) records every flip from its first camera
  * update to its present; the sink walks the flip's packets by tag, which proves the stream is well-formed, counts them, prints one
- * line every 300 flips and lets p4pkt_begin reuse the buffer. The Vita driver's first consumer (design-ingame-driver.md section 2). On the
+ * line every 300 flips and lets p4pkt_begin reuse the buffer. On the
  * Vita the stream is recorded straight into a render slot (live.c), which p3gxm_submit hands to the render thread. */
 #include <stddef.h>
 #include <stdio.h>

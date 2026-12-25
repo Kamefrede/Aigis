@@ -1,6 +1,6 @@
 /* cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc/render/packet tools/p3/tests/gxm_im2d_test.c -lm -o gxm_im2d_test && ./gxm_im2d_test [CAPTURE.p3f...]
- * im2d.h against the scalar code it replaced, over random draws and over the Im2D draws of any captures named (they come from the owner's
- * disc, so none is in git). gxm_im2d_broken.sh checks that this fails for im2d.h with one thing wrong. */
+ * im2d.h against the scalar code it replaced, over random draws and over the Im2D draws of any captures named (they hold the game's
+ * data, so none is in git). gxm_im2d_broken.sh checks that this fails for im2d.h with one thing wrong. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../../src/render/gxm/im2d.h"

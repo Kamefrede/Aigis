@@ -10,7 +10,7 @@
 /* ARM (AAPCS): the AArch64 scheme of os_posix.c. A suspended coroutine is its stack pointer; d8..d15, r4..r11 and lr (the callee-saved set; r12 keeps the frame 8-byte
  * aligned) sit in a 104-byte frame at it. Written in the instructions ARM and Thumb-2 share, so the switch works in whichever state GCC compiles this file.
  * The kernel stops the process (0x10006) when SP at a syscall, sleep or preemption leaves [TLS[3], TLS[2]), the thread's stack bounds in user-writable TLS, so
- * each coroutine carries its stack's bounds and a switch loads them, as SceFiber does (research/vita-port-lessons.md). The bounds are wide while SP moves: a
+ * each coroutine carries its stack's bounds and a switch loads them, as SceFiber does (docs/platform/vita.md). The bounds are wide while SP moves: a
  * preemption between the SP write and the bounds write would otherwise stop the process. All coroutines run on one host thread. */
 struct p4_coro {
     void *sp;

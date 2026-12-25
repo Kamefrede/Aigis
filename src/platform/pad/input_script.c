@@ -873,7 +873,7 @@ static void parseScript(const char *text)
     char *copy = strdup(text), *save = copy;
     int line = 0, lines = 1;
 
-    /* A step is one line: a table for MAX_STEPS (about 40 MB) would weigh on the Vita's heap in every scripted run (#55). */
+    /* A step is one line: a table for MAX_STEPS (about 40 MB) would weigh on the Vita's heap in every scripted run. */
     for (const char *c = text; *c != '\0'; c++) {
         lines += *c == '\n';
     }

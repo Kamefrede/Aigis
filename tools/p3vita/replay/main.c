@@ -5,7 +5,7 @@
  * live.txt runs the capture through the live path instead (p3gxm_live_open, p3gxm_live_frame LIVE_FRAMES times, a shot of the last frame
  * as live.png): its first word "live" sends the capture's assets once and then only its draws, as a live flip does once its assets are
  * resident; "churn" sends the whole capture every frame and rewinds the asset numbers first, so every frame replaces, and frees, the
- * assets of the frame before while that frame may still be on the GPU (design-pipeline test 2). Later words NAME=VALUE are set in the
+ * assets of the frame before while that frame may still be on the GPU. Later words NAME=VALUE are set in the
  * environment first (the Vita has none), for the back half's switches. fusion.txt names captures in that folder (words) and runs the fusion
  * probe on each (p3gxm_fusion_probe), logging to fusion.log, whose last line starts "fusion probe:". */
 #include <psp2/io/stat.h>

@@ -1,4 +1,4 @@
-/* Per-thread counts from per-core counters (#79). A thread reads a point at each end of a span: the PMU of the core it is on (p3pmu.h) and its own CPU
+/* Per-thread counts from per-core counters. A thread reads a point at each end of a span: the PMU of the core it is on (p3pmu.h) and its own CPU
  * time from the kernel. The PMU counts everything its core runs, so a span counts for the thread only when it is clean:
  *
  *   - both ends on one core, and the kernel's count of the thread's moves between cores unchanged (moved);

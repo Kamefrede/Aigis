@@ -1,4 +1,4 @@
-/* The GXM back half's entry points (gxm.c): the replay app and, from slice 8, the game's packet sink call these. */
+/* The GXM back half's entry points (gxm.c): the replay app and the game's packet sink call these. */
 #ifndef P3_GXM_H
 #define P3_GXM_H
 
@@ -34,7 +34,7 @@ int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsi
  * frame drawn twice differed. */
 int p3gxm_fusion_probe(const uint8_t *data, size_t size, const char *source);
 
-/* The live back half (slice 8): open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
+/* The live back half: open GXM and the shaders; walk one flip's stream and queue its surface for display; write the presented
  * surface as a PNG (0 on success); wait for the GPU and the display queue to go idle (before the process exits). Called from the render thread only (live.c). gpuTiming: P3VITA_DIAG=gpu, a `p3gxm: perf` line every 150
  * frames (GPU and render-thread times). gpuSlow: P3VITA_DIAG=gpuslow, the timing and a `p3gxm: gpuslow` line per slow frame naming its
  * `flip` (the game's flip number), and a summary at close. */

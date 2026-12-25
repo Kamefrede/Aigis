@@ -1,6 +1,6 @@
-/* The GXM back half (design-ingame-driver.md section 3): reads one flip's packet stream (format 4), uploads its rasters, builds its draws
- * (meshes skinned and placed per draw in the vertex program, every frame), and replays it at 960x544 with GPU timing. Moved from the replay app
- * (tools/p3vita/replay/main.c at feature/gxm-replay 9152eee); the replay app now only reads the files. */
+/* The GXM back half: reads one flip's packet stream (format 4), uploads its rasters, builds its draws
+ * (meshes skinned and placed per draw in the vertex program, every frame), and replays it at 960x544 with GPU timing. The replay app
+ * (tools/p3vita/replay/main.c) only reads the files. */
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/io/fcntl.h>
@@ -398,7 +398,7 @@ static void cache_path(char *path, size_t size, const char *dir, const char *nam
 
 /* Returns the program, from the cache (unless fresh) or compiled now; NULL when the compiler rejects it (its diagnostics printed and kept in
  * sDiagnostics). After a "fatal internal error" SceShaccCg fails every later compile in the process, also of sources it compiled before, and
- * neither sceShaccCgReleaseCompiler (it calls sceClibAbort) nor unloading and reloading the module clears it in Vita3K (slice 14): only the
+ * neither sceShaccCgReleaseCompiler (it calls sceClibAbort) nor unloading and reloading the module clears it in Vita3K: only the
  * first failure in a process is real, so the bisect compiles one variant per process. */
 static SceGxmProgram *compile(const char *name, const char *source, int fragment, int fresh)
 {
@@ -468,11 +468,11 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * the vertex colour (the colour alone for a draw with no texture, whose white texel is 1), the GS alpha test as a discard, then fog, then the
  * colour times `fix` (GS ALPHA C = FIX, see new_draw). A draw with fog off has a fog factor of 1 at every vertex and fog colour 0, and FIX 1
  * multiplies by 1: the variant without them gives the same colour. The one uber program ran all of it for every fragment: on the menu,
- * its texture-only stand-in took 34.6 ms of the uber's 82.8 (hw-bench-20261217), and a discard costs the GPU its early depth work.
+ * its texture-only stand-in took 34.6 ms of the uber's 82.8 on a Vita, and a discard costs the GPU its early depth work.
  * Alpha everywhere is the GS alpha doubled (0x80 is 1.0), as the GL back half keeps it: the blend factor is then the source alpha, and DATE's
  * "bit 7 set" is a stored 255. The test keeps alpha >= the draw's threshold, or, for the failing half of a two-pass test, alpha below it
  * (fragment_uniforms). It is one compare, a CMP and a KILL: two discards joined by && compiled to a CMPMSK/SHL/AND predicate chain that
- * Vita3K ran as "always discard" (slice 8's probes). Every variant is built at start (build_programs), so no draw waits for a compile.
+ * Vita3K ran as "always discard". Every variant is built at start (build_programs), so no draw waits for a compile.
  * FP_SUBTRACT is an Im3D draw's blended Cd - Cs * As: the alpha the blend takes for the GS's whole one (alphatest.h GXM_GS_SUBTRACT_ALPHA), as
  * p4gl_im3d.c floors every Im3D alpha. It never comes with FP_FIX, whose draws blend by FIX.
  * FP_FOG_ADDED is the fog as the vertex program left it (MV_FOG_ADDED): the texel times one colour plus another. Only textured rigid meshes
@@ -486,8 +486,8 @@ static SceGxmProgram *shader(const char *name, const char *source, int fragment)
  * instructions for 6. The other variants shaded_in_halves leaves out take as many instructions in halves as in floats, or more; only an
  * untextured FP_SUBTRACT with fog would take one fewer.
  * FP_PROJECTED takes its colour times w, and w, from kProjectedSource (gouraud.h). It comes with a texture and the test alone. Texture
- * coordinates over w for tex2Dproj to divide cost a Vita 2.7 ns a pixel more than the plain program's 2.1 (hw-session-finish: f-nyx-3419's draws
- * 220 and 221, the same mesh by both). */
+ * coordinates over w for tex2Dproj to divide cost a Vita 2.7 ns a pixel more than the plain program's 2.1 (two draws
+ * of the same mesh, one by each). */
 enum { FP_TEXTURE = 1, FP_FOG = 2, FP_FIX = 4, FP_SUBTRACT = 8, FP_FOG_ADDED = 16, FP_PROJECTED = 32, FP_TEST_SHIFT = 6 };
 #define FP_SUBTRACT_SCALED (FP_TEXTURE | FP_SUBTRACT)
 static int fragment_variant_built(unsigned v)
@@ -589,7 +589,7 @@ static int sFuse = P3GXM_FUSE;
  * composited where it stood in the order, with the meshes between them crisp at full size. They share one target, a slot each, and its one
  * scene; a composite covers only the rows its smoke reaches.
  * A Vita team would draw a haze this soft at a fraction of the screen's size: at a quarter it differs from full size by at most 11 levels
- * and by no more than 16 anywhere (bossfine-2813 to -2837, evidence/haze-depthaware), and keeps the fight within 33.3 ms on the GPU. */
+ * and by no more than 16 anywhere, and keeps the fight within 33.3 ms on the GPU. */
 #ifndef P3GXM_HAZE_LOWRES
 #define P3GXM_HAZE_LOWRES 1
 #endif
@@ -808,7 +808,7 @@ static const char *mesh_source(unsigned v)
  * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
  * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). Lighting replaces the colour the prelit scale
  * makes, so no program has both. A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, one colour
- * and the fog. Another order of the compiler's own moved one date94-1583 pixel by 1 (vertex-cost research, 04e3942). Every program writes the generic program's outputs, so the fragment programs, patched against the
+ * and the fog. Another order of the compiler's own moved one date94-1583 pixel by 1. Every program writes the generic program's outputs, so the fragment programs, patched against the
  * generic program, serve them all. A rigid program with MV_DUAL also writes the second UV set, moved by the dual texture's transform
  * (u[11] and u[12].xy, which only the environment pass reads otherwise), for kDualSource. A rigid program with MV_FOG_ADDED writes its colour
  * times the fog factor, and in the factor's place the fog colour (u[5].w, u[6].w and u[7].w) times what the factor leaves of 1. Its outputs
@@ -1014,7 +1014,7 @@ typedef struct {
 
 /* Assets are numbered in stream order; the packet build numbers them across streams for the whole run and releases each when no key
  * holds it. An asset keeps its slot from its send to its release, however many assets come between: a calendar raster sent at boot is
- * still drawn thousands of assets later, and a slot of index % MAX_ASSETS drew it white, a box (2026-12-18 hardware session). Only with
+ * still drawn thousands of assets later, and a slot of index % MAX_ASSETS drew it white, a box. Only with
  * every slot held is one taken from an asset never released, which is then lost. */
 #define MAX_ASSETS 4096
 #define MAX_DRAWS 4096
@@ -1072,13 +1072,13 @@ static QuadShapes *sQuadShapes[MAX_ASSETS];
 enum { ALPHA_FACTS_NONE, ALPHA_FACTS_UNBUILT, ALPHA_FACTS_BUILT };
 static uint8_t sAlphaFacts[MAX_ASSETS];
 
-/* Frames in flight (design-pipeline): live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
+/* Frames in flight: live frame F, numbered from 1 as frames are submitted, is built in context F % 2, which owns
  * the frees asset_free queues while building it. sBuildSerial: the frame being built (0 outside the live path). */
 #define CONTEXTS 2
 static unsigned sBuildSerial, sFrameContext;
 static unsigned sLiveSerial; /* the live frames submitted */
 
-/* P3GXM_AUDIT builds (design-pipeline test 3) check the fence: each asset remembers the last frame that drew it. */
+/* P3GXM_AUDIT builds check the fence: each asset remembers the last frame that drew it. */
 #ifndef P3GXM_AUDIT
 #define P3GXM_AUDIT 0
 #endif
@@ -1150,7 +1150,7 @@ static uint32_t *sLiveMem[LIVE_SURFACES];
 static unsigned sLiveBuffer;
 
 /* A camera-texture raster (32-bit, with pixels: a shadow map and the like) is a GXM colour surface over the texture's own memory; a target
- * pass renders straight into it as its own scene (design-capture-replay section 3), with no copy. Its width and height, 0 for no surface. */
+ * pass renders straight into it as its own scene, with no copy. Its width and height, 0 for no surface. */
 static SceGxmColorSurface sTargetSurface[MAX_ASSETS];
 static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
 static GxmTargetHeld sTargetHeld[MAX_ASSETS];
@@ -1576,7 +1576,7 @@ static Bucket *sMeshBuckets[MAX_ASSETS];
 static GxmReorderQueue sReorder;
 static int sReorderAtOnce; /* the replay and the bench read a frame once and draw it many times: they reorder at a bucket's first draw */
 /* Bisect switches, read once by p3gxm_live_open (P4PC_GXM_DUAL_PASS, P4PC_GXM_DUAL_SAMPLER, P4PC_GXM_UV2_FALLBACK; "0" turns one off):
- * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat, as slice 9), and a one-set geometry's uv as its uv2. */
+ * the RpMatFX dual pass at all, its own RwTexture sampler (off: linear, repeat), and a one-set geometry's uv as its uv2. */
 static int sDualPass = 1, sDualSampler = 1, sUv2Fallback = 1;
 
 static Draw sDraws[MAX_DRAWS + 1u]; /* the last is never drawn (next_draw) */
@@ -1589,8 +1589,8 @@ static unsigned sPassCount = 1, sPass;
 /* The movie picture. The game's movie raster has no pixels (rwRASTERDONTALLOCATE): the decoder's three planes are its picture. The game
  * thread copies each drawn picture into a free one of the YUV420P3 textures, padded to the GS's power-of-two size the guest UVs address
  * (641/1024 by 449/512 for 640x448); GXM's sampler converts it to RGB (CSC0: BT.601, video range, as the IPU). A picture is free once no
- * submitted flip waits to be walked with it and the last frame that drew it has retired (its fence); the game thread waits when none is
- * (design-pipeline addendum 2). Four: two frames on the GPU, the frame being built and the flip waiting in a live slot may each hold
+ * submitted flip waits to be walked with it and the last frame that drew it has retired (its fence); the game thread waits when none is.
+ * Four: two frames on the GPU, the frame being built and the flip waiting in a live slot may each hold
  * a different picture, and the game thread then still finds one free. */
 #define PICTURES 4
 #define PICTURE_W 1024u
@@ -2230,7 +2230,7 @@ static Draw *extra_pass(const Draw *base)
 }
 
 /* The stream carries an atomic's nodes with each of its material draws: consecutive draws with the same geometry, world matrix and nodes
- * share one palette (design-pipeline section 6, option A). The last mesh draw that built a palette, in the stream being read; a palette no
+ * share one palette. The last mesh draw that built a palette, in the stream being read; a palette no
  * draw holds yet (its draws left out so far: add_mesh) is spare, freed when the next palette is built or the next stream starts, and the
  * draws free the rest (frame_reset). */
 static const P4PktDrawMesh *sPaletteMesh;
@@ -4856,7 +4856,7 @@ static unsigned sProgramsRegistered, sProgramBytes, sFragmentProgramsMade;
 #if P3GXM_BENCH
 static int sInFloats; /* the programs built now are the bench's in floats (draw_in_floats) */
 
-/* A fragment program's text with its half floats as floats, as 2b75411 had every program but the fog added with no alpha test. */
+/* A fragment program's text with its half floats as floats. */
 static const char *in_floats(const char *source)
 {
     static char text[2048];
@@ -5588,7 +5588,7 @@ static struct { unsigned draws, calls; } sGxmCount;
 
 /* Indices live in sIndexPool (the mesh index blocks, the quads all cells share) or the frame ring (Im, quads, a mesh whose geometry has no
  * index block). A pointer anywhere else, such as newlib's heap, is unmapped for the GPU:
- * its MMU faults and the whole Vita hangs (hw-session-20261216 date94-stencil). Such a draw is left out, as is one the ring had no room for. */
+ * its MMU faults and the whole Vita hangs (seen on hardware). Such a draw is left out, as is one the ring had no room for. */
 static void gxm_draw(SceGxmPrimitiveType primitive, const void *indices, unsigned count)
 {
     const uint8_t *at = indices;
@@ -8022,7 +8022,7 @@ static unsigned sLiveFrames;
 static uint32_t sLiveFirstAsset; /* the asset number the last live stream started at */
 static int sLiveDate = DATE_STENCIL;
 
-/* The fence (design-pipeline section 5): live frames are numbered from 1 as they are submitted, and frame F's main scene, the frame's last,
+/* The fence: live frames are numbered from 1 as they are submitted, and frame F's main scene, the frame's last,
  * ends with a fragment notification writing F to word 2 + F % 2 of the notification region. One word per context: GXM's wait is for an
  * equal value (Vita3K's, at least), and frame F is the next writer of its word only after the render thread waited for F - 2 on it.
  * Before building frame F the render thread waits for frame F - sInflight to retire: with 2, it builds F while the GPU runs F - 1.
@@ -8034,7 +8034,7 @@ static unsigned sInflight = 2;
  * value, so a frame it polled past is counted as unstamped instead of hanging it. The render thread reads frame N's stamps three frames
  * later, after frame N + 1's fence at the latest. Stamps are late by up to one poll. With frames in flight a frame's scenes queue behind the
  * frame before on the GPU, so its GPU times start at the later of its own scene end and the frame before's fragment done:
- * gpu = from the main scene's end (the busy time of the lessons), span = from the first scene's end, both to fragment done; gpuperiod =
+ * gpu = from the main scene's end (the GPU's busy time), span = from the first scene's end, both to fragment done; gpuperiod =
  * fragment done to fragment done, the GPU's throughput. The render thread's times: wait = blocked on the fence, render = fence to the
  * display queue, queue = adding to it (blocked while two swaps are pending), period = start to start. late: flips that came more than two
  * vblanks after the flip before. stampgap: the watcher's poll gap that ended at the frame's fragment stamp, how late that stamp can be; a
@@ -8369,7 +8369,7 @@ static void fence_wait(unsigned serial)
 static int frame_retired(unsigned serial) { return serial == 0 || (int)(sNotify[2 + serial % CONTEXTS] - serial) >= 0; }
 
 #if P3GXM_AUDIT
-/* The fence audit (design-pipeline test 3 and its addendum): freed memory is poisoned when the fence says no frame can read it any more
+/* The fence audit: freed memory is poisoned when the fence says no frame can read it any more
  * (index spans zeroed, texels magenta, vertices zeroed) and really freed CONTEXTS + 8 frames later, so a wrong fence shows as magenta or a
  * missing mesh in a shot instead of an unmapped read that hangs the Vita. P3GXM_FENCE_TEST_SKIP=1 skips the fence wait: the negative
  * control, which must trip the audit. */

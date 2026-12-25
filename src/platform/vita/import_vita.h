@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* 1 when a call of `stub` (the imported function's address) would jump to address 0. The Vita's loader writes a stub's first words, weak and strong alike
- * (measured on hardware, 2026-12-25):
+ * (measured on hardware):
  *   not loaded: e24fc008 e3a0f000 e1a00000 (sub ip, pc, #8; mov pc, #0; nop)
  *   loaded:     e300cc25 ef000000 e12fff1e (movw ip, #n; svc 0; bx lr)
  * Only the first is matched, and whole: code that starts so can do nothing but jump to 0, so a loaded plugin is never taken for a missing one, whatever another

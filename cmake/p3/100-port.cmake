@@ -134,7 +134,7 @@ if(NOT P4_VITA)
   target_sources(p3port PRIVATE src/platform/diag/p4update.c src/platform/diag/p4update_net.c src/platform/memcard/import_settings.c)
 endif()
 # The renderer's back end. gl: the OpenGL backend, which also records packets for P4PC_FRAME_CAPTURE. packet: no window and no GL, the front
-# half's packets go to a counting sink (src/render/front/), the Vita driver's first consumer (design-ingame-driver.md section 2).
+# half's packets go to a counting sink (src/render/front/).
 # The Vita has no GL: its build is always packet.
 if(P4_VITA)
   set(P3_RENDER packet CACHE STRING "Renderer back end: gl or packet")
@@ -149,7 +149,7 @@ if(P3_RENDER STREQUAL "packet")
   target_compile_definitions(p3port PRIVATE P4_RENDER_PACKET=1)
   target_sources(p3port PRIVATE src/render/front/context_packet.c src/render/front/draw_packet.c src/render/front/sink_count.c)
   if(P4_VITA)
-    # The GXM back half on its render thread consumes the streams (design-ingame-driver.md slice 8).
+    # The GXM back half on its render thread consumes the streams.
     target_sources(p3port PRIVATE src/render/gxm/gxm.c src/render/gxm/png.c src/render/gxm/live.c)
   endif()
 elseif(P3_RENDER STREQUAL "gl")

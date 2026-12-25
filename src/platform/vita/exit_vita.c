@@ -1,6 +1,6 @@
 /* The process ends with newlib's heap, locks and streams in place. newlib closes every stream in exit() and frees its heap in _exit (_free_vita_newlib), just
- * before sceKernelExitProcess, while other threads still run: SDL's audio thread mixes from the heap (a data abort once in about twenty exits on hardware,
- * 2026-12-25), the disc thread reads through a stream. The kernel stops the threads and takes the memory and the files back by itself, so nothing here
+ * before sceKernelExitProcess, while other threads still run: SDL's audio thread mixes from the heap (a data abort once in about twenty exits on
+ * hardware), the disc thread reads through a stream. The kernel stops the threads and takes the memory and the files back by itself, so nothing here
  * waits for a thread, and none has to stop first. */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,4 +1,4 @@
-/* A development diagnostic for hardware runs that end without a log or a crash dump (#43): with P3VITA_DIAG=heartbeat in env.txt (diag_vita.h) a thread writes
+/* A development diagnostic for hardware runs that end without a log or a crash dump: with P3VITA_DIAG=heartbeat in env.txt (diag_vita.h) a thread writes
  * heartbeat.log beside orpheus.log once a second and syncs it to the card, so the last line survives the console powering off. */
 #ifndef P4PC_VITA_HEARTBEAT_VITA_H
 #define P4PC_VITA_HEARTBEAT_VITA_H

@@ -210,8 +210,8 @@ static inline void gxm_solid_first(const uint16_t *triangles, uint32_t count, co
 
 /* Tipsify (Sander, Nehab and Barczak, "Fast Triangle Reordering for Vertex Locality and Reduced Overdraw", 2007): the same triangles in an
  * order a FIFO post-transform cache of GXM_VERTEX_CACHE vertices reuses, in time linear in the triangles and the span of their indices. Over
- * the captures' buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's, as the vertex-cost
- * research prototype ran it, 1.26. gpu-model.py tipsify is the same walk. `out` may be uncached: it is written once, in order, never read. */
+ * the captures' buckets RW's order shades 1.91 vertices a triangle through a 16-entry FIFO, this order 1.27; Forsyth's,
+ * measured the same way, 1.26. gpu-model.py tipsify is the same walk. `out` may be uncached: it is written once, in order, never read. */
 #define GXM_VERTEX_CACHE 16u
 
 typedef struct {

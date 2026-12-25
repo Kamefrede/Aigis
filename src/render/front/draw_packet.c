@@ -1,5 +1,5 @@
-/* The packet build's draw entry points (P3_RENDER=packet). The atomic entry records mesh packets (slice 3); Im2D, Im3D and
- * PTank go through p4rw_im.c (slice 4). Each returns as the GL path does when it has drawn; the movie draw says once that it recorded nothing. */
+/* The packet build's draw entry points (P3_RENDER=packet). The atomic entry records mesh packets; Im2D, Im3D and
+ * PTank go through p4rw_im.c. Each returns as the GL path does when it has drawn; the movie draw says once that it recorded nothing. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,10 +19,10 @@ static void unrecorded(const char *entry, int *said)
     fprintf(stderr, "p4pkt: %s records no packets yet in the packet build\n", entry);
 }
 
-/* Review objection 3 (challenge-ingame.md): does the game rewrite a skinned geometry's weights, bone indices or vertices without a
+/* Does the game rewrite a skinned geometry's weights, bone indices or vertices without a
  * geometry lock? The asset keys (pointer + lock generation) rest on "no". P4PC_OBJ3=1 turns the check on: each skinned geometry keeps a
  * copy of those bytes; a change while lockedSinceLastInst is 0 and the pointers are the same prints one line (the first 40, then a count
- * at every 300th change). Battle and date94 printed none (slice 3). */
+ * at every 300th change). A dungeon fight and a boss fight printed none. */
 #define P4_OBJ3_MAX 512
 typedef struct {
     const void *geometry, *verts, *weights, *indices;
@@ -176,7 +176,7 @@ static void bucket_counts(const P4GeomView *g, const float *positions, const flo
         wholeBuckets = v == NULL || strcmp(v, "0") != 0;
     }
     if (!wholeBuckets) {
-        /* Slice 9's rule, for the bisect: drop each triangle wholly behind the plane, so the bucket says fewer indices than the back
+        /* The older rule, for the bisect: drop each triangle wholly behind the plane, so the bucket says fewer indices than the back
          * half draws (the "the stream says N indices" lines). */
         for (int32_t t = 0; t < n; t++) {
             int in = 0;

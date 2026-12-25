@@ -162,8 +162,8 @@ PARAMS = {
     "fused_ns": 0.0,           # per shaded fragment of a fused pair, over its texture read and instructions (--fused-ns)
 }
 
-# The SGX's post-transform vertex cache, modelled as a FIFO of this many vertices per sceGxmDraw (UNVERIFIED: the vertex-cost research,
-# claude/vertex-cost-research 04e3942, fitted 16 on the hardware windows better than 8; the size is not documented).
+# The SGX's post-transform vertex cache, modelled as a FIFO of this many vertices per sceGxmDraw (UNVERIFIED: 16
+# fits the hardware windows better than 8; the size is not documented).
 VERTEX_CACHE = 16
 # Primary instructions of the mesh programs (the GXP headers of the programs Vita3K compiled): the generic program at c0f545a, whose
 # every mesh pass ran it; at main every pass runs gxm.c mesh_program_source's program for its switches (the second UV set costs nothing). A skinned program sums its bucket's weight slots, 1 to 4, kept as the slots - 1 from

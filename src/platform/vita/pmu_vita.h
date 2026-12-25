@@ -1,4 +1,4 @@
-/* The user side of p3pmu.skprx (p3pmu.h, #79): finds the plugin, reads points for the calling thread (pmu_span.h) and checks the counters against code of
+/* The user side of p3pmu.skprx (p3pmu.h): finds the plugin, reads points for the calling thread (pmu_span.h) and checks the counters against code of
  * known cost. Small on purpose, so another program can link it beside the game's diagnostic (pmu_diag_vita.c).
  *
  * The plugin counts, besides cycles, six Cortex-A9 events (TRM r2p2, table 11-6): 0x68 instructions out of the rename stage (the A9 has no 0x08, instructions

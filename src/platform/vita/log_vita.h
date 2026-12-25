@@ -1,5 +1,5 @@
 /* orpheus.log without the card on the printing thread. Every line used to be an lseek and a sceIoWrite on the thread that printed it, ~6 ms of wall time a
- * line on hardware (~/.cache/p3vita/evidence/rooftop-school/handoff.md: a debug line printed 47 times a flip made flips take 300 ms). Now stdout and stderr
+ * line on hardware (a debug line printed 47 times a flip made flips take 300 ms). Now stdout and stderr
  * copy their bytes into a 128 KiB ring and a low-priority writer thread appends the ring to the file in large chunks. The file's bytes are the same, in the
  * same order; only when they reach the card changes.
  *
