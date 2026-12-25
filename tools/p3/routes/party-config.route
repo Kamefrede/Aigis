@@ -204,6 +204,7 @@ log config a member has the wheel with the setting off
 exit 6
 label nofight
 exit 3
+label fail
 label stuck
 log config stuck
 shot config-stuck
