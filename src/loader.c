@@ -241,7 +241,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "p3pc: patched %zu function pointers\n", patched);
     fprintf(stderr, "p3pc: entering game (PS2 entry 0x%08x)\n", (unsigned)entry);
 
-    p4save_import_settings_init();
+#ifndef __vita__
+    p4save_import_settings_init(); /* its Config row opens the system's file dialog, which the Vita does not have */
+#endif
 #ifdef P3_MODAPI
     p3mod_boot(); /* the mod API (docs/p3/MODAPI.md): only with P4PC_MODS_PACKAGE; otherwise it returns at once (hard off) */
     p3gate_after_rules(); /* a rules package the host refused disarms the file layers and the texture pack too */

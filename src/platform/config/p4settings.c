@@ -320,7 +320,7 @@ static int rootRows(int *out)
     for (int i = 0; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
 #endif
     for (int i = 0; i < gExtCount; i++) if (available(&gExt[i])) out[n++] = ROW_EXT + i;
-#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS)
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) && !defined(__vita__) /* the Vita's buttons are read past the bindings (pad_sdl.c) */
     out[n++] = ROW_CONTROLS;
 #endif
     if (supportAvailable()) out[n++] = ROW_SUPPORT;
@@ -526,7 +526,9 @@ static int activateControl(int index, int direction)
     return P3CFG_CHANGED;
 }
 
-/* ---- SUPPORT: a crash report to attach to an issue, and the update check (docs/platform/diagnostics.md) ---- */
+/* ---- SUPPORT: a crash report to attach to an issue, and the update check (docs/platform/diagnostics.md) ----
+ * The Vita has the report alone. The update check would offer it a PC build, nothing there opens a folder, and every run looks crashed (LAST RUN, the NEW mark):
+ * a player closes the game from the home screen, which leaves no clean-exit line. */
 
 enum { S_CRASH, S_SAVE, S_SAVES, S_WHERE, S_OPEN, S_DISMISS, S_UPDATE, S_UPDATE_OPEN, S_UPDATE_CHECK, S_UPDATE_ON, S_COUNT };
 
@@ -549,6 +551,9 @@ static int supportAvailable(void)
 
 static void supportRefresh(int force)
 {
+#ifdef __vita__
+    (void)force;
+#else
     const uint64_t t = p4_os_now_ns();
 
     if (!gSupport.ready) return;
@@ -557,6 +562,7 @@ static void supportRefresh(int force)
         gSupport.pending_ns = t;
     }
     p4update_get(&gSupport.update);
+#endif
 }
 
 /* The rows of the SUPPORT list that apply: the update rows only while the check is on (the toggle is always there, to turn it on, except under RecompLauncher). */
@@ -564,6 +570,11 @@ static int supportRows(int *out)
 {
     int n = 0;
 
+#ifdef __vita__
+    out[n++] = S_SAVE;
+    out[n++] = S_SAVES;
+    out[n++] = S_WHERE;
+#else
     out[n++] = S_CRASH;
     out[n++] = S_SAVE;
     out[n++] = S_SAVES;
@@ -576,6 +587,7 @@ static int supportRows(int *out)
         out[n++] = S_UPDATE_CHECK;
     }
     if (!p4update_managed()) out[n++] = S_UPDATE_ON; /* under RecompLauncher the launcher updates the game: nothing to switch on */
+#endif
     return n;
 }
 
@@ -648,6 +660,9 @@ static const char *supportHelp(int code)
     case S_CRASH: return "A crash report goes with an issue.";
     case S_SAVE: return "One zip of logs and settings. Nothing is sent.";
     case S_SAVES: return "Off by default. Adds your save files.";
+#ifdef __vita__
+    case S_WHERE: return "Reports are zip files, saved in: ux0:data/Orpheus/Persona3FES/crash-reports";
+#else
     case S_WHERE: return "The crash-reports folder.";
     case S_OPEN: return "Opens that folder.";
     case S_DISMISS: return "Hides the NEW mark.";
@@ -655,10 +670,12 @@ static const char *supportHelp(int code)
     case S_UPDATE_OPEN: return "Opens the release page.";
     case S_UPDATE_CHECK: return "Asks GitHub now.";
     case S_UPDATE_ON: return "One request a day. Off: no network.";
+#endif
     default: return "";
     }
 }
 
+#ifndef __vita__
 static int defaultOpener(const char *what, int is_folder)
 {
     char url[2600];
@@ -686,6 +703,7 @@ static int defaultOpener(const char *what, int is_folder)
     }
     return SDL_OpenURL(what) ? 0 : -1;
 }
+#endif
 
 static const char *dirSetting(const char *env, const char *key, const char *fallback, char *out, size_t cap)
 {
@@ -724,7 +742,11 @@ static void saveReport(void)
         if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) *c = '?';
     (void)p4report_ack(gSupport.dir);
     fprintf(stderr, "p4support: crash report saved as %s in the crash-reports folder\n", gSupport.saved);
+#ifdef __vita__
+    p4_settings_message("Report saved. Attach the zip to a report where you downloaded this version.");
+#else
     p4_settings_message("Report saved. Attach the zip to an issue.");
+#endif
     supportRefresh(1);
 }
 
@@ -739,6 +761,7 @@ static int activateSupport(int code)
         p4_settings_message(gSupport.include_saves ? "Saves will be in the next report." : "Saves are not in reports.");
         sound(P3CFG_SOUND_TOGGLE);
         break;
+#ifndef __vita__
     case S_OPEN: {
         char folder[1200];
 
@@ -774,6 +797,7 @@ static int activateSupport(int code)
         sound(P3CFG_SOUND_TOGGLE);
         break;
     }
+#endif
     default:
         return P3CFG_NOTHING;
     }
@@ -800,7 +824,9 @@ void p4settings_init(void)
     memset(&gSupport, 0, sizeof gSupport);
     snprintf(gSupport.dir, sizeof gSupport.dir, "%s", dir);
     snprintf(gSupport.version, sizeof gSupport.version, "%s", p4_build_version() != NULL ? p4_build_version() : "");
+#ifndef __vita__
     if (player) p4update_init(dir, gSupport.version);
+#endif
     gSupport.ready = 1;
     supportRefresh(1);
     if (gSupport.pending) fprintf(stderr, "p4support: the last run ended unexpectedly; Config > SUPPORT saves a crash report for an issue\n");
@@ -935,7 +961,11 @@ void p3cfg_help(int index, char *out, int capacity)
         if (code == ROW_CONTROLS) {
             text = "Keys and pad buttons.";
         } else if (code == ROW_SUPPORT) {
+#ifdef __vita__
+            text = "A crash report to send.";
+#else
             text = "Crash report, update check.";
+#endif
         } else {
             const P4SettingsEntry *entry = rootEntry(code);
             const int builtin = code < ROW_EXT ? code : -1;

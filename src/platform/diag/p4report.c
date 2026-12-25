@@ -629,6 +629,17 @@ static int fail(char *error, size_t cap, const char *why)
     return -1;
 }
 
+#ifdef __vita__
+/* No reason line: a player closes the game from the home screen, which leaves no clean-exit line either. */
+#define REPORT_TITLE "Persona 3 FES for PS Vita: crash report\n"
+#define REPORT_WHY ""
+#define REPORT_WHERE "Attach this zip to a report where you downloaded this version, and say what you were doing.\n"
+#else
+#define REPORT_TITLE "Orpheus (Persona 3 FES PC) crash report\n"
+#define REPORT_WHY "why: the last run ended without the clean-exit line (a crash, a kill or a power cut)\n"
+#define REPORT_WHERE "Attach this zip to a new issue at https://github.com/Raikaru/Orpheus/issues and say what you were doing.\n"
+#endif
+
 int p4report_create(const P4ReportOptions *o, char *zip_path, size_t cap, char *error, size_t error_cap)
 {
     static const char *const logs[] = {"orpheus.log", "orpheus.prev.log", "orpheus.unclean.log", "p4pc-crash.log"};
@@ -705,13 +716,13 @@ int p4report_create(const P4ReportOptions *o, char *zip_path, size_t cap, char *
     }
 
     used = (size_t)snprintf(report, 32768,
-                            "Orpheus (Persona 3 FES PC) crash report\n"
+                            REPORT_TITLE
                             "created: %s\n"
                             "version: %s\n"
                             "build: %s\n"
-                            "why: the last run ended without the clean-exit line (a crash, a kill or a power cut)\n"
+                            REPORT_WHY
                             "\n"
-                            "Attach this zip to a new issue at https://github.com/Raikaru/Orpheus/issues and say what you were doing.\n"
+                            REPORT_WHERE
                             "It holds the game's logs (your user name and home folder are replaced), your settings without any path or private key,\n"
                             "the list of your mods, and the facts below. It never holds your disc image or game files. Saves: %s.\n"
                             "\n"

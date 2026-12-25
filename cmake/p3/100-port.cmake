@@ -33,8 +33,6 @@ add_library(p3port OBJECT
   src/platform/diag/p4latency.c
   src/platform/diag/p4latency_install.c
   src/platform/diag/p4report.c
-  src/platform/diag/p4update.c
-  src/platform/diag/p4update_net.c
   src/platform/pad/ps2_pad.c
   src/platform/pad/pad_sdl.c
   src/platform/pad/input_script.c
@@ -74,7 +72,6 @@ add_library(p3port OBJECT
   src/platform/memcard/import_card.c
   src/platform/memcard/import_entry.c
   src/platform/memcard/import_max.c
-  src/platform/memcard/import_settings.c
   src/platform/memcard/import_cbs.c
   third_party/miniz/miniz_tinfl.c
   # sound
@@ -130,6 +127,10 @@ add_library(p3port OBJECT
   src/render/p4gl_texreplace.c src/render/p4texconv.c src/render/p4content_mips.c
   third_party/lodepng/lodepng.c third_party/bc7enc/bc7enc.c
 )
+# Config rows the Vita does not have: the update check (it would offer a PC build) and Import save (it needs the system's file dialog).
+if(NOT P4_VITA)
+  target_sources(p3port PRIVATE src/platform/diag/p4update.c src/platform/diag/p4update_net.c src/platform/memcard/import_settings.c)
+endif()
 # The renderer's back end. gl: the OpenGL backend, which also records packets for P4PC_FRAME_CAPTURE. packet: no window and no GL, the front
 # half's packets go to a counting sink (src/render/front/), the Vita driver's first consumer (design-ingame-driver.md section 2).
 # The Vita has no GL: its build is always packet.
