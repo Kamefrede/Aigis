@@ -1,0 +1,79 @@
+SceShaccCgExt d3c83efceede without the parts its licence does not cover (tools/p3vita/build-shacccg-ext.sh applies this after it cut the pragmas).
+
+diff --git a/src/shacccg_ext.c b/src/shacccg_ext.c
+index cf2e761..c77abeb 100644
+--- a/src/shacccg_ext.c
++++ b/src/shacccg_ext.c
+@@ -1,3 +1,5 @@
++/* Changed on 2026-12-25 from SceShaccCgExt d3c83efceede: the declarations of Sony's intrinsics and the handling of the Cg pragmas are
++ * left out, as their source is not all under this library's licence. */
+ #include "shacccg_ext.h"
+ 
+ #include <stdbool.h>
+@@ -7,8 +9,6 @@
+ #include <psp2/kernel/modulemgr.h>
+ #include <psp2/kernel/clib.h>
+ 
+-#include "sce_intrinsics.h"
+-
+ #ifdef NDEBUG
+ #define LOG(level, msg, args...)
+ #else
+@@ -32,14 +32,8 @@ static SceUInt vertexSaRegLimit = SCE_SHACCCG_EXT_VERTEX_SA_REG_LIMIT_DEFAULT;
+ 
+ static tai_hook_ref_t hookRef;
+ 
+-static int ProcessPragma_patch(void *this, int pragmaCode);
+-static void GetPragmaFunctionPointers(void *segment0);
+-
+ static bool LoadInternalString_patch(void *param_1, bool nostdlib)
+ {
+-	if (!LoadInternalString(param_1, sce_intrinsics))
+-		return false;
+-
+ 	if (!nostdlib && !LoadInternalString(param_1, cgStdLib))
+ 		return false;
+ 
+@@ -92,18 +86,6 @@ int sceShaccCgExtEnableExtensions()
+ 			0x4790,			// blx r2
+ 			0xBF00			// nop
+ 		};
+-	// Patch pragma handling. Allows for custom implementation of pragmas.
+-	uint16_t pragmaPatch[] =
+-		{
+-			0xF240, 0x0200, // movw r2, #0x...
+-			0xF2C0, 0x0200, // movt r2, #0x...
+-			0x4601,			// mov r1, r0
+-			0x4620,			// mov r0, r4
+-			0x4790,			// blx r2
+-			0x2800,			// cmp r0, #0x0
+-			0xD108,			// bne 0x24
+-			0xE043			// b 0x9c
+-		};
+ 	// Patch to pass nostdlib value to LoadInternalString_patch
+ 	uint16_t nostdlibPatch[] =
+ 		{
+@@ -123,8 +105,6 @@ int sceShaccCgExtEnableExtensions()
+ 
+ 	ENCODE_MOV_IMM(internalSourcePatch[0], internalSourcePatch[1], (uint32_t)(LoadInternalString_patch)&0xFFFF);
+ 	ENCODE_MOV_IMM(internalSourcePatch[2], internalSourcePatch[3], (uint32_t)(LoadInternalString_patch) >> 16);
+-	ENCODE_MOV_IMM(pragmaPatch[0], pragmaPatch[1], (uint32_t)(ProcessPragma_patch)&0xFFFF);
+-	ENCODE_MOV_IMM(pragmaPatch[2], pragmaPatch[3], (uint32_t)(ProcessPragma_patch) >> 16);
+ 	ENCODE_MOV_IMM(moduleUnloadPatch[0], moduleUnloadPatch[1], (uint32_t)(sceShaccCgExtDisableExtensions)&0xFFFF);
+ 	ENCODE_MOV_IMM(moduleUnloadPatch[2], moduleUnloadPatch[3], (uint32_t)(sceShaccCgExtDisableExtensions) >> 16);
+ 
+@@ -134,14 +114,9 @@ int sceShaccCgExtEnableExtensions()
+ 	cgStdLib = (char *)(moduleInfo.segments[0].vaddr + 0x29A778);
+ 	FUNCTION_PTR(LoadInternalString, moduleInfo.segments[0].vaddr, 0x2011EC, 1);
+ 
+-	GetPragmaFunctionPointers(moduleInfo.segments[0].vaddr);
+-
+ 	injectIds[0] = taiInjectData(moduleId, 0, 0x201D02, &internalSourcePatch[0], sizeof(internalSourcePatch));
+ 	if (injectIds[0] < 0)
+ 		goto fail;
+-	injectIds[1] = taiInjectData(moduleId, 0, 0x30D56, &pragmaPatch[0], sizeof(pragmaPatch));
+-	if (injectIds[1] < 0)
+-		goto fail;
+ 	injectIds[2] = taiInjectData(moduleId, 0, 0x201D32, &nostdlibPatch[0], sizeof(uint16_t) * 2);
+ 	if (injectIds[2] < 0)
+ 		goto fail;
