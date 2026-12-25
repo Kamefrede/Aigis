@@ -28,7 +28,7 @@ The [install guide](packaging/vita/INSTALL.md) has the steps.
 
 - [BUILDING.md](BUILDING.md): from a clone to a VPK.
 - [The PS Vita](docs/platform/vita.md): costs, memory, the renderer and the traps.
-- [Input scripts](docs/p3/INPUT-SCRIPTS.md) drive the tests. [Bug classes](docs/p3/bug-classes.md) lists the defects to expect in decompiled code.
+- [Input scripts](docs/input-scripts.md) drive the tests. [Bug classes](docs/bug-classes.md) lists the defects to expect in decompiled code.
 - [Other platforms](docs/other-platforms.md): the desktop and Android builds come from upstream and are not supported here.
 
 ## Credits

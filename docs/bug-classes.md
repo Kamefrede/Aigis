@@ -1,0 +1,199 @@
+# Bug classes of the decompiled code
+
+The decompiled C was written to give the original PS2 code. On another processor the same C can do something else. Nearly every crash of the port was one of the
+classes below. Comments in the sources use the numbers, so a number is never used again. Missing numbers are not needed any more.
+
+The reason is mostly the calling convention. On the PS2 each argument has its register, a function leaves its result register as it likes, and a register that a
+call does not set still holds the caller's value. Other processors do not work that way, and the C does not say what the original relied on.
+
+A fix is a row in `config/mirror_fixes_late.txt` unless the entry says otherwise. See [Working on the decompiled code](porting.md).
+
+## Calls and results
+
+### 1 and 19. A result that the C does not return
+
+- Shows as: a wrong pointer or number right after a call, or a wait that never ends.
+- Cause: the function is `void`, or one path has no `return`. The original left the last call's result in the result register.
+- Fix: return that value. Read the original's order of store and call from the raw instructions.
+- Check: `tools/p3/audit_returns.py`, in the build. `audit_results.py` for the `void` functions.
+
+### 2. Float and integer arguments in another order
+
+- Shows as: arguments shifted by one, a float read as a pointer.
+- Cause: floats and integers have registers of their own on the PS2, so their order in the C does not matter there.
+- Fix: write the order of the definition, in tables of functions too.
+- Check: `tools/p3/check_abi.py`, in the build (`call-order`).
+
+### 3. A 64-bit argument that is really 32 bits
+
+- Shows as: the argument after it is wrong on a 32-bit processor.
+- Cause: the decompiler wrote `u64` for a register that holds 32 bits.
+- Fix: declare the true width. The software routines for `double` do take 64 bits.
+- Check: `check_abi.py` (`u64-param`).
+
+### 4 and 11. A float result read as an integer, or the reverse
+
+- Shows as: an angle or a length that is garbage.
+- Cause: the declaration in the calling unit names the wrong result type.
+- Fix: declare the callee as it is defined.
+- Check: `tools/p3/audit_callview.py`.
+
+### 5, 10, 15, 17 and 18. An argument that the C leaves out
+
+- Shows as: a callee that reads garbage, often in a callback, a wrapper or a table of functions.
+- Cause: the original left the argument in its register, and the C calls `f()` without it.
+- Fix: pass the argument. The build does so for simple wrappers by itself. `tools/p3/audit_arity.py` tells which value reaches the call.
+- Check: `check_abi.py` (`call-count`, `table-call`, `indirect-call`) and `check_translation_arity.py`, both in the build.
+
+### 6. A callback with a guessed signature
+
+- Shows as: a wrong argument in a call through an address, in translated code.
+- Cause: the translator takes each register that was set as an argument.
+- Fix: give the signature in the translator's input.
+
+### 9. A struct returned by value
+
+- Shows as: a stack that is off by a word after the call.
+- Cause: the C returns a struct, but the original passes the place for it as the first argument.
+- Fix: pass the destination.
+- Check: `check_abi.py` (`sret`).
+
+### 12. A float passed to a function without a prototype
+
+- Shows as: a wrong float in the callee. Later arguments shift.
+- Cause: C turns the float into a `double` when no prototype is known.
+- Fix: declare the callee before the call. Arguments after the eighth lie on the stack: a translation must take them from there.
+
+### 13 and 27. `printf` without its value, or with the wrong type
+
+- Shows as: a very long number, a text that runs into the next object, a crash far away.
+- Cause: the original left the value in a register. The C calls `sprintf(text, "%d")`.
+- Fix: pass the value.
+- Check: `check_abi.py` (`varargs-count`) for literal formats. `tools/p3/audit_nofmt.py` for formats that are variables.
+
+### 20. A narrow result read as a full register
+
+- Shows as: a test that is true on one build and false on another.
+- Cause: a function returns `u8`, `s16` or `bool`, and a caller behind a function pointer reads 32 bits. The upper bits are old.
+- Fix: `tools/p3_narrow.py` widens such results in the mirror. In `src/`, use the callee's true type.
+- Check: `check_abi.py` (`narrow-return`).
+
+## Objects and memory
+
+### 7, 14, 16 and 28. Two objects for one word of the game
+
+- Shows as: a table that is always empty, a counter that never moves, a pointer that is NULL.
+- Cause: the original has one word at one address. The C has a variable of its own, or the same word has two names. The right value is in the game's memory, and nobody reads it.
+- Fix: give the name its address in `config/port_symbols_statics.txt` or `config/port_symbols_named_statics.txt`.
+- Check: `tools/p3/audit_statics.py` and `audit_statics_xunit.py`. `audit_ronly.py` finds objects that are read and never written. `audit_datafn.py` finds data names
+  that are functions.
+
+### 8. A local that is read before it is written
+
+- Shows as: a result that changes with the compiler or with unrelated code.
+- Cause: the original read an old stack word, which happened to do no harm.
+- Fix: a start value in `config/mirror_zero_init.txt`. The builds also fill all locals with 0.
+- Check: `tools/p3/audit_uninit.py`.
+
+### 21. The host's math library
+
+- Shows as: sound or a curve that differs in the last bit between two systems.
+- Cause: `pow`, `cos` and others differ between libraries. The game thread's rounding mode makes some of them much worse.
+- Fix: use the original's functions for the game and `p4snd_detmath.c` for sound. Put `p4pc_fpu_host_enter` and `leave` around a library that expects the normal mode.
+- Check: `config/host_symbols_allow.txt`, in the build, for game code.
+
+### 22 and 26. Heap memory that nobody has written
+
+- Shows as: a fight or an effect that goes another way after an unrelated change.
+- Cause: the game reads a block as its last user left it, and draws random numbers from what it finds.
+- Fix: the heap is filled with 0. `P4PC_HEAP_ZERO=0` turns this off, for a comparison only.
+- Look for it with: `P4PC_HEAP_CHECK=1`, which puts guards around each block.
+
+### 23 and 24. An access outside an array
+
+- Shows as: a search that always succeeds, a loop that never ends, code that is missing.
+- Cause: the original read past a table and found harmless bytes. clang may assume that this never happens, and drops the test after it.
+- Fix: give the array its true size and content.
+- Check: `tools/p3/audit_bounds.py`, in the build, with `config/bounds_ledger.tsv`. It also finds copies of unknown length into a fixed buffer.
+
+### 25. The port's own blocks in the game's heap
+
+- Shows as: a difference between a 32-bit and a 64-bit build.
+- Cause: a port struct with host pointers has another size there, so every later block moves.
+- Fix: keep port data out of the game's heap, or give it the same size everywhere.
+
+### 29. A local buffer or struct that is too small
+
+- Shows as: a wild pointer after a call returns. It comes and goes with the build.
+- Cause: a callee stores more than the C's local holds. On the PS2 the extra bytes hit an unused word. This holds for `sprintf` of a name into 8 bytes, and for a local
+  vector of two floats where three are stored.
+- Fix: the size from the original's stack frame.
+- Check: `tools/p3/audit_smallbuf.py` for strings. For others, change the layout with `-DP3_DECOMP_EXTRA_FLAGS` and compare two runs.
+
+## Game addresses and host pointers
+
+These show on every build whose pointers are not game addresses. The Vita is one.
+
+### A pointer where a game address is due
+
+- Shows as: a crash at an address that looks like a cut or shifted pointer.
+- Cause: code in `src/` declares a pointer where the definition takes a 32-bit word, or the reverse.
+- Fix: declare it as the definition does, and convert with `P4_G2H` and `P4_H2G`.
+- Check: `tools/port64/seam_calls.py`, in the build, with `config/seam_ledger.tsv`.
+
+### The address of a function in an integer
+
+- Shows as: a jump into the game's data.
+- Cause: a function's address was converted as if it were data. A cast through `void *` hides it from the rewriter.
+- Fix: cast to the function type directly. In `src/`, use `P4_FN_G2H`, or `p4_fn_g2h_sig` with the signature of the call.
+
+### Another name for a function
+
+- Shows as: arguments that are not converted for one name of a function, but are for another.
+- Cause: the table of signatures lacks that name.
+- Fix: add the name to the table's input. Do not add a cast at the call.
+- Check: `tools/p3/check_alias_rows.py`, in the build.
+
+### Types that change with the target
+
+- `long` has 32 bits in the game and 64 bits on Linux and Android. A rule must go by width, not by name.
+- A struct of two floats goes in one integer register on one target and in two float registers on another. This matters in calls through a pointer.
+- A negative float that becomes unsigned gives low bits on the PS2 and 0 on ARM. Convert through a signed type first.
+
+## Translated code
+
+### A float result that nobody takes
+
+- Shows as: on Linux i386 only, float results that are right eight times and then wrong.
+- Cause: the declaration says `void`, so the result stays on the processor's float stack, which has eight places.
+- Fix: declare the float result, also when it is not used.
+- Check: `check_translation_arity.py`, in the build (`X87-LEAK`).
+
+### A function that was never translated
+
+- Shows as: a `TRAP` line in the log with its name and address.
+- Fix: add it to the translator's input and run `tools/p3/regen_ee_overrides.py`, or write an override.
+
+## The platform
+
+### 30. A process that dies with work on the GPU
+
+- Shows as: on Windows, memory of the system that is lost until a restart.
+- Cause: the process was killed while the driver had frames to draw.
+- Fix: end the game in an orderly way. Every path that ends the process must finish the GPU's work first.
+
+### 31. A conditional call on the Vita
+
+- Shows as: a crash on the real console only. A register holds the result of an earlier call. Vita3K runs the same file well.
+- Cause: in ARM code clang writes a call as `bleq f`. The Vita's loader turns it into a jump, so the callee returns to an old address.
+- Fix: the game's code is compiled as Thumb-2 (`-mthumb` in `cmake/vita-flags.cmake`), which has no conditional call.
+- Check: `tools/p3vita/check_cond_bl.py`, in the build.
+
+## When a new crash comes
+
+1. Take the address from the log and find the function.
+2. Look at the caller first. Most defects are in the call, not in the function that crashes.
+3. Compare the C with the original instructions at the call: which registers are set, which are read, what is done with the result.
+4. Search for other places with the same fault, and fix them all.
+5. Run on another build. A crash on one build only points to class 8, 20, 26 or 29.
+6. If it is a new class, add a check to the build and an entry here.
