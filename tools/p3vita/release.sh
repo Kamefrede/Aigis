@@ -113,7 +113,7 @@ tool_versions() {
     echo "VitaSDK:"
     sed 's/^/  /' "$VITASDK/version_info.txt"
     echo "libraries:"
-    (cd "$VITASDK/arm-vita-eabi/lib" && sha256sum libSDL3.a libkubridge_stub.a | sed 's/^/  /')
+    (cd "$VITASDK/arm-vita-eabi/lib" && sha256sum libSDL3.a libpthread.a libc.a | sed 's/^/  /')
     echo "FFmpeg (tools/p3vita/build-ffmpeg.sh: tag, options, SHA-1 of the patch):"
     sed 's/^/  /' "$ffmpeg/build-flags"
 }

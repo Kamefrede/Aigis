@@ -56,10 +56,10 @@ if(NOT P4_VITA_RELEASE)
   list(APPEND _p4_vita_files "${P4_PMU_SKPRX}")
   list(APPEND _p4_vita_adds -a "${P4_PMU_SKPRX}=p3pmu.skprx")
 endif()
-# The icon and the LiveArea pictures; release.sh refuses a package that lacks one.
+# The icon, the LiveArea pictures and the licence texts; release.sh refuses a package that lacks one.
 set(_p4_vita_packaging "${CMAKE_SOURCE_DIR}/packaging/vita")
-file(GLOB_RECURSE _p4_vita_sce_sys CONFIGURE_DEPENDS RELATIVE "${_p4_vita_packaging}" "${_p4_vita_packaging}/sce_sys/*")
-foreach(_p4_file IN LISTS _p4_vita_sce_sys)
+file(GLOB_RECURSE _p4_vita_packaged CONFIGURE_DEPENDS RELATIVE "${_p4_vita_packaging}" "${_p4_vita_packaging}/sce_sys/*" "${_p4_vita_packaging}/licenses/*")
+foreach(_p4_file IN LISTS _p4_vita_packaged)
   list(APPEND _p4_vita_files "${_p4_vita_packaging}/${_p4_file}")
   list(APPEND _p4_vita_adds -a "${_p4_vita_packaging}/${_p4_file}=${_p4_file}")
 endforeach()

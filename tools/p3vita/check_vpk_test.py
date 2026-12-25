@@ -53,7 +53,7 @@ def param_sfo(**changes):
 
 
 GOOD = {"eboot.bin": eboot(), "VERSION.txt": f"Game {VERSION}\ncommit {COMMIT[:12]}\n".encode(), "sce_sys/param.sfo": param_sfo(),
-        **{f"sce_sys/{n}": data for n, data in PICTURES.items()}}
+        "licenses/MIT.txt": b"Permission is hereby granted", **{f"sce_sys/{n}": data for n, data in PICTURES.items()}}
 SHADER = {"shaders/0011.gxp": b"GXP\0"}
 USER = getpass.getuser().encode()
 
@@ -82,6 +82,8 @@ CASES = {
     "the user's name in the eboot": ({"eboot.bin": eboot(b"built by " + USER)}, False, "eboot.bin has 1 strings"),
     "a path in a picture": ({"sce_sys/icon0.png": PNG + b"tEXt/mnt/d/icon.png"}, False, "icon0.png has 1 strings"),
     "a picture that is not the commit's": ({"sce_sys/icon0.png": PNG + b"other"}, False, "icon0.png is not the commit's"),
+    "a licence that is not the commit's": ({"licenses/MIT.txt": b"other"}, False, "licenses/MIT.txt is not the commit's"),
+    "a licence the commit lacks": ({"licenses/GPL.txt": b"GPL"}, False, "licenses/GPL.txt does not belong"),
     "a picture the picture check refuses": ({"sce_sys/icon0.png": b"JFIF"}, False, "not a PNG"),
 }
 
@@ -96,6 +98,9 @@ def main():
             path = root / "sce_sys" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        licence = root / "licenses/MIT.txt"
+        licence.parent.mkdir()
+        licence.write_bytes(GOOD["licenses/MIT.txt"])
         vpk = root / "test.vpk"
         cases = {name: ([*{**GOOD, **changes}.items()], shaders, want) for name, (changes, shaders, want) in CASES.items()}
         cases["a file twice"] = ([*GOOD.items(), ("VERSION.txt", GOOD["VERSION.txt"])], False, "VERSION.txt is in the package twice")

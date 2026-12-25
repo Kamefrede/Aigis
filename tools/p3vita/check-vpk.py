@@ -4,7 +4,7 @@
     check-vpk.py VPK --title-id ABCD00001 --version 01.00 --commit SHA --sce-sys packaging/vita/sce_sys [--shaders]
 
 The package holds the files a player needs and no other (--shaders: also the compiled shaders of pack-shaders.sh), param.sfo and VERSION.txt
-name the release, the eboot is the commit's and has no debug information, the pictures pass tools/p3vita/livearea/check-sce-sys.py, and no file
+name the release, the eboot is the commit's and has no debug information, the licence texts beside sce_sys are all in it, the pictures pass tools/p3vita/livearea/check-sce-sys.py, and no file
 names a folder or the user of the machine that built it. Every problem is printed; the exit code is 1 when there is one.
 """
 import argparse
@@ -47,8 +47,8 @@ def read_sfo(data):
     return out
 
 
-def contents_problems(names, pic0, shaders):
-    expected = {*REQUIRED, *([OPTIONAL] if pic0 else [])}
+def contents_problems(names, pic0, licences, shaders):
+    expected = {*REQUIRED, *([OPTIONAL] if pic0 else []), *licences}
     packed = {n for n in names if shaders and SHADER.fullmatch(n)}
     yield from (f"{n} is missing" for n in sorted(expected - set(names)))
     yield from (f"{n} does not belong in the package" for n in sorted(set(names) - expected - packed))
@@ -95,7 +95,11 @@ def problems(vpk, args):
     with zipfile.ZipFile(vpk) as z:
         names = [i.filename for i in z.infolist() if not i.is_dir()]
         files = {n: z.read(n) for n in names}
-    yield from contents_problems(names, (args.sce_sys / "pic0.png").is_file(), args.shaders)
+    packaging = args.sce_sys.parent
+    licences = [p.relative_to(packaging).as_posix() for p in (packaging / "licenses").rglob("*") if p.is_file()]
+    if not licences:
+        yield "the commit has no licence texts"
+    yield from contents_problems(names, (args.sce_sys / "pic0.png").is_file(), licences, args.shaders)
     yield from (f"{n} is empty" for n, data in files.items() if not data)
     if "sce_sys/param.sfo" in files:
         yield from sfo_problems(files["sce_sys/param.sfo"], args.title_id, args.version)
@@ -105,8 +109,8 @@ def problems(vpk, args):
     if not re.search(rf"\b{re.escape(args.version)}\ncommit {args.commit[:12]}\n", stamp):
         yield f"VERSION.txt does not name version {args.version} and commit {args.commit[:12]}: {stamp!r}"
     pictures = {n: data for n, data in files.items() if n.startswith("sce_sys/") and n != "sce_sys/param.sfo"}
-    for name, data in pictures.items():
-        source = args.sce_sys.parent / name
+    for name in (*pictures, *(n for n in licences if n in files)):
+        source, data = packaging / name, files[name]
         if source.is_file() and source.read_bytes() != data:
             yield f"{name} is not the commit's"
     yield from picture_problems(pictures)
