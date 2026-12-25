@@ -225,7 +225,7 @@ int main(void)
     check(contains(data, length, "report.txt") && contains(data, length, "orpheus.log") && contains(data, length, "the run's log"), "the zip holds the log", zip);
     check(!contains(data, length, "card.bin"), "the zip holds no saves unasked", zip);
 #ifdef __vita__
-    check(!contains(data, length, "github") && !contains(data, length, "Raikaru"), "the report does not name the PC project", zip);
+    check(contains(data, length, "Kamefrede/Aigis/issues") && !contains(data, length, "Raikaru"), "the report names this port's issues, not the PC project's", zip);
 #endif
     unlink(zip);
 

@@ -633,7 +633,7 @@ static int fail(char *error, size_t cap, const char *why)
 /* No reason line: a player closes the game from the home screen, which leaves no clean-exit line either. */
 #define REPORT_TITLE "Persona 3 FES for PS Vita: crash report\n"
 #define REPORT_WHY ""
-#define REPORT_WHERE "Attach this zip to a report where you downloaded this version, and say what you were doing.\n"
+#define REPORT_WHERE "Attach this zip to a new issue at https://github.com/Kamefrede/Aigis/issues and say what you were doing.\n"
 #else
 #define REPORT_TITLE "Orpheus (Persona 3 FES PC) crash report\n"
 #define REPORT_WHY "why: the last run ended without the clean-exit line (a crash, a kill or a power cut)\n"
