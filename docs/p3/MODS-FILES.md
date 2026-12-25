@@ -26,6 +26,16 @@ Player guide: [docs/MODS.md](../MODS.md). Code: `src/platform/files/mods_folder.
 - **Safety.** A folder that is, or holds, Orpheus's settings/saves folder or its program folder is refused with a message (Aemulus deletes
   everything in its output folder on Build). A folder inside the data folder is fine.
 
+## The PS Vita
+
+- **Selection.** `[mods] folder`, else `mods` beside `orpheus.ini`, in any case and one folder too deep (`p3gate_vita_folder`).
+- **Check.** `src/platform/files/mods_check.c` reads the headers of AFS, ACX, PAC, PAK, BD, HD and SQ files against the game's buffers. It runs on
+  every platform; a file that fails refuses the whole set. A BD cut short is not found: nothing in it states its size.
+- **Identity.** Size and times from the folder listing, no hash and no look-up by name. A later start opens no unchanged file. The guard at each
+  open compares the size only.
+- **Unfinished starts** are not counted: closing the game early is normal there.
+- **Loose voice pieces** (a mod copied without Build) give one message (`[mods] voices_notice`).
+
 ## The layout: what the PCSX2 HostFS patch reads
 
 Aemulus builds for PCSX2's HostFS patch (TGE's loader, `94A82AAA_hostFS.pnach`, a MIPS module at `0x009ACC80`). Read from its code for

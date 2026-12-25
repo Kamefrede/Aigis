@@ -28,15 +28,41 @@ The first start copies the game's program from your disc image into the same fol
 
 ## Japanese voices
 
-The game can speak Japanese if you use an undubbed image. A community undub patch, applied to your own disc image, makes one.
+The game can speak Japanese in two ways. All text and the movies' voices stay English with way 1. All text stays English with way 2. Your saves
+work with both.
+
+### Way 1: the undub mod
+
+You need a Windows PC, your own disc image, and about 600 MB more on the memory card.
+
+1. Install [Aemulus Package Manager](https://github.com/TekkaGB/AemulusModManager/releases) 6.1.3 or later on the PC.
+2. Choose Persona 3 FES in Aemulus.
+3. Open the settings of Aemulus.
+4. Set the ISO path to your disc image.
+5. Set the output folder to a new, empty folder. Each Build deletes what is in it.
+6. Press **Unpack Base Files**.
+7. Install the mod [P3FES Undub (Aemulus Compatible)](https://gamebanana.com/mods/292547).
+8. Turn the mod on in Aemulus.
+9. Press **Build**.
+10. Close the game on the Vita.
+11. Create the folder `ux0:data/Orpheus/Persona3FES/mods/`.
+12. Copy the folders `BTL` and `DATA` from the output folder into it.
+13. Start the game.
+
+If a file is damaged, a message names it and the game starts with English voices. Copy that file again.
+
+To go back, delete the folder `mods`.
+
+### Way 2: an undubbed disc image
+
+This way is for those who already have an undubbed image.
 
 1. Close the game.
 2. Name the undubbed image `p3fes.iso`.
 3. Copy it over the `p3fes.iso` in the game's folder.
 4. Start the game.
 
-Your saves carry over, in both directions. All text stays English. The undubbed image can have another size than your disc image. To go back, copy your
-own image there again.
+To go back, copy your own image there again.
 
 ## Saves
 

@@ -104,6 +104,12 @@ explanation). Attach them to a bug report.
 - Saves: mods use your normal memory card. Some mods ask for a New Game, or for their own tool to update an older save; follow the mod's page.
   New Moon (full) changes party skills: start a New Game / New Game+ or run its Party Skill Editor; New Moon Lite works with any save.
 
+### On the PS Vita
+
+Copy the contents of Aemulus's output folder to `ux0:data/Orpheus/Persona3FES/mods/`. To play without the mod, delete that folder. `folder` under
+`[mods]` in `orpheus.ini` names another folder. The game checks the sound files at the start. A damaged one turns the whole mod off, and a message
+names it. Steps for the Japanese voices: [the install guide](../packaging/vita/INSTALL.md#japanese-voices).
+
 ## What does not work
 
 - **Edits inside an archive, table patches and script sources: whole files only.** Many downloaded packages hold folders named after a
