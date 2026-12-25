@@ -1,17 +1,17 @@
 # Building
 
-Players do not build anything. They follow the [install guide](packaging/vita/INSTALL.md). This page is for people who change the code.
+To play, follow the [install guide](packaging/vita/INSTALL.md).
 
 A build needs no game files. To run the result you need your own disc image.
 
-## What you need
+## Requirements
 
 A Linux system. The builds were tested on Ubuntu 26.04 with these tools:
 
-- git, CMake 4.2 (3.20 is the least), Ninja, Python 3.14 (3.11 is the least) and GNU make.
+- git, CMake 4.2 (at least 3.20), Ninja, Python 3.14 (at least 3.11) and GNU make.
 - clang 21 and llvm 21 (`llvm-nm`, `llvm-objdump`, `llvm-objcopy`).
-- ccache. It is optional and makes later builds fast.
-- [VitaSDK](https://vitasdk.org) in `/usr/local/vitasdk`, with its SDL3: `vdpm sdl3`.
+- ccache, optional. It makes later builds faster.
+- [VitaSDK](https://vitasdk.org) in `/usr/local/vitasdk`, with its SDL3 package: `vdpm sdl3`.
 
 ## Get the source
 
@@ -20,7 +20,7 @@ git clone --recurse-submodules <this repository> p3vita
 ```
 
 The decompilation has no usable source for RenderWare, the game's graphics library. The build takes that from two more repositories. Use exactly
-these commits, and put them where the build scripts look for them:
+these commits:
 
 ```sh
 mkdir -p ~/.cache/p3vita && cd ~/.cache/p3vita
@@ -30,7 +30,7 @@ git clone https://github.com/Raikaru/Izanagi.git izanagi
 mkdir izroot && git -C izanagi archive 5aea509f6fc47167f1119f420d34b235dd32b802 | tar -x -C izroot
 ```
 
-To use another folder than `~/.cache/p3vita`, set `P3VITA_CACHE` to it.
+To use another folder, export `P3VITA_CACHE` with its path, and write that path for `~/.cache/p3vita` in every command on this page.
 
 ## PS Vita
 
@@ -44,19 +44,20 @@ vita_options "$(tools/p3vita/build-ffmpeg.sh)"
 tools/p3vita/build.sh "$cache/build-vita" "${options[@]}"
 ```
 
-The result is `~/.cache/p3vita/build-vita/p3pc.vpk`. The [install guide](packaging/vita/INSTALL.md) says how to put it on a console.
+The result is `~/.cache/p3vita/build-vita/p3pc.vpk`. Install it as the [install guide](packaging/vita/INSTALL.md) says, with one more file:
+`ur0:data/libshacccg.suprx`, which the homebrew ShaRKBR33D installs. Your package has no compiled shaders, so the first start compiles them.
 
-- `build-ffmpeg.sh` downloads and builds the movie decoders once. The build itself downloads SceShaccCgExt once.
-- `build.sh` needs a build folder outside the clone. After the first time, `tools/p3vita/build.sh "$cache/build-vita"` is enough.
-- `build.sh` works in a user namespace, so that all clones share one cache. Where the system forbids that, run
+- The first build downloads FFmpeg, for the movies, and SceShaccCgExt, for the shader compiler.
+- The build folder must be outside the clone. For later builds, the `export` line and `tools/p3vita/build.sh ~/.cache/p3vita/build-vita` are enough.
+- `build.sh` needs Linux user namespaces. If your system forbids them, run this in its place, in the same shell:
   `cmake -S . -B "$cache/build-vita" -G Ninja "${options[@]}"` and `ninja -C "$cache/build-vita"`.
 - `tools/p3vita/release.sh` makes the package for players from a clean commit. It adds the compiled shaders, so it needs a disc image and
-  Vita3K. Its first lines explain it.
+  the emulator Vita3K. The comment at its top explains how to use it.
 
 ## Linux, for the tests
 
-The scene tests also run on a 32-bit Linux build. It computes like the Vita build and is quicker to work with. It needs the 32-bit libraries of
-SDL3 3.2 and FFmpeg 7.1, or newer. On Debian and Ubuntu:
+The scene tests also run on a 32-bit Linux build. It uses the same arithmetic as the Vita build and is quicker to work with. It needs
+the 32-bit libraries of SDL3 3.2 and FFmpeg 7.1, or newer. On Debian and Ubuntu:
 
 ```sh
 sudo dpkg --add-architecture i386 && sudo apt-get update
@@ -73,7 +74,7 @@ tools/p3vita/build.sh "$cache/build-linux" "${options[@]}"
 P4PC_ISO=/path/to/disc.iso "$cache/build-linux"/p3pc
 ```
 
-[Input scripts](docs/input-scripts.md) says how to run the tests. They look for both builds in these folders.
+[Input scripts](docs/input-scripts.md) says how to run the tests. The tests look for both builds in the folders used above.
 
 ## Windows
 
@@ -87,9 +88,9 @@ This fork does not test it. Follow [Orpheus's guide](https://github.com/Raikaru/
 
 ## Taking a new upstream release
 
-This fork is based on Orpheus v0.3.10 (commit `09db39f1`). Comments that name documents under `docs/` which are not here mean Orpheus's own
-documents at that version. To take the next release, here v0.3.11:
+This fork is based on Orpheus v0.3.10 (commit `09db39f1`). If a comment names a document that is not under `docs/`, look
+for it in Orpheus at that version. To take the next release, for example v0.3.11:
 
 1. `git remote add upstream https://github.com/Raikaru/Orpheus.git && git fetch upstream --tags`
-2. `git cherry-pick v0.3.10..v0.3.11`. When it stops, `git rm` the files that this fork has deleted, and solve the other conflicts.
+2. `git cherry-pick v0.3.10..v0.3.11`. When it stops, `git rm` the files that this fork has deleted, and resolve the other conflicts.
 3. `git submodule update --init`, build for the Vita and for Linux, and run the tests. Then write the new version here.
