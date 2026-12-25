@@ -2,7 +2,7 @@
 # DEBUG-ASSISTED: the party is kept at $PARTYHP HP and the foes at $FOEHP. ROUTE_PARAMS="DO=..." says what a member does on each turn ($HERO: what the protagonist does, attack or wait):
 #   DO=look     the wheel, then the target cursor (shots), then an attack. With 0x1b4 (Erebus) the shots show whether the boss camera is behind the member.
 #   DO=item     the item $ITEM of the shared bag, Wait on the next turn, the item again. `dump` writes the RAM before and after each item with P4PC_DUMP_RAM=<prefix>. PARTYHP=100 leaves room for a heal.
-#   DO=skill    Yukari's skill $SKILL (Garudyne), then $SKILL2 (Magarudyne), Junpei waits. Against 0x2c7 (two foes weak to wind, 1700 HP): One More, then the All-Out prompt, declined, then accepted.
+#   DO=skill    Yukari's skill $SKILL (Garudyne), then $SKILL2 (Magarudyne), Junpei waits. Against 0x241 (two foes weak to wind): One More, then the All-Out prompt, declined, then accepted.
 #   DO=escape   Escape, cancelled, then Escape again (the wheel must still offer it), accepted: that member alone leaves. Then the protagonist wins. Needs an encounter that can be escaped (0x273).
 # Exits: 0 done, 3 no fight, 4 stuck, 5 the fight ended first.
 default DO look
@@ -114,8 +114,9 @@ sleep 60
 shot turns-allout
 sleep 3
 goto accept if ctr2>=2
-press down
-sleep 20
+press circle
+sleep 60
+goto next
 label accept
 press cross
 sleep 60
@@ -127,9 +128,7 @@ wait !battle=command stable=2 timeout=900 else=fail
 sleep 120
 shot turns-escape-prompt
 sleep 3
-press down
-sleep 20
-press cross
+press circle
 wait wheel_ready stable=3 timeout=1500 else=stuck
 log party the wheel is back after the cancelled escape
 shot turns-escape-cancelled
@@ -170,6 +169,7 @@ label nofight
 log party no fight
 exit 3
 label over
+goto done if ctr2>=2
 log party the fight ended first
 exit 5
 label stuck

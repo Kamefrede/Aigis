@@ -275,7 +275,7 @@ static void initBuiltins(void)
         .restart = 1, .flags = P4_SETTINGS_TOGGLE, .key = "video.framerate",
         .description = "EXPERIMENTAL: less delay in the field."};
     gBuiltin[B_PARTY] = (P4SettingsEntry){.label = "Party control", .format = partyFormat, .adjust = partyAdjust, .userdata = (void *)&kIndex[B_PARTY],
-        .flags = P4_SETTINGS_TOGGLE, .key = "game.party_control", .description = "You command every party member in battle."};
+        .flags = P4_SETTINGS_TOGGLE, .key = "game.party_control", .description = "Command every party member in battle."};
 }
 
 int p4_settings_register(const P4SettingsEntry *entry)
