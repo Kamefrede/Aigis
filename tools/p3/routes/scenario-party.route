@@ -1,6 +1,6 @@
 # Scenario `party` (tools/p3vita/scenario.sh, save tartarus-entrance-4-20, P4PC_PARTY_CONTROL=1): the tutorial floor's first fight with the player commanding Yukari (2) and Junpei (5).
 # Yukari: Tactics and Persona refused, a skill (SP), an item of the shared bag, an attack. Junpei: Analyze (L1) and back, an attack, a skill (HP), Wait. DEBUG-ASSISTED: the foe is kept
-# standing until both are done, the party's HP is set to 40 at the first wheel (so that a heal is of use). `dump before` and `dump after` write the RAM with P4PC_DUMP_RAM=<prefix>.
+# standing until both are done, the party's HP is set to 40 at the first wheel (so that a heal is of use). `dump before` and `dump after` write the RAM with P4PC_DUMP_RAM=<prefix>. Every shot then writes a dump too (one file, overwritten, 31 MB each against P4PC_DUMP_RAM_MAX_MB: leave that at its default).
 # With P4PC_PARTY_CONTROL=0 nobody but the protagonist gets the wheel: after his sixth turn the route logs so and ends with exit 7.
 include lib/load_slot1.route
 assert field=f032_002 control

@@ -1,0 +1,123 @@
+# PARTY CONTROL past the first fight (P4PC_PARTY_CONTROL=1): The Answer's party (save gf-18286-SaveG0-3-31, Yukari 2 and Junpei 5 commanded) against P4PC_TEST_ENCOUNTER.
+# DEBUG-ASSISTED: the party is kept at 999 HP and the foes at $FOEHP. ROUTE_PARAMS="DO=..." says what a member does on each turn:
+#   DO=look     the wheel, then the target cursor (shots), then an attack. With 0x1b4 (Erebus) the shots show whether the boss camera is behind the member.
+#   DO=skill    the skill $SKILL, else the first that can be paid. With a foe weak to the skill: One More, and the All-Out prompt when every foe is down (declined, then accepted).
+#   DO=escape   Escape, cancelled, then Escape again (the wheel must still offer it), accepted. Needs an encounter that can be escaped.
+# Exits: 0 done, 3 no fight, 4 stuck, 5 the fight ended first.
+default DO look
+default SKILL 10
+default FOEHP 30000
+default TURNS 4
+include lib/encounter_to_abyss.route
+hold up 6
+zero 0
+zero 1
+zero 2
+label find
+goto touch if enemy
+goto nofight if ctr0>=10
+inc 0
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000 else=nofight
+hold up 6
+goto find
+label touch
+goto nofight if ctr0>=10
+inc 0
+teleport enemy off=0,120 nudge=up post=3 press=cross
+wait battle timeout=90 else=touch
+measure
+label next
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
+goto over if nobattle
+goto allout if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=stuck
+partyhp 999
+foehp $FOEHP
+goto done if ctr1>=$TURNS
+goto member if turn=2 or turn=5
+label attack
+include lib/bt_attack.route
+include lib/bt_first.route
+goto next
+label member
+inc 1
+log party a member has the wheel
+shot turns-wheel
+sleep 3
+goto $DO
+label look
+include lib/bt_attack.route
+sleep 45
+shot turns-target
+sleep 3
+include lib/bt_first.route
+goto next
+label skill
+nav down until wheel=1 timeout=900 else=fail
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300 else=fail
+nav down until skill=$SKILL timeout=300 else=payable
+goto chosen
+label payable
+nav down until skillok timeout=300 else=fail
+label chosen
+press cross
+wait battle=target timeout=400 else=fail
+wait ui_ready stable=3 timeout=300 else=fail
+include lib/bt_first.route
+goto next
+label allout
+inc 2
+log party all-out prompt
+sleep 60
+shot turns-allout
+sleep 3
+goto accept if ctr2>=2
+press down
+sleep 20
+label accept
+press cross
+sleep 60
+goto next
+label escape
+nav down until wheel=5 timeout=900 else=fail
+press cross
+wait !battle=command stable=2 timeout=900 else=fail
+sleep 120
+shot turns-escape-prompt
+sleep 3
+press down
+sleep 20
+press cross
+wait wheel_ready stable=3 timeout=1500 else=stuck
+log party the wheel is back after the cancelled escape
+shot turns-escape-cancelled
+sleep 3
+nav down until wheel=5 timeout=900 else=fail
+press cross
+wait !battle=command stable=2 timeout=900 else=fail
+log party escape chosen a second time
+sleep 120
+press cross
+sleep 120
+shot turns-escaped
+sleep 3
+goto done
+label fail
+log party could not do $DO
+include lib/bt_backout.route
+goto attack
+label done
+log party turns done
+shot turns-end
+exit 0
+label nofight
+log party no fight
+exit 3
+label over
+log party the fight ended first
+exit 5
+label stuck
+log party stuck
+exit 4
