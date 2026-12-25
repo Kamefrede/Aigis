@@ -13,7 +13,7 @@ target_compile_definitions(p3pc PRIVATE ${P4_PORT_DEFINES})
 include("${CMAKE_CURRENT_LIST_DIR}/vita-p3pmu.cmake")
 add_dependencies(p3pc p3pmu)
 target_link_libraries(p3pc "${P4_AVCODEC_LIB}" "${P4_SWSCALE_LIB}" "${P4_AVUTIL_LIB}" "${P4_SDL3_LIB}" "${P4_KUBRIDGE_LIB}" pthread stdc++ m ${P4_VITA_SDL3_STUBS}
-  "${P4_PMU_STUBS}" ${P4_VITA_PMU_STUBS} ${P4_VITA_GXM_STUBS})
+  "${P4_PMU_STUBS}" ${P4_VITA_PMU_STUBS} "${P4_SHACCCG_EXT_LIB}" ${P4_VITA_GXM_STUBS})
 # newlib here lacks the C99 printf length modifiers (%zu, %td, %jd): src/platform/vita/printf_vita.c rewrites them in front of newlib's reentrant ones.
 foreach(_p4_printf IN ITEMS printf iprintf fprintf fiprintf sprintf siprintf snprintf sniprintf vprintf vfprintf vsprintf vsnprintf)
   target_link_options(p3pc PRIVATE "-Wl,--wrap=${_p4_printf}")

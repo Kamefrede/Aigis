@@ -118,10 +118,11 @@ The release APK is signed with the maintainer's key outside the repository ([doc
 
 ## PS Vita
 
-VitaSDK (`VITASDK` set to its prefix) with SDL3 and kubridge from vdpm (`vdpm sdl3 kubridge`), clang 21, and the same two inputs as above. The game code is compiled by clang for armv7-a
+VitaSDK (`VITASDK` set to its prefix) with SDL3 from vdpm (`vdpm sdl3`), clang 21, and the same two inputs as above. The game code is compiled by clang for armv7-a
 with 4-byte enums, the platform layer (`p3port`, `src/platform/vita`) by VitaSDK's GCC with the SDK's short enums, and GCC links. The address model is the fixed-base one
 (`P4_GUEST_FIXED_BASE` below, `0x98000000` unless given), its block mapped through kubridge, which the Vita needs installed (`kubridge.skprx` under `*KERNEL` in `config.txt`).
 The floats are native: `-DP4_EE_FLOAT=OFF`. FFmpeg with the movie decoders comes from `tools/p3vita/build-ffmpeg.sh`, which prints its prefix.
+CMake runs `tools/p3vita/build-shacccg-ext.sh` itself: it fetches SceShaccCgExt once and builds the LGPL library that the game links instead of VitaSDK's GPL one.
 The Vita build has no GL, so its renderer is the packet build (`P3_RENDER=packet`, the only choice there): the frames go to a counting sink until the GXM driver exists. It links `p3pc`, checks it with `tools/p3vita/check_cond_bl.py`, and makes `p3pc.self` and `p3pc.vpk`.
 
 ```sh

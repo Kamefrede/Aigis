@@ -6,8 +6,8 @@
 #
 # Two compilers, one per side of the enum ABI: clang (the C compiler here) builds the game code (the rewritten mirror, the P4 RenderWare library and the clean
 # layer through tools/port64, the tables) with 4-byte enums, as the decomp's layouts need; VitaSDK's GCC builds the platform layer
-# (p3port and src/platform/vita, cmake/vita-port.cmake) with the SDK's short enums, as its prebuilt libraries were built. GCC also links. Needs SDL3 and kubridge
-# from vdpm (`vdpm sdl3 kubridge`). Build steps: cmake/vita-flags.cmake, vita-libraries.cmake, vita-port.cmake, vita-link.cmake.
+# (p3port and src/platform/vita, cmake/vita-port.cmake) with the SDK's short enums, as its prebuilt libraries were built. GCC also links. Needs SDL3
+# from vdpm (`vdpm sdl3`). Build steps: cmake/vita-flags.cmake, vita-libraries.cmake, vita-port.cmake, vita-link.cmake.
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR armv7-a)
 set(VITA TRUE)

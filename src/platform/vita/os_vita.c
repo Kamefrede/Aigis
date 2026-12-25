@@ -12,7 +12,6 @@
 #include <unistd.h>
 
 #include <SDL3/SDL_stdinc.h>
-#include <kubridge.h>
 #include <psp2/appmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -155,6 +154,18 @@ static unsigned free_user_kib(void) {
     return sceKernelGetFreeMemorySize(&info) < 0 ? 0u : (unsigned)info.size_user / 1024u;
 }
 
+/* kubridge's one call (kubridge.yml): ksceKernelAllocMemBlock for user code. It passes the options on to the kernel, whose record this is. */
+typedef struct KernelBlockOptions {
+    SceSize size;
+    SceUInt32 unused04;
+    SceUInt32 attr;
+    SceUInt32 vbase;
+    SceUInt32 unused10[18]; /* the physical address, the alignment and what the other attributes ask for */
+} KernelBlockOptions;
+_Static_assert(sizeof(KernelBlockOptions) == 0x58, "the kernel checks the record's size");
+#define KERNEL_BLOCK_HAS_VBASE 0x1u
+SceUID kuKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, KernelBlockOptions *options);
+
 /* The guest block (src/platform/guest.c): kubridge maps it at exactly `addr` (HAS_VBASE). Vita3K answers 0 when kubridge is not loaded (the import is missing), hardware a
  * negative error, so anything <= 0 failed. The guest block, newlib's heap, the executable and the stacks share the app's 256 MiB physical budget. */
 int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
@@ -164,11 +175,7 @@ int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
     free(probe);
     const unsigned before = free_user_kib();
 
-    SceKernelAllocMemBlockKernelOpt opt;
-    memset(&opt, 0, sizeof opt);
-    opt.size = sizeof opt;
-    opt.attr = 0x1;
-    opt.field_C = addr;
+    KernelBlockOptions opt = {.size = sizeof opt, .attr = KERNEL_BLOCK_HAS_VBASE, .vbase = addr};
     SceUID block = kuKernelAllocMemBlock("p3vita guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, &opt);
     fprintf(stderr, "p3vita: memory: executable 0x%08x-0x%08x, newlib heap 0x%08x-0x%08x (%u MiB), free user RW %u KiB\n", (unsigned)(uintptr_t)__executable_start,
             (unsigned)(uintptr_t)_end, (unsigned)(uintptr_t)heap.mappedBase, (unsigned)((uintptr_t)heap.mappedBase + heap.mappedSize), (unsigned)(heap.mappedSize >> 20), before);

@@ -1,0 +1,14 @@
+# The one call the game makes into the kubridge plugin (src/platform/vita/os_vita.c), by the ids the plugin exports it under. cmake/vita-kubridge.cmake makes
+# the import stub from this file: kubridge's own library and header state no licence, so the build uses neither.
+version: 2
+firmware: 3.60
+modules:
+  kubridge:
+    nid: 0x00000000
+    libraries:
+      kubridge:
+        nid: 0x6DB9389B
+        kernel: false
+        version: 1
+        functions:
+          kuKernelAllocMemBlock: 0x2EF7C290

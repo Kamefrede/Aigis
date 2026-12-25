@@ -16,6 +16,8 @@ target_sources(p3port PRIVATE src/platform/vita/kept_file_vita.c src/platform/vi
 target_include_directories(p3port PRIVATE "${VITASDK}/share/gcc-arm-vita-eabi/samples/common")
 # The ARM coroutine switch, which carries the thread's stack bounds (coro_vita.c).
 target_sources(p3port PRIVATE src/platform/vita/coro_vita.c)
+# shacccg_ext.h of the library the game links, in front of VitaSDK's (cmake/vita-libraries.cmake).
+target_include_directories(p3port PRIVATE "${P4_SHACCCG_EXT_PREFIX}/include")
 # The movie decoders read FFmpeg's structs, and FFmpeg is built with 4-byte enums (tools/p3vita/build-ffmpeg.sh): they are too. Only ints cross from them to the rest
 # of the platform layer (mpeg2_dec.h, adx_dec.h).
 set_property(SOURCE src/movie/mpeg2_dec.c src/movie/adx_dec.c APPEND PROPERTY COMPILE_OPTIONS -fno-short-enums)
