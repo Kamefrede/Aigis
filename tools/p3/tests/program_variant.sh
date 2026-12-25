@@ -9,7 +9,7 @@ mkdir -p "$out"
 rc=0
 for m in -m64 -m32; do
   bin=$out/t$m
-  if ! ${CC:-cc} $m -std=c11 -O1 -g -Wall -Wextra -I"$root/include" -I"$root/src/platform/files" \
+  if ! ${CC:-cc} $m -std=gnu11 -O1 -g -Wall -Wextra -I"$root/include" -I"$root/src/platform/files" \
       "$root/tools/p3/tests/program_variant_test.c" "$root/src/platform/files/program_variant.c" -o "$bin" 2> "$out/cc$m.log"; then
     if [ $m = -m32 ]; then echo "program_variant.sh: no 32-bit compiler here: skipped"; continue; fi
     cat "$out/cc$m.log"; exit 1

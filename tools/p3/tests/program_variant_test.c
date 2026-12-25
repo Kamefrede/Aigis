@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "p4pc/guest.h"
 #include "p4pc/program_variant.h"
@@ -23,7 +24,7 @@ void *p4_g2h_slow(uint32_t a) { return a == 0 ? NULL : (void *)(p4_guest_base + 
 uint32_t p4_h2g_slow(const void *p) { return p == NULL ? 0 : (uint32_t)((const uint8_t *)p - p4_guest_base); }
 #endif
 
-static uint8_t *ram; /* host address of guest 0 (64-bit), or the guest block itself at its own addresses (32-bit) */
+static uint8_t *ram; /* host address of guest 0 (64-bit), or of the program's first byte, at its own address (32-bit) */
 static uint32_t ram_base;
 static int checks, failures;
 
@@ -229,11 +230,13 @@ int main(int argc, char **argv)
     p4_guest_base = ram;
     ram_base = 0;
 #else
-    ram = calloc(1, RAM);
-    if (ram == NULL) {
+    /* 32-bit: guest addresses are host addresses, and the code under test names the program's own */
+    ram = mmap((void *)0x00100000u, RAM - 0x00100000u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (ram != (void *)0x00100000u) {
+        perror("the guest's memory at 0x00100000");
         return 2;
     }
-    ram_base = (uint32_t)(uintptr_t)ram; /* 32-bit: guest addresses are host addresses */
+    ram_base = 0;
 #endif
     cases();
     if (argc > 1) {
