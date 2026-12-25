@@ -1,6 +1,6 @@
 version = 1
 
-# Machine-readable licensing (https://reuse.software). NOTICE explains the terms; docs/publication-audit.tsv lists every file with its origin.
+# Machine-readable licensing (https://reuse.software). NOTICE explains the terms.
 
 [[annotations]]
 path = "**"
@@ -42,19 +42,9 @@ path = [
   "config/unbound_natives.txt",
   "config/uninit_expected.txt",
   "config/units.txt",
-  "docs/audio.md",
-  "docs/call_arity_mismatches.md",
-  "docs/divergences.md",
-  "docs/movie_player.md",
-  "docs/override_diff.md",
-  "docs/pc_port.md",
-  "docs/platform.md",
+  "docs/game-files.md",
   "docs/platform/**",
-  "docs/port64.md",
   "docs/porting.md",
-  "docs/renderer_port.md",
-  "docs/rw_clean.md",
-  "docs/ub_audit.md",
   "include/p4pc/align.h",
   "include/p4pc/battle_live.h",
   "include/p4pc/battle_sim.h",
@@ -345,15 +335,3 @@ path = ["third_party/bcdec/**", "third_party/licenses/bcdec-MIT.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = "2022 Sergii Kudlai"
 SPDX-License-Identifier = "MIT"
-
-[[annotations]]
-path = "third_party/licenses/PyInstaller-COPYING.txt"
-precedence = "override"
-SPDX-FileCopyrightText = "2010-2023 PyInstaller Development Team; 2005-2009 Giovanni Bajo"
-SPDX-License-Identifier = "GPL-2.0-or-later WITH PyInstaller-exception-5.4"
-
-[[annotations]]
-path = "third_party/licenses/Python-3.12-LICENSE.txt"
-precedence = "override"
-SPDX-FileCopyrightText = "2001-2025 Python Software Foundation"
-SPDX-License-Identifier = "PSF-2.0"

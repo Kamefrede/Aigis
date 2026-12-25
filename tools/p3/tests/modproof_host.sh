@@ -93,6 +93,5 @@ sys.exit(1 if bad or not n else 0)
 PY
 python3 tools/p3/modproof_schema.py selftest || rc=1
 python3 tools/p3/modproof.py selftest || rc=1
-ORPHEUS_MODS_FUZZ=${ORPHEUS_MODS_FUZZ:-300} bash tools/p3/tests/orpheus_mods.sh $TARGETS || rc=1   # orpheus-mods (o1-tool): golden tests + parity with modplan.c per target
 echo "modproof_host: $([ $rc = 0 ] && echo PASS || echo FAIL) (targets: $TARGETS)"
 exit $rc

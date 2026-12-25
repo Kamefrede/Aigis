@@ -14,7 +14,7 @@ import os
 import struct
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "orpheus_mods"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import disc as discmod  # noqa: E402
 
 HEADER = 0x40
