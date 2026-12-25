@@ -1,7 +1,7 @@
 /* orpheus.log through a ring and a writer thread (log_vita.h).
  *
- * The writer and the exit flush call only the kernel: newlib's _exit tears newlib down (_free_vita_newlib) before it calls sceKernelExitProcess, so
- * newlib's locks and file table are gone by the time the wrapper runs. */
+ * The writer and the exit flush call only the kernel: the wrapper runs at the very end of the process (exit_vita.c), on whichever thread ends it, and must
+ * not wait for a lock of newlib's that another thread holds. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,7 +157,7 @@ void p3vita_log_start(const char *path)
 
 int __real_sceKernelExitProcess(int res);
 
-/* Every way out of the process ends here (log_vita.h), after newlib's teardown and the streams' last flush. */
+/* Every way out of the process ends here (log_vita.h), after the streams' last flush. */
 int __wrap_sceKernelExitProcess(int res)
 {
     if (sRing != NULL) {
