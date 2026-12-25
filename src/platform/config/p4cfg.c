@@ -75,6 +75,23 @@ char *p4cfg_pref_dir(void)
 #ifndef P4CFG_CONSOLE
 const char *p4cfg_template(void)
 {
+#ifdef __vita__
+    return "# Persona 3 FES settings. Delete a line to get its default.\n"
+           "\n"
+           "[game]\n"
+           "# The disc image of your own Persona 3 FES (USA) disc, when it is not the p3fes.iso beside this file.\n"
+           "# iso = ux0:data/Orpheus/Persona3FES/p3fes.iso\n"
+           "\n"
+           "[audio]\n"
+           "# 0 to 100.\n"
+           "volume = 100\n"
+           "\n"
+           "[input]\n"
+           "# Extra stick dead zone (0 to 50 percent); the game already has its own.\n"
+           "deadzone = 0\n"
+           "# Stick sensitivity (0.5 to 2.0): 1.33 reaches the full range at 75 percent of the stick's travel, 1.0 at its end.\n"
+           "axis_scale = 1.33\n";
+#else
     return "# Persona 3 FES PC settings. Delete a line to get its default; P4PC_* environment variables override this file (docs/platform/settings.md).\n"
            "\n"
            "[game]\n"
@@ -193,6 +210,7 @@ const char *p4cfg_template(void)
            "# directory is set by the launcher; leave unset for normal play without recording.\n"
            "hotkey = F9\n"
            "interval = 60\n";
+#endif
 }
 
 static int sVideoDone;
