@@ -36,7 +36,7 @@ manager shows them.
 
 **Warnings do not block.** A file that is shorter than its own volume descriptor says although the executable is whole passes with a note:
 `This disc image looks cut short (4.2 GB of 4.6 GB). Orpheus will try to start it, but if the game stops partway, copy the file again.` The note goes to the log on every platform and, on the Android setup
-screen, under "Disc image: ready". An image that is as long as its descriptor says passes with no note, whatever its size: a rebuilt image (a community undub patch applied to the player's own disc image:
+screen, under "Disc image: ready". An image that is as long as its descriptor says passes with no note, whatever its size: a rebuilt image (an undubbed one:
 4,534,960,128 bytes) is whole and a different length.
 
 Rule 4 is deliberately a hard stop: an interrupted copy almost never ends on a sector boundary (2047 in 2048 chances), and an image whose length is not whole sectors is another format (a raw 2352-byte `.bin`).

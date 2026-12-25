@@ -26,6 +26,11 @@ You do not need `libshacccg.suprx`.
 
 The first start copies the game's program from your disc image into the same folder. Keep the disc image there: the game reads it all the time.
 
+## Party control
+
+In battle, the game plays your party members for you. To command them yourself, open Config and turn **PARTY CONTROL** on. It is off at first.
+Persona changes, fusion spells and Tactics stay with the main character.
+
 ## Japanese voices
 
 The game can speak Japanese in two ways. All text and the movies' voices stay English with way 1. All text stays English with way 2. Your saves
