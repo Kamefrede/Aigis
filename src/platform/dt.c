@@ -59,7 +59,7 @@ uint32_t p4dt_rate(void)
         if (n > 60)
             fprintf(stderr, "p4pc dt: P4PC_FRAMERATE=%ld is limited to 60\n", n);
         if (rate > 30u)
-            fprintf(stderr, "p4pc dt: EXPERIMENTAL 60 Hz update mode where the roster allows (P4PC_FRAMERATE), 30 Hz elsewhere (docs/p3/FRAMERATE.md)\n");
+            fprintf(stderr, "p4pc dt: EXPERIMENTAL 60 Hz update mode where the roster allows (P4PC_FRAMERATE), 30 Hz elsewhere\n");
     }
     return rate;
 }

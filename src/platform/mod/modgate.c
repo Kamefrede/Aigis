@@ -1615,7 +1615,7 @@ static void disarm(int code, const char *why)
     if (code == MP_ERR_BOOT)
         snprintf(text, sizeof text,
                  "Orpheus did not finish starting the last %d times with your mods. This time it starts without any mod. Start it again to "
-                 "try your mods again, or change them (docs/MODS.md, \"If something goes wrong\").",
+                 "try your mods again, or change them (docs/other-platforms.md, \"Mods\").",
                  P3GATE_BOOT_TRIES);
     else
         snprintf(text, sizeof text, "Your mods were not started: %s.\n\nThe game starts with every mod off (none of the selected mods is used, "

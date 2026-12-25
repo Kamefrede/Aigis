@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Loads a game save, reaches one scene in seconds, measures it for a fixed number of flips and prints a summary of at most 40 lines
-# (docs/platform/testing.md "Scenarios"):
+# (docs/input-scripts.md):
 #
 #   tools/p3vita/scenario.sh NAME [--vita] [--record]
 #   tools/p3vita/scenario.sh --list
@@ -11,7 +11,7 @@
 # PASS needs the route's `exit 0` after `measure` (every state word on the way held), no TRAP line and a clean exit. The fps per area and the
 # costs count only the flips after `measure`. The route's `shot` steps are compared with the scenario's reference shots; --record makes this
 # run's shots the reference. --vita runs the VPK in the headless Vita3K on the host GPU (tools/p3vita/vita3k-headless.sh) instead of the Linux
-# build. The Vita build has no GPU driver yet (BUILDING.md): its frames go to the counting sink and its shots have no pixels. The game is killed after 10 minutes.
+# build. The game is killed after 10 minutes.
 #
 # Environment: P3VITA_CACHE (default ~/.cache/p3vita), P3VITA_SAVES (the saves of tools/p3vita/make-saves.sh, default $P3VITA_CACHE/saves),
 # P3VITA_SCENARIO_REF (the reference shots, default $P3VITA_CACHE/scenario-ref), P3VITA_SCENARIO_RUNS (the runs, default
@@ -19,7 +19,7 @@
 # build-vita), P3VITA_ISO (the retail ISO, required),
 # P3VITA_DISPLAY (the run's Xvfb display, default :93 for a Linux run and :97 for --vita; give parallel runs one each) and the
 # variables of vita3k-headless.sh (P3VITA_VITA3K: its root, default $P3VITA_CACHE/vita3k). P3VITA_SCENARIO_ENV adds NAME=VALUE lines, space separated, to a
-# --vita run's env.txt (P3VITA_DIAG and the like, docs/platform/diagnostics.md).
+# --vita run's env.txt (P3VITA_DIAG and the like, docs/input-scripts.md).
 # P3VITA_SCENARIO_LIMIT: the seconds after which a run is killed, default 600 (rooftop needs more in Vita3K on a busy PC).
 set -euo pipefail
 # Bash reads a script as it runs it: an edit to this file during a 10-minute run used to resume it mid-line ("log: unbound variable").

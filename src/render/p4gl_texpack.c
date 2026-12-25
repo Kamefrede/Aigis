@@ -715,7 +715,7 @@ static int setup(void)
         if (todo && T.noConvert) {
             fprintf(stderr, "p4texpack: %u of %u textures of %s are not converted, and this device does not convert ([textures] convert = none, the "
                             "default on Android): they keep the game's textures. Convert the pack on a desktop (p3pc --convert-textures FOLDER --astc) and "
-                            "copy the result to the phone, or set convert = used (docs/p3/TEXTURE-REPLACE.md \"Android\")\n",
+                            "copy the result to the phone, or set convert = used\n",
                     todo, T.nblobs, T.packDir);
             T.bulk = 0;
         } else if (todo && T.bulk) {
