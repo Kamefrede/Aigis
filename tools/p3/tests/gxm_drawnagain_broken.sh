@@ -6,7 +6,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 variants=(
   "a test that drops fragments drawn once@alphatest.h@gxm_alpha_test@afail != 0u && alphaMax@alphaMax@random_tests"
   "the failing half's alpha written@alphatest.h@gxm_alpha_test@t.failRgbOnly = afail == 3u@t.failRgbOnly = 0@random_tests"
-  "the failing half's depth written@alphatest.h@gxm_alpha_test@t.onePass = ONE_PASS_CANNOT_PASS;@t.onePass = ONE_PASS_CANNOT_PASS; return (GxmAlphaTest){0, t.failRgbOnly, 0, t.onePass, t.threshold};@random_tests"
+  "the failing half's depth written@alphatest.h@gxm_alpha_test@t.noDepthWrite = afail != 2u;@t.noDepthWrite = 0;@random_tests"
   "a largest alpha at the reference@alphatest.h@gxm_alpha_test@alphaMax <= t.threshold - ALPHA_TEST_MARGIN / 2.0f@alphaMax <= t.threshold + ALPHA_TEST_MARGIN * 2.0f@random_tests"
   "any order for a draw writing depth@indices.h@gxm_adds_in_any_order@!depthWrite && @@random_orders"
   "any order for alphas that differ@indices.h@gxm_adds_in_any_order@alphaMin >= 1.0f@alphaMin >= 0.0f@random_orders"
