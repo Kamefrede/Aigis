@@ -60,6 +60,7 @@ USER = getpass.getuser().encode()
 # name: (what differs from the good package, None for a file left out; with --shaders; what the check must say, "" when it must pass)
 CASES = {
     "good": ({}, False, ""),
+    "a help text's folder": ({"eboot.bin": eboot(b"drive_c/users/<you>/AppData")}, False, ""),
     "good with shaders": (SHADER, True, ""),
     "the plugin": ({"p3pmu.skprx": b"SCE\0"}, False, "p3pmu.skprx does not belong"),
     "a shader before pack-shaders.sh": (SHADER, False, "shaders/0011.gxp does not belong"),

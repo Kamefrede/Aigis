@@ -29,7 +29,7 @@ EBOOT_BYTES = range(12 << 20, 22 << 20)
 def local_paths(data):
     """The strings of `data` that name a folder or the user of this machine."""
     user, home = (re.escape(s.encode()) for s in (getpass.getuser(), str(Path.home())))
-    local = re.compile(rb"/home/|/Users/|/root/|/mnt/|/\.cache/|/canon/(?:src|build)/|" + home + rb"/|\b" + user + rb"\b", re.IGNORECASE)
+    local = re.compile(rb"/(?:home|Users)/\w|/root/|/mnt/|/\.cache/|/canon/(?:src|build)/|" + home + rb"/|\b" + user + rb"\b", re.IGNORECASE)
     return [s.decode() for s in re.findall(rb"[\x20-\x7e]{4,}", data) if local.search(s)]
 
 
