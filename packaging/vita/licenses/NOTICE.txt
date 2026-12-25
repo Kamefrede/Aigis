@@ -1,20 +1,18 @@
 Orpheus
 
 Orpheus is an unofficial native port of Shin Megami Tensei: Persona 3 FES (USA, SLUS-21621). It is not affiliated with or endorsed by Atlus or SEGA.
-Persona, Shin Megami Tensei and Atlus are trademarks of their owners. This repository contains no game data: players supply their own disc image
-(docs/bring_your_own_iso.md).
+Persona, Shin Megami Tensei and Atlus are trademarks of their owners. This repository contains no game data: players supply their own disc image.
 
-Orpheus's own code is under the MIT licence in LICENSE (Copyright (c) 2026 Raikaru). Every file in this repository falls into one of the groups below;
-docs/publication-audit.tsv lists every file with its group.
+Orpheus's own code is under the MIT licence in LICENSE (Copyright (c) 2026 Raikaru). Every file in this repository falls into one of the groups below.
 
 Written for Orpheus
 -------------------
 The Persona 3 build (cmake/p3, tools/p3, tools/gen_port.py and the other build generators as extended for Persona 3), the configuration under config/, the
-documentation under docs/p3 and the code Orpheus added to the platform layer. Licence: MIT, Copyright (c) 2026 Raikaru (LICENSE).
+rest of the documentation under docs and the code Orpheus added to the platform layer. Licence: MIT, Copyright (c) 2026 Raikaru (LICENSE).
 
 Inherited from Izanagi (MIT)
 ----------------------------
-Copyright (c) 2026 Izanagi contributors. Izanagi (https://github.com/Raikaru/Izanagi) is the Persona 4 port whose tree this repository started from (UPSTREAM.md).
+Copyright (c) 2026 Izanagi contributors. Izanagi (https://github.com/Raikaru/Izanagi) is the Persona 4 port whose tree this repository started from.
 Its platform layer (src/platform, src/render, src/movie, src/viewer, include/p4pc), its shared build tools (tools/, cmake/, ci/win32 and the like), its documentation
 under docs/platform and its RenderWare clean layer (third_party/izanagi-rwclean, config/rwclean) are licensed under the MIT licence in LICENSES/MIT-Izanagi.txt, including the
 changes Orpheus made to those files (Orpheus's changes are offered under the same terms). The copyright notice and the licence text must stay with copies of these files.

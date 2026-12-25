@@ -15,4 +15,4 @@ Licence: MIT, Copyright (c) 2026 Izanagi contributors ([LICENSES/MIT-Izanagi.txt
 no commit with these files (its head has a newer layer whose `p4.h` and `rw_clean.json` differ, and whose data addresses Orpheus has not mapped). A build that needed a checkout of that commit could not
 be made by anyone else. CMake uses this directory when `P3_RWCLEAN_IZANAGI` is not given (`cmake/p3/064-rwclean.cmake`); a checkout of Izanagi at the pin, given as `P3_RWCLEAN_IZANAGI`, is used instead.
 `python tools/p3/rwclean_bind.py check --izanagi third_party/izanagi-rwclean` verifies the files against the pin and the committed binding against the address maps (CMake runs it at every configure).
-Moving the layer to a newer Izanagi commit means regenerating the pin and the binding ([docs/p3/RWCLEAN.md](../../docs/p3/RWCLEAN.md), "Regenerating bind/p3.h and p3_fns.tsv").
+Moving the layer to a newer Izanagi commit means regenerating the pin and the binding (`tools/p3/rwclean_bind.py`).
