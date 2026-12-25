@@ -74,7 +74,7 @@ A packet stream can be captured on Linux and drawn again by `tools/p3vita/replay
 ## Traps of the toolchain
 
 - The game code is compiled by clang with 4-byte enums, the platform layer by VitaSDK's GCC with short ones. An SDK enum in a struct must not cross that border.
-- The game code is Thumb-2. In ARM mode clang emits conditional calls that the loader breaks ([class 31](../p3/bug-classes.md)). `check_cond_bl.py` checks each link.
+- The game code is Thumb-2. In ARM mode clang emits conditional calls that the loader breaks ([class 31](../bug-classes.md)). `check_cond_bl.py` checks each link.
 - Link with `-Wl,-q`. Without relocations the program works at one address only.
 - An import whose plugin is not loaded jumps to address 0, weak or not. Read the stub first (`import_vita.h`).
 - A safe program cannot load a kernel plugin. List it under `*KERNEL` in the taiHEN configuration and restart.

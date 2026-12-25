@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check local Markdown links in docs/, README.md and CONTRIBUTING.md (no network)."""
+"""Check local Markdown links in docs/ and the documents outside it (no network)."""
 import argparse
 from pathlib import Path
 import re
@@ -63,7 +63,8 @@ def anchors(text):
 def check(root, sources=None):
     if sources is None:
         sources = sorted((root / "docs").rglob("*.md"))
-        sources += [root / "README.md", root / "CONTRIBUTING.md"]
+        sources += [root / name for name in ("README.md", "BUILDING.md", "THIRD_PARTY.md", "packaging/vita/INSTALL.md", "packaging/vita/licenses/README.md",
+                                    "third_party/izanagi-rwclean/README.md")]
     else:
         sources = [root / source for source in sources]
     cache, failures, checked = {}, [], 0
