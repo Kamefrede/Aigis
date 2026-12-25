@@ -1,9 +1,0 @@
-<?xml version="1.0"?>
-<Metadata xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <name>Your mod's name</name>
-  <id>yourname.p3f.yourmod</id>
-  <author>Your name</author>
-  <version>1.0.0</version>
-  <link></link>
-  <description>What your mod changes, in one sentence. Works on Orpheus via Aemulus or Reloaded-II.</description>
-</Metadata>

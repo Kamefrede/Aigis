@@ -1,8 +1,0 @@
-$ orpheus-mods check mod --target w64 --pristine <pristine.txt> --write-input plan-input.txt
-orpheus-mods check: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
-
-ERROR        sam.test  data/skills.toml:2  Power = 52.5: data values are whole numbers  [DATA_VALUE_FRACTION]
-             For a fraction of the value use .scale: Power.scale = "105/2" (one rounding toward zero at the end).
-
-Result: REFUSED (1 error). Nothing was started; the game would start with every mod off.
-exit 1

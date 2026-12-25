@@ -1,5 +1,0 @@
-edit mod/BTL/BATTLE/SKILL.TBL --at 0x532 --s16 60
-edit mod/BTL/BATTLE/SKILL.TBL --at 0x532 --s16 40000
-edit mod/BTL/BATTLE/SKILL.TBL --at 0x2000 --u8 1
-edit mod/BTL/BATTLE/SKILL.TBL --at 0x500 --text "Twenty letters long!!" --size 19
-edit mod/BTL/BATTLE/SKILL.TBL --at 0x500 --text "Spark" --size 19

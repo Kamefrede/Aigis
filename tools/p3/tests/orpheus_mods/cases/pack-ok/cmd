@@ -1,2 +1,0 @@
-pack mod --out dist --target w64 --pristine @PRISTINE
-pack mod --out dist --target w64 --pristine @PRISTINE

@@ -1,2 +1,0 @@
-Put your changed game files under P3F/ at their disc paths, for example P3F/BTL/BATTLE/SKILL.TBL.
-Delete this text file before you share the mod (Orpheus never reads it: it is not a file of the disc).

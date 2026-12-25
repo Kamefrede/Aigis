@@ -1,8 +1,0 @@
-id = "sam.test"
-name = "Test"
-version = "1.0.0"
-api = 1
-
-[settings.Strength]
-type = "number"
-default = 60

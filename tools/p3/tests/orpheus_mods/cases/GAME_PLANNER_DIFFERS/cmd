@@ -1,1 +1,0 @@
-check mod --target w64 --pristine @PRISTINE --game-planner "{python} fake_planner.py {}" --write-input plan-input.txt

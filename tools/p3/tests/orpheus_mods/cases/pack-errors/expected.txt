@@ -1,9 +1,0 @@
-$ orpheus-mods pack mod --out dist --target w64 --pristine <pristine.txt>
-orpheus-mods pack: sam.test 1.0.0 (player profile, w64; data schema 5ccfb89410d239d6, decomp 597943504720)
-
-ERROR        sam.test  data/skills.toml:2  Agi has no field "Powr". Did you mean "Power"?  [DATA_FIELD_UNKNOWN]
-             Skills have: Power (patchable), EffectKind (read-only), Flags (read-only), SpPower (read-only), and later Element, Kind, Passive, Cost, Accuracy, Critical, ...
-
-Result: REFUSED (1 error). Nothing was started; the game would start with every mod off.
-pack: refused (fix the errors above first)
-exit 1

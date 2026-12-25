@@ -1,3 +1,0 @@
-plan a b --target w64 --pristine @PRISTINE --pick skill/agi Power b.mod --write-input plan-input.txt
-plan a b --target w64 --pristine @PRISTINE --write-input plan-input.txt
-plan a b c --target w64 --pristine @PRISTINE --write-input plan-input.txt

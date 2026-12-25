@@ -1,1 +1,0 @@
-check mod --target w64 --write-input plan-input.txt
