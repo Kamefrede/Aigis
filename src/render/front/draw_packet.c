@@ -10,6 +10,7 @@
 #include "p4rw_atomic.h"
 #include "p4rw_im.h"
 #include "packet/p4pkt.h"
+#include "smap_uv.h"
 #include "p4pc/gmem.h"
 
 static void unrecorded(const char *entry, int *said)
@@ -284,6 +285,17 @@ int p4gl_atomic_draw(void *atomic)
     return 1;
 }
 
+#define P4_SMAP_TEXTURES 0x0095C0E0u /* gSmapTexture[9], the minimap's cell tiles (y_misc.c) */
+static int smap_tile(uint32_t raster)
+{
+    for (uint32_t i = 0; i < 9; i++) {
+        const uint32_t texture = *(const uint32_t *)P4_G2H(P4_SMAP_TEXTURES + 4u * i);
+
+        if (texture != 0u && *(const uint32_t *)P4_G2H(texture) == raster) return 1; /* RwTexture.raster */
+    }
+    return 0;
+}
+
 /* The Im2D draw as the GL build records it (p4gl_im2d.c im2d_draw). The GL quad batcher records one draw per quad unless the 4:3
  * picture has no HUD scale (p4gl_aspect_width() == 1): the 16:9 captures record each game call, as this does. */
 int32_t p4gl_im2d_submit(uint32_t mode, const P4Sky2Vertex *vertices, int32_t numVertices, const uint16_t *indices, int32_t numIndices)
@@ -297,6 +309,14 @@ int32_t p4gl_im2d_submit(uint32_t mode, const P4Sky2Vertex *vertices, int32_t nu
     const uint32_t raster = p4gl_render_state(P4GL_RS_TEXTURERASTER);
     const int zWrite = !line && p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u;
     const int ateOff = raster == 0u && zWrite && p4gl_frame_mask_get() == 0u && p4rw_im2d_alpha_all_zero(vertices, numVertices);
+    P4Sky2Vertex tile[4];
+    if (raster != 0u && numVertices == 4 && p4gl_render_state_or(P4GL_RS_TEXTUREFILTER, 2u) == 1u && smap_tile(raster)) {
+        const P4RwRaster *cell = (const P4RwRaster *)P4_G2H(raster);
+
+        memcpy(tile, vertices, sizeof tile);
+        smap_uv(tile, 4, (float)cell->width, (float)cell->height);
+        vertices = tile;
+    }
     p4rw_im2d_record(mode, vertices, numVertices, indices, numIndices, raster, NULL, ateOff, zWrite);
     return 1;
 }

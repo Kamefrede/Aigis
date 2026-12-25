@@ -917,6 +917,7 @@ src/render/p4gl_device.c	0077e710	p3	twin:0070b840
 src/render/p4gl_device.c	0077f010	p3	twin:0070c140
 src/render/p4gl_device.c	0077f0f0	p3	content:0070c220
 src/render/p4gl_device.c	00965730	p3	twin:0088c9b0
+src/render/front/draw_packet.c	0095c0e0	p3	symbol:gSmapTexture
 src/render/p4gl_im2d.c	0095c0e0	p3	symbol:gSmapTexture
 src/render/p4gl_im2d.c	00100000	const	lowest guest RAM address / 2^20 words of texture memory
 src/render/p4gl_image.c	00808081	const	division by 255 magic number
