@@ -268,7 +268,8 @@ Capture (nothing is played on the host; the dump is taken inside the mixer, so `
 - `P4PC_AUDIO_DUMP=x.wav` writes a RIFF/WAV of everything the mixer renders (48 kHz stereo 16-bit; the header is valid after a kill).
 - `P4PC_AUDIO_FLIPS=a-b` restricts the dump to a flip window (the same `kt_flips` as the autopress script).
 - `P4PC_AUDIO_HASH=file` takes the SHA-256 of the same PCM as it is rendered and writes only `file`: one line `sha256=<hex> bytes=<PCM bytes> samples=<16-bit values> frames=<stereo frames> final=<1|0>`, rewritten every 4 MiB of audio and at `exit()` (`final=0` is the snapshot of a run that was killed). The hash is that of `tail -c +45 x.wav` (the bytes after the 44-byte RIFF header; `tools/p3/audio_cmp.py` skips the same 44), over the same `P4PC_AUDIO_FLIPS` window, and is made with or without a dump. A route of 76,000 flips is 45 GB of WAV and 32 bytes of hash (docs/p3/REMOTE.md "Disk limits"). `P4PC_AUDIO_DUMP_MAX_MB=n`: a WAV that passes n MiB is closed and removed when `P4PC_AUDIO_HASH` is set (the dump is kept only for a short route), otherwise the dump stops there.
-- `P4PC_SOUND_LOG=1` logs `[open flip=N] BGM:/ENV:/VOL:*.AFS` for every ADX file the game opens (`src/platform/files/adxf_partition.c`).
+- `P4PC_SOUND_LOG=1` logs `[open flip=N] BGM:/ENV:/VOL:*.AFS` for every ADX file the game opens, and `[member flip=N] VOL:*.AFS M sector=S sectors=L` for each voice line it looks up in an archive
+  (`src/platform/files/adxf_partition.c`).
 
 Checks done (captures in `<audio-work>/`, never in the repo; references are independent ffmpeg decodes of the disc files): title theme 115 correlation 0.9999 with the file (SNR 31-37 dB, the game plays it at
 gain 0.72); title menu 54 and dorm 53 0.999 over 60 s; battle BGM 26 locks to the file at 0.995 in the quiet windows (gain 0.54); 10 of the 25 members of V104001.AFS found in the voice capture at

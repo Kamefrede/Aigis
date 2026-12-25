@@ -395,6 +395,9 @@ int func_0053dd98(int ptid, int member, char *name, int *dir, int *start, int *l
     strncpy(name, (const char *)(pt + 16), ADXF_NAME_MAX);
     *dir = *(int *)(pt + 272);
     *start = *(int *)(pt + 276) + sector;
+    if (getenv("P4PC_SOUND_LOG") != NULL) {
+        fprintf(stderr, "[member flip=%u] %s %d sector=%d sectors=%d\n", (unsigned)p4pc_flip_count(), name, member, *start, *length);
+    }
     return result;
 }
 
