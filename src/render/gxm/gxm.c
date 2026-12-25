@@ -43,6 +43,7 @@
 #include "quadcut.h"
 #include "raycut.h"
 #include "sprites.h"
+#include "lastframe.h"
 #include "ring.h"
 #include "shadercache.h"
 #include "state.h"
@@ -910,6 +911,17 @@ static const char kImSubtractSource[] =
     "    oFog = fog;\n"
     "}\n";
 
+/* kImSource for FP_FOG_ADDED's fragments: what an Im draw adds to its colour is its vertices' fog (gxm_last_frame_offset). */
+static const char kImAddedSource[] =
+    "void main(float4 position, float4 colour, float2 uv, float fog,\n"
+    "          float4 out oPos : POSITION, float4 out oCol : TEXCOORD2, float2 out oUv : TEXCOORD0, float3 out oAdded : TEXCOORD1)\n"
+    "{\n"
+    "    oPos = position;\n"
+    "    oCol = colour;\n"
+    "    oUv = uv;\n"
+    "    oAdded = float3(fog, fog, fog);\n"
+    "}\n";
+
 /* A textured mesh whose colour goes straight across the screen (gouraud.h): the texture coordinates in the SGX's own perspective, and the colour
  * times w beside w, which the fragment divides it by. w is a share of the mesh's largest (gxm_gouraud_share_w), for halves to hold it. */
 static const char kProjectedSource[] =
@@ -1141,6 +1153,11 @@ static int sFrameAsset[MAX_ASSETS];
 /* The game's one frame raster is the display raster, the frame presented last (RpSkyGetDisplayBufferRaster). RenderWare makes its TEX0 with
  * TCC 0 (rwcore.c FUN_004e3320), so the GS reads its colour alone and its As is the vertex's: the alpha in the surface is never read. */
 #define FRAME_FORMAT SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR
+static int samples_last_frame(uint32_t asset)
+{
+    const int slot = asset_slot(asset);
+    return slot >= 0 && sFrameAsset[slot];
+}
 /* The replay's stand-in for a frame raster: a copy of the main surface (white until a variant fills it), and the first draw sampling it. */
 static uint32_t *sFrameCopy;
 static unsigned sFrameDraw = ~0u;
@@ -1429,7 +1446,8 @@ typedef struct {
     uint8_t dual;        /* MESH: how dualTexture is blended on texture in the one draw (DUAL_OVER, DUAL_ADD: kDualSource), or DUAL_NONE */
     SceGxmTexture dualTexture;
     uint8_t fog;         /* rwRENDERSTATEFOGENABLE, and not a mesh wholly nearer than the fog (add_mesh); off: factor 1, colour 0 */
-    uint8_t fogAdded;    /* MESH: its fog may be the vertex program's (FP_FOG_ADDED): it moves no pixel by more than GXM_FOG_BEND_MOST levels */
+    uint8_t fogAdded;    /* MESH: its fog may be the vertex program's (FP_FOG_ADDED): it moves no pixel by more than GXM_FOG_BEND_MOST levels.
+                          * IM2D: its vertices' fog is what it adds to its colour (gxm_last_frame_offset) */
     uint8_t variant[2];  /* the fragment programs (fragment_source) of the draw, and of the failing half of a two-pass test */
     SceGxmFragmentProgram *fp[2];
     SceGxmVertexProgram *vp;
@@ -4163,6 +4181,12 @@ static int add_im(uint32_t tag, const P4PktDrawIm *im, const P4PktCamera *cam, f
     d->vertexBytes = vertexCount * sizeof *out;
     d->indexCount = count;
     d->primitive = primitive;
+    if (tag == P4PKT_DRAW_IM2D && samples_last_frame(im->state.texture) && (d->blend == 1 || d->blend == 2) && !d->fog) {
+        for (uint32_t i = 0; i < vertexCount; i++) {
+            out[i].fog = gxm_last_frame_offset(&out[i].col[3]);
+            if (out[i].fog < 0.0f) d->fogAdded = 1;
+        }
+    }
     if (d->date || reads_dest_alpha(d)) im_box(d);
     d->cutTexture = im->state.texture;
     if (tag == P4PKT_DRAW_IM2D) clip_to_support(d, im->state.texture, pixelsW, pixelsH);
@@ -5044,8 +5068,8 @@ static unsigned probe(const char *label)
 
 /* ---- Programs ---- */
 
-static SceGxmVertexProgram *sImVp, *sImSubtractVp, *sProjectedVp;
-static Program sMeshProg, sImProg, sImSubtractProg, sProjectedProg, sSeedProg, sDateProg;
+static SceGxmVertexProgram *sImVp, *sImSubtractVp, *sImAddedVp, *sProjectedVp;
+static Program sMeshProg, sImProg, sImSubtractProg, sImAddedProg, sProjectedProg, sSeedProg, sDateProg;
 static const SceGxmProgramParameter *sTex;
 static unsigned sTexUnit; /* sTex's */
 static SceGxmFragmentProgram *sSeedFp, *sDateFp;
@@ -5108,7 +5132,7 @@ static SceGxmBlendInfo blend_info(uint8_t blend, uint8_t mask)
 static const Program *added_fog_program(void) { return &sMeshPrograms[MV_LIT | MV_FOG | MV_FOG_ADDED].program; }
 
 /* Draw d takes its fog from the vertex program: not one with two textures (no program), nor one writing alpha alone. */
-static int fog_added(const Draw *d) { return d->kind == MESH && d->fogAdded && !d->dual && d->mask != SCE_GXM_COLOR_MASK_A && textured(&d->texture); }
+static int fog_added(const Draw *d) { return d->fogAdded && !d->dual && d->mask != SCE_GXM_COLOR_MASK_A && textured(&d->texture); }
 
 /* Draw d divides its colour by the w beside it: one with no texture is flat on the screen (gxm_gouraud_project), and an Im draw like any other. */
 static int projects_texture(const Draw *d) { return d->projected && textured(&d->texture); }
@@ -5344,6 +5368,7 @@ static void build_programs(void)
     char meshName[48];
     snprintf(meshName, sizeof meshName, "mesh-%s", kMeshVariants[0].name);
     if (!program(meshName, mesh_source(0), 0, &sMeshProg) || !program("im", kImSource, 0, &sImProg) || !program("im-subtract", kImSubtractSource, 0, &sImSubtractProg) ||
+        !program("im-added", kImAddedSource, 0, &sImAddedProg) ||
         !program("projected", kProjectedSource, 0, &sProjectedProg)) fail("shaders", 0);
     build_mesh_programs();
     build_fragment_variants();
@@ -5353,6 +5378,7 @@ static void build_programs(void)
     }
     sImVp = im_vertex_program(&sImProg);
     sImSubtractVp = im_vertex_program(&sImSubtractProg);
+    sImAddedVp = im_vertex_program(&sImAddedProg);
     sProjectedVp = im_vertex_program(&sProjectedProg);
     if (program("seed", kSeedSource, 1, &sSeedProg)) sSeedFp = fragment_program(&sSeedProg, &sImProg, NULL);
     if (program("date", kDateSource, 1, &sDateProg)) sDateFp = fragment_program(&sDateProg, &sMeshProg, NULL);
@@ -5392,7 +5418,7 @@ static void assign_programs(void)
         Draw *d = &sDraws[i];
         const Program *vp = program_before(d);
         if (d->kind == MESH) assign_mesh_program(d);
-        else d->vp = sImVp;
+        else d->vp = fog_added(d) ? sImAddedVp : sImVp;
         const unsigned colours = d->mask == SCE_GXM_COLOR_MASK_A ? 0u : (fog_added(d) ? FP_FOG_ADDED : d->fog ? FP_FOG : 0u) | (d->fix != 1.0f ? FP_FIX : 0u);
         const unsigned features = (textured(&d->texture) ? FP_TEXTURE : 0u) | (projects_texture(d) ? FP_PROJECTED : 0u) | colours | (d->kind == IM3D && d->blend == 4 ? FP_SUBTRACT : 0u); /* fog and FIX touch RGB alone */
         d->variant[0] = (uint8_t)(features | (d->testMode == ALPHA_TEST_OFF ? TEST_NONE : TEST_KEEP_PASSING) << FP_TEST_SHIFT);

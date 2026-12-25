@@ -451,6 +451,7 @@ class Draw:
         self.textured = False
         self.fog = False
         self.fog_added = False  # gxm.c fog_added
+        self.offset_added = False  # IM2D: the same program adds the vertices' offset (gxm_last_frame_offset)
         self.fix = 1.0
         self.test1 = 0
         self.alpha_min = -1.0
@@ -753,6 +754,9 @@ class Capture:
         self._state(d, s, slot_of, assets, alpha_min)
         if tag == 9:
             d.cull = 0
+            slot = slot_of(s.texture) if s.texture != NONE else -1
+            d.offset_added = slot >= 0 and getattr(assets.get(slot), "frame", False) and d.recorded_blend in (1, 2) and not d.fog and \
+                any(0 < int(a * 128.0 + 1.0 / 256.0) <= 62 for a in alphas)  # gxm_last_frame_offset is not 0
         idx_at = verts + vc * vsize
         if ic > 0:
             fmt = "<%dH" % ic if isize == 2 else "<%dI" % ic
@@ -3601,6 +3605,8 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             program = f"dual-{d.dual}"
         elif d.fog_added and program == "fp" and not bench and as_of == "main":
             program = "fog-added"
+        elif d.offset_added and blend and program == "fp" and not bench and as_of == "main":
+            program, features = "fog-added", (True, features[1], True, False)
         pair = split_pair(cap, d) if cutting and mode == 1 and program in ("fp", "fog-added") else None
         if pair:
             out += pair_passes(cap, d, *pair, program, blend, features)
