@@ -314,8 +314,8 @@ static int rootRows(int *out)
 
     initBuiltins();
 #ifdef __vita__
-    /* One screen, one renderer: the shape, size and pacing of the picture are not a player's to choose. */
-    for (int i = B_VOLUME; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
+    /* One screen, one renderer, 30 frames a second: the shape, size and pacing of the picture are not a player's to choose. */
+    out[n++] = B_VOLUME;
 #else
     for (int i = 0; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
 #endif
@@ -530,6 +530,12 @@ static int activateControl(int index, int direction)
  * The Vita has the report alone. The update check would offer it a PC build, nothing there opens a folder, and every run looks crashed (LAST RUN, the NEW mark):
  * a player closes the game from the home screen, which leaves no clean-exit line. */
 
+#ifdef __vita__
+#define S_WHERE_UNSAVED "ux0:data"
+#else
+#define S_WHERE_UNSAVED "Folder"
+#endif
+
 enum { S_CRASH, S_SAVE, S_SAVES, S_WHERE, S_OPEN, S_DISMISS, S_UPDATE, S_UPDATE_OPEN, S_UPDATE_CHECK, S_UPDATE_ON, S_COUNT };
 
 static struct {
@@ -614,7 +620,7 @@ static void supportRow(int code, P3CfgRow *row)
     case S_WHERE:
         row->kind = P3CFG_ROW_INFO;
         snprintf(row->label, sizeof row->label, "REPORT FOLDER");
-        snprintf(v, cap, "%s", gSupport.saved[0] ? "Saved" : gSupport.failure[0] ? gSupport.failure : "Folder"); /* the zip's name is in the log and in the folder */
+        snprintf(v, cap, "%s", gSupport.saved[0] ? "Saved" : gSupport.failure[0] ? gSupport.failure : S_WHERE_UNSAVED); /* the zip's name is in the log and in the folder */
         break;
     case S_OPEN:
         row->kind = P3CFG_ROW_ACTION;
@@ -661,7 +667,7 @@ static const char *supportHelp(int code)
     case S_SAVE: return "One zip of logs and settings. Nothing is sent.";
     case S_SAVES: return "Off by default. Adds your save files.";
 #ifdef __vita__
-    case S_WHERE: return "Reports are zip files, saved in: ux0:data/Orpheus/Persona3FES/crash-reports";
+    case S_WHERE: return "In ux0:data/Orpheus/Persona3FES, folder crash-reports.";
 #else
     case S_WHERE: return "The crash-reports folder.";
     case S_OPEN: return "Opens that folder.";
@@ -743,7 +749,7 @@ static void saveReport(void)
     (void)p4report_ack(gSupport.dir);
     fprintf(stderr, "p4support: crash report saved as %s in the crash-reports folder\n", gSupport.saved);
 #ifdef __vita__
-    p4_settings_message("Report saved. Attach the zip to a report where you downloaded this version.");
+    p4_settings_message("Report saved. Attach the zip where you downloaded this version.");
 #else
     p4_settings_message("Report saved. Attach the zip to an issue.");
 #endif

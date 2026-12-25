@@ -335,7 +335,7 @@ static void p3cfgHelpText(const char* help, f32 x, f32 y, GsTransition* item)
     }
 }
 
-/* The Config page's records in a player run (the retail draw covers records 0 to 2 as they are): 3 the cursor bar, 4 the value plates, 5 the values and the OK pills, 6 the labels,
+/* The Config page's records in a player run (the retail draw covers records 0 and 1 as they are): 2 the row plates, one per row of the list, 3 the cursor bar, 4 the value plates, 5 the values and the OK pills, 6 the labels,
  * 99 the footer. Returns 1 when the record was drawn here. */
 static s32 p3cfgDrawRecord(GsTransition* item, MaestroBlobNode** resources, s32 recordIndex, const s32* optionValues)
 {
@@ -347,10 +347,18 @@ static s32 p3cfgDrawRecord(GsTransition* item, MaestroBlobNode** resources, s32 
     P3CfgRow pc;
     char help[160];
 
-    if (recordIndex < 3 || (recordIndex > 6 && recordIndex != 99)) {
+    if (recordIndex < 2 || (recordIndex > 6 && recordIndex != 99)) {
         return 0;
     }
     switch (recordIndex) {
+    case 2:
+        for (slot = 0; slot < P3CFG_SLOTS && slot < p3cfgTotal(); slot++) {
+            f32 y = item->position.y + (f32)(slot * P3CFG_PITCH);
+
+            campD8DrawSprite(NULL, resources[0], 0xe, item->position.x, y, item->fadeAmount, item->depth);
+            campD8DrawSprite(NULL, resources[0], 0xe, (f32)0x17b + item->position.x - 87.0f, y, item->fadeAmount, item->depth);
+        }
+        return 1;
     case 3:
         slot = sP3Cfg.cursor - sP3Cfg.top;
         if (slot >= 0 && slot < P3CFG_SLOTS && p3cfgRowClass(sP3Cfg.cursor, &pcIndex) >= 0) {
@@ -433,7 +441,7 @@ static s32 p3cfgDrawRecord(GsTransition* item, MaestroBlobNode** resources, s32 
                     campD8DrawSprite(NULL, resources[0], row + 0x87, item->position.x, y, item->fadeAmount, item->depth);
                 }
             } else if (klass == 1 && p3cfg_row(pcIndex, &pc) == 0) {
-                p3cfgBoldText(pc.label, item->position.x + 5.0f, y + 9.0f, item, (pc.flags & P3CFG_ROW_DISABLED) != 0 ? P3CFG_TINT_GRAY : selected ? P3CFG_TINT_LIT : P3CFG_TINT_LABEL, FRFONT_ALIGN_UP_30_PERCENT_HEIGHT, 120, 17);
+                p3cfgBoldText(pc.label, item->position.x + 5.0f, y + 9.0f, item, (pc.flags & P3CFG_ROW_DISABLED) != 0 ? P3CFG_TINT_GRAY : selected ? P3CFG_TINT_LIT : P3CFG_TINT_LABEL, FRFONT_ALIGN_UP_30_PERCENT_HEIGHT, 120, 16);
             }
         }
         return 1;

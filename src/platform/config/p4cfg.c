@@ -383,6 +383,10 @@ void p4cfg_parse_text(const char *text)
                 *c = (char)tolower((unsigned char)*c);
             }
             snprintf(full, sizeof full, "%s%s%s", section, section[0] != '\0' ? "." : "", k);
+#ifdef __vita__
+            /* the Vita runs at 30 frames a second: only a test's P4PC_FRAMERATE turns the 60 Hz mode on */
+            if (strcmp(full, "video.framerate") == 0) continue;
+#endif
             put(full, v);
         }
     }
