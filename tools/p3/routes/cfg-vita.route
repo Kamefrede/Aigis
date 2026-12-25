@@ -1,0 +1,95 @@
+# The Vita's Config rows on the title's CONFIG (docs/platform/settings.md "On the Vita"): the first and the last row, VOLUME two steps down, SUPPORT with a report saved without and
+# with the saves, back, and CONFIG opened again. Needs P4PC_SETTINGS_TEST=1 or a player run; the volume in orpheus.ini goes down by 10 and crash-reports/ gets two zips.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+measure
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+press down
+wait title=9 title_cursor=1 stable=3
+press down
+wait title=9 title_cursor=2 stable=3
+press cross
+wait task=H_ConfigMenuDraw timeout=900
+wait tw=H_ConfigMenuDraw:0:8 tw=H_ConfigMenuDraw:0x30:1 timeout=900
+sleep 40
+shot cfg-vita-01-first
+sleep 3
+press down
+sleep 14
+press down
+sleep 14
+press down
+sleep 14
+press down
+sleep 14
+press down
+sleep 14
+press down
+sleep 14
+press down
+sleep 14
+shot cfg-vita-02-volume
+sleep 3
+press left
+sleep 14
+press left
+sleep 14
+shot cfg-vita-03-volume-changed
+sleep 3
+press down
+sleep 14
+shot cfg-vita-04-support
+sleep 3
+press down
+sleep 14
+shot cfg-vita-05-last
+sleep 3
+press up
+sleep 14
+press cross
+sleep 40
+shot cfg-vita-06-support-first
+sleep 3
+press cross
+sleep 60
+shot cfg-vita-07-saved
+sleep 3
+press down
+sleep 14
+shot cfg-vita-08-saves
+sleep 3
+press cross
+sleep 30
+shot cfg-vita-09-saves-on
+sleep 3
+press up
+sleep 14
+press cross
+sleep 60
+press down
+sleep 14
+press down
+sleep 300 # the message about the saved report covers a row's help for 4 seconds
+shot cfg-vita-10-support-last
+sleep 3
+press circle
+sleep 40
+shot cfg-vita-11-back
+sleep 3
+press circle
+wait notask=H_ConfigMenuDraw timeout=900
+wait title=9 title_ready stable=3 timeout=900
+sleep 20
+press cross
+wait task=H_ConfigMenuDraw timeout=900
+wait tw=H_ConfigMenuDraw:0:8 tw=H_ConfigMenuDraw:0x30:1 timeout=900
+sleep 40
+press up
+sleep 14
+shot cfg-vita-12-reopened
+sleep 3
+exit 0
