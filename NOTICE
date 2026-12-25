@@ -43,7 +43,7 @@ THIRD_PARTY.md lists every third-party component, its licence and where its lice
   - sky2hook (tge-was-taken): parts of src/render, each marked with a comment naming the source file, reused with the permission its author gave in issue #2 of
     Raikaru/Persona4-Decompilation (the comment is cited in third_party/licenses/sky2hook-permission.txt).
   - recvx-decomp (AshfordFamily, MIT): third_party/licenses/recvx-decomp-MIT.txt, for the CRI headers that the decomp provides.
-  - miniz (MIT), SDL3 (zlib), FFmpeg (LGPL-2.1-or-later, dynamically linked) and the compiler runtimes: THIRD_PARTY.md.
+  - miniz (MIT), SDL3 (zlib), FFmpeg (LGPL-2.1-or-later; linked dynamically, but statically on the PS Vita), pthread-embedded (LGPL-2.1, PS Vita, static) and the compiler runtimes: THIRD_PARTY.md.
 
 The decompilation itself, Megami-Decomps/p3fes-decomp, is a separate repository used as the decomp/ submodule (CC0 1.0). The Persona 4 decompilation and the Izanagi
 checkout that the full build takes as inputs (BUILDING.md) are separate repositories with their own terms; nothing of them is in this repository.
