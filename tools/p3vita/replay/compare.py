@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares the replay's DATE variants pixel by pixel (design-capture-replay.md section 5).
+"""Compares the replay's DATE variants pixel by pixel.
 
     compare.py DIR     DIR holds stencil.png, native.png and notest.png from ux0:data/p3replay/
 

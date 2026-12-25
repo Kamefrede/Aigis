@@ -1,26 +1,26 @@
 # Builds Vita3K at upstream commit 7babe8b2 (build 4549) with our fixes and prints the binary. The headless harness
-# (vita3k-headless.sh) runs it by default (#36, #50). The fixes are patch series in tools/p3vita/vita3k-patches/: vita3k/ applies onto upstream
+# (vita3k-headless.sh) runs it by default. The fixes are patch series in tools/p3vita/vita3k-patches/: vita3k/ applies onto upstream
 # Vita3K at 7babe8b2, dynarmic/ onto the external/dynarmic commit it pins. One line each:
 #   vtstmsk-repeat-count        VTSTMSK honours its repeat count: SceShaccCg's min() on an ivec3 read stale masks for its second and third
-#                               channels, so the exact GS ADD/SUB blend in integers saturated (#35). Upstreamable as is.
-#   vtst-repeat-count           VTST honours its repeat count the same way, writing each result to the next predicate (#50). On
+#                               channels, so the exact GS ADD/SUB blend in integers saturated. Upstreamable as is.
+#   vtst-repeat-count           VTST honours its repeat count the same way, writing each result to the next predicate. On
 #                               vtstmsk-repeat-count, whose predicate code it extends. Upstreamable as is.
 #   thread-cpu-time             sceKernelGetThreadInfo reports the calling thread's CPU time in runClocks (it stayed 0), so the game's own CPU
-#                               measurement reads in Vita3K (#50).
+#                               measurement reads in Vita3K.
 #   dynarmic-guest-mxcsr        dynarmic switches back to the guest MXCSR after every SVC: with cycle counting off (Vita3K) the guest's VFP code ran
 #                               round-to-nearest after the first HLE call whatever FPSCR said, so the EE float mode (round toward zero) never held
-#                               in Vita3K (#53). The dynarmic/ series. Upstreamable as is.
+#                               in Vita3K. The dynarmic/ series. Upstreamable as is.
 #   mspace-malloc-stats         sceClibMspaceMallocStats and sceClibMspaceMallocUsableSize are implemented (they returned without writing), so
-#                               vglMemFree reads vitaGL's pools in Vita3K instead of stack garbage (#55). Upstreamable as is.
+#                               vglMemFree reads vitaGL's pools in Vita3K instead of stack garbage. Upstreamable as is.
 #   host-single-commands        A single command (sceGxmFinish's Nop) is allocated on the host, not from the immediate context's command ring:
 #                               freed ahead of the scene's unsubmitted commands, it let a long scene overwrite commands not run yet, and the
-#                               renderer crashed on garbage opcodes (#57). Upstreamable as is.
+#                               renderer crashed on garbage opcodes. Upstreamable as is.
 #   surface-texture-addressing  a texture whose data is a colour surface is sampled with the texture's U/V address modes: the GL renderer left the
-#                               surface on GL_REPEAT, so the field's clamped shadow map repeated over the floor as extra shadows and legs (#56).
+#                               surface on GL_REPEAT, so the field's clamped shadow map repeated over the floor as extra shadows and legs.
 #                               Upstreamable as is.
 #   per-draw-counters           with VITA3K_DRAW_COUNTERS naming a CSV, one line per GXM draw (frame, scene, rank, program instruction and texture
 #                               read counts, blend and depth state, the OpenGL backend's GL_SAMPLES_PASSED and fragment shader invocation queries) and
-#                               one per scene (render target size), for a GPU cost model (#83). Off and free without
+#                               one per scene (render target size), for a GPU cost model. Off and free without
 #                               the variable. Upstreamable as is.
 #   rtc-set-time-t              sceRtcSetTime_t computes its ticks in 64 bits: the 32-bit product wrapped every 4,295 s, so newlib's localtime_r
 #                               put every local time in the first hour of 1970. Upstreamable as is.
@@ -34,10 +34,10 @@
 #                               Upstreamable.
 #   gl-surface-sample-stride    the OpenGL backend samples a cached colour surface only through a texture with the surface's byte stride, as
 #                               the Vulkan backend does: the boot GL probes' deleted 4x4 targets (never marked dirty, smaller than a page) were
-#                               served to later textures at their address, so the Adamah crystals drew grey (#102). Upstreamable.
+#                               served to later textures at their address, so the Adamah crystals drew grey. Upstreamable.
 #   smbo-base-offset-banks      SMBO's base offsets move only the temporary, primary attribute, output and secondary attribute banks: they
 #                               were added to internal registers too, so i0 read as i45, the GLSL failed and the native destination-alpha
-#                               program's draws (Morning Star's floor ring) were dropped (#104). Upstreamable.
+#                               program's draws (Morning Star's floor ring) were dropped. Upstreamable.
 #   gl-region-clip-fbo          the OpenGL backend clips a region at its own rows whatever the viewport's y sign: inside a framebuffer it flipped
 #                               the clip upside down, so a scissored cell of the shadow-camera atlas was clipped to the mirrored cell and its
 #                               shadow vanished. The Vulkan backend already clips this way. Upstreamable.

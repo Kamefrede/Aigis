@@ -1,5 +1,5 @@
-# The capture replay VPK (design-capture-replay.md section 3): GXM only, no SDL3, no game code. Every file touches SDK enums, so GCC builds
-# all of it (research/vita-port-lessons.md "Build"), with the Vita build's link flags (cmake/vita-flags.cmake).
+# The capture replay VPK (main.c): GXM only, no SDL3, no game code. Every file touches SDK enums, so GCC builds
+# all of it (docs/platform/vita.md), with the Vita build's link flags (cmake/vita-flags.cmake).
 #   cmake -S tools/p3vita/replay -B build-replay -G Ninja -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake && ninja -C build-replay
 cmake_minimum_required(VERSION 3.20)
 project(p3replay C)

@@ -4,7 +4,7 @@
 #
 #   tools/p3vita/build-base.sh [commit]
 #
-# Run it outside an agent's sandbox after each push to main. A configuration's build goes to $P3VITA_BASE_ROOT/<key>/<commit>/build,
+# Run it after each push to main. A configuration's build goes to $P3VITA_BASE_ROOT/<key>/<commit>/build,
 # <key> being a hash of its cmake options as build.sh writes them; <key>/current names the newest. The one before it stays, for builds
 # still reading it; older ones are deleted. The checkout they build from is the worktree $P3VITA_BASE_ROOT/src.
 #

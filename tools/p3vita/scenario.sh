@@ -43,10 +43,10 @@ scenarios=(
     "tartarus|tartarus-entrance-4-20|the tutorial floor, Thebel 2F, 4/20 Dark Hour (Tartarus)"
     "battle|tartarus-entrance-4-20|the tutorial floor's first fight, start to end (battle)"
     "party|tartarus-entrance-4-20|PARTY CONTROL: Yukari and Junpei commanded in the tutorial fight (docs/platform/settings.md)|P4PC_PARTY_CONTROL=1"
-    "sheet|dorm-4-7-evening|the 1F lounge of the dorm, 4/7 Evening, and the sign-in sheet's menu (the flip 21429 checkpoint, #63)"
-    "rooftop|dorm-4-7-evening|the first fight, two Cowardly Maya on the roof, 4/9 Dark Hour, start to end (the flip 45994 checkpoint, #63)"
+    "sheet|dorm-4-7-evening|the 1F lounge of the dorm, 4/7 Evening, and the sign-in sheet's menu (the flip 21429 checkpoint)"
+    "rooftop|dorm-4-7-evening|the first fight, two Cowardly Maya on the roof, 4/9 Dark Hour, start to end (the flip 45994 checkpoint)"
     "town|dorm-4-21-evening|Paulownia Mall, 4/21 Evening, through the dorm's door and the Town Map (town)"
-    "date94|entrance-1-31|the late-game Adamah fight: the wheel and a Morning Star cast (the destination-alpha study, #94)"
+    "date94|entrance-1-31|the late-game Adamah fight: the wheel and a Morning Star cast (the destination-alpha study)"
     "boss|tartarus-entrance-4-30|the Thebel 5F guardian (3 Venus Eagles), 4/30 Dark Hour, its first 900 flips (boss battle)"
     "fullmoon|dorm-5-8-evening|the High Priestess on the monorail, 5/9 Dark Hour, her whole fight (the first full-moon boss)"
     "june|dorm-6-6-evening|the Emperor and the Empress, 6/8 full moon, by a party kept standing (debug-assisted)"
@@ -56,7 +56,7 @@ scenarios=(
     "takaya|gf-15756-Save0-1-31|Takaya on Thebel 2F, five turns (test hook)|P4PC_TEST_ENCOUNTER=0x1ab"
     "answer|gf-18286-SaveG0-3-31|The Answer's guardian 0x1f5 in the Abyss, two turns (test hook)|P4PC_TEST_ENCOUNTER=0x1f5"
     "kyoto|gf-15539-Save8-11-19|the hot spring of the Kyoto inn, 11/19 Evening, until he is caught (field)"
-    "longplay|dorm-5-11-evening|27 days from 5/11, 71,000 flips: set P3VITA_SCENARIO_LIMIT (the hardware session's long play)"
+    "longplay|dorm-5-11-evening|27 days from 5/11, 71,000 flips: set P3VITA_SCENARIO_LIMIT (the long play on hardware)"
 )
 
 usage() { echo "usage: $0 NAME [--vita] [--record] | --list" >&2; exit 2; }

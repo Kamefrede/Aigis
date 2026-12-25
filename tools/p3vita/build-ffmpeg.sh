@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the pinned FFmpeg for the Vita into a private prefix (lib/libavcodec.a, libswscale.a, libavutil.a and their headers) and prints the
-# prefix. VitaSDK's own ffmpeg package is left alone: it lacks the mpeg2video and adpcm_adx decoders the movie player needs (#11, #49).
+# prefix. VitaSDK's own ffmpeg package is left alone: it lacks the mpeg2video and adpcm_adx decoders the movie player needs.
 #
 # Only what src/movie/ calls is enabled:
 #   mpeg2video decoder + mpegvideo parser  mpeg2_dec.c (the SFD video, MPEG-1 and MPEG-2)

@@ -7,7 +7,7 @@
 #   tools/p3vita/run-vita-hw.sh OUT ROUTE [ENV_LINE...]
 #   tools/p3vita/run-vita-hw.sh --app TITLE LOG LITERAL OUT [FILE...]
 #
-#   OUT        a new PC directory for the evidence: orpheus.log, heartbeat.log (with P3VITA_DIAG), shot_*.png, events.jsonl (every server event of the run),
+#   OUT        a new PC directory for the results: orpheus.log, heartbeat.log (with P3VITA_DIAG), shot_*.png, events.jsonl (every server event of the run),
 #              perf.tsv (one row per sample: seconds, fps, CPU0-3 %, USER_RW / CDRAM / PHYCONT free MiB, foreground title ID), run.json
 #   ROUTE      the input script (tools/p3/routes/...); it should end with `exit 0` so the run ends cleanly
 #   ENV_LINE   extra lines for env.txt (P3VITA_DIAG=heartbeat,memory: the diagnostics of docs/platform/diagnostics.md; heartbeat writes
@@ -28,7 +28,7 @@
 # log after a crash resumes on its next run; P3VITA_HW_FRESH=1 deletes LOG before the run instead.
 #
 # `vita-agent screen capture` needs pngshot.suprx out of ur0:tai/config.txt: with it, a capture aborts inside pngshot (undefined
-# instruction at pngshot@1+0x8000 in SceShell's VauService thread), SceShell dies and takes the running port and the console with it (#43).
+# instruction at pngshot@1+0x8000 in SceShell's VauService thread), SceShell dies and takes the running port and the console with it.
 #
 # Environment: P3VITA_HW_TITLE (the game's title ID, default P3VT00001), P3VITA_HW_VPK (install this VPK first; the uploaded file is deleted afterwards),
 # P3VITA_HW_INSTALL_ONLY=1 (stop after that install),
@@ -39,7 +39,7 @@
 # `vita-agent serve` must already be running and connected: only it receives crash dumps and runs need it. A crash ends
 # the run as failed: coredump; the dump stays on the Vita (ux0:data/*.psp2dmp), its path is in run.json. Analyse it with
 # psp2_core_parse and --image p3pc=<build>/p3pc. A run started right after a fresh install once failed with an unconfirmed
-# launch (#39); a plain `app launch` worked seconds later.
+# launch; a plain `app launch` worked seconds later.
 set -euo pipefail
 
 usage() { sed -n '2,42p' "$0" >&2; exit 2; }
@@ -84,7 +84,7 @@ remove() {
     (va_ok fs purge "$1" --trash-id "$id" --yes >/dev/null) || echo "run-vita-hw.sh: $1 stays in vita-agent's trash (purge refused)" >&2
 }
 # vita-agent keeps an upload's resume state per source and destination (pc/transfers/) and reuses a completed one: a second upload of the
-# same pair then replied complete and verified without writing anything (2026-12-17: every run loaded the same save, and a rerun ran the
+# same pair then replied complete and verified without writing anything (every run loaded the same save, and a rerun ran the
 # previous run's route). Each upload gets a fresh state file, and the file is read back byte for byte.
 upload() {
     local state back reply
@@ -133,7 +133,7 @@ out="$(cd "$out" && pwd)"
 if [[ -n "${P3VITA_HW_VPK:-}" ]]; then
     # A new name each install, with a fresh transfer state. The file policy denies writing a path again once it was deleted (it needs
     # a physical ACL approval) and denies overwriting it; and vita-agent reuses a completed transfer state per source and destination,
-    # replying "complete" without writing anything (2026-12-20: installs failed with policy denials and 0x80010002).
+    # replying "complete" without writing anything (installs failed with policy denials and 0x80010002).
     staged="ux0:data/p3vita-hw/p3pc-$(date +%s)-$$.vpk"
     exists ux0:data/p3vita-hw || va_ok fs mkdir ux0:data/p3vita-hw >/dev/null
     reply="$(va_ok fs upload "$P3VITA_HW_VPK" "$staged" --skip-hash --transfer-state "$(mktemp -u)")"
@@ -165,7 +165,7 @@ first_event="$(va server status | tail -n 1 | jq -r .result.latest_event)"
 jq -n --arg title "$title" --argjson timeout "$timeout" --arg log "$log" --arg literal "$literal" \
     '{title_id: $title, timeout_s: $timeout, performance_interval_ms: 1000, close_on_completion: true,
       completion: {log: {path: $log, literal: $literal}}}' >"$out/run-spec.json"
-# A launch onto a sleeping screen is never confirmed (2026-12-20: the Vita had dimmed between runs, the run read `unconfirmed`).
+# A launch onto a sleeping screen is never confirmed (when the Vita dims between runs, the run reads `unconfirmed`).
 va_ok screen on >/dev/null
 va_ok run start "$out/run-spec.json" | jq -c .result
 while va server status | tail -n 1 | jq -e '.result.run.phase | IN("completed", "failed", "cancelled", "connection_lost") | not' >/dev/null; do
@@ -177,7 +177,7 @@ last_event="$(va server status | tail -n 1 | jq -r .result.latest_event)"
 : >"$out/events.jsonl"
 cursor="$first_event"
 # A page is capped at 1 MiB ("IPC reply exceeds 1 MiB; request a limit."): a long run's samples and tty lines overflowed 1024 events
-# a page, and the run ended before its log was collected (rooftop, 2026-12-20). The page shrinks until it fits.
+# a page, and the run ended before its log was collected. The page shrinks until it fits.
 limit=1024
 while (( cursor < last_event )); do
     page="$(va server events --after "$cursor" --limit "$limit" | tail -n 1 || true)"

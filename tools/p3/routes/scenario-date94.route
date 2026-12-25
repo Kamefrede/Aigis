@@ -1,4 +1,4 @@
-# Scenario `date94` (tools/p3vita/scenario.sh, save entrance-1-31; #94, #99): the destination-alpha (DATE) study. 1/31 Dark Hour at the Entrance (PLv 99): the warp pad's
+# Scenario `date94` (tools/p3vita/scenario.sh, save entrance-1-31): the destination-alpha (DATE) study. 1/31 Dark Hour at the Entrance (PLv 99): the warp pad's
 # Terminal Point list, Down (the cursor wraps to the highest floor, Adamah), the first fight with a Shadow, measured from its start: the hero's wheel (shot `wheel`), then
 # Morning Star (skill $SKILL) on the foes, shot 45 and 75 flips after the target is chosen (`cast45`, `cast75`: the cast's glow). Every character's ground shadow is a DATE draw.
 default SKILL 44

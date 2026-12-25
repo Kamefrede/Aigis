@@ -6,8 +6,8 @@
 
 frame ms: the game's flip time (p4diag: perf): mean over all flips, the worst window's p95, the worst flip. 30 fps holds when at
 most 1 % of the frames were shown late (see late), or, without p3gxm: perf lines, took more than two 60 Hz ticks (the perf lines' cad= counts):
-a frame is on time within two screen refreshes, 33.37 ms at the Vita's 59.94 Hz, which the integer p95 rounds to 34. The old line, 5 % by the game's
-own clock, called scenes steady that stuttered at every crossing of the two clocks. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
+a frame is on time within two screen refreshes, 33.37 ms at the Vita's 59.94 Hz, which the integer p95 rounds to 34. A limit of 5 % by the game's
+own clock called scenes steady that stuttered at every crossing of the two clocks. game: the game thread's CPU ms per flip (the cpu_ms of its pmu lines, p3vita: pmu thread=game, over
 the flips of the same windows) and its cycles per instruction (CPI) from the clean pmu spans; the clean spans cover only part of the
 thread's time, so their counts per flip would read low. cover: the share of the game and the render thread's CPU time those clean spans hold, in %; under 20 the
 CPI stands for little, and something keeps the thread from a core to itself. render, gpu, gpuperiod: the render thread's work per frame, the GPU time of

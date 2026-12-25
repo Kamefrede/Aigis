@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host test of the Vita build's clean-span logic for the CPU counters (src/platform/vita/pmu_span.c, #79): which spans count for a thread, the 32-bit
+# Host test of the Vita build's clean-span logic for the CPU counters (src/platform/vita/pmu_span.c): which spans count for a thread, the 32-bit
 # counter wrap, and the line the game prints.
 #
 #   tools/p3vita/pmu-test/run.sh            (needs a host cc; the binary goes to $TMPDIR/p3vita-pmu-test)

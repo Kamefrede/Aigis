@@ -19,7 +19,7 @@
 # may stay black before the first frame, default 30).
 #
 # Vita3K always renders on the host GPU through Mesa's D3D12 driver, still on Xvfb and still headless. It needs Mesa 26.2.6 or newer, as
-# older ones deadlock in d3d12 (#64).
+# older ones deadlock in d3d12.
 #
 # When a session ends, the game's orpheus.log of that session is copied to the Vita3K root beside vita3k.log, and the per-area fps table of
 # its `p4diag: perf` lines (P4PC_DIAG=1, perf-areas.py) is printed and saved there as perf-areas.txt.
@@ -69,7 +69,7 @@ make_root() {
 }
 
 # The renderer reads pixels back: without surface sync Vita3K never writes what the GPU drew back to the app's memory, and every read-back reads
-# zeros. With async pipeline compilation Vita3K drops every draw whose host program is still compiling (research/vita-port-lessons.md).
+# zeros. With async pipeline compilation Vita3K drops every draw whose host program is still compiling.
 sync_draws() {
     local config="$root/xdg/config/Vita3K/config.yml"
     sed -i "s|^disable-surface-sync: .*|disable-surface-sync: false|" "$config"

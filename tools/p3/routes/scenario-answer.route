@@ -1,5 +1,5 @@
 # Scenario `answer` (tools/p3vita/scenario.sh): The Answer's boss 0x1f5 (P4PC_TEST_ENCOUNTER) in the Abyss, save gf-18286-SaveG0-3-31. Five turns took 14,379 flips:
-# two fit the 270 s a run of the hardware session may take.
+# two keep a run on hardware under 270 s.
 # DEBUG-ASSISTED as encounter.route is, whose parameters these are; measured from the floor's first steps, the way to the Shadow included.
 default FROM abyss
 default SKILL 44

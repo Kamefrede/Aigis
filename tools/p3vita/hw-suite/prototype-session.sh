@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The new renderer's hardware session: each scene and DATE route once on a real PS Vita at stock clocks, through run-vita-hw.sh, then one
+# The renderer's hardware test: each scene and DATE route once on a real PS Vita at stock clocks, through run-vita-hw.sh, then one
 # table (session-table.py). Saves come from make-saves.sh; each run's save is uploaded beside the ISO first, as scenario.sh copies it.
 #
 #   tools/p3vita/hw-suite/prototype-session.sh OUT [RUN...]
 #
-#   OUT   a new PC directory: one SCENE-ROUTE folder a run (run-vita-hw.sh's evidence) and table.txt
+#   OUT   a new PC directory: one SCENE-ROUTE folder a run (run-vita-hw.sh's results) and table.txt
 #   RUN   SCENE-ROUTE, default all: date94-stencil date94-native battle-stencil town-stencil
 #
 # Every run writes P4PC_DIAG=1 (perf lines), P3VITA_DIAG=gpu,gpuslow,pmu,heartbeat,powertick (no auto-suspend on a long route), 16:9 at 960x544 and P4PC_GXM_DATE=stencil|native. Install the VPK
@@ -12,7 +12,7 @@
 # The route reaches its scene under P4PC_TURBO=2 and, with P4PC_MEASURE_PACED=1, plays from its `measure` step at the game's own 30 Hz on the
 # Vita's clock, as a player sees it: the frame times then say whether the scene holds 30 fps. P3VITA_HW_UNPACED=1 measures unpaced instead.
 # Environment: as run-vita-hw.sh (VITA_AGENT_USE, ...); P3VITA_SAVES (default ~/.cache/p3vita/saves); P3VITA_HW_UNPACED; P3VITA_HW_ENV (more
-# env.txt lines, space-separated, written after the session's own: a later line of a name wins, so P4PC_TURBO=0 there plays in real time).
+# env.txt lines, space-separated, written after the script's own: a later line of a name wins, so P4PC_TURBO=0 there plays in real time).
 set -euo pipefail
 
 [[ $# -ge 1 ]] || { sed -n '2,17p' "$0" >&2; exit 2; }
@@ -51,7 +51,7 @@ files_under() { # every file below a Vita directory, recursively
 }
 # The save's files under $data/test-save/, as scenario.sh lays them out (P4PC_SAVE_DIR). Every file an earlier save left there is removed first.
 # Each upload gets a fresh resume state and is read back byte for byte: vita-agent reuses a completed state per source and destination, and
-# a second upload of the same pair replied verified without writing anything (2026-12-17: every run loaded the same save).
+# a second upload of the same pair replied verified without writing anything (every run loaded the same save).
 upload_save() {
     local dir="$saves/$1" file path state back
     [[ "$1" == - || -d "$dir" ]] || { echo "no save $dir: run tools/p3vita/make-saves.sh $1" >&2; exit 1; }

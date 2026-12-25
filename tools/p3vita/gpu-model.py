@@ -6,8 +6,8 @@
                                 held-out check of every other scene window (SCENES)
     gpu-model.py --table        per calibration capture: measured, model at c0f545a and main, main's top classes
 
-The calibration reads ~/.cache/p3vita/evidence: hw-bench-20261217/bench.log, hw-session-20261217/*/orpheus.log (perf windows),
-menu-capture/menu-520.p3f, gxm-dead-alpha-test/*.p3f and gpu-model/*.p3f (captured from the Linux base build of acd5d8b).
+--calibrate and --table read the folder $P3VITA_CAPTURES: bench.log (the replay app's bench of menu-520 on a Vita), the logs of the hardware
+runs as SCENE-ROUTE.log (perf windows) and the captures *.p3f that BENCH_LOG, MENU and SCENES name (made with the Linux build).
 
 The draws are built as src/render/gxm/gxm.c read_capture builds them (asset slots, targets, clears, RpMatFX passes, the DATE stencil route),
 and each pass's triangles are clipped and rasterised on a grid of one sample per S x S pixels (default 2) with a depth
@@ -16,7 +16,7 @@ buffer, so a fragment is counted shaded only when the GPU would shade it:
 - an opaque draw with no discard is deferred, as the SGX's hidden-surface removal does: a later opaque fragment in front removes it, a
   translucent or discard fragment over it makes it shade first.
 
-`--as-of c0f545a` is the build measured on hardware on 17 Dec: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
+`--as-of c0f545a` is the build the calibration measured on hardware: every draw ran kFragmentSource (discard), and every GEQUAL/GREATER test with
 FB_ONLY or RGB_ONLY drew twice. `--as-of main` mirrors src/render/gxm/alphatest.h: the test drawn once when it cannot fail or cannot matter, the latter also
 where gxm.c depth_reads drops a depth write no later test can see (a flat Im2D draw that tests depth, no later test farther up to a
 depth clear);
@@ -66,6 +66,7 @@ measured `gpu` leaves them out; at main, with frames in flight, they count. Both
 import argparse
 import collections
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -76,8 +77,8 @@ MAX_BONES = 256
 MAX_ASSETS = 4096
 
 # Program features with no bench variant of their own. Split of the measured uber-minus-textured cost (4.1 ns): the discard's share is the
-# vitaGL discard-over-blend figure (research/vita-port-lessons.md "GPU cost": 2.33 vs 1.85 ms a 960x544 layer, 0.92 ns), the alpha compare
-# is one instruction (0.56 ns, same section); fog lerp, FIX and their uniforms take the rest. UNVERIFIED split: only the sum is measured.
+# vitaGL discard-over-blend figure (measured on a Vita: 2.33 vs 1.85 ms a 960x544 layer, 0.92 ns), the alpha compare
+# is one instruction (0.56 ns, measured the same way); fog lerp, FIX and their uniforms take the rest. UNVERIFIED split: only the sum is measured.
 DISCARD_NS_GUESS = 0.92
 COMPARE_NS = 0.56
 INSTRUCTION_NS = 0.56
@@ -106,8 +107,8 @@ HALF_INSTRUCTIONS = {
 }
 FUSE_INSTRUCTIONS = {"raw": 0, "round": 3, "floor": 3}
 # What the fused pass costs beyond its texture read and instructions: fusing saved 1.81 ms on hardware over date94-1370's 2.14 M fused
-# fragments and 0.18 ms over the ramp's 0.52 M, where the model saves 4.01 and 0.96 (the replay app's fusion probe,
-# hw-session-midpoint/fusion-probe).
+# fragments and 0.18 ms over the ramp's 0.52 M, where the model saves 4.01 and 0.96 (the replay app's
+# fusion probe).
 FUSED_NS = 1.12
 # gxm.c P3GXM_HAZE_LOWRES: the haze target's key in Capture.targets; what a segment saves per on-screen pixel its draws cover (a cut one
 # inside its cells) and costs per pixel of its composite, and what the haze target's scene costs whatever is on it, which gxm.c find_im3d_haze
@@ -138,9 +139,9 @@ HAZE_DEPTH_LEAST_NS = 1.0e6
 HAZE_HEAVY_NS = 21.0e6
 HAZE_TILE = 32
 
-# ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from the evidence and prints the fit; the values
-# here are its output (bench f960ea2 menu-520 variants, hw-bench-20261217/bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
-# a prediction needs no evidence files. Fragment ms = gpu - vertex of each bench variant, less the empty scene's.
+# ---- Parameters: ns per shaded fragment unless named _ms or _us. `--calibrate` refits them from $P3VITA_CAPTURES and prints the fit; the values
+# here are its output (bench f960ea2 menu-520 variants, bench.log; mesh_instruction_ns from town 1351-1500's vertex time), so
+# a prediction needs no measurement files. Fragment ms = gpu - vertex of each bench variant, less the empty scene's.
 PARAMS = {
     "frame_ms": 1.286,         # fragment phase of a main scene with any draw, over an empty scene's (tile setup and store)
     "uber_blend": 6.827,       # c0f545a's kFragmentSource (texture, discard, fog, FIX: fragment_source's every feature) with blending on
@@ -152,7 +153,7 @@ PARAMS = {
     "draw_us": 2.009,          # vertex phase per sceGxmDraw
     "bin_ms": 0.07045,         # vertex phase per 960x544 of on-screen triangle area (tiling)
     # per vertex a mesh pass shades (a miss of the post-transform cache, VERTEX_CACHE): mesh_shade_ns + mesh_instruction_ns per primary
-    # instruction of its program. The intercept is the lessons' simple program (48 ns a vertex, research/vita-port-lessons.md "GPU cost") less
+    # instruction of its program. The intercept is a simple program's measured cost (48 ns a vertex on a Vita) less
     # its instructions; the slope is fitted on town 1351-1500's vertex time at c0f545a's 94-instruction program (203 ns a miss)
     "mesh_shade_ns": 34.0,
     "mesh_instruction_ns": 1.80,
@@ -3980,9 +3981,9 @@ def totals(c):
 
 # ---- Calibration ---------------------------------------------------------------------------------------------------------------------------
 
-EVIDENCE = Path.home() / ".cache/p3vita/evidence"
-BENCH_LOG = EVIDENCE / "hw-bench-20261217/bench.log"
-MENU = EVIDENCE / "menu-capture/menu-520.p3f"
+CAPTURES = Path(os.environ.get("P3VITA_CAPTURES", "captures"))
+BENCH_LOG = CAPTURES / "bench.log"
+MENU = CAPTURES / "menu-520.p3f"
 # name: bench switches, as gxm.c p3gxm_bench's variants (the texture variants change nothing measurable and are left out)
 BENCH = {
     "full": {},
@@ -4088,8 +4089,6 @@ def fit_bench(scale, verbose=True):
     return params
 
 
-SESSION = EVIDENCE / "hw-session-20261217"
-CAPTURES = EVIDENCE / "gpu-model"
 # The captures and the hardware window each is compared with (c0f545a, P4PC_GXM_DATE=stencil; flips match between the Linux build and the
 # Vita: town's `measure` is flip 1240 on both). None: no window holds the captured flip.
 SCENES = [
@@ -4098,15 +4097,15 @@ SCENES = [
     ("battle 2551-2700", "battle-stencil", "2551-2700", [CAPTURES / "battle-2700.p3f"]),
     ("battle 2701-2850", "battle-stencil", "2701-2850", [CAPTURES / "battle-2780.p3f"]),
     ("date94 1351-1500", "date94-stencil", "1351-1500", [CAPTURES / ("date94-%d.p3f" % f) for f in (1370, 1425, 1470)]),
-    ("(no window)", "battle-stencil", None, [EVIDENCE / "gxm-dead-alpha-test/battle-3453.p3f"]),
-    ("(no window)", "date94-stencil", None, [EVIDENCE / "gxm-dead-alpha-test/date94-1583.p3f"]),
+    ("(no window)", "battle-stencil", None, [CAPTURES / "battle-3453.p3f"]),
+    ("(no window)", "date94-stencil", None, [CAPTURES / "date94-1583.p3f"]),
 ]
 VERTEX_FIT_SCENE = "town 1351-1500"
 
 
 def window(run, frames):
-    """(gpu mean, gpu p95, vertex mean) of a p3gxm perf window in a hardware run's orpheus.log."""
-    for line in (SESSION / run / "orpheus.log").read_text(errors="replace").splitlines():
+    """(gpu mean, gpu p95, vertex mean) of a p3gxm perf window in a hardware run's log."""
+    for line in (CAPTURES / f"{run}.log").read_text(errors="replace").splitlines():
         if line.startswith(f"p3gxm: perf frames={frames} "):
             gpu = line.split(" gpu=")[1].split("ms")[0].split("/")
             vertex = line.split(" vertex=")[1].split("ms")[0].split("/")

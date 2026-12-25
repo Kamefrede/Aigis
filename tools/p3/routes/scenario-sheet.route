@@ -1,5 +1,5 @@
 # Scenario `sheet` (tools/p3vita/scenario.sh, save dorm-4-7-evening): the 1F Lounge of 4/7 Evening, the walk to the front desk and the sign-in sheet's
-# "What will you do?" (the smoke route's flip 21429 and ng-sheet checkpoints, #63).
+# "What will you do?" (the smoke route's flip 21429 and ng-sheet checkpoints).
 include lib/load_slot1.route
 assert field=f007_002 control
 measure
