@@ -1262,6 +1262,7 @@ static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pi
     sTargetW[asset] = (uint16_t)r->width;
     sTargetH[asset] = (uint16_t)r->height;
     sHasTexture[asset] = 1;
+    if (r->depth == 16) sAlphaMin[asset] = 255; /* the crossfade's copy leaves 1.0, so the fade's first frame, at full alpha, needs no blend */
     return 1;
 }
 
