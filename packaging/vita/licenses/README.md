@@ -1,7 +1,7 @@
 # Licences of the PS Vita package
 
 This software is based in part on the work of the Independent JPEG Group.
-The game uses FFmpeg and pthread-embedded under the LGPL 2.1. Their source, our patch and the build recipe are in the source archive
+The game uses FFmpeg, pthread-embedded and SceShaccCgExt under the LGPL 2.1. Their source, our patches and the build recipes are in the source archive
 published beside this package. You may change these libraries and relink the game with them.
 
 | Part | Licence | Text |
@@ -11,6 +11,7 @@ published beside this package. You may change these libraries and relink the gam
 | Code reconstructed from the game | none granted | LicenseRef-reconstructed.txt |
 | FFmpeg n8.0.1, changed by ffmpeg-vita.patch | LGPL 2.1 or later | LGPL-2.1.txt, FFmpeg-LICENSE.md, FFmpeg-IJG-notice.txt, FFmpeg-MIT-notices.txt |
 | pthread-embedded | LGPL 2.1, Vita parts MIT | LGPL-2.1.txt, pthread-embedded-COPYING.txt, pthread-embedded-COPYING.vita.txt |
+| SceShaccCgExt d3c83efceede by bythos14, changed by shacccg-ext-vita.patch | LGPL 2.1 | LGPL-2.1.txt |
 | SDL 3.4.16 | Zlib, yuv2rgb BSD | SDL3-zlib.txt, SDL3-yuv2rgb-BSD.txt |
 | newlib | BSD and similar | newlib-COPYING.txt |
 | libgcc 15.2.0 | GPL 3 with the runtime exception | GCC-GPL-3.0.txt, GCC-runtime-exception.txt |
