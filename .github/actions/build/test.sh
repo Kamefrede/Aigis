@@ -58,6 +58,8 @@ for test in ee_add_inline ee_libm_p3 ee_div; do
 done
 # the perf lines' frame-time histogram (src/platform/diag/p4diag_stats.c)
 "$cc" "${flags[@]}" -I"$platform/diag" "$tests/p4diag_hist_test.c" "$platform/diag/p4diag_stats.c" -o "$build/p4diag_hist.exe"
+# a Vita import whose plugin is not loaded (src/platform/vita/import_vita.h)
+"$cc" "${flags[@]}" -I"$platform/vita" "$tests/vita_import_test.c" -o "$build/vita_import.exe"
 host_tests=()
 if [[ $TARGET == linux-* ]]; then
     # the 64-bit model's indirect-call adapters (src/platform/guest.c), and the kernel's carried pacing with polled waits (src/platform/kernel_thread.c),
@@ -70,7 +72,7 @@ fi
 cd "$build"
 "${run[@]}" "./$exe" --version | tee version.txt
 grep -F "(commit ${P4PC_CHECK_SHA:0:12})" version.txt
-for test in cache disc managed cbs mods_folder reloaded texpack lodepng ee_libm_p3 ee_div ee_add_inline p4diag_hist "${host_tests[@]}"; do
+for test in cache disc managed cbs mods_folder reloaded texpack lodepng ee_libm_p3 ee_div ee_add_inline p4diag_hist vita_import "${host_tests[@]}"; do
     timeout 300 "${run[@]}" "./$test.exe"
 done
 timeout 300 "${run[@]}" ./modplan.exe /orpheus/src/tools/p3/tests/modplan/*.plan

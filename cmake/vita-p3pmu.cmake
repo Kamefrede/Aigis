@@ -1,5 +1,5 @@
 # p3pmu.skprx, the kernel plugin behind P3VITA_DIAG=pmu (src/platform/vita/p3pmu/p3pmu.c), and the weak stubs of its syscalls an eboot links: with the
-# plugin absent the loader leaves them unbound and pmu_vita.c says so. Included by the game (vita-link.cmake); sets P4_PMU_SKPRX and P4_PMU_STUBS, and the p3pmu target that builds them. VitaSDK's vita_create_self and vita_create_stubs, as commands.
+# plugin absent a call of one jumps to address 0 on a Vita, so pmu_vita.c asks import_vita.h first and says so. Included by the game (vita-link.cmake); sets P4_PMU_SKPRX and P4_PMU_STUBS, and the p3pmu target that builds them. VitaSDK's vita_create_self and vita_create_stubs, as commands.
 set(_p4_pmu_src "${CMAKE_CURRENT_LIST_DIR}/../src/platform/vita/p3pmu")
 set(_p4_pmu_out "${CMAKE_BINARY_DIR}/p3pmu")
 set(_p4_pmu_bin "${VITASDK}/bin")

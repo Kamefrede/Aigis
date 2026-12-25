@@ -24,6 +24,7 @@
 
 #include "env_vita.h"
 #include "heartbeat_vita.h"
+#include "import_vita.h"
 #include "kept_file_vita.h"
 #include "log_vita.h"
 #include "memory_vita.h"
@@ -169,7 +170,7 @@ _Static_assert(sizeof(KernelBlockOptions) == 0x58, "the kernel checks the record
 SceUID kuKernelAllocMemBlock(const char *name, SceKernelMemBlockType type, SceSize size, KernelBlockOptions *options);
 
 /* The guest block (src/platform/guest.c): kubridge maps it at exactly `addr` (HAS_VBASE). Vita3K answers 0 when kubridge is not loaded (the import is missing), hardware a
- * negative error, so anything <= 0 failed. The guest block, newlib's heap, the executable and the stacks share the app's 256 MiB physical budget. */
+ * negative error when the kernel refuses the block, so anything <= 0 failed. On hardware a call without the plugin would jump to address 0: import_vita.h. The guest block, newlib's heap, the executable and the stacks share the app's 256 MiB physical budget. */
 int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
     SceKernelMemBlockInfo heap = {.size = sizeof heap};
     void *probe = malloc(1);
@@ -178,14 +179,15 @@ int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
     const unsigned before = free_user_kib();
 
     KernelBlockOptions opt = {.size = sizeof opt, .attr = KERNEL_BLOCK_HAS_VBASE, .vbase = addr};
-    SceUID block = kuKernelAllocMemBlock("p3vita guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, &opt);
+    const int missing = p3vita_import_missing((const uint32_t *)(uintptr_t)kuKernelAllocMemBlock);
+    const SceUID block = missing ? -1 : kuKernelAllocMemBlock("p3vita guest", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, &opt);
     fprintf(stderr, "p3vita: memory: executable 0x%08x-0x%08x, newlib heap 0x%08x-0x%08x (%u MiB), free user RW %u KiB\n", (unsigned)(uintptr_t)__executable_start,
             (unsigned)(uintptr_t)_end, (unsigned)(uintptr_t)heap.mappedBase, (unsigned)((uintptr_t)heap.mappedBase + heap.mappedSize), (unsigned)(heap.mappedSize >> 20), before);
     if (block <= 0) {
         fprintf(stderr, "p3vita: kuKernelAllocMemBlock at 0x%08x: 0x%08x (is kubridge.skprx under *KERNEL in config.txt? another base: -DP4_GUEST_FIXED_BASE=0xA0000000)\n",
                 (unsigned)addr, (unsigned)block);
         *why = "kubridge could not map the guest block at the fixed base";
-        if (block == 0 || block == -1) { /* what the import's stub answers when no kubridge is loaded: 0 in Vita3K, -1 on hardware */
+        if (block == 0 || block == -1) { /* no kubridge is loaded: Vita3K's call answers 0 */
             p3vita_message("The kubridge plugin is not running. The game can't start without it.\n\nThe file goes here:\nux0:tai/kubridge.skprx\n\nAdd this line under *KERNEL in "
                            "ux0:tai/config.txt (or ur0:tai/config.txt, if that is the one your Vita uses), then restart the console:\nux0:tai/kubridge.skprx");
         }

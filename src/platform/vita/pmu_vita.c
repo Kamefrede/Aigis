@@ -9,6 +9,7 @@
 #include <psp2/power.h>
 #include <taihen.h>
 
+#include "import_vita.h"
 #include "pmu_vita.h"
 
 /* taiHEN's own error codes (taiHEN's taihen.h; VitaSDK's copy lacks them). */
@@ -23,12 +24,12 @@
 
 static P3PmuInfo sInfo;
 
-/* The plugin's answer: 1 with its info, 0 when it reports no PMU (`*result` P3PMU_ERROR_NO_PMU), -1 when nothing answered. An import the loader left
- * unbound returns -1 on a Vita (VitaSDK's stub body, mvn r0, #0) and 0 in Vita3K (a missing function), with the info untouched either way. */
+/* The plugin's answer: 1 with its info, 0 when it reports no PMU (`*result` P3PMU_ERROR_NO_PMU), -1 when nothing answered. Without the
+ * plugin a call would jump to address 0 on a Vita (import_vita.h); in Vita3K it answers 0 and leaves the info untouched. */
 static int ask(int *result)
 {
     memset(&sInfo, 0, sizeof sInfo);
-    *result = p3pmuInfo(&sInfo);
+    *result = p3vita_import_missing((const uint32_t *)(uintptr_t)p3pmuInfo) ? -1 : p3pmuInfo(&sInfo);
     if (*result == 0 && sInfo.magic == P3PMU_MAGIC) {
         return 1;
     }
