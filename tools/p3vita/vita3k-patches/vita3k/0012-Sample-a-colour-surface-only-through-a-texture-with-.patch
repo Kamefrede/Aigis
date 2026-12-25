@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Sun, 13 Dec 2026 07:01:45 +0000
 Subject: [PATCH 12/14] Sample a colour surface only through a texture with its
  stride

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Sat, 12 Dec 2026 21:22:43 +0000
 Subject: [PATCH 09/14] renderer: convert pixel formats in sceGxmTransferCopy
 
@@ -12,7 +12,6 @@ U8U8U8U8_ABGR, U2U10U10U10_ABGR) now decode each source pixel to 8-bit RGBA and 
 destination format. A channel the source lacks reads as 0, a missing alpha as 255. The YUV and RAW formats
 still log the unhandled conversion. Same-format copies keep their existing path.
 
-Written by Marie (Kamefrede/Marie ad63c82, patches/vita3k-transfer-format-conversion).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

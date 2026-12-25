@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Sat, 12 Dec 2026 20:39:14 +0000
 Subject: [PATCH 08/14] rtc: compute sceRtcSetTime_t's ticks in 64 bits
 
@@ -8,7 +8,7 @@ wrapped every 4,295 s and every time newlib's localtime_r converted
 landed in the first hour of 1970. sceRtcSetTime64_t and the
 sceRtcTickAdd functions already compute in 64 bits.
 
-Found by Marie (save slots dated 1970/01/01 00:36 for a save at
+Found from a symptom (save slots dated 1970/01/01 00:36 for a save at
 20:18 UTC).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

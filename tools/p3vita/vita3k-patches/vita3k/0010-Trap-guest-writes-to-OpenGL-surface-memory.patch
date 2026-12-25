@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Sun, 13 Dec 2026 02:53:52 +0000
 Subject: [PATCH 10/14] Trap guest writes to OpenGL surface memory
 
@@ -16,7 +16,6 @@ Readbacks of the renderer write the memory too: they re-protect the surface afte
 does not mark every synced surface dirty. A surface smaller than a page is not tracked. Reads for a
 readback ignore the flag: the surface is then the source of truth.
 
-Written by Marie (Kamefrede/Marie, patches/vita3k-gl-surface-dirty-tracking).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

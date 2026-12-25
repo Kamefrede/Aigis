@@ -1,5 +1,5 @@
 From 09c31d5d04ea91d02d200f89c1ba41d63d4bc334 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Thu, 17 Dec 2026 00:32:08 +0000
 Subject: [PATCH] cpu: end the app on a Vita alignment fault with
  VITA3K_STRICT_ALIGNMENT=1

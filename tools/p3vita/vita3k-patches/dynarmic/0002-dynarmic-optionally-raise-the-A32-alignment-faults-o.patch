@@ -1,5 +1,5 @@
 From 9b2bc2c1c33ff03701928ce00375b3dcd785b0c3 Mon Sep 17 00:00:00 2001
-From: Aigis contributors <noreply@example.com>
+From: p3vita contributors <noreply@example.com>
 Date: Thu, 17 Dec 2026 00:32:07 +0000
 Subject: [PATCH] dynarmic: optionally raise the A32 alignment faults of
  SCTLR.A=0

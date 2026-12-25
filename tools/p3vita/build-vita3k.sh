@@ -1,6 +1,6 @@
-# Builds Vita3K at the commit of an AppImage (upstream 7babe8b2, build 4549) with our fixes and prints the binary. The headless harness
+# Builds Vita3K at upstream commit 7babe8b2 (build 4549) with our fixes and prints the binary. The headless harness
 # (vita3k-headless.sh) runs it by default (#36, #50). The fixes are patch series in tools/p3vita/vita3k-patches/: vita3k/ applies onto upstream
-# Vita3K at 7babe8b2, dynarmic/ onto the external/dynarmic commit it pins. They were made in local forks that were never pushed:
+# Vita3K at 7babe8b2, dynarmic/ onto the external/dynarmic commit it pins. One line each:
 #   vtstmsk-repeat-count        VTSTMSK honours its repeat count: SceShaccCg's min() on an ivec3 read stale masks for its second and third
 #                               channels, so the exact GS ADD/SUB blend in integers saturated (#35). Upstreamable as is.
 #   vtst-repeat-count           VTST honours its repeat count the same way, writing each result to the next predicate (#50). On
@@ -23,14 +23,14 @@
 #                               one per scene (render target size), for a GPU cost model (#83). Off and free without
 #                               the variable. Upstreamable as is.
 #   rtc-set-time-t              sceRtcSetTime_t computes its ticks in 64 bits: the 32-bit product wrapped every 4,295 s, so newlib's localtime_r
-#                               put every local time in the first hour of 1970 (found by Marie). Upstreamable as is.
+#                               put every local time in the first hour of 1970. Upstreamable as is.
 #   transfer-format-conversion  sceGxmTransferCopy converts between the colour formats through 8-bit RGBA instead of copying nothing when they
-#                               differ: vitaGL's glReadPixels of a GL_RGB framebuffer as GL_RGBA read back zeros (written by Marie). Upstreamable.
+#                               differ: vitaGL's glReadPixels of a GL_RGB framebuffer as GL_RGBA read back zeros. Upstreamable.
 #   gl-surface-dirty-tracking   the OpenGL backend write-protects a colour surface's memory when a scene renders to it, as the Vulkan backend
 #                               does: a guest write marks the surface dirty, so a texture allocated over a freed render target is read from guest
-#                               memory instead of the stale surface (written by Marie). Upstreamable.
+#                               memory instead of the stale surface. Upstreamable.
 #   gl-depth-sampling-format    the OpenGL backend samples a depth-stencil surface only for a depth-format texture, as the Vulkan backend
-#                               does: a colour texture allocated over a freed depth buffer read the dead depth values (written by Marie).
+#                               does: a colour texture allocated over a freed depth buffer read the dead depth values.
 #                               Upstreamable.
 #   gl-surface-sample-stride    the OpenGL backend samples a cached colour surface only through a texture with the surface's byte stride, as
 #                               the Vulkan backend does: the boot GL probes' deleted 4x4 targets (never marked dirty, smaller than a page) were
@@ -47,7 +47,7 @@
 #                               patch (a check_alignment option, x64 backend only) and a vita3k one. Off and unchanged without the variable.
 # Qt 6.11 (newer than Ubuntu's) comes from aqtinstall through uvx, as in Vita3K's CI. A binary built from another commit is rebuilt.
 #
-# The build is shared with other Vita projects on this machine (one Vita3K binary for all): it lives in ~/.cache/vita-shared/vita3k, with its
+# One Vita3K binary can serve several projects, so the build lives in ~/.cache/vita-shared/vita3k, with its
 # clone, Qt and logs, since the binary loads Qt from where it was built.
 #
 # Environment: P3VITA_VITA3K_HOME (default ~/.cache/vita-shared/vita3k; the build's clone, the build and Qt live in its src/, build/ and qt/).

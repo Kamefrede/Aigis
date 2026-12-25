@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Drives a VPK in a headless, muted Vita3K on Xvfb, with kubridge loaded. Generalised from another
-# harness .
+# Drives a VPK in a headless, muted Vita3K on Xvfb, with kubridge loaded.
 #
 #   vita3k-headless.sh install VPK                     unpack VPK as the installed app, kubridge under *KERNEL
 #   vita3k-headless.sh exit [-t SECONDS]               boot, wait until the app quits, print its output
@@ -16,7 +15,7 @@
 # Environment: P3VITA_TITLE_ID (default P3VT00001), P3VITA_VITA3K (default ~/.cache/p3vita/vita3k:
 # pref/, xdg/, session/), P3VITA_DISPLAY (default :97), VITA3K_APPRUN (default our patched Vita3K, which
 # build-vita3k.sh builds on first use: several minutes; set it to another AppRun to test against that), P3VITA_VITA3K_SEED (a Vita3K root whose pref/ holds the firmware and
-# ux0/tai/kubridge.skprx; default ~/.cache/kbr18-v3k, ticket #18's), P3VITA_RENDER_TIMEOUT (seconds the window
+# ux0/tai/kubridge.skprx; default ~/.cache/p3vita/vita3k-seed), P3VITA_RENDER_TIMEOUT (seconds the window
 # may stay black before the first frame, default 30).
 #
 # Vita3K always renders on the host GPU through Mesa's D3D12 driver, still on Xvfb and still headless. It needs Mesa 26.2.6 or newer, as
@@ -32,7 +31,7 @@ set -euo pipefail
 
 title_id="${P3VITA_TITLE_ID:-P3VT00001}"
 root="${P3VITA_VITA3K:-$HOME/.cache/p3vita/vita3k}"
-seed="${P3VITA_VITA3K_SEED:-$HOME/.cache/kbr18-v3k}"
+seed="${P3VITA_VITA3K_SEED:-$HOME/.cache/p3vita/vita3k-seed}"
 here="$(cd "$(dirname "$0")" && pwd)"
 display="${P3VITA_DISPLAY:-:97}"
 pref="$root/pref"
