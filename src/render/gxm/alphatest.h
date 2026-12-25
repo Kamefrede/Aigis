@@ -14,6 +14,9 @@
  * - cannot matter: the draw writes no depth and fails with FB_ONLY, so a failing fragment writes what a passing one writes.
  * A plain discard (AFAIL KEEP) that cannot fail is off. alphaMin below 0 is unknown and keeps the test.
  *
+ * A fragment failing with ZB_ONLY writes its depth alone. So a draw whose every fragment fails (ATST NEVER, or cannot pass) writes no colour and
+ * no alpha, and where the draw writes no depth, ZB_ONLY is KEEP. One that writes depth and may fail in part is drawn as none.
+ *
  * An alpha is unsigned, so NOTEQUAL 0 is GREATER 0. A test drawn as none though the GS has one is marked (notDrawn), for the caller to report. */
 #ifndef P3_GXM_ALPHATEST_H
 #define P3_GXM_ALPHATEST_H
@@ -26,7 +29,7 @@
 #endif
 
 enum { ALPHA_TEST_OFF, ALPHA_TEST_TWO_PASS, ALPHA_TEST_DISCARD };
-enum { ONE_PASS_CANNOT_FAIL = 1, ONE_PASS_CANNOT_MATTER, ONE_PASS_CANNOT_PASS };
+enum { ONE_PASS_CANNOT_FAIL = 1, ONE_PASS_CANNOT_MATTER, ONE_PASS_CANNOT_PASS, ONE_PASS_DEPTH_ONLY };
 
 #define ALPHA_TEST_MARGIN (2.0f / 255.0f / 16.0f)
 
@@ -60,14 +63,19 @@ static inline float gxm_gs_alpha(float a) { return floorf(a * 128.0f + 1.0f / 25
 static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float alphaMin, float alphaMax)
 {
     GxmAlphaTest t = {ALPHA_TEST_OFF, 0, 0, 0, 0, 0.0f};
-    const uint32_t recorded = (test1 >> 1) & 7u, afail = (test1 >> 12) & 3u, ref = (test1 >> 4) & 0xffu;
+    const uint32_t recorded = (test1 >> 1) & 7u, failing = (test1 >> 12) & 3u, ref = (test1 >> 4) & 0xffu;
+    const uint32_t afail = failing == 2u && !depthWrite ? 0u : failing;
     const uint32_t atst = recorded == 7u && ref == 0u ? 6u : recorded;
     if ((test1 & 1u) == 0u || atst == 1u) return t;
     if (atst == 0u && afail == 1u) {
         t.noDepthWrite = 1;
         return t;
     }
-    if ((atst != 5u && atst != 6u) || afail == 2u) {
+    if (atst == 0u && afail == 2u) {
+        t.onePass = ONE_PASS_DEPTH_ONLY;
+        return t;
+    }
+    if (atst != 5u && atst != 6u) {
         t.notDrawn = 1;
         return t;
     }
@@ -81,8 +89,11 @@ static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float 
     } else if (t.mode == ALPHA_TEST_TWO_PASS && !depthWrite && afail == 1u) {
         t.onePass = ONE_PASS_CANNOT_MATTER;
     } else if (afail != 0u && alphaMax <= t.threshold - ALPHA_TEST_MARGIN / 2.0f) {
-        t.onePass = ONE_PASS_CANNOT_PASS;
-        t.noDepthWrite = 1;
+        t.onePass = afail == 2u ? ONE_PASS_DEPTH_ONLY : ONE_PASS_CANNOT_PASS;
+        t.noDepthWrite = afail != 2u;
+    } else if (afail == 2u) {
+        t.notDrawn = 1;
+        t.mode = ALPHA_TEST_OFF;
     }
     if (t.onePass) t.mode = ALPHA_TEST_OFF;
     return t;

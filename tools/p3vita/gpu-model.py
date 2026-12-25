@@ -519,16 +519,20 @@ def gs_alpha(a):
 
 
 def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
-    """alphatest.h gxm_alpha_test, in float32: (mode, onePass, noDepthWrite). mode 0 off, 1 two-pass, 2 discard."""
+    """alphatest.h gxm_alpha_test, in float32: (mode, onePass, noDepthWrite). mode 0 off, 1 two-pass, 2 discard; onePass 4: depth alone."""
     margin = f32(2.0 / 255.0 / 16.0)
     if test1 & 1 == 0:
         return 0, 0, 0
     atst, afail, ref = (test1 >> 1) & 7, (test1 >> 12) & 3, (test1 >> 4) & 0xFF
+    if afail == 2 and not depth_write:
+        afail = 0
     if atst == 0 and afail == 1:
         return 0, 0, 1
+    if atst == 0 and afail == 2:
+        return 0, 4, 0
     if atst == 7 and ref == 0:
         atst = 6
-    if atst not in (5, 6) or afail not in (0, 1, 3):
+    if atst not in (5, 6):
         return 0, 0, 0
     least = ref + 1 if atst == 6 else ref
     level = 1.0 if least >= 128 else f32((least * 2) / 255.0)
@@ -539,7 +543,9 @@ def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
     elif mode == 1 and not depth_write and afail == 1:
         one = 2
     elif afail != 0 and alpha_max <= f32((2.0 if least > 128 else f32(level - margin)) - f32(margin / 2.0)):
-        return 0, 3, 1
+        return (0, 4, 0) if afail == 2 else (0, 3, 1)
+    elif afail == 2:
+        return 0, 0, 0
     return (0 if one else mode), one, 0
 
 
@@ -879,6 +885,8 @@ class Capture:
         if d.mask_all and not d.date and s.test1 >> 12 & 3 == 3 and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 3:
             d.mask_all = False  # gxm.c alpha_test: every fragment fails with RGB_ONLY
             d.rgb_alone = True
+        if not d.date and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 4:
+            d.mask_all, d.mask_alpha, d.mask_none = False, False, True
         d.fog_span = cam["fogPlane"], cam["far"]
         d.black = s.materialColour & 0xffffff == 0
         d.one_black = least == 255 and s.materialColour & 0xffffff == 0
@@ -984,6 +992,8 @@ def extra_pass(base, what):
     p.alpha_min = 1.0
     p.base = base
     p.fog_added = False
+    if base.mask_none:
+        p.mask_all, p.mask_none = True, False
     if base.rgb_alone:
         p.mask_all, p.rgb_alone = True, False
     p.label = base.label + " +" + what
@@ -3488,7 +3498,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         else:
             mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if not d.date and d.extra is None else (0, 0, 0)
             depth_write = 0 if nodw else d.depthWrite
-            program, features = "fp", (d.textured, mode != 0, d.fog and not d.mask_alpha, d.fix != 1.0 and not d.mask_alpha)
+            program, features = "none" if d.mask_none else "fp", (d.textured, mode != 0, d.fog and not d.mask_alpha, d.fix != 1.0 and not d.mask_alpha)
         if not d.date:
             seeded[d.target] = False
         if cutting and d.date and d.seen == []:
@@ -3649,7 +3659,7 @@ def main_blend(d):
     if d.extra is not None or d.kind == CLEAR:
         return d.recorded_blend
     mode = 0 if d.date else alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0]
-    if d.mask_alpha or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
+    if d.mask_alpha or d.mask_none or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
         return 0
     return d.recorded_blend
 

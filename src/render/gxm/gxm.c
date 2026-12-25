@@ -1805,12 +1805,13 @@ static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
         }
         if (test.noDepthWrite) d->depthWrite = 0;
         if (test.onePass == ONE_PASS_CANNOT_PASS && test.failRgbOnly) d->mask &= (uint8_t)~SCE_GXM_COLOR_MASK_A;
+        if (test.onePass == ONE_PASS_DEPTH_ONLY) d->mask = SCE_GXM_COLOR_MASK_NONE;
     }
     /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
      * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
      * every texel and vertex gives As 1 and no test drops a fragment. That draw is then opaque, so the GPU's hidden-surface removal can skip
      * what a later opaque draw hides. */
-    if (d->mask == SCE_GXM_COLOR_MASK_A || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
+    if (d->mask == SCE_GXM_COLOR_MASK_A || d->mask == SCE_GXM_COLOR_MASK_NONE || (d->blend == 1 && d->alphaMin >= 1.0f && d->testMode == ALPHA_TEST_OFF)) d->blend = 0;
 }
 
 /* The frame's next draw. One past MAX_DRAWS is made in the entry no pass reads, so it is left out and the game goes on. */
@@ -2252,6 +2253,7 @@ static Draw *extra_pass(const Draw *base)
     *p = *base;
     p->fix = 1.0f;
     if (base->onePass == ONE_PASS_CANNOT_PASS && base->failRgbOnly) p->mask |= SCE_GXM_COLOR_MASK_A; /* it was the test's */
+    if (base->onePass == ONE_PASS_DEPTH_ONLY) p->mask = SCE_GXM_COLOR_MASK_ALL;
     p->testMode = 0;
     p->onePass = 0;
     p->date = 0;
@@ -7831,6 +7833,12 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         }
         if (bench_draws_differ()) {
             bench_issue(d, program_before(d), idx);
+            continue;
+        }
+        if (d->onePass == ONE_PASS_DEPTH_ONLY) {
+            gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+            issue(d, 0, idx);
+            gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
             continue;
         }
         if (d->dual) {

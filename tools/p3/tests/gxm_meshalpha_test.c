@@ -1,5 +1,6 @@
 /* gxm.c's mesh draws that read or keep the frame's alpha (gxm_meshalpha_broken.sh builds and runs it), through the live path: a flat quad over the
  * whole screen, with what sceGxmDraw is asked for run on one pixel and compared with the GS's.
+ * An alpha test that fails whole with ZB_ONLY draws depth and neither colour nor alpha.
  * An environment pass with ALPHA 0x58 (Cs * Ad + Cd) adds its map by the alpha its base left, and a mask drawn before it is kept where it reads. */
 #include <math.h>
 #include <stdio.h>
@@ -20,7 +21,7 @@ static uint8_t sStream[STREAM] __attribute__((aligned(16)));
 static size_t sStreamSize;
 
 /* The pixel: its colour (red), alpha and stencil, and the texel alpha of each texture there. */
-static struct { float colour, alpha; unsigned stencil; } sPixel;
+static struct { float colour, alpha; unsigned stencil, depths; } sPixel;
 static float sTexelAlpha;
 
 static float stored(float x) { return floorf(gxm_minf(gxm_maxf(x, 0.0f), 1.0f) * 255.0f + 0.5f) / 255.0f; }
@@ -51,7 +52,7 @@ static void mesh_fragment(const Draw *d, int half, uint32_t stencil, unsigned re
     const uint8_t mask = half == 1 && d->failRgbOnly ? d->mask & (uint8_t)~SCE_GXM_COLOR_MASK_A : d->mask;
     CHECK(d->blend == 0 || d->blend == 1 || d->blend == 3 || d->blend == 7, "blend %u", d->blend);
     const float cd = sPixel.colour, out = d->blend == 0 ? cs : d->blend == 1 ? cs * as + cd * (1.0f - as) : d->blend == 3 ? cs + cd : cs * ad + cd;
-    if (mask != SCE_GXM_COLOR_MASK_A) sPixel.colour = stored(out);
+    if (mask & SCE_GXM_COLOR_MASK_R) sPixel.colour = stored(out);
     if (mask & SCE_GXM_COLOR_MASK_A) sPixel.alpha = stored(as);
 }
 
@@ -61,6 +62,7 @@ static int seen_draw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmInde
     const GxmStateValues *s = &sState.want;
     const unsigned ref = (s->raster & GXM_RASTER_REF) >> 8;
     if (s->fp == sSeedFp || (s->raster & GXM_RASTER_PROGRAM) == (uint32_t)SCE_GXM_FRAGMENT_PROGRAM_DISABLED) {
+        if (s->stream[0] == sMeshVertices[QUAD]) sPixel.depths += (s->raster & GXM_RASTER_DEPTH_WRITE) == (uint32_t)SCE_GXM_DEPTH_WRITE_ENABLED;
         if (s->fp != sSeedFp || sPixel.alpha == 1.0f) stencil_op(s->stencil, ref);
         return 0;
     }
@@ -124,7 +126,7 @@ static void end(float colour, float alpha)
 {
     *(P4PktTarget *)chunk(P4PKT_TARGET_END, sizeof(P4PktTarget)) = (P4PktTarget){P4PKT_NONE, 0};
     chunk(P4PKT_PRESENT, sizeof(P4PktPresent));
-    sPixel.colour = colour, sPixel.alpha = alpha, sPixel.stencil = 0;
+    sPixel.colour = colour, sPixel.alpha = alpha, sPixel.stencil = 0, sPixel.depths = 0;
     static uint32_t flip;
     p3gxm_live_frame(sStream, sStreamSize, flip++);
 }
@@ -194,6 +196,20 @@ static void black(uint32_t cutout)
     CHECK(drawn(MESH, 7, SCE_GXM_COLOR_MASK_ALL) == NULL, "a black pass that reads the frame's alpha");
 }
 
+/* ATST NEVER with AFAIL ZB_ONLY, then the same with a map to add: the depth, and of the colours the map's alone. */
+static void depth_alone(uint32_t envAlpha)
+{
+    begin(0);
+    mesh(0xff808080u, 0x2001u, 1, 1, envAlpha);
+    sTexelAlpha = 1.0f;
+    end(0.25f, 0.5f);
+    CHECK(drawn(MESH, 0, SCE_GXM_COLOR_MASK_NONE) != NULL, "a mesh of depth alone that writes more");
+    const float map = envAlpha == 0 ? 0.0f : 128.0f * 255.0f * 0.00197001174f * 0.5f / 128.0f;
+    CHECK(sPixel.depths == 1, "a mesh of depth alone: %u writes of it with no fragment program", sPixel.depths);
+    CHECK(fabsf(sPixel.colour - stored(0.25f + map)) < 1.5f / 255.0f, "a mesh of depth alone: colour %.1f", sPixel.colour * 255.0f);
+    CHECK(envAlpha != 0 || sPixel.alpha == 0.5f, "a mesh of depth alone: alpha %.1f", sPixel.alpha * 255.0f);
+}
+
 int main(void)
 {
     p3gxm_live_open(0, 0, 0);
@@ -203,6 +219,8 @@ int main(void)
         environment(0x58u, alpha);
         environment(0x68u, alpha);
     }
+    depth_alone(0);
+    depth_alone(0x68u);
     black(0);
     black(1);
     puts("gxm mesh alpha: ok");

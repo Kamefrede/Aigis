@@ -15,6 +15,9 @@ variants=(
   "the box it reads forgotten@        if (reads_dest_alpha(p)) reach_box(p);@"
   "a black pass drawn after a whole shadow@(black && shadow_holds_alpha(&base, &m->state))@0"
   "a cutout shadow's black pass left out@.mode == ALPHA_TEST_OFF;@.mode != 99;"
+  "depth alone drawn with its colour@if (test.onePass == ONE_PASS_DEPTH_ONLY) d->mask = SCE_GXM_COLOR_MASK_NONE;@"
+  "depth alone shaded@        if (d->onePass == ONE_PASS_DEPTH_ONLY) {@        if (0) {"
+  "a map lost after depth alone@if (base->onePass == ONE_PASS_DEPTH_ONLY) p->mask@if (0) p->mask"
   "a black pass read by the frame's alpha@if (envAddsByFrame && black) {@if (0) {"
 )
 check() {

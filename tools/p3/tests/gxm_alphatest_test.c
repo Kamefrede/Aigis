@@ -9,6 +9,7 @@
 #define NOTEQUAL 7u
 #define KEEP 0u
 #define FB_ONLY 1u
+#define ZB_ONLY 2u
 #define RGB_ONLY 3u
 
 static uint32_t test1(uint32_t atst, uint32_t ref, uint32_t afail)
@@ -89,11 +90,23 @@ int main(void)
     for (uint32_t atst = 0; atst < 8u; atst++)
         for (uint32_t afail = 0; afail < 4u; afail++)
             for (uint32_t ref = 0; ref < 256u; ref += 85u) {
-                const int drawn = atst == 1u || (atst == 0u && afail == FB_ONLY) || ((atst == GEQUAL || atst == GREATER || (atst == NOTEQUAL && ref == 0u)) && afail != 2u);
+                const int drawn = atst == 1u || (atst == 0u && afail == FB_ONLY) || ((atst == GEQUAL || atst == GREATER || (atst == NOTEQUAL && ref == 0u)) && afail != ZB_ONLY) ||
+                                  (afail == ZB_ONLY && (atst == 0u || ((atst == GEQUAL || atst == GREATER) && ref > 128u)));
                 t = gxm_alpha_test(test1(atst, ref, afail), 1, -1.0f, 1.0f);
                 assert(t.notDrawn == !drawn && (drawn || t.mode == ALPHA_TEST_OFF));
                 assert(!gxm_alpha_test(test1(atst, ref, afail) & ~1u, 1, -1.0f, 1.0f).notDrawn);
             }
+
+    /* ZB_ONLY: a failing fragment writes its depth alone. A draw that fails whole is depth alone, one that cannot fail has no test, and one that
+     * writes no depth keeps what KEEP keeps. */
+    t = gxm_alpha_test(test1(0, 0, ZB_ONLY), 1, -1.0f, 1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_DEPTH_ONLY && !t.noDepthWrite && !t.notDrawn);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, ZB_ONLY), 1, 0.0f, doubled(0x3f));
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_DEPTH_ONLY && !t.noDepthWrite);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, ZB_ONLY), 1, doubled(0x40), 1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL && !t.notDrawn);
+    t = gxm_alpha_test(test1(GEQUAL, 0x40, ZB_ONLY), 0, 0.0f, 1.0f);
+    assert(t.mode == ALPHA_TEST_DISCARD && !t.notDrawn);
 
     /* ATST NEVER with FB_ONLY: no test, no Z. */
     t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f, 1.0f);
