@@ -1,4 +1,4 @@
-# A player's start (tools/p3vita/hw-suite/finish-session.sh first-start and second-start): boot, Start through the opening movie, the title's first menu, out. `measure` only stamps the
+# A player's start (tools/p3vita/pack-shaders.sh): boot, Start through the opening movie, the title's first menu, out. `measure` only stamps the
 # menu's time in the log (`p4diag: window restarted t=<seconds since the start>`).
 wait title=5 timeout=3000
 spam start every=40 until title=8 timeout=4000

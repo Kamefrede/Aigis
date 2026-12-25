@@ -7,7 +7,7 @@
  * resident; "churn" sends the whole capture every frame and rewinds the asset numbers first, so every frame replaces, and frees, the
  * assets of the frame before while that frame may still be on the GPU (design-pipeline test 2). Later words NAME=VALUE are set in the
  * environment first (the Vita has none), for the back half's switches. fusion.txt names captures in that folder (words) and runs the fusion
- * probe on each (p3gxm_fusion_probe), logging to fusion.log, whose last line starts "fusion probe:" (tools/p3vita/fusion-probe/). */
+ * probe on each (p3gxm_fusion_probe), logging to fusion.log, whose last line starts "fusion probe:". */
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 

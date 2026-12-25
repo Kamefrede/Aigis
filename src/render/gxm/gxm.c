@@ -565,7 +565,7 @@ static const char *fragment_source(unsigned v)
  *   1 FUSE_RAW    the stamp's float alpha: exact when the blend reads the converted byte, which the stamp's output conversion also made;
  *   2 FUSE_ROUND  floor(a * 255 + 0.5) / 255: exact when the blend reads the float and the stamp's conversion rounds to nearest;
  *   3 FUSE_FLOOR  floor(a * 255) / 255: exact when the blend reads the float and the stamp's conversion truncates.
- * tools/p3vita/fusion-probe/ tells which holds on a Vita: p3gxm_fusion_probe draws captures each way and compares the surfaces.
+ * The replay app's fusion.txt tells which holds on a Vita: p3gxm_fusion_probe draws captures each way and compares the surfaces.
  * FUSE_RAW is the default: it is exact under the first rule, and under the others it differs from two draws only by the stamp's alpha
  * rounding to a byte, at most one level of alpha. That keeps date94's Morning Star frame (flip 1370) within 33.3 ms on the GPU. */
 #ifndef P3GXM_FUSE
@@ -7939,7 +7939,7 @@ int p3gxm_replay(const uint8_t *data, size_t size, const char *source)
     return 0;
 }
 
-/* The fusion probe (tools/p3vita/fusion-probe/): the frame drawn FRAMES times with each pair as two draws, then with each fused mode
+/* The fusion probe (the replay app's fusion.txt): the frame drawn FRAMES times with each pair as two draws, then with each fused mode
  * (P3GXM_FUSE), every surface word compared with the unfused frame's; a second unfused frame is the control, and its GPU time the
  * unfused one (the first run pays the programs' first use). Captures after the first replace the one before, as the live path's frames
  * do. Returns the modes whose frame equals the unfused one (bit 1 << mode), -1 when the stream holds nothing or the control differs. */

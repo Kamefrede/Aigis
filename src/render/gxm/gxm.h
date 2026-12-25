@@ -28,7 +28,7 @@ enum {
     P3GXM_BENCH_PROGRAMS = 8, /* one fragment program for every draw, against as many changes of it as recorded, and one at every draw */
 };
 int p3gxm_bench(const uint8_t *data, size_t size, const char *source, const unsigned *stops, unsigned stopCount, unsigned asks);
-/* The fusion probe (tools/p3vita/fusion-probe/): draws one flip's stream with each stamp and layer pair as two draws and fused in each
+/* The fusion probe (the replay app's fusion.txt): draws one flip's stream with each stamp and layer pair as two draws and fused in each
  * P3GXM_FUSE mode, and compares the surfaces word for word; one "fusion SOURCE:" line. Call once per stream, in one process. Returns the
  * modes whose surface equals the unfused one (bit 1 << mode: 1 raw, 2 round, 3 floor), -1 when the stream held nothing or the unfused
  * frame drawn twice differed. */
