@@ -1,0 +1,39 @@
+# The COMMAND menu and its pages in a field scene, then back to the title (pictures.route).
+include w5_camp_open.route
+sleep 60
+shot camp
+include w5_camp_root_to.route N=0
+sleep 120
+shot camp-skill
+include camp_root.route
+include w5_camp_root_to.route N=1
+sleep 120
+shot camp-item
+include camp_root.route
+include w5_camp_root_to.route N=2
+sleep 120
+shot camp-persona
+include camp_root.route
+include w5_camp_root_to.route N=3
+sleep 120
+shot camp-equip
+include camp_root.route
+include w5_camp_root_to.route N=4
+sleep 120
+shot camp-status
+include camp_root.route
+include w5_camp_root_to.route N=6
+wait tw=H_CampSystemMenuDraw:0:3 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
+sleep 60
+shot camp-system
+include w5_sys_to.route N=4
+wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
+sleep 60
+shot camp-config
+press circle
+include w5_sys_to.route N=5
+wait choice_ready timeout=600
+include choice_to.route N=0
+press cross
+wait title=5 or title=8 timeout=3000
+spam start every=40 until title=8 timeout=4000

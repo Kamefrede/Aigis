@@ -1,0 +1,77 @@
+# From the Tartarus Entrance of 4/20 to the tutorial floor, its first fight with one Agi and one Bufu of the hero, and the result screen (pictures.route).
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+sleep 90
+shot floor
+teleport hit 3402 nudge=up post=3
+spam cross every=30 until control timeout=3000
+measure                                                  # the start blur is made of the frames before it
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+sleep 10
+shot battle-start-10
+sleep 10
+shot battle-start-20
+sleep 15
+shot battle-start-35
+talk idle=60 until battle=command timeout=3000
+talk idle=60 nomenu until wheel_ready timeout=3000
+sleep 60
+shot wheel
+foehp 30000
+partyhp 999
+nav down until wheel=1 timeout=900
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300
+sleep 40
+shot skills
+nav down until skill=1 timeout=900
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+sleep 40
+shot target
+press cross
+sleep 60
+shot agi-60
+sleep 30
+shot agi-90
+sleep 30
+shot agi-120
+sleep 30
+shot agi-150
+foehp 30000
+partyhp 999
+talk idle=60 until battle=command or task="battle result" timeout=3000
+goto result if task="battle result"                       # the party felled the last foe before a second turn
+talk idle=60 nomenu until wheel_ready timeout=3000
+foehp 30000
+partyhp 999
+nav down until wheel=1 timeout=900
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300
+nav down until skill=19 timeout=900
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+press cross
+sleep 60
+shot bufu-60
+sleep 30
+shot bufu-90
+sleep 30
+shot bufu-120
+foehp 1
+sleep 30
+shot bufu-150
+talk idle=60 until task="battle result" timeout=3000     # Attack, until the last foe falls
+label result
+sleep 60
+shot result-60
+sleep 60
+shot result-120
+exit 0

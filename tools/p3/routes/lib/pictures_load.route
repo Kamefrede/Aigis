@@ -1,0 +1,23 @@
+# From "press any button" to control in a save. The first time (counter 7 is 0): the second save of the list, with pictures of the title and the load screen. Then: the first save.
+wait title=8 title_ready stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+goto first if ctr7>=1
+sleep 60
+shot title
+label first
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+goto second if ctr7>=1
+sleep 60
+shot title-load
+label second
+press cross
+sleep 150
+goto third if ctr7>=1
+shot load
+inc 7
+press down
+sleep 30
+label third
+spam cross every=60 until control timeout=6000

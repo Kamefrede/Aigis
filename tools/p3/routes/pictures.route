@@ -1,0 +1,11 @@
+# The still moments that are compared between the original and the port (tools/p3vita/pcsx2): the title, the load screen, the lounge, the COMMAND menu's pages, the
+# Tartarus Entrance, the tutorial floor and its first fight. The card's first save is the entrance of 4/20 with Bufu as the hero's third skill, the second
+# is any save in the 1F Lounge (tools/p3vita/pcsx2/card.py makes the card).
+include lib/pictures_title.route
+sleep 90
+shot lounge
+include lib/pictures_menus.route
+include lib/pictures_load.route
+sleep 90
+shot entrance
+include lib/pictures_battle.route

@@ -1,0 +1,4 @@
+# The first and second menu of the title, the load screen (pictures.route).
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include pictures_load.route
