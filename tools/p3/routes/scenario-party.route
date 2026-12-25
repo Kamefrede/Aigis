@@ -1,0 +1,169 @@
+# Scenario `party` (tools/p3vita/scenario.sh, save tartarus-entrance-4-20, P4PC_PARTY_CONTROL=1): the tutorial floor's first fight with the player commanding Yukari (2) and Junpei (5).
+# Yukari: Tactics and Persona refused, a skill (SP), an item of the shared bag, an attack. Junpei: Analyze (L1) and back, an attack, a skill (HP), Wait. DEBUG-ASSISTED: the foe is kept
+# standing until both are done, the party's HP is set to 40 at the first wheel (so that a heal is of use). `dump before` and `dump after` write the RAM with P4PC_DUMP_RAM=<prefix>.
+# With P4PC_PARTY_CONTROL=0 nobody but the protagonist gets the wheel: after his sixth turn the route logs so and ends with exit 7.
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+teleport hit 3402 nudge=up post=3
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+measure
+zero 0
+zero 1
+zero 2
+zero 3
+label next
+talk idle=60 nomenu until wheel_ready or nobattle timeout=6000
+goto over if nobattle
+wait wheel_ready stable=3 timeout=1500
+foehp 3000
+goto begun if ctr3>=1
+inc 3
+partyhp 40
+dump before
+label begun
+goto finish if ctr1>=3 ctr2>=3
+goto yukari if turn=2
+goto junpei if turn=5
+goto off if ctr0>=6
+inc 0
+goto attack
+
+label yukari
+inc 1
+goto yukari3 if ctr1>=3
+goto yukari2 if ctr1>=2
+shot party-01-yukari-wheel
+sleep 3
+nav down until wheel=3 timeout=600
+press cross
+sleep 12
+shot party-02-tactics-refused
+sleep 90
+nav down until wheel=4 timeout=600
+press cross
+sleep 12
+shot party-03-persona-refused
+sleep 90
+nav down until wheel=1 timeout=900
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300
+shot party-04-yukari-skills
+sleep 3
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+shot party-05-yukari-skill-target
+sleep 3
+press cross
+wait !battle=target !battle=command stable=2 timeout=900
+sleep 60
+shot party-06-yukari-skill
+talk idle=60 nomenu until wheel_ready or nobattle timeout=6000
+assert bsp2<48
+log yukari paid SP
+goto next
+label yukari2
+nav down until wheel=2 timeout=900
+press cross
+wait bstate=2 ui_ready stable=3 timeout=300
+shot party-07-yukari-items
+sleep 3
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+shot party-08-yukari-item-target
+sleep 3
+press cross
+wait !battle=target !battle=command stable=2 timeout=900
+sleep 60
+shot party-09-yukari-item
+talk idle=60 nomenu until wheel_ready or nobattle timeout=6000
+dump after
+goto next
+label yukari3
+nav down until wheel=0 timeout=900
+goto attack
+
+label junpei
+inc 2
+goto junpei3 if ctr2>=3
+goto junpei2 if ctr2>=2
+shot party-10-junpei-wheel
+sleep 3
+press l1
+sleep 40
+shot party-11-junpei-analyze
+sleep 3
+press circle
+wait wheel_ready stable=3 timeout=600
+nav down until wheel=0 timeout=900
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+shot party-12-junpei-attack-target
+sleep 3
+press cross
+wait !battle=target !battle=command stable=2 timeout=900
+sleep 45
+shot party-13-junpei-attack
+goto next
+label junpei2
+nav down until wheel=1 timeout=900
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300
+shot party-14-junpei-skills
+sleep 3
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+press cross
+wait !battle=target !battle=command stable=2 timeout=900
+sleep 60
+shot party-15-junpei-skill
+goto next
+label junpei3
+nav down until wheel=6 timeout=900
+shot party-16-junpei-wait
+sleep 3
+press cross
+wait !battle=command stable=2 timeout=900
+sleep 20
+shot party-17-junpei-waited
+goto next
+
+label attack
+nav down until wheel=0 timeout=900
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+press cross
+wait !battle=target !battle=command stable=2 timeout=900
+goto next
+
+label finish
+log party both members acted
+foehp 1
+nav down until wheel=0 timeout=900
+press cross
+wait battle=target timeout=400
+wait ui_ready stable=3 timeout=300
+press cross
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+shot party-18-after
+exit 0
+label off
+log party nobody but the protagonist had the wheel
+shot party-off
+exit 7
+label over
+log party the fight ended too soon
+exit 3

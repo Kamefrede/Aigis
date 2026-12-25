@@ -148,6 +148,7 @@ the run's `heartbeat.log` is copied beside its `orpheus.log`.
 | `dorm` | `dorm-4-18-evening` | the 1F Lounge, 4/18 Evening, the hero walking |
 | `tartarus` | `tartarus-entrance-4-20` | the tutorial floor, Thebel 2F |
 | `battle` | `tartarus-entrance-4-20` | the tutorial floor's first fight, start to end |
+| `party` | `tartarus-entrance-4-20` | PARTY CONTROL (`P4PC_PARTY_CONTROL=1`): Yukari and Junpei commanded in the tutorial fight |
 | `sheet` | `dorm-4-7-evening` | the 1F Lounge, 4/7 Evening, and the sign-in sheet's menu (the smoke route's flip 21429 checkpoint, #63) |
 | `rooftop` | `dorm-4-7-evening` | the first fight, two Cowardly Maya on the roof in the 4/9 Dark Hour, start to end; its `maya` shot is the smoke route's flip 45994 checkpoint (#63) |
 | `town` | `dorm-4-21-evening` | Paulownia Mall, 4/21 Evening, the hero walking |

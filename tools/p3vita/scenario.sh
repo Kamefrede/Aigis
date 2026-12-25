@@ -42,6 +42,7 @@ scenarios=(
     "dorm|dorm-4-18-evening|the 1F lounge of the dorm, 4/18 Evening (field)"
     "tartarus|tartarus-entrance-4-20|the tutorial floor, Thebel 2F, 4/20 Dark Hour (Tartarus)"
     "battle|tartarus-entrance-4-20|the tutorial floor's first fight, start to end (battle)"
+    "party|tartarus-entrance-4-20|PARTY CONTROL: Yukari and Junpei commanded in the tutorial fight (docs/platform/settings.md)|P4PC_PARTY_CONTROL=1"
     "sheet|dorm-4-7-evening|the 1F lounge of the dorm, 4/7 Evening, and the sign-in sheet's menu (the flip 21429 checkpoint, #63)"
     "rooftop|dorm-4-7-evening|the first fight, two Cowardly Maya on the roof, 4/9 Dark Hour, start to end (the flip 45994 checkpoint, #63)"
     "town|dorm-4-21-evening|Paulownia Mall, 4/21 Evening, through the dorm's door and the Town Map (town)"
