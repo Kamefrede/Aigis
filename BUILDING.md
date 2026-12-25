@@ -41,15 +41,15 @@ export VITASDK=/usr/local/vitasdk PATH="/usr/local/vitasdk/bin:$PATH"
 cache=~/.cache/p3vita
 source tools/p3vita/options.sh
 vita_options "$(tools/p3vita/build-ffmpeg.sh)"
-tools/p3vita/build.sh ../build-vita "${options[@]}"
+tools/p3vita/build.sh "$cache/build-vita" "${options[@]}"
 ```
 
-The result is `../build-vita/p3pc.vpk`. The [install guide](packaging/vita/INSTALL.md) says how to put it on a console.
+The result is `~/.cache/p3vita/build-vita/p3pc.vpk`. The [install guide](packaging/vita/INSTALL.md) says how to put it on a console.
 
 - `build-ffmpeg.sh` downloads and builds the movie decoders once. The build itself downloads SceShaccCgExt once.
-- `build.sh` needs a build folder outside the clone. After the first time, `tools/p3vita/build.sh ../build-vita` is enough.
+- `build.sh` needs a build folder outside the clone. After the first time, `tools/p3vita/build.sh "$cache/build-vita"` is enough.
 - `build.sh` works in a user namespace, so that all clones share one cache. Where the system forbids that, run
-  `cmake -S . -B ../build-vita -G Ninja "${options[@]}"` and `ninja -C ../build-vita`.
+  `cmake -S . -B "$cache/build-vita" -G Ninja "${options[@]}"` and `ninja -C "$cache/build-vita"`.
 - `tools/p3vita/release.sh` makes the package for players from a clean commit. It adds the compiled shaders, so it needs a disc image and
   Vita3K. Its first lines explain it.
 
@@ -69,11 +69,11 @@ In bash, in the folder of the clone:
 cache=~/.cache/p3vita
 source tools/p3vita/options.sh
 linux_options
-tools/p3vita/build.sh ../build-linux "${options[@]}"
-P4PC_ISO=/path/to/disc.iso ../build-linux/p3pc
+tools/p3vita/build.sh "$cache/build-linux" "${options[@]}"
+P4PC_ISO=/path/to/disc.iso "$cache/build-linux"/p3pc
 ```
 
-[Input scripts](docs/input-scripts.md) says how to run the tests.
+[Input scripts](docs/input-scripts.md) says how to run the tests. They look for both builds in these folders.
 
 ## Windows
 
