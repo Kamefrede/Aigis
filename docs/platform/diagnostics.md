@@ -115,6 +115,9 @@ On the desktop (Windows, Linux, macOS) the in-game **Config** has a **SUPPORT** 
 "Saved", **OPEN REPORT FOLDER** shows the folder in your file manager, and **DISMISS CRASH NOTICE** hides the mark until the next crash. Saving a report also clears the notice. Attach the zip to a new issue and say what
 you were doing. Esc / F1 (or Select + Start) open Config from the field or the title ([settings](settings.md#in-game-settings)). Only a player run has the row: a test or a gate does not.
 
+On the Vita, **Config > SUPPORT** has **SAVE CRASH REPORT**, **INCLUDE MY SAVES** and **REPORT FOLDER**. The zip goes to `ux0:data/Orpheus/Persona3FES/crash-reports/`, and the player attaches it where they downloaded the game. There is
+no NEW mark or LAST RUN: closing the game from the home screen ends it as a crash does. The `psp2core` dump the system leaves in `ux0:data/` after a crash is not in the zip.
+
 The zip holds:
 
 - `report.txt`: when it was made, the release version and build id, and the facts from the log's header, so nobody has to open a log: the operating system, the CPU, the graphics card, its driver and the GL version, the
@@ -273,5 +276,5 @@ names the file; without it nothing is counted.
 ## Tests
 
 Orpheus has no test directory of its own (Izanagi's, for Persona 4, are in its repository). The log, the frame statistics and the header are exercised by every remote run (`P4PC_DIAG=1`: the `p4diag:` header, a `perf` line
-per ten seconds, the clean-exit line). The SUPPORT page is driven by `tools/p3/routes/cfg-support.route` (a crash report zip is written to the run's profile folder, the toggles change, nothing connects); the zip code
-(`p4report`) and the update logic (`p4update`) have Izanagi's unit tests, which Orpheus does not run.
+per ten seconds, the clean-exit line). The SUPPORT page is driven by `tools/p3/routes/cfg-support.route` (a crash report zip is written to the run's profile folder, the toggles change, nothing connects), and the Vita's by `cfg-vita.route`; the zip code
+(`p4report`, which `tools/p3/tests/config_rows_test.sh` writes two reports with) and the update logic (`p4update`) have Izanagi's unit tests, which Orpheus does not run.

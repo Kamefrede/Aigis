@@ -105,6 +105,11 @@ to the retail label colours; the help line the small font): nothing is bundled a
 | CONTROLS | a list: two keyboard keys and one pad button for each of the 16 PS2 buttons, and RESET ALL BINDINGS | live |
 | SUPPORT | a list: LAST RUN, SAVE CRASH REPORT, INCLUDE MY SAVES, REPORT FOLDER, OPEN REPORT FOLDER, DISMISS CRASH NOTICE, and, only while `updates.check` is on, UPDATES / OPEN RELEASE PAGE / CHECK FOR UPDATES NOW, then the CHECK FOR UPDATES toggle; the root row reads NEW when a report is waiting or a release exists | - |
 
+**On the Vita** two of these rows follow the retail ones: VOLUME, and SUPPORT with SAVE CRASH REPORT, INCLUDE MY SAVES and REPORT FOLDER. The console has one screen, one renderer and no keyboard, file dialog or browser, so the
+other rows would do nothing there. The port is locked at 30 frames a second: a `video.framerate` in the Vita's `orpheus.ini` is ignored, and only a test's `P4PC_FRAMERATE` turns the 60 Hz mode on. No text there names the PC
+project: a report goes to where the player downloaded the game. `tools/p3/tests/config_rows_test.sh` checks the rows, the texts, the saved volume and the report's zip as the Vita and as the desktop, on the build machine, and
+`tools/p3/routes/cfg-vita.route` takes the pictures.
+
 There is no Movie fit row: `video.movie_fit` (`P4PC_MOVIE_FIT`) is still read, but nothing in Persona 3 acts on it ([video presentation](video_presentation.md#settings)), so a row would offer a choice that changes nothing.
 
 A row whose environment variable is set (`P4PC_FULLSCREEN`, `P4PC_RESOLUTION`, ...) cannot change anything and says so in its help line: the environment wins over the file. Values are written to `orpheus.ini` with
