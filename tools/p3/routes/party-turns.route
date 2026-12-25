@@ -1,18 +1,24 @@
 # PARTY CONTROL past the first fight (P4PC_PARTY_CONTROL=1): The Answer's party (save gf-18286-SaveG0-3-31, Yukari 2 and Junpei 5 commanded) against P4PC_TEST_ENCOUNTER.
-# DEBUG-ASSISTED: the party is kept at 999 HP and the foes at $FOEHP. ROUTE_PARAMS="DO=..." says what a member does on each turn:
+# DEBUG-ASSISTED: the party is kept at $PARTYHP HP and the foes at $FOEHP. ROUTE_PARAMS="DO=..." says what a member does on each turn ($HERO: what the protagonist does, attack or wait):
 #   DO=look     the wheel, then the target cursor (shots), then an attack. With 0x1b4 (Erebus) the shots show whether the boss camera is behind the member.
-#   DO=skill    the skill $SKILL, else the first that can be paid. With a foe weak to the skill: One More, and the All-Out prompt when every foe is down (declined, then accepted).
-#   DO=escape   Escape, cancelled, then Escape again (the wheel must still offer it), accepted. Needs an encounter that can be escaped.
+#   DO=item     the item $ITEM of the shared bag, Wait on the next turn, the item again. `dump` writes the RAM before and after each item with P4PC_DUMP_RAM=<prefix>. PARTYHP=100 leaves room for a heal.
+#   DO=skill    Yukari's skill $SKILL (Garudyne), then $SKILL2 (Magarudyne), Junpei waits. Against 0x2c7 (two foes weak to wind, 1700 HP): One More, then the All-Out prompt, declined, then accepted.
+#   DO=escape   Escape, cancelled, then Escape again (the wheel must still offer it), accepted: that member alone leaves. Then the protagonist wins. Needs an encounter that can be escaped (0x273).
 # Exits: 0 done, 3 no fight, 4 stuck, 5 the fight ended first.
 default DO look
-default SKILL 10
+default SKILL 12
+default SKILL2 15
+default ITEM 4001
 default FOEHP 30000
+default PARTYHP 999
+default HERO attack
 default TURNS 4
 include lib/encounter_to_abyss.route
 hold up 6
 zero 0
 zero 1
 zero 2
+zero 3
 label find
 goto touch if enemy
 goto nofight if ctr0>=10
@@ -32,10 +38,13 @@ talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=60
 goto over if nobattle
 goto allout if battle=allout
 wait wheel_ready stable=3 timeout=1500 else=stuck
-partyhp 999
+partyhp $PARTYHP
 foehp $FOEHP
 goto done if ctr1>=$TURNS
+goto done if ctr2>=2
 goto member if turn=2 or turn=5
+goto alone if ctr3>=2
+goto $HERO
 label attack
 include lib/bt_attack.route
 include lib/bt_first.route
@@ -53,14 +62,45 @@ shot turns-target
 sleep 3
 include lib/bt_first.route
 goto next
+label wait
+nav down until wheel=6 timeout=900 else=fail
+press cross
+wait !battle=command stable=2 timeout=900 else=fail
+log party waited
+goto next
+label item
+goto use if ctr1>=3
+goto wait if ctr1>=2
+label use
+dump before
+sleep 3
+include lib/bt_item.route
+shot turns-item-target
+sleep 3
+include lib/bt_first.route
+sleep 60
+shot turns-item
+talk idle=60 nomenu until battle=command or nobattle timeout=6000 else=stuck
+dump after
+sleep 3
+log party the item was used
+goto next
 label skill
+goto wait if turn=5
+goto skill2 if ctr3>=1
+inc 3
 nav down until wheel=1 timeout=900 else=fail
 press cross
 wait bstate=1 ui_ready stable=3 timeout=300 else=fail
-nav down until skill=$SKILL timeout=300 else=payable
+nav down until skill=$SKILL timeout=300 else=fail
 goto chosen
-label payable
-nav down until skillok timeout=300 else=fail
+label skill2
+shot turns-second-skill
+sleep 3
+nav down until wheel=1 timeout=900 else=fail
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300 else=fail
+nav down until skill=$SKILL2 timeout=300 else=fail
 label chosen
 press cross
 wait battle=target timeout=400 else=fail
@@ -100,10 +140,24 @@ wait !battle=command stable=2 timeout=900 else=fail
 log party escape chosen a second time
 sleep 120
 press cross
-sleep 120
-shot turns-escaped
+sleep 60
+shot turns-escaping
 sleep 3
-goto done
+inc 3
+goto next
+label alone
+log party the protagonist is alone
+shot turns-alone
+sleep 3
+foehp 1
+include lib/bt_attack.route
+include lib/bt_first.route
+talk idle=60 nomenu until battle=command or nobattle timeout=6000 else=stuck
+goto alone if battle=command
+spam cross every=30 until control timeout=8000 else=stuck
+shot turns-field
+sleep 3
+exit 0
 label fail
 log party could not do $DO
 include lib/bt_backout.route
