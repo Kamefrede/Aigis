@@ -36,7 +36,7 @@ target_link_options(p3pc PRIVATE "-Wl,--wrap=_free_vita_newlib")
 target_link_options(p3pc PRIVATE "-Wl,--wrap=_sbrk_r" "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc" "-Wl,--wrap=free")
 set(_p4_vita_bin "${VITASDK}/bin")
 set(_p4_vita_out "${CMAKE_BINARY_DIR}/vita")
-# The Vita's loader applies R_ARM_JUMP24 as a plain `b<cond>`, so a conditional `bl` carrying one loses its link (docs/p3/bug-classes.md class 31). The game code is
+# The Vita's loader applies R_ARM_JUMP24 as a plain `b<cond>`, so a conditional `bl` carrying one loses its link (docs/bug-classes.md class 31). The game code is
 # Thumb-2 (vita-flags.cmake), which has none; the linked ELF is checked, so a library or a later object that brings one back fails the build.
 # The eboot is made from a copy without debug information, which names the paths of the build and takes 10 MB. p3pc keeps it, for the crash dumps: both have the same addresses.
 # The copy is also named p3pc, as vita-elf-create names the module after its file.

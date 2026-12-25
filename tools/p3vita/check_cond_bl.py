@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails when an ARM object, archive or linked ELF holds a conditional `bl` with an R_ARM_JUMP24 relocation (docs/p3/bug-classes.md class 31).
+"""Fails when an ARM object, archive or linked ELF holds a conditional `bl` with an R_ARM_JUMP24 relocation (docs/bug-classes.md class 31).
 
 The Vita's loader applies R_ARM_JUMP24 as a plain `b<cond>`: the link is dropped and the callee returns to a stale lr.
 

@@ -3,7 +3,7 @@
 #
 # Two compilers share these options (cmake/vita-port.cmake): clang builds the game code, VitaSDK's GCC the platform layer. A target that GCC compiles sets P4_VITA_GCC, and the
 # clang-only options below are left out of its compile lines. -mthumb: in ARM mode clang predicates calls (`blne f`), which the assembler must relocate with
-# R_ARM_JUMP24 and the Vita's loader applies as a plain `b<cond>` (docs/p3/bug-classes.md class 31); Thumb-2 calls are R_ARM_THM_CALL, as in the GCC-built layer.
+# R_ARM_JUMP24 and the Vita's loader applies as a plain `b<cond>` (docs/bug-classes.md class 31); Thumb-2 calls are R_ARM_THM_CALL, as in the GCC-built layer.
 # -fsigned-char: MIPS's char is signed and the decomp is written for that; VitaSDK's GCC already makes char signed.
 set(P4_VITA_CLANG_TARGET --target=armv7a-none-eabihf -mthumb -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard "--sysroot=${VITASDK}/arm-vita-eabi"
   "-isystem${VITASDK}/arm-vita-eabi/include" -D__vita__=1 -fno-math-errno)
