@@ -956,13 +956,23 @@ class Capture:
                 rest.tris, rest.indices, rest.vertices, rest.parts = base.parts[1].tris, base.parts[1].indices, base.parts[1].vertices, None
                 base.parts[0].dual, p.parts = p.blend, [rest]
             self.draws.append(p)
-        if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and (env_alpha & 0xFF) == 0x68 and env_fix == 0x80:
+        if effects == 2 and env_tex != NONE and slot_of(env_tex) >= 0 and ((env_alpha & 0xFF) == 0x68 and env_fix == 0x80 or env_alpha & 0xFF == 0x58 and not (base.black and shadow_holds_alpha(base, s))):
             p = extra_pass(base, "env")
-            p.blend = 3
+            p.blend = 3 if env_alpha & 0xFF == 0x68 else 7
             p.recorded_blend = p.blend
             p.mesh_switches = base.mesh_switches & ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG_ADDED) | MV_ENV
             p.extra_alpha, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
+            if p.blend == 7 and base.black:
+                p.blend = p.recorded_blend = 0
+                p.mask_all, p.mask_alpha = False, True
+            if p.blend == 7:
+                p.box = mesh_reach(g, bones, clip, self.targets.get(target, (WIDTH, HEIGHT)), material_index)
             self.draws.append(p)
+
+
+def shadow_holds_alpha(d, s):
+    """gxm.c shadow_holds_alpha: a black pass over this shadow's triangles changes nothing DATE reads."""
+    return d.date and not s.zWrite and s.materialColour >> 24 < 255 and alpha_test_main(s.test1, 0, d.alpha_min)[0] == 0
 
 
 def extra_pass(base, what):
@@ -2362,7 +2372,7 @@ def alpha_reads(cap):
             a[0], a[1], a[2], a[3] = (0, 0, 0, 0), {}, [], []
         if d.date and d.seen == []:
             continue
-        if d.date or (d.kind != MESH and d.blend in (5, 6, 7, 12) and not d.after_stamp):
+        if d.date or (d.box is not None and d.blend in (5, 6, 7, 12) and not d.after_stamp):
             if d.date:
                 b = before_run.setdefault(d.target, [a[0], dict(a[1]), list(a[2]), list(a[3])])
                 box = d.box if d.alpha_stain is None else overlap(d.box, d.alpha_stain)
@@ -2474,7 +2484,7 @@ def dual_joins(base, p):
 
 def adds_in_any_order(d):
     """indices.h gxm_adds_in_any_order, for the environment pass."""
-    return d.extra == "env" and not d.depthWrite and d.extra_alpha >= 1.0
+    return d.extra == "env" and d.recorded_blend == 3 and not d.depthWrite and d.extra_alpha >= 1.0
 
 
 def flat_shadow(d):

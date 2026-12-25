@@ -1,0 +1,210 @@
+/* gxm.c's mesh draws that read or keep the frame's alpha (gxm_meshalpha_broken.sh builds and runs it), through the live path: a flat quad over the
+ * whole screen, with what sceGxmDraw is asked for run on one pixel and compared with the GS's.
+ * An environment pass with ALPHA 0x58 (Cs * Ad + Cd) adds its map by the alpha its base left, and a mask drawn before it is kept where it reads. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <psp2/gxm.h>
+static int seen_draw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmIndexFormat format, const void *indices, unsigned count);
+#define sceGxmDraw seen_draw
+#include "../../../src/render/gxm/gxm.c"
+#undef sceGxmDraw
+
+uint32_t p4pc_flip_count(void) { return 0; }
+uint64_t p4_os_now_ns(void) { return 0; }
+
+#define CHECK(ok, ...) do { if (!(ok)) { printf(__VA_ARGS__); putchar('\n'); exit(1); } } while (0)
+enum { STREAM = 65536, QUAD = 1, TEXTURES = 2 }; /* assets: the presented frame, the quad, then a texture for each alpha */
+static uint8_t sStream[STREAM] __attribute__((aligned(16)));
+static size_t sStreamSize;
+
+/* The pixel: its colour (red), alpha and stencil, and the texel alpha of each texture there. */
+static struct { float colour, alpha; unsigned stencil; } sPixel;
+static float sTexelAlpha;
+
+static float stored(float x) { return floorf(gxm_minf(gxm_maxf(x, 0.0f), 1.0f) * 255.0f + 0.5f) / 255.0f; }
+
+static int stencil_passes(uint32_t stencil, unsigned ref)
+{
+    const uint32_t func = stencil & 0x0e000000u;
+    return func == (uint32_t)SCE_GXM_STENCIL_FUNC_ALWAYS || (func == (uint32_t)SCE_GXM_STENCIL_FUNC_EQUAL && sPixel.stencil == ref);
+}
+
+static void stencil_op(uint32_t stencil, unsigned ref)
+{
+    const uint32_t op = stencil >> 6 & 7u;
+    if (op == (uint32_t)SCE_GXM_STENCIL_OP_ZERO) sPixel.stencil = 0;
+    else if (op == (uint32_t)SCE_GXM_STENCIL_OP_REPLACE) sPixel.stencil = ref;
+    else CHECK(op == (uint32_t)SCE_GXM_STENCIL_OP_KEEP, "stencil op %u", (unsigned)op);
+}
+
+/* One fragment of the mesh draw d by its program `half`, white texels, black or lit by the vertex colour. */
+static void mesh_fragment(const Draw *d, int half, uint32_t stencil, unsigned ref)
+{
+    if (!stencil_passes(stencil, ref)) return;
+    const float cs = d->u[36], as = (d->u[59] > 0.0f ? 1.0f : sTexelAlpha) * d->u[39], ad = sPixel.alpha;
+    const unsigned test = d->variant[half] >> FP_TEST_SHIFT;
+    if (test == TEST_KEEP_PASSING && as < d->alphaThreshold) return;
+    if (test == TEST_KEEP_FAILING && as > nextafterf(d->alphaThreshold, -INFINITY)) return;
+    stencil_op(stencil, ref);
+    const uint8_t mask = half == 1 && d->failRgbOnly ? d->mask & (uint8_t)~SCE_GXM_COLOR_MASK_A : d->mask;
+    CHECK(d->blend == 0 || d->blend == 1 || d->blend == 3 || d->blend == 7, "blend %u", d->blend);
+    const float cd = sPixel.colour, out = d->blend == 0 ? cs : d->blend == 1 ? cs * as + cd * (1.0f - as) : d->blend == 3 ? cs + cd : cs * ad + cd;
+    if (mask != SCE_GXM_COLOR_MASK_A) sPixel.colour = stored(out);
+    if (mask & SCE_GXM_COLOR_MASK_A) sPixel.alpha = stored(as);
+}
+
+static int seen_draw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmIndexFormat format, const void *indices, unsigned count)
+{
+    (void)c, (void)primitive, (void)format, (void)indices, (void)count;
+    const GxmStateValues *s = &sState.want;
+    const unsigned ref = (s->raster & GXM_RASTER_REF) >> 8;
+    if (s->fp == sSeedFp || (s->raster & GXM_RASTER_PROGRAM) == (uint32_t)SCE_GXM_FRAGMENT_PROGRAM_DISABLED) {
+        if (s->fp != sSeedFp || sPixel.alpha == 1.0f) stencil_op(s->stencil, ref);
+        return 0;
+    }
+    /* Draws alike in all of these ask for the same pixels, so the first will do. */
+    for (unsigned i = 0; i < sDrawCount; i++) {
+        const Draw *d = &sDraws[i];
+        if (d->kind != MESH || s->stream[0] != d->vertices || memcmp(sState.have.u, d->u, sizeof d->u) != 0) continue;
+        if (memcmp(&sState.texture[sTexUnit], &d->texture, sizeof d->texture) != 0 || (s->fp != d->fp[0] && s->fp != d->fp[1])) continue;
+        mesh_fragment(d, s->fp != d->fp[0], s->stencil, ref);
+        return 0;
+    }
+    CHECK(s->stream[0] != sMeshVertices[QUAD], "a mesh drawn as none of the frame's");
+    return 0;
+}
+
+static void *chunk(uint32_t tag, size_t size)
+{
+    CHECK(sStreamSize + sizeof(P4PktChunk) + size <= STREAM, "stream full");
+    *(P4PktChunk *)(sStream + sStreamSize) = (P4PktChunk){tag, (uint32_t)size};
+    void *body = memset(sStream + sStreamSize + sizeof(P4PktChunk), 0, size);
+    sStreamSize += sizeof(P4PktChunk) + size;
+    return body;
+}
+
+/* 16 x 8 white texels by a palette, whose alphas the renderer knows: the left half of alpha `left`, the right half of `right` (GS, 0x80 is 1). */
+static void texture(uint8_t left, uint8_t right)
+{
+    P4PktRaster *r = chunk(P4PKT_RASTER, sizeof *r + 128 + 1024);
+    *r = (P4PktRaster){.guest = 0x20000u + left * 256u + right, .width = 16, .height = 8, .depth = 8, .stride = 16, .type = 4, .format = 0x25, .pixelBytes = 128,
+                       .paletteBytes = 1024};
+    uint8_t *t = (uint8_t *)(r + 1);
+    for (int i = 0; i < 128; i++) t[i] = i % 16 >= 8;
+    for (int i = 0; i < 256; i++) memcpy(t + 128 + i * 4, (const uint8_t[4]){255, 255, 255, i == 0 ? left : right}, 4);
+}
+
+static void begin(int first)
+{
+    static uint32_t flip;
+    sStreamSize = 0;
+    *(P4PktFile *)chunk(P4PKT_FILE, sizeof(P4PktFile)) = (P4PktFile){P4PKT_MAGIC, P4PKT_VERSION, flip++, 640, 448};
+    *(P4PktFrameBegin *)chunk(P4PKT_FRAME_BEGIN, sizeof(P4PktFrameBegin)) = (P4PktFrameBegin){.alpha1 = 0x44u};
+    if (first) {
+        *(P4PktRaster *)chunk(P4PKT_RASTER, sizeof(P4PktRaster)) =
+            (P4PktRaster){.guest = 0x100, .width = 640, .height = 448, .depth = 32, .stride = 2560, .type = 2, .format = 5};
+        P4PktGeometry *g = chunk(P4PKT_GEOMETRY, sizeof *g + 4 * 20 + 2 * 8);
+        *g = (P4PktGeometry){.vertexCount = 4, .triangleCount = 2, .materialCount = 1, .positionBytes = 48, .uvBytes = 32, .triangleBytes = 16};
+        float *f = (float *)(g + 1);
+        for (int k = 0; k < 4; k++) f[k * 3] = k & 1 ? 11.0f : -11.0f, f[k * 3 + 1] = k & 2 ? 11.0f : -11.0f, f[k * 3 + 2] = 10.0f;
+        for (int k = 0; k < 4; k++) f[12 + k * 2] = (float)(k & 1), f[13 + k * 2] = (float)(k >> 1);
+        memcpy(f + 20, (const uint16_t[8]){0, 1, 2, 0, 2, 1, 3, 0}, 16);
+        texture(128, 128);
+        texture(0, 128);
+    }
+    *(P4PktTarget *)chunk(P4PKT_TARGET_BEGIN, sizeof(P4PktTarget)) = (P4PktTarget){P4PKT_NONE, 0};
+    P4PktCamera *c = chunk(P4PKT_CAMERA, sizeof *c);
+    *c = (P4PktCamera){.projection = 1, .viewWindow = {1.0f, 1.0f}, .nearPlane = 1.0f, .farPlane = 100.0f, .fogPlane = 50.0f};
+    c->frameLtm[0] = c->frameLtm[5] = c->frameLtm[10] = 1.0f;
+}
+
+static void end(float colour, float alpha)
+{
+    *(P4PktTarget *)chunk(P4PKT_TARGET_END, sizeof(P4PktTarget)) = (P4PktTarget){P4PKT_NONE, 0};
+    chunk(P4PKT_PRESENT, sizeof(P4PktPresent));
+    sPixel.colour = colour, sPixel.alpha = alpha, sPixel.stencil = 0;
+    static uint32_t flip;
+    p3gxm_live_frame(sStream, sStreamSize, flip++);
+}
+
+/* The quad in a material colour and GS state; envAlpha: an environment pass by that ALPHA, its map white. */
+static void mesh(uint32_t colour, uint32_t test1, int zWrite, uint32_t cutout, uint32_t envAlpha)
+{
+    if (envAlpha != 0) {
+        P4PktMaterial *m = chunk(P4PKT_MATERIAL, sizeof *m);
+        *m = (P4PktMaterial){.colour = colour, .surface = {1, 1, 1}, .effects = 2, .uv = {{1, 0}, {0, 1}, {0, 0}}, .dualTexture = P4PKT_NONE,
+                             .envTexture = TEXTURES, .envCoefficient = 0.5f, .envAlpha = envAlpha, .envFix = envAlpha == 0x68u ? 0x80u : 0u};
+    }
+    P4PktDrawMesh *d = chunk(P4PKT_DRAW_MESH, sizeof *d);
+    *d = (P4PktDrawMesh){.state = {.zTest = 1, .zWrite = (uint8_t)zWrite, .cull = 1, .vertexAlpha = 1, .date = test1 >> 14 & 1u, .alpha1 = 0x44u, .test1 = test1,
+                                   .texture = TEXTURES + cutout, .filter = 2, .addressU = 1, .addressV = 1, .materialColour = colour},
+                         .geometry = QUAD, .indexCount = 6};
+    d->world[0] = d->world[5] = d->world[10] = 1.0f;
+}
+
+/* Alpha alone, over the whole screen. */
+static void mask(void)
+{
+    P4PktDrawIm *im = chunk(P4PKT_DRAW_IM2D, sizeof *im + 4 * 64);
+    *im = (P4PktDrawIm){.state = {.zTest = 1, .cull = 1, .vertexAlpha = 1, .alpha1 = 0x44u, .test1 = 0x1001u, .frameMask = 0x00ffffffu, .texture = P4PKT_NONE,
+                                  .materialColour = 0xffffffffu},
+                        .primitive = 5, .vertexCount = 4, .vertexSize = 64};
+    for (int k = 0; k < 4; k++)
+        memcpy((float *)(im + 1) + k * 16, (const float[12]){(k & 1) * 640.0f, (k >> 1) * 448.0f, 65535.0f, 0, 0, 0, 1, 0, 255, 255, 255, 255}, 48);
+}
+
+static const Draw *drawn(uint8_t kind, uint8_t blend, uint8_t mask)
+{
+    for (unsigned i = 0; i < sDrawCount; i++)
+        if (sDraws[i].kind == kind && sDraws[i].blend == blend && sDraws[i].mask == mask && !wholly_unseen(&sDraws[i])) return &sDraws[i];
+    return NULL;
+}
+
+/* A grey model of material alpha `alpha` with its map added by the alpha it left: base, then env x 0.5 x Ad. */
+static void environment(uint32_t envAlpha, uint32_t alpha)
+{
+    begin(0);
+    mask();
+    mesh(alpha << 24 | 0x808080u, 0x1003u, 1, 0, envAlpha);
+    sTexelAlpha = 1.0f;
+    end(0.25f, 1.0f);
+    const float a = (float)alpha / 255.0f, base = stored(128.0f / 255.0f * a + 0.25f * (1.0f - a));
+    const float map = 128.0f * 255.0f * 0.00197001174f * 0.5f / 128.0f, want = stored(base + map * (envAlpha == 0x58u ? a : 1.0f));
+    CHECK(fabsf(sPixel.colour - want) < 1.5f / 255.0f, "ALPHA 0x%x over alpha %u: %.1f, the GS %.1f", (unsigned)envAlpha, (unsigned)alpha,
+          sPixel.colour * 255.0f, want * 255.0f);
+    const Draw *before = drawn(IM2D, 0, SCE_GXM_COLOR_MASK_A);
+    CHECK(before != NULL && before->alphaAlone, "no mask");
+    CHECK((before->alphaReads != 0) == (envAlpha == 0x58u), "ALPHA 0x%x: the mask is drawn over %u boxes", (unsigned)envAlpha, (unsigned)before->alphaReads);
+    const Draw *env = drawn(MESH, 7, SCE_GXM_COLOR_MASK_ALL);
+    if (envAlpha == 0x58u) CHECK(env != NULL && env->box[0] == 0 && env->box[1] == 0 && env->box[2] == WIDTH && env->box[3] == HEIGHT, "not the box it reads");
+}
+
+/* The passes of a black material: none is drawn after a shadow no fragment of which fails its test; one that can fail leaves its alpha to the pass. */
+static void black(uint32_t cutout)
+{
+    begin(0);
+    mesh(0x50000000u, 0xc01bu, 0, cutout, 0x58u);
+    mesh(0x50000000u, 0xc01bu, 0, 0, 0);
+    sTexelAlpha = cutout ? 0.0f : 1.0f;
+    end(0.5f, 1.0f);
+    const Draw *pass = drawn(MESH, 0, SCE_GXM_COLOR_MASK_A);
+    CHECK((pass != NULL) == (cutout != 0), "cutout %u: %s pass", (unsigned)cutout, pass ? "a black" : "no black");
+    CHECK(drawn(MESH, 7, SCE_GXM_COLOR_MASK_ALL) == NULL, "a black pass that reads the frame's alpha");
+}
+
+int main(void)
+{
+    p3gxm_live_open(0, 0, 0);
+    begin(1);
+    end(0, 0);
+    for (uint32_t alpha = 32; alpha < 256; alpha += 37) {
+        environment(0x58u, alpha);
+        environment(0x68u, alpha);
+    }
+    black(0);
+    black(1);
+    puts("gxm mesh alpha: ok");
+    return 0;
+}

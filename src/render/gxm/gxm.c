@@ -2470,6 +2470,36 @@ static const GxmFogBend *fog_bend(const Draw *d, const Geometry *g, Bucket *b)
     return b->fogBend.read == triangles ? &b->fogBend : NULL;
 }
 
+/* A box that holds every fragment of a draw: a mesh's from its bucket's bounds. */
+static void reach_box(Draw *d)
+{
+    if (d->kind == CLEAR) {
+        full_box(d);
+    } else if (d->kind != MESH) {
+        im_box(d);
+    } else if (d->weights != 0) {
+        mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
+    } else {
+        const float *b = sMeshBucketBox[d->geometry][d->bucket];
+        float least[4], most[4];
+        gxm_box_ends(b, b + 3, d->bones, d->u, least, most);
+        clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
+    }
+}
+
+/* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before). */
+static int reads_dest_alpha(const Draw *d)
+{
+    return (d->blend == 5 || d->blend == 6 || d->blend == 7 || d->blend == 12) && !d->afterStamp;
+}
+
+/* A shadow whose every fragment passes its alpha test leaves its whole mesh at an alpha under GS bit 7, by its own write or where DATE stopped it.
+ * A pass over the same triangles that adds black and writes such an alpha too changes nothing DATE reads. */
+static int shadow_holds_alpha(const Draw *shadow, const P4PktState *s)
+{
+    return shadow->date && !s->zWrite && s->materialColour >> 24 < 255u && gxm_alpha_test(s->test1, 0, shadow->alphaMin, 1.0f).mode == ALPHA_TEST_OFF;
+}
+
 /* 1 when the draw (and its RpMatFX passes) is added, -1 when it has no pixel to draw, 0 when it cannot be drawn. */
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
@@ -2590,6 +2620,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         target_size(d->pass, &width, &height);
         if (d->box[0] == 0 || d->box[1] == 0 || d->box[2] >= width || d->box[3] >= height) sTargetEdgeClear[sPassSlot[d->pass]] = 0;
     }
+    if (reads_dest_alpha(d) && !d->date) reach_box(d);
     if (mat == NULL) {
         if (split) split_solid(d, &m->state, alpha);
         return 1;
@@ -2629,17 +2660,25 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->u[58] = 1.0f;
         if (second == &base && !p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
     }
-    if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u) {
+    /* ALPHA 0x68 with FIX 0x80 adds the map as it is; 0x58, of a material that keeps its gloss in the frame's alpha, adds it times that alpha. */
+    const int envAdds = (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u, envAddsByFrame = (mat->envAlpha & 0xffu) == 0x58u;
+    const int black = (colour & 0xffffffu) == 0;
+    if (mat->effects == 2u && asset_slot(mat->envTexture) >= 0 && (envAdds || (envAddsByFrame && !(black && shadow_holds_alpha(&base, &m->state))))) {
         Draw *p = extra_pass(&base);
         p->texture = sampled(mat->envTexture, 2u, 1u, 1u, &untested);
-        p->blend = 3;
+        p->blend = envAdds ? 3 : 7;
         uint8_t rgba[4];
         memcpy(rgba, &colour, sizeof rgba);
         p4gl_env_vertex_color(rgba, m->state.texture != P4PKT_NONE, mat->envCoefficient, &p->u[36]);
         p->u[59] = 1.0f; /* a black pass draws too: it writes depth where the base's test failed */
         p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
         p->depthWrite = m->state.zWrite; /* the base's test may have left the base none */
-        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree || gxm_adds_in_any_order(p->depthWrite, untested));
+        if (envAddsByFrame && black) { /* it adds nothing: its alpha alone, which reads no other */
+            p->blend = 0;
+            p->mask = SCE_GXM_COLOR_MASK_A;
+        }
+        if (reads_dest_alpha(p)) reach_box(p);
+        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree || (envAdds && gxm_adds_in_any_order(p->depthWrite, untested)));
     }
     return 1;
 }
@@ -2717,12 +2756,6 @@ static int same_triangles(const Draw *a, const Draw *b)
         used[match] = 1;
     }
     return 1;
-}
-
-/* A draw blended by Ad, other than a stamp's layer (which reads the alpha its stamp wrote just before). */
-static int reads_dest_alpha(const Draw *d)
-{
-    return (d->blend == 5 || d->blend == 6 || d->blend == 7 || d->blend == 12) && !d->afterStamp;
 }
 
 /* The pair's layer when d follows a stamp with a support polygon; then d's own polygon when d is a stamp candidate. */
@@ -3150,7 +3183,6 @@ static void alpha_ahead(AlphaAhead *a, AlphaAhead *beforeRun, const Draw *d)
 {
     unsigned width, height;
     target_size(d->pass, &width, &height);
-    const uint16_t whole[4] = {0, 0, (uint16_t)width, (uint16_t)height};
     GxmCornerTriangle corner[2];
     const int triangles = corner_triangles(d, corner);
     int rewrites = d->kind == CLEAR && d->mask == SCE_GXM_COLOR_MASK_ALL;
@@ -3169,11 +3201,10 @@ static void alpha_ahead(AlphaAhead *a, AlphaAhead *beforeRun, const Draw *d)
         a->corners = 0;
         a->rects.count = 0;
     }
-    /* A DATE draw reads the alpha over its box where it is not known (its run's stencil seed), and so does an Im draw over its own when
-     * blended by Ad, other than a stamp's layer (im_box); a mesh draw blended by Ad wherever it lands. */
+    /* A DATE draw reads the alpha over its box where it is not known (its run's stencil seed), and so does a draw blended by Ad
+     * over its own, other than a stamp's layer (im_box, reach_box). */
     if (d->date && wholly_unseen(d)) return;
-    const int readsBox = d->date || (d->kind != MESH && reads_dest_alpha(d));
-    if (!readsBox && !reads_dest_alpha(d)) return;
+    if (!d->date && !reads_dest_alpha(d)) return;
     if (d->date) {
         if (!a->inRun) *beforeRun = *a;
         a->inRun = 1;
@@ -3185,7 +3216,7 @@ static void alpha_ahead(AlphaAhead *a, AlphaAhead *beforeRun, const Draw *d)
         }
         read_alpha(beforeRun, unknown);
     }
-    read_alpha(a, readsBox ? d->box : whole);
+    read_alpha(a, d->box);
 }
 
 /* drop_unseen for a list of sprites, each of one colour. */
@@ -3775,23 +3806,6 @@ static void cut_quad(Draw *d)
     d->indices = q->cut[n].indices;
     d->indexCount = (uint32_t)q->cut[n].indexCount;
     d->quadCut = 1;
-}
-
-/* A box that holds every fragment of a draw: a mesh's from its bucket's bounds. */
-static void reach_box(Draw *d)
-{
-    if (d->kind == CLEAR) {
-        full_box(d);
-    } else if (d->kind != MESH) {
-        im_box(d);
-    } else if (d->weights != 0) {
-        mesh_box(d, &sMeshBucketBones[d->geometry][d->bucket]);
-    } else {
-        const float *b = sMeshBucketBox[d->geometry][d->bucket];
-        float least[4], most[4];
-        gxm_box_ends(b, b + 3, d->bones, d->u, least, most);
-        clip_box(d, (const float[2]){least[0], most[0]}, (const float[2]){least[1], most[1]}, (const float[2]){least[2], most[2]});
-    }
 }
 
 /* The pixels the shader leaves the seed that pay for a second draw: 3.7 ns each against 0.06 ms (gpu-model.py). */
