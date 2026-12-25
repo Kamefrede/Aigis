@@ -14,7 +14,6 @@ path = [
   ".gitattributes",
   ".gitignore",
   "CMakeLists.txt",
-  "UPSTREAM.md",
   "ci/**",
   "cmake/host-cxx.cmake",
   "cmake/reproducible.cmake",

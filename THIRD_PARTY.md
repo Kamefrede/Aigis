@@ -1,8 +1,8 @@
 # Third-party components and licences
 
 Orpheus's own code is under the MIT licence ([LICENSE](LICENSE), [NOTICE](NOTICE)). Everything below keeps its own licence. Release builds
-link the libraries listed as "linked"; nothing else is shipped with the source tree. [third_party/README.md](third_party/README.md) says what the `third_party/`
-directory holds.
+link the libraries listed as "linked"; nothing else is shipped with the source tree. Comments in the source that say
+`third_party/README.md` mean this file.
 
 ## In this repository
 
@@ -15,10 +15,10 @@ directory holds.
 | newlib stdio and stdlib (University of California, Berkeley; AT&T), through the retail executable | translated in `src/platform/ee_printf.c`, `ee_scanf.c`, `ee_strtod.c`, `ee_dtoa.c`, `ee_decimal.c` | BSD (advertising clause rescinded) and the AT&T dtoa notice | [newlib-BSD.txt](third_party/licenses/newlib-BSD.txt) (verbatim from those file headers) |
 | dlmalloc (Doug Lea), through the retail newlib allocator | translated in `src/platform/ee_heap.c` | public domain | none required |
 | sky2hook (tge-was-taken) | parts of `src/render/p4gl_*.c`, each marked with a comment naming the sky2hook source file | reuse permitted by its author (no licence file in its repository; the permission is recorded) | [sky2hook-permission.txt](third_party/licenses/sky2hook-permission.txt) |
-| LodePNG | `third_party/lodepng/` | Zlib | [LodePNG-zlib.txt](third_party/licenses/LodePNG-zlib.txt) |
+| LodePNG, commit `95678a980e3f3d5633fa4a58a8d3e7b3854d64ee`, `.cpp` renamed `.c`, otherwise unchanged | `third_party/lodepng/` | Zlib | [LodePNG-zlib.txt](third_party/licenses/LodePNG-zlib.txt) |
 | PyInstaller 6.22.3 bootloader and run-time files; CPython (3.12 in the Windows tool, 3.13 in the Linux tool) and its standard library | inside the frozen `orpheus-mods` / `orpheus-mods.exe` of the Windows x64 and Linux x64 packages (made by `tools/p3/orpheus_mods/freeze.py`; not in the game, not in the repository) | PyInstaller: GPL-2.0-or-later **with the Bootloader Exception** (the bootloader and its run-time files may be embedded in a program distributed under any terms; run-time hooks Apache-2.0); CPython: PSF-2.0 (the same licence text for 3.12 and 3.13, with the notices of the bundled parts) | [PyInstaller-COPYING.txt](third_party/licenses/PyInstaller-COPYING.txt), [Python-3.12-LICENSE.txt](third_party/licenses/Python-3.12-LICENSE.txt) |
-| bc7enc (2022-07-03) | `third_party/bc7enc/bc7enc.c`, `bc7enc.h`: the BC7 encoder of texture pack conversion (`src/render/p4texconv.c`) | MIT option selected (MIT or public domain) | [bc7enc-MIT-or-Unlicense.txt](third_party/licenses/bc7enc-MIT-or-Unlicense.txt) |
-| bcdec 0.985 (BC7 only) | `third_party/bcdec/bcdec.h`, static-inline Golden CPU texture decoder; BC1-3 and BC7 by texture pack conversion (`src/render/p4texconv.c`) | MIT option selected | [bcdec-MIT.txt](third_party/licenses/bcdec-MIT.txt) |
+| bc7enc (2022-07-03), commit `f66c2e489b07138f2673a2fb3d27c1aa1d565c48`, unchanged | `third_party/bc7enc/bc7enc.c`, `bc7enc.h`: the BC7 encoder of texture pack conversion (`src/render/p4texconv.c`) | MIT option selected (MIT or public domain) | [bc7enc-MIT-or-Unlicense.txt](third_party/licenses/bc7enc-MIT-or-Unlicense.txt) |
+| bcdec 0.985 (BC7 only), commit `80859ed3b7afb1c527a2a99d70c61457bea72d0c`, BC7 endpoint array zero-initialized | `third_party/bcdec/bcdec.h`, static-inline Golden CPU texture decoder; BC1-3 and BC7 by texture pack conversion (`src/render/p4texconv.c`) | MIT option selected | [bcdec-MIT.txt](third_party/licenses/bcdec-MIT.txt) |
 | xxHash 0.8.3 (XXH3-64 only) | `third_party/xxhash/xxhash.h`, inlined by the texture replacement prototype (`src/render/p4gl_texreplace.c`) to compute PCSX2-compatible texture names | BSD-2-Clause | [xxHash-BSD-2-Clause.txt](third_party/licenses/xxHash-BSD-2-Clause.txt) |
 | recvx-decomp CRI headers (AshfordFamily) | in the decomp submodule, `include/cri/recvx-decomp-cri/` | MIT | [recvx-decomp-MIT.txt](third_party/licenses/recvx-decomp-MIT.txt) |
 | PSPSDK's debug font (Marcus R. Brown, James Forshaw, John Kelley), as VitaSDK's samples carry it (`debugScreenFont.c`) | compiled into the Vita build by `src/platform/vita/message_vita.c`, from the SDK's folder | BSD-3-Clause | [PSPSDK-BSD.txt](third_party/licenses/PSPSDK-BSD.txt) |

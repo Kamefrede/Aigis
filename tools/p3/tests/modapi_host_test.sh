@@ -5,9 +5,9 @@
 #   podman run --rm -v "$PWD":/s -w /s localhost/p4pc-ci sh tools/p3/tests/modapi_host_test.sh
 set -e
 out=${TMPDIR:-/tmp}/modapi_host_test
-DOC_PACKAGE=$(sed -n "s/^P4PC_MODS_PACKAGE='\(.*\)'$/\1/p" docs/p3/MODAPI.md)
-DOC_SHA256=$(sed -n "s/^P4PC_MODS_SHA256=\([0-9a-f]*\)$/\1/p" docs/p3/MODAPI.md)
-[ -n "$DOC_PACKAGE" ] && [ -n "$DOC_SHA256" ] || { echo "docs/p3/MODAPI.md: no runnable example"; exit 1; }
+# The example package of Orpheus's docs/p3/MODAPI.md, and its digest.
+DOC_PACKAGE='inline:orpheus-mod=0;id=example.demo;version=1;provider=orpheus.demo-damage;owns=damage.before_clamp;observes=trace'
+DOC_SHA256=c0ddc7930b2b103ce9009478551295907ae8f8c43d5dd60550a4e039b7969cb7
 export DOC_PACKAGE DOC_SHA256
 for m in -m64 -m32; do
   clang $m -std=gnu11 -Wall -Wextra -O1 -Iinclude -Isrc/platform/mod -include p4pc/compat.h -DP3MOD_TEST_PROVIDERS -o "$out" \
