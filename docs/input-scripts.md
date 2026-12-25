@@ -1,16 +1,17 @@
 # Input scripts
 
-An input script plays the game without a person. It presses a button when the game's own memory says that the game can take the press, so the
-same script works at any speed. All scene tests of the port use it. The scripts are called routes and are in `tools/p3/routes`. They hold no game data.
+An input script, or route, plays the game without a person. It presses a button when the game's own memory says that the game can take the press, so
+the same route works at any speed. The routes are in `tools/p3/routes`. To test a scene, start with [Scenes in one command](#scenes-in-one-command).
+This runs one route by hand on the [Linux build](../BUILDING.md#linux-for-the-tests):
 
 ```sh
 python3 tools/p3/routes/flatten.py tools/p3/routes/scenario-title.route /tmp/title.flat
-P4PC_INPUT_SCRIPT=/tmp/title.flat P4PC_TURBO=1 P4PC_ISO=/path/to/disc.iso build/p3pc
+P4PC_INPUT_SCRIPT=/tmp/title.flat P4PC_TURBO=1 P4PC_ISO=/path/to/disc.iso ~/.cache/p3vita/build-linux/p3pc
 ```
 
-The game reads one flat file. `flatten.py` resolves the `include` lines. The scripts under `tools/p3vita` call it themselves.
+The game reads one file, so `flatten.py` puts the included files into it. The scripts under `tools/p3vita` do this themselves.
 
-The game writes a line for each finished step:
+The game writes a line for most steps, with the line number of the flat file:
 
 ```
 [input_script] line 22 ok flip=4385 waited=3521: talk until field=f006_003 control
@@ -31,7 +32,8 @@ One step a line. `#` starts a comment. Times are in flips.
 | `press BTN [hold=N] [gap=N]` | Presses for 3 flips, then waits for 2 |
 | `hold BTN N`, `hold BTN until COND...` | Holds a button, or several as in `up+left` |
 | `spam BTN [every=N] [hold=N] until COND...` | Presses every 40 flips, and never while the condition holds |
-| `talk [idle=N] [hold=BTN] until COND...` | Presses Cross when a page or a choice waits for it, and every `idle` (90) flips otherwise. It takes the first choice |
+| `talk [idle=N] [hold=BTN] until COND...` | Presses Cross when a page or a choice waits for it, and every `idle` (90) flips otherwise. It takes the choice under the cursor |
+| `nav BTN until COND...` | Moves the cursor of a fight's menu. Presses only when the menu takes a press |
 | `sleep N` | Waits N flips |
 | `label NAME`, `goto NAME [if COND...]` | Jumps |
 | `inc K`, `zero K` | Counts in counter 0 to 7. The condition is `ctrK>=N` |
@@ -40,9 +42,10 @@ One step a line. `#` starts a comment. Times are in flips.
 | `measure` | Draws each frame from here on and starts a new performance window |
 | `exit [CODE]` | Leaves the game after a pending screenshot. Without it the game plays on |
 | `key NAME` | A keyboard key for the settings code only. Needs `P4PC_SETTINGS_TEST=1` |
-| `dump TAG` | Writes the game's memory to the prefix in `P4PC_DUMP_RAM` |
+| `dump TAG` | Writes the game's memory to `PREFIX_FLIP.bin`. `P4PC_DUMP_RAM` is the prefix, and the tag is only for the log |
 
-`or` between groups of conditions means that one whole group must hold. `else=LABEL` on a step with a timeout, or on `assert`, jumps instead of failing.
+`!COND` holds when the condition does not. `or` between groups of conditions means that one whole group must hold. A step with `until` takes `timeout=N` too.
+`else=LABEL` on `wait`, `assert` or a step with `until` jumps instead of failing.
 
 These steps change the game. Use them to reach a scene, not to prove that a player can:
 
@@ -50,12 +53,12 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 |---|---|
 | `teleport X Y Z` | Moves the party |
 | `teleport enemy [N] [maxgroup=G] [mingroup=G]` | Moves the party onto an enemy. Contact starts the fight |
-| `teleport hit ID` | Moves the party onto a hit box of the scene. In Tartarus, 3400 is the stairs up |
+| `teleport hit ID` | Moves the party onto a hit box of the scene (a hexadecimal number). In Tartarus, 3400 is the stairs up |
 | `teleport ap` | Moves the party onto the Access Point of the floor |
-| `foehp N`, `partyhp N` | Sets the hit points of all living enemies or party members in a fight |
+| `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 
-`teleport` takes `off=X,Z` (a distance from the target), `nudge=BTN`, `post=N` and `press=BTN`. The game moves the hero only while he walks, so the step
+`teleport` takes `off=X,Z` (a distance from the target), `nudge=BTN`, `post=N` and `press=BTN`. The game updates the hero only while he walks, so the step
 holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then faces that way.
 
 `press=BTN` is held for the same time. Some doors ask that he faces them. Others give a prompt for one flip only, so they need `post=0` or `press=cross`.
@@ -76,12 +79,12 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 | `prompt` | Cross would act: a door or a person is in reach |
 | `msg_open`, `msg_closed`, `msg_ready` | A message is open, is closed, or its page waits for a button |
 | `choice`, `nochoice`, `choice_ready`, `choice_cursor=N` | A choice is open, is not, takes input, or is on entry N |
-| `proc=NAME`, `proc_end=NAME`, `log=TEXT` | The game has written this line since the last `wait` ended |
+| `proc=NAME`, `proc_end=NAME`, `log=TEXT` | The game has written this line since the last `wait` or `until` ended |
 | `task=NAME`, `notask=NAME` | A task of the game runs, or does not. Put quotes around a name with a space |
-| `menu=townmap`, `slot=N`, `cursor=N` | The Town Map takes input, or its cursor is on this place |
+| `menu=townmap`, `slot=N`, `cursor=N` | The Town Map takes input, or its cursor is on this place (`slot`) or row (`cursor`) |
 | `title=N`, `title_ready`, `title_cursor=N` | The title: 5 opening movie, 8 "press any button", 17 first menu, 9 second menu |
 | `date=M/D`, `day=N`, `time=N` | The calendar. Day 0 is 4/5. Times: 1 early morning, 5 after school, 6 evening, 7 late night, 8 Dark Hour |
-| `flag=N[:V]`, `noflag=N` | A flag of the game |
+| `flag=N[:V]`, `noflag=N` | A flag of the game is set (or is V), or is not set |
 | `floor=N`, `access`, `hit=ID`, `nohit=ID` | The Tartarus floor, its Access Point, a hit box of the scene |
 | `enemy`, `enemy<N`, `enemy>N` | A living Shadow is on the floor, or one whose group is smaller or larger than N |
 | `flip=N`, `ms=N` | At least this flip, or this many milliseconds since the step began |
@@ -100,10 +103,11 @@ In a fight:
 | `atacID_N`, `tacticcur=N` | A member's tactic, or the cursor of the tactics list |
 
 In the field, `fhero<N`, `fsp<N`, `fhp<N`, `fpcID<N`, `fspcID<N` and `fdead` read the party in the same way, and `flv<N` the hero's level.
+`parseCond1` in `src/platform/pad/input_script.c` has the rest, such as `wheel=N`, `turn=ID` and `have=ITEM`.
 
-Two conditions read any word. Use them for menus, which have no condition of their own:
+For a menu without a condition of its own, read a word:
 
-- `tw=TASK:OFF[>OFF...]:VAL` reads the work area of a running task. Each `>` follows a pointer. `tw16=` and `tw8=` read smaller values. `:!VAL` means not equal.
+- `tw=TASK:OFF[>OFF...]:VAL` reads the work area of a running task. Each `>` follows a pointer. `tw16=` and `tw8=` read 16 and 8 bits. `:!VAL` means not equal.
 - `word=ADDR[>OFF...]:VALUE` reads a game address.
 
 ## Write a new route
@@ -111,12 +115,12 @@ Two conditions read any word. Use them for menus, which have no condition of the
 1. Copy a route that starts near your scene and end it with `exit 0`.
 2. Run with `P4PC_INPUT_STATE_LOG=1`. The log then has a line each time the state changes. `=2` adds the tasks, `=3` the enemies.
 3. Set `P4PC_SCENE_LOG=1` to list the hit boxes and persons of each scene, and `P4PC_TTY_FLIP=1` to put the flip on the game's own lines.
-4. Wait for a state, not for a time. Shops and the Velvet Room have no state words of their own, so there `press` and `sleep` must do.
+4. Wait for a state, not for a time. Shops and the Velvet Room have no condition of their own: use `tw=`, or `press` and `sleep`.
 
-Things that cost time before:
+Common mistakes:
 
 - A direction on the pad depends on the camera. A route that must face a door tries all four, with `else=`.
-- The battle wheel remembers its last command. Do not count from Attack.
+- The battle wheel remembers its last command. Use `nav` with `wheel=N`. Do not count from Attack.
 - Many questions start on No. Wait for `choice_ready`, move the cursor, wait for `choice_cursor=N`, then press Cross.
 - `talk` can answer a second question by itself. Use `wait choice_ready stable=3` between two questions.
 - A new scene needs a few flips of walking (`hold up 6`) before its hit boxes and persons are known.
@@ -140,7 +144,7 @@ Useful parts: `lib/load_slot1.route` boots and loads slot 1. `lib/load_slot1_ans
 game. `lib/fight.route` plays a fight with Attack. `lib/bt_policy.route` plays a harder one. `lib/to_evening.route` ends any free day in the lounge.
 `lib/choice_to.route N=` moves the cursor of a choice.
 
-The first lines of a route say which save it needs and where it ends.
+The first lines of most routes say which save they need and where they end.
 
 ## Test hooks
 
@@ -149,18 +153,14 @@ The first lines of a route say which save it needs and where it ends.
 | `P4PC_TEST_ENCOUNTER=N` | Each Shadow of a Tartarus or Abyss floor starts encounter N. Needs an input script. `encounter.route` plays it |
 | `P4PC_TEST_SKILLS=LIST` | Each action of the hero becomes the next skill of the list, such as `0x2c` or `0-0x1cf`. Needs an input script. `spells.route` plays it |
 | `P4PC_PARTY_CONTROL=1` | Turns on commands for the whole party |
-| `P4PC_AUTOPRESS_NEWGAME`, `P4PC_AUTOPRESS_LOAD` | Drive the title menu without a script |
 | `P4PC_MC_NO_CARD=1` | Starts without a memory card |
 | `P4PC_CAPTURE_FRAMES`, `P4PC_CAPTURE_PNG` | Take screenshots of the named flips |
 
 With `P4PC_TEST_SKILLS` no skill costs, kills or ails, and every other turn ends at once. The log has a line as each skill starts.
 
-The encounter numbers are in `GameIds/encountIds.h` of the decompilation. The Journey and The Answer agree up to 0x1ae. The numbers 0x1af to 0x1b4 need a save
-of The Answer. An encounter without enemies crashes the game when the floor is made.
+The bosses of the main game are in `decomp/include/GameIds/encountIds.h`. These bosses need a save of The Answer:
 
-The bosses of The Answer:
-
-| Number | Enemies | Arena |
+| Number | Boss | Arena |
 |---|---|---|
 | 0x1af | Metis | f230_002 |
 | 0x1b1, 0x1b2, 0x1b3 | Akihiko and Ken; Junpei and Koromaru; Yukari and Mitsuru | f239_001 |
@@ -183,9 +183,9 @@ tools/p3vita/scenario.sh dorm --vita     # the VPK in Vita3K
 tools/p3vita/scenario.sh dorm --record   # keep this run's screenshots as the reference
 ```
 
-- A run passes when the route reaches `exit 0`, no function without a body was called, and the game ended cleanly.
+- A run passes when the route reaches `measure` and `exit 0`, no function without a body was called (`TRAP` in the log), and the game ended cleanly.
 - The measured part runs without a frame limit, so its times are CPU costs. `P4PC_MEASURE_PACED=1` runs it at 30 Hz.
-- Some scenes start from a save named `gf-*`, which `make-saves.sh` does not make. Bring your own save of that date.
+- `make-saves.sh` does not make `entrance-1-31` and the saves named `gf-*`. Bring your own save of that date.
 - `P3VITA_LINUX_BUILD` and `P3VITA_VITA_BUILD` name the build folders. The head of the script lists the other variables.
 
 `tools/p3vita/run-vita-hw.sh OUT ROUTE [LINE...]` runs a route on a real Vita. Its head says what it needs.
