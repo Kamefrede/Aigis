@@ -7,12 +7,14 @@
 # SHA256SUMS.txt. It must be empty or absent, and is filled only when everything else has passed.
 #
 # Without STAGE all of them run, in this order. A failed or stopped one can be run again alone, then the ones after it:
-#   clone     a fresh clone of the commit, decomp included
+#   clone     a fresh clone of the commit, decomp included, of the RenderWare inputs at the commits BUILDING.md names, and of FFmpeg
 #   build     the VPK, without the caches and the ready-made builds; run again after a stop, it goes on where it was
 #   check     the VPK against check-vpk.py
 #   shaders   pack-shaders.sh: adds the compiled shaders (starts Vita3K twice), then checks the result
 #   collect   fills OUTDIR
 # Each works in $P3VITA_CACHE/release/<version>-<title ID>-<commit>, which can be deleted once the release is out.
+#
+# $P3VITA_CACHE has the clones p4decomp and izanagi (BUILDING.md) and ffmpeg/src (build-ffmpeg.sh).
 #
 # Environment: P3VITA_ISO (the retail ISO) and P3VITA_VITA3K_SEED, P3VITA_DISPLAY for the shaders stage (pack-shaders.sh); P3VITA_CACHE
 # (default ~/.cache/p3vita), VITASDK (default /usr/local/vitasdk).
@@ -67,6 +69,20 @@ check() { # VPK [--shaders]
         --sce-sys "$src/packaging/vita/sce_sys" "${@:2}" || die "$1 is not fit for release"
 }
 
+render_ware_input() { # FOLDER: its commit
+    local commit
+    commit="$(sed -n "s/^mkdir $1 .* archive \([0-9a-f]\{40\}\) .*/\1/p" "$src/BUILDING.md")"
+    [[ -n "$commit" ]] || die "BUILDING.md names no commit for $1"
+    echo "$commit"
+}
+
+clone_render_ware_input() { # CLONE FOLDER
+    local commit
+    commit="$(render_ware_input "$2")"
+    mkdir "$work/$2"
+    git -C "$P3VITA_CACHE/$1" archive "$commit" | tar -x -C "$work/$2"
+}
+
 stage_clone() {
     rm -rf "$work"
     mkdir -p "$work"
@@ -76,12 +92,18 @@ stage_clone() {
     git -C "$work/src.part" config submodule.decomp.url "$repo/decomp"
     git -C "$work/src.part" -c protocol.file.allow=always submodule update -q --init decomp
     mv "$work/src.part" "$src"
+    clone_render_ware_input p4decomp p4pin
+    clone_render_ware_input izanagi izroot
+    mkdir "$work/ffmpeg"
+    git clone -q --no-hardlinks "$P3VITA_CACHE/ffmpeg/src" "$work/ffmpeg/src"
 }
 
 tool_versions() {
     echo "Persona 3 FES for PS Vita $sfo_version, title ID $title_id"
     echo "commit $commit"
     git -C "$src" submodule status | awk '{ print "submodule " $2 " " $1 }'
+    echo "p4pin $(render_ware_input p4pin)"
+    echo "izroot $(render_ware_input izroot)"
     echo
     clang --version | head -n 1
     arm-vita-eabi-gcc --version | head -n 1
@@ -97,10 +119,10 @@ tool_versions() {
 }
 
 stage_build() {
-    local ffmpeg options cache="$P3VITA_CACHE"
+    local ffmpeg options cache="$work"
     need "$src" clone
     rm -f "$plain" "$packed"
-    ffmpeg="$("$src/tools/p3vita/build-ffmpeg.sh")"
+    ffmpeg="$(P3VITA_CACHE="$work" "$src/tools/p3vita/build-ffmpeg.sh")"
     source "$src/tools/p3vita/options.sh"
     vita_options "$ffmpeg"
     options+=(-DP4_VITA_RELEASE=ON -DP4_VITA_TITLE_ID="$title_id" -DP4_VITA_VERSION="$sfo_version")
