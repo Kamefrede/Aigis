@@ -530,6 +530,23 @@ static int32_t sector_triangles(const void *header, int32_t numVertices, const u
     return n;
 }
 
+/* A world sector's normals are RpVertexNormal: three signed bytes (128 is 1.0) and a pad byte. As an RpGeometry's: three floats each. Returns
+ * NULL on allocation failure; the result is a scratch buffer valid until the next call. */
+static const float *sector_normals(const int8_t *packed, size_t count)
+{
+    static float *scratch;
+    static size_t scratchCount;
+    if (count > scratchCount) {
+        float *grown = realloc(scratch, count * 3 * sizeof *scratch);
+        if (grown == NULL) return NULL;
+        scratch = grown;
+        scratchCount = count;
+    }
+    for (size_t i = 0; i < count; i++)
+        for (size_t axis = 0; axis < 3; axis++) scratch[3 * i + axis] = (float)packed[4 * i + axis] * (1.0f / 128.0f);
+    return scratch;
+}
+
 /* FNV-1a over the arrays and counts the GL cache keys an entry on besides the triangles (p4gl_atomic.c cache_lookup_or_build). */
 static uint64_t geometry_shape(const P4PktGeomSource *g)
 {
@@ -569,10 +586,18 @@ static uint32_t geometry_asset(const P4PktGeomSource *g)
         }
         triangles = built;
     }
-    size_t bytes[9] = {g->verts ? n * 12 : 0, g->normals ? n * 12 : 0, g->uv ? n * 8 : 0, g->uv2 ? n * 8 : 0, g->prelit ? n * 4 : 0,
+    const void *normals = g->normals;
+    if (g->sector && g->normals != NULL) {
+        normals = sector_normals(g->normals, n);
+        if (normals == NULL) {
+            asset_cost_stop();
+            return P4PKT_NONE;
+        }
+    }
+    size_t bytes[9] = {g->verts ? n * 12 : 0, normals ? n * 12 : 0, g->uv ? n * 8 : 0, g->uv2 ? n * 8 : 0, g->prelit ? n * 4 : 0,
                        triangles == NULL ? 0 : (size_t)numTriangles * 8,
                        skin ? (size_t)g->numBones * 64 : 0, skin ? n * 4 : 0, skin ? n * 16 : 0};
-    const void *src[9] = {g->verts, g->normals, g->uv, g->uv2, g->prelit, triangles, g->skinToBone, g->boneIndices, g->boneWeights};
+    const void *src[9] = {g->verts, normals, g->uv, g->uv2, g->prelit, triangles, g->skinToBone, g->boneIndices, g->boneWeights};
     uint8_t digest[32] = {0};
     size_t total = 0;
     for (int i = 0; i < 9; i++) total += bytes[i];
