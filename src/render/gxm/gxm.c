@@ -1719,10 +1719,17 @@ void p3gxm_movie_use(int picture, uint32_t flip)
     if (movie_trace() && picture >= 0) p3gxm_say("p3gxm: movie flip %u samples the picture copied on flip %u\n", (unsigned)flip, (unsigned)sPicture[picture].flip);
 }
 
+/* rwTEXTUREADDRESSBORDER (4) holds the edge: the portraits and menu sprites that ask for it span their whole texture, and a repeat puts the far edge's
+ * colour on the near one as a thin line. The PS2's driver refuses the mode. */
+static uint32_t address_bits(uint32_t address)
+{
+    return address == 4u ? 3u : address & 3u;
+}
+
 /* rwFILTERNEAREST 1, else linear; rwTEXTUREADDRESSWRAP 1, MIRROR 2, CLAMP 3; never 0. */
 static uint8_t sampler_key(uint32_t filterMode, uint32_t addressU, uint32_t addressV)
 {
-    return (uint8_t)(0x80u | (filterMode == 1u) << 4 | (addressU & 3u) << 2 | (addressV & 3u));
+    return (uint8_t)(0x80u | (filterMode == 1u) << 4 | address_bits(addressU) << 2 | address_bits(addressV));
 }
 
 static void set_sampler(SceGxmTexture *t, uint8_t key)
@@ -1775,13 +1782,6 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
         uploaded = 1;
         asset_used(slot);
         if (sAlphaMin[slot] >= 0) *alphaMin = (float)sAlphaMin[slot] / 255.0f;
-    }
-    if (addressU > 3u || addressV > 3u) {
-        static int toldBorder; /* once: the game asks for it on every glyph, some 2,000 rasters up to the rooftop */
-        if (!toldBorder) {
-            toldBorder = 1;
-            say("p3replay: border addressing drawn as repeat, first on raster asset %u (%u,%u)\n", (unsigned)asset, (unsigned)addressU, (unsigned)addressV);
-        }
     }
     if (!uploaded) set_sampler(&t, sampler);
     return t;
