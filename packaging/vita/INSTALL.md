@@ -1,12 +1,14 @@
-# Persona 3 FES on the PS Vita: install guide
+# Aigis: install guide
 
-The package holds no game data.
+Aigis is Persona 3 FES for the PS Vita. The package holds no game data.
 
 ## Requirements
 
 - A PS Vita or PS TV with homebrew (taiHEN) enabled, and the file manager VitaShell. Only the PCH-1000 was tested.
 - The plugin `kubridge.skprx`, from <https://github.com/bythos14/kubridge/releases>. Take the newest release.
-- A plain `.iso` image of your own USA disc of Persona 3 FES (SLUS-21621). Its size is 4,594,302,976 bytes.
+- A plain `.iso` image of your own USA disc of Persona 3 FES (SLUS-21621). Its size is 4,594,302,976 bytes. ImgBurn makes one on
+  Windows (**Create image file from disc**). On Linux: `dd if=/dev/sr0 of=p3fes.iso bs=2048 status=progress`.
+- The game's `.vpk`, from the [releases](https://github.com/Kamefrede/Aigis/releases).
 - About 5 GB free on the memory card.
 
 You do not need `libshacccg.suprx`.
@@ -96,6 +98,6 @@ Most screens say what to do. If one asks you to pick a disc image, copy the righ
 | The game's executable could not be read from the disc image | Copy the image again. |
 | Cannot write the game's executable | Free some space on the memory card. |
 | The shader compiler libshacccg.suprx is missing | The package is incomplete. Install the `.vpk` again. |
-| The graphics can't go on | Start again. If it comes back, report it with `orpheus.log` from the game's folder. |
+| The graphics can't go on | Start again. If it comes back, [report it](https://github.com/Kamefrede/Aigis/issues) with `orpheus.log` from the game's folder. |
 
 If the game closes at once with no screen, look at the end of `orpheus.log`.

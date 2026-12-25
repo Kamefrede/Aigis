@@ -1,6 +1,6 @@
-# Persona 3 FES for the PS Vita
+# Aigis
 
-An unofficial native port of Shin Megami Tensei: Persona 3 FES (USA, SLUS-21621) to the PS Vita. It runs the game's own code, compiled from a
+Aigis is an unofficial native port of Shin Megami Tensei: Persona 3 FES (USA, SLUS-21621) to the PS Vita. It runs the game's own code, compiled from a
 decompilation, with a renderer written for the Vita. It is not an emulator. It is a fork of [Orpheus](https://github.com/Raikaru/Orpheus), the PC port.
 
 ![The start page on the Vita](packaging/vita/sce_sys/livearea/contents/bg.png)
@@ -17,7 +17,8 @@ This repository and its packages hold no game data. You need your own USA disc. 
 ## Play
 
 You need a Vita with homebrew enabled, the kubridge system plugin, a plain `.iso` of your disc and about 5 GB on the memory card.
-The [install guide](packaging/vita/INSTALL.md) has the steps.
+Download the package from the [releases](https://github.com/Kamefrede/Aigis/releases) and follow the [install guide](packaging/vita/INSTALL.md).
+Report a problem in the [issues](https://github.com/Kamefrede/Aigis/issues).
 
 ## Known limits
 

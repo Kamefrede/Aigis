@@ -182,6 +182,14 @@ These show on every build whose pointers are not game addresses. The Vita is one
   which the loader applies correctly.
 - Check: `tools/p3vita/check_cond_bl.py`, in the build.
 
+### 32. A kernel call of the port that returns another value than the PS2
+
+- Shows as: a load that never finishes, after a late frame or a long read.
+- Cause: the PS2's thread calls return the thread id, and the game compares it. The port returned 0, so the sound library's handshake never ended and the loader's
+  thread did not run again.
+- Fix: return the PS2's value, success values included, in `src/platform/kernel_thread.c`. Do not change the game's comparison.
+- Check: `tools/p3/tests/adxm_vsync_host_test.sh`.
+
 ## Tracing a new crash
 
 1. Take the address from the log and find the function.

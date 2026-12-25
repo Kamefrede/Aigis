@@ -16,7 +16,7 @@ A Linux system. The builds were tested on Ubuntu 26.04 with these tools:
 ## Get the source
 
 ```sh
-git clone --recurse-submodules <this repository> p3vita
+git clone --recurse-submodules https://github.com/Kamefrede/Aigis.git
 ```
 
 The decompilation has no usable source for RenderWare, the game's graphics library. The build takes that from two more repositories. Use exactly
