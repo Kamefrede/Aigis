@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../p4gl_envcolor.h"
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
 #include "camera.h"
@@ -735,9 +736,9 @@ static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it 
  * and (w) the prelit scale: an unlit prelit colour drawn textured is a GS vertex colour, 0x80 is 1.0, so its byte b becomes
  * (b * 255 + 64) / 128, clamped, as p4gl_atomic.c uPrelitScale does; an untextured draw shows the byte as it is (the Shuffle Time pool),
  * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
- * the UV set (z: 1 the second) and the environment-map colour (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
+ * the UV set (z: 1 the second) and the environment-map pass (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
- * camera-space normal with a flat colour of half the effect's coefficient. */
+ * camera-space normal with a flat colour in u[9], the first pass's times the effect's coefficient (p4gl_envcolor.h). */
 /* The palette lives in vertex uniform buffer 0 (BUFFER[0]), copied per draw into the frame ring, sized for the largest index a vertex can
  * carry (U8): every RenderWare skin fits, where the default uniform block held 94 bones and dropped town's characters (99 to 142). */
 #define MAX_BONES 256
@@ -767,7 +768,7 @@ static const char *mesh_source(unsigned v)
     const char *env = flags & V_ENV ? "    if (u[14].w > 0.0f) {\n"
                                       "        float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
                                       "        oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
-                                      "        oCol = float4(u[14].www, 1.0f);\n"
+                                      "        oCol = u[9];\n"
                                       "    }\n"
                                     : "";
     snprintf(sMeshText[v], sizeof sMeshText[v],
@@ -826,7 +827,7 @@ static char sMeshProgramText[4096];
 static const char kEnvironmentOutputs[] =
     "    float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
     "    oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
-    "    oCol = float4(u[14].www, 1.0f);\n";
+    "    oCol = u[9];\n";
 
 static const char *mesh_program_source(unsigned s)
 {
@@ -2608,7 +2609,10 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         Draw *p = extra_pass(&base);
         p->texture = sampled(mat->envTexture, 2u, 1u, 1u, &untested);
         p->blend = 3;
-        p->u[59] = 0.5f * mat->envCoefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
+        uint8_t rgba[4];
+        memcpy(rgba, &colour, sizeof rgba);
+        p4gl_env_vertex_color(rgba, m->state.texture != P4PKT_NONE, mat->envCoefficient, &p->u[36]);
+        p->u[59] = 1.0f; /* a black pass draws too: it writes depth where the base's test failed */
         p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
         p->depthWrite = m->state.zWrite; /* the base's test may have left the base none */
         if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree || gxm_adds_in_any_order(p->depthWrite, untested));
