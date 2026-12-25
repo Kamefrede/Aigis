@@ -1,0 +1,10 @@
+# From "press any button" to control in the save of slot $N of the card (1 is the first of the list).
+wait title=8 title_ready stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+press cross
+include w5_mc_slot.route N=$N
+spam cross every=60 until control timeout=6000
+sleep 60

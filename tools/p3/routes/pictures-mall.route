@@ -1,0 +1,7 @@
+# Paulownia Mall by day and its shops, for the comparison with the original (tools/p3vita/pcsx2): the Town Map, the mall, the police station's lists.
+# The card's second save is a day off in the 1F Lounge (tools/p3vita/pcsx2/card.py makes the card).
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=2
+include lib/pictures_mall.route
+exit 0

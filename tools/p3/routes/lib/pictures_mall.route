@@ -1,0 +1,66 @@
+# From the 1F Lounge of a day off to Paulownia Mall by day: the Town Map, the mall, the police station's shop and the menu of the pharmacy (pictures-mall.route).
+teleport -2 3 889 nudge=up post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f007_009 control timeout=3000
+sleep 60
+shot street
+sleep 2
+teleport 1007 15 -317 nudge=right post=2
+spam cross every=40 until menu=townmap timeout=1500
+sleep 60
+shot town-map
+sleep 2
+spam down every=10 hold=1 until slot=1 timeout=300
+sleep 30
+shot town-map-mall
+sleep 2
+press cross
+wait field=f008_001 control timeout=3000
+sleep 90
+shot mall-day
+sleep 2
+teleport -590 3 -1181 nudge=up post=2
+spam cross every=40 until task=police_box timeout=1500
+wait task=fclShop timeout=1500
+sleep 100
+shot shop-clerk
+sleep 2
+talk idle=40 until msg_closed timeout=3000
+sleep 60
+shot shop-menu
+sleep 2
+press cross
+sleep 150
+shot shop-buy
+sleep 2
+press cross
+talk idle=40 until choice_ready timeout=800
+sleep 30
+shot shop-price
+sleep 2
+include choice_to.route N=1
+press cross
+sleep 100
+press circle
+sleep 120
+press right
+sleep 30
+press cross
+sleep 150
+shot shop-armor
+sleep 2
+press circle
+sleep 120
+press right
+sleep 30
+press cross
+sleep 150
+shot shop-sell
+sleep 2
+spam circle every=60 until control timeout=3000
+teleport 952 3 -995 nudge=left post=2
+spam cross every=40 until task=drugstore timeout=1500
+include shop_open.route
+shot drugstore-menu
+sleep 2

@@ -8,6 +8,8 @@ SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encoun
 P4PC_TEST_ENCOUNTER does. --fps limits the speed, default none. --poke writes a word at each game frame.
 --wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
 no other layout. The picture is still 640x448, to be shown 16:9.
+Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
+The conditions `proc=` and `log=` never hold here: PCSX2's log has none of the game's own lines. Use `task=`.
 
 How: a pnach patch replaces the game's scePadRead with a stub that counts a game frame and stands still until the player answers with
 the buttons. The player reads the game's words in PCSX2's shared memory through the port's own script player (engine.c), so nothing is
