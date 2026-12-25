@@ -1,0 +1,16 @@
+# lib/swing_enemy.route D=up|left|down|right: one swing at the nearest enemy, facing $D. `goto ^begun` when a battle starts, `goto ^find` when the floor has no enemy left; falls through after a miss.
+# A miss can meet a party member instead. A `talk` never leaves his menu ("Check status/equipment / Nothing"), so it is left as in tartarus-party-talk.route: the first entry, then Circle out of the status window.
+talk idle=60 until control or battle or choice timeout=3000 else=^nofight
+goto free if !choice
+wait choice_ready timeout=60 else=status
+press cross
+label status
+sleep 300
+spam circle every=40 until control or battle timeout=1500 else=^nofight
+label free
+goto ^begun if battle
+goto ^find if !enemy
+teleport enemy nudge=$D post=3 press=cross
+wait battle timeout=60 else=miss
+goto ^begun
+label miss

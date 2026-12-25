@@ -1,41 +1,12 @@
-# PARTY CONTROL as a player meets it (save gf-18286-SaveG0-3-31, P4PC_TEST_ENCOUNTER=0x241, P4PC_SETTINGS_TEST=1, a config file, P4PC_PARTY_CONTROL unset): ON in System > Config, a fight,
-# OFF in Config, a second fight. First fight, Yukari: Escape cancelled twice, Garudyne (One More), Magarudyne (All-Out prompt, declined, then accepted). Second fight: only the protagonist has the wheel.
-# DEBUG-ASSISTED (HP). Exits: 0 done, 3 no fight, 4 stuck, 6 a member had the wheel with the setting off.
+# PARTY CONTROL as a player meets it (save gf-18286-SaveG0-3-31, P4PC_TEST_ENCOUNTER=0x241, P4PC_SETTINGS_TEST=1, P4PC_CONFIG=<file>, P4PC_PARTY_CONTROL unset): ON in System > Config,
+# a fight in which a member is commanded, OFF in Config, a second fight on the next floor in which only the protagonist has the wheel. ROUTE_PARAMS="ROW=14" for the Linux desktop's Config rows.
+# DEBUG-ASSISTED (HP, teleports). Exits: 0 done, 3 no fight, 4 stuck, 5 a fight ended before it showed anything, 6 a member had the wheel with the setting off.
+default ROW 8
 default FOEHP 30000
-# encounter.route FROM=abyss: The Answer's lounge (save gf-18286-SaveG0-3-31), the Abyss entrance, block 1's first floor with control. `goto nofight` when it is not reached.
 include lib/load_slot1_answer.route
 wait control timeout=3000 else=nofight
 measure
-include lib/w5_camp_open.route
-include lib/w5_camp_root_to.route N=6
-include lib/w5_sys_to.route N=4
-wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
-sleep 20
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press right
-sleep 14
-shot config-on
-sleep 3
-press circle
-wait tw=H_CampSystemMenuDraw:0:3 timeout=900
-sleep 40
-include lib/w5_camp_back.route
-spam circle every=40 until control timeout=1200
+include lib/config_party.route SHOT=config-on
 hold up 12
 sleep 60
 teleport hit 3407 nudge=up post=3
@@ -55,157 +26,121 @@ zero 2
 zero 3
 label find
 goto touch if enemy
+label climb
 goto nofight if ctr0>=10
 inc 0
 teleport hit 3400 nudge=up post=3 press=cross
-talk idle=60 until control timeout=3000 else=nofight
+talk idle=60 until control or battle timeout=3000 else=nofight
+goto begun if battle
 hold up 6
 goto find
 label touch
-goto nofight if ctr0>=10
-inc 0
-teleport enemy off=0,120 nudge=up post=3 press=cross
-wait battle timeout=90 else=touch
+goto nofight if ctr2>=8
+inc 2
+include lib/swing_enemy.route D=up
+include lib/swing_enemy.route D=left
+include lib/swing_enemy.route D=down
+include lib/swing_enemy.route D=right
+goto find
+label begun
 goto offnext if ctr3>=1
 label next
-talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=fail
 goto won if nobattle
 goto allout if battle=allout
-wait wheel_ready stable=3 timeout=1500 else=stuck
+wait wheel_ready stable=3 timeout=1500 else=fail
 partyhp 999
+goto finish if ctr1>=1
 foehp $FOEHP
-goto yukari if turn=2
-nav down until wheel=6 timeout=900 else=stuck
+goto member if !turn=1
+nav down until wheel=6 timeout=900 else=fail
 press cross
-wait !battle=command stable=2 timeout=900 else=stuck
+wait !battle=command stable=2 timeout=900 else=fail
 goto next
-label yukari
+label member
 inc 1
-goto again if ctr1>=2
-log config Yukari has the wheel
+log config a member has the wheel
+sleep 20
 shot config-wheel
 sleep 3
-nav down until wheel=5 timeout=900 else=stuck
-press cross
-wait !battle=command stable=2 timeout=900 else=stuck
-sleep 60
-shot config-escape-1
+include lib/bt_attack.route
+shot config-target
 sleep 3
-press circle
-wait wheel_ready turn=2 stable=3 timeout=1500 else=stuck
-log config Yukari has the wheel again after cancel 1
-nav down until wheel=5 timeout=900 else=stuck
-press cross
-wait !battle=command stable=2 timeout=900 else=stuck
-sleep 60
-shot config-escape-2
-sleep 3
-press circle
-wait wheel_ready turn=2 stable=3 timeout=1500 else=stuck
-log config Yukari has the wheel again after cancel 2
-nav down until wheel=1 timeout=900 else=stuck
-press cross
-wait bstate=1 ui_ready stable=3 timeout=300 else=stuck
-nav down until skill=12 timeout=300 else=stuck
-press cross
-wait battle=target timeout=400 else=stuck
-wait ui_ready stable=3 timeout=300 else=stuck
 include lib/bt_first.route
-goto next
-label again
-log config Yukari has the wheel again
-shot config-again
+log config the member attacks
+sleep 60
+shot config-member
 sleep 3
-nav down until wheel=1 timeout=900 else=stuck
-press cross
-wait bstate=1 ui_ready stable=3 timeout=300 else=stuck
-nav down until skill=15 timeout=300 else=stuck
-press cross
-wait battle=target timeout=400 else=stuck
-wait ui_ready stable=3 timeout=300 else=stuck
+goto next
+label finish
+foehp 1
+include lib/bt_attack.route
 include lib/bt_first.route
 goto next
 label allout
-inc 2
-log config all-out prompt
-sleep 60
-shot config-allout
-sleep 3
-goto accept if ctr2>=2
-press circle
-sleep 60
-goto next
-label accept
 press cross
 sleep 60
 goto next
 label won
+goto early if !ctr1>=1
 log config first fight won
-spam cross every=30 until control timeout=8000 else=stuck
-include lib/w5_camp_open.route
-include lib/w5_camp_root_to.route N=6
-include lib/w5_sys_to.route N=4
-wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
-sleep 20
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press down
-sleep 14
-press right
-sleep 14
-shot config-off
-sleep 3
-press circle
-wait tw=H_CampSystemMenuDraw:0:3 timeout=900
-sleep 40
-include lib/w5_camp_back.route
-spam circle every=40 until control timeout=1200
+spam cross every=30 until control timeout=8000 else=fail
+include lib/config_party.route SHOT=config-off
 inc 3
 zero 0
 zero 1
+zero 2
 hold up 6
-goto find
+goto climb
 label offnext
-talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
-goto offdone if nobattle
-goto allout2 if battle=allout
-wait wheel_ready stable=3 timeout=1500 else=stuck
-goto wrong if turn=2 or turn=5 or turn=9
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=fail
+goto offover if nobattle
+goto offallout if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=fail
+goto wrong if !turn=1
 goto offdone if ctr1>=2
 inc 1
-nav down until wheel=6 timeout=900 else=stuck
+partyhp 999
+goto offwait if ctr1>=2
+foehp $FOEHP
+sleep 20
+shot config-off-wheel
+sleep 3
+label offwait
+nav down until wheel=6 timeout=900 else=fail
 press cross
-wait !battle=command stable=2 timeout=900 else=stuck
-sleep 150
-shot config-ai
+wait !battle=command stable=2 timeout=900 else=fail
+goto offnext if ctr1>=2
+sleep 60
+shot config-ai-1
+sleep 60
+shot config-ai-2
+sleep 60
+shot config-ai-3
+sleep 60
+shot config-ai-4
+sleep 3
 goto offnext
-label allout2
+label offallout
 press cross
 sleep 60
 goto offnext
+label offover
+goto offdone if ctr1>=1
+label early
+log config the fight ended too early
+exit 5
 label offdone
 log config the AI played the party
-shot config-end
 exit 0
 label wrong
 log config a member has the wheel with the setting off
+shot config-wrong
 exit 6
 label nofight
+log config no fight
 exit 3
 label fail
-label stuck
 log config stuck
 shot config-stuck
 exit 4

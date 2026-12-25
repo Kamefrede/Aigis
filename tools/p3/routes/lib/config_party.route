@@ -1,0 +1,25 @@
+# lib/config_party.route SHOT= [ROW=]: from a field with control, System > Config, down to the PARTY CONTROL row, change it, shot $SHOT, and back to the field.
+# $ROW is the number of `down` presses: 8 with the Vita's rows (the default), 14 with the Linux desktop's (docs/platform/settings.md). Uses the counter 7.
+default ROW 8
+include w5_camp_open.route
+include w5_camp_root_to.route N=6
+include w5_sys_to.route N=4
+wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
+sleep 20
+zero 7
+label row
+goto there if ctr7>=$ROW
+press down
+sleep 14
+inc 7
+goto row
+label there
+press right
+sleep 14
+shot $SHOT
+sleep 3
+press circle
+wait tw=H_CampSystemMenuDraw:0:3 timeout=900
+sleep 40
+include w5_camp_back.route
+spam circle every=40 until control timeout=1200
