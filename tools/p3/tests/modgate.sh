@@ -10,11 +10,11 @@ out=${TMPDIR:-/tmp}/modgate_test.$$
 mkdir -p "$out"
 rc=0
 CORPUS=$(ls tools/p3/tests/modplan/*.plan)
-GATE="src/platform/mod/modgate.c src/platform/mod/modplan.c src/platform/content_digest.c src/platform/files/mods_folder.c src/platform/files/reloaded.c
+GATE="src/platform/mod/modgate.c src/platform/files/mods_check.c src/platform/mod/modplan.c src/platform/content_digest.c src/platform/files/mods_folder.c src/platform/files/reloaded.c
       src/platform/files/vfs.c src/platform/files/iso9660.c src/platform/mod/p3mod_host.c src/platform/mod/p3mod_bridge.c src/platform/mod/p3mod_registry.c
       src/platform/mod/p3mod_trace.c src/platform/mod/p3mod_broker.c src/platform/mod/modcaps.c src/platform/mod/modwire.c"
 SCENARIOS="off safe safe-env armed drift-open drift-mount drift-tex drift-tex-worker bad-folder bad-rules rules-host-refused boot stale catalogue override-checked frozen
-           classify proof-ok dev-saves dev-mods mount-moved mount-fail mount-lost override-refused tex-deep lock-bad selection selection-error receipt boot-nonce"
+           classify proof-ok dev-saves dev-mods mount-moved mount-fail mount-lost override-refused tex-deep lock-bad selection selection-error receipt boot-nonce vita-folder vita-damaged"
 # a proof request without the harness, from every kind of start (stage0fix: the profile is the launch's, never the environment's)
 ESCALATIONS="noarg mods aemulus reloaded elf unknown audiodriver config othersave ordinary"
 for tg in $TARGETS; do

@@ -99,6 +99,10 @@ int p3gate_apply_selection(const P3GateSelection *sel);
 /* A selection the launch could not honour (a mods folder that is Orpheus's own folder, ...): the gate refuses the WHOLE set with this
  * reason instead of starting with the rest. */
 void p3gate_selection_error(const char *why);
+/* The Vita's mod folder: `chosen` ([mods] folder), else `mods` in the settings folder, or the one folder inside it that holds the mod. "" = no mod. */
+void p3gate_vita_folder(const char *chosen, const char *settings_dir, char *out);
+/* After p3gate_resolve: what to tell a player whose mod holds loose voices the game never asks for, or NULL. */
+const char *p3gate_loose_voices_notice(void);
 
 /* ---- why nothing is armed: distinct reasons, never three ways of saying "fine" ---- */
 enum { P3GATE_STATE_OFF = 0, P3GATE_STATE_SAFE = 1, P3GATE_STATE_REFUSED = 2, P3GATE_STATE_ARMED = 3, P3GATE_STATE_EMPTY = 4 };

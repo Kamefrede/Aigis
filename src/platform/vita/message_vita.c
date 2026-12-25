@@ -135,16 +135,33 @@ void p3vita_notice_release(void)
     sNotice = -1;
 }
 
+static SceUID show_until_pressed(const char *text, const char *foot)
+{
+    SceUID owner;
+    const SceDisplayFrameBuf frame = text_screen(text, foot, &owner);
+
+    if (frame.base != NULL) {
+        while (show_and_read_buttons(&frame) != 0) { /* a button held since before the message does not close it */
+        }
+        while (show_and_read_buttons(&frame) == 0) {
+        }
+    }
+    return owner;
+}
+
 void p3vita_message(const char *text)
 {
-    SceUID kept; /* until the process ends */
-    const SceDisplayFrameBuf frame = text_screen(text, "\n\nPress X to close the game.", &kept);
+    (void)show_until_pressed(text, "\n\nPress X to close the game."); /* its memory stays until the process ends */
+}
 
-    if (frame.base == NULL) {
-        return;
-    }
-    while (show_and_read_buttons(&frame) != 0) { /* a button held since before the message does not close it */
-    }
-    while (show_and_read_buttons(&frame) == 0) {
+void p3vita_message_continue(const char *text)
+{
+    const SceUID owner = show_until_pressed(text, "\n\nPress X to continue.");
+
+    if (owner >= 0) {
+        sceDisplaySetFrameBuf(NULL, SCE_DISPLAY_SETBUF_NEXTFRAME);
+        sceDisplayWaitVblankStart();
+        sceDisplayWaitVblankStart();
+        sceKernelFreeMemBlock(owner);
     }
 }

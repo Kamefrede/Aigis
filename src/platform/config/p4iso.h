@@ -42,6 +42,8 @@ void p4iso_mods_launch(const struct P4ModsLaunch *launch);
 /* The mods of a player run (docs/MODS.md) are selected by the mods gate (p3gate_select_launch: one selection for a start and for
  * `--orpheus-mods check|plan`; a mods folder that is or holds Orpheus's own folders refuses the whole set there). This writes the log lines
  * and tells the player once about mods that cannot fully work here. */
+/* After p3gate_resolve: tells the player once that the mod was copied without Aemulus's Build. */
+void p4iso_mods_loose_voices(void);
 void p4iso_mods_notices(const char *mods, const char *reloaded, int started_by_reloaded);
 
 

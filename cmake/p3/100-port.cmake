@@ -45,6 +45,7 @@ add_library(p3port OBJECT
   src/platform/rw_plugin_wrappers.c
   # files: the disc, its CVM containers and the CRI file systems
   src/platform/files/vfs.c
+  src/platform/files/mods_check.c
   src/platform/files/mods_folder.c
   src/platform/files/reloaded.c
   # the mods gate and the launch planner (src/platform/mod/modgate.h): compiled with or without the mod API

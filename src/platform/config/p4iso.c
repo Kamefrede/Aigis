@@ -463,7 +463,11 @@ static void notice_once(const char *key, const char *notice)
 
     text_id(notice, id);
     if (p4cfg_player_run() && (seen == NULL || strcmp(seen, id) != 0)) {
+#ifdef __vita__
+        p3vita_message_continue(notice);
+#else
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Persona 3 FES: mods", notice, NULL);
+#endif
         (void)p4cfg_set_str(key, id);
     }
 }
@@ -503,5 +507,15 @@ void p4iso_mods_notices(const char *mods, const char *reloaded, int started_by_r
     } else if (p4reloaded_notice(p4reloaded_plan(), notice, sizeof notice) > 0) {
         fprintf(stderr, "p3pc: reloaded: %s\n", notice);
         notice_once("mods.reloaded_notice", notice);
+    }
+}
+
+void p4iso_mods_loose_voices(void)
+{
+    const char *notice = p3gate_loose_voices_notice();
+
+    if (notice != NULL) {
+        fprintf(stderr, "p3pc: mods: %s\n", notice);
+        notice_once("mods.voices_notice", notice);
     }
 }

@@ -14,12 +14,16 @@
 #include "p4pc/content_digest.h"
 #include "p4pc/hostpath.h"
 #include "p4pc/os.h"
+#include "../files/mods_check.h"
 #include "../files/mods_folder.h"
 #include "../files/reloaded.h"
 #include "../files/vfs.h"
 #ifndef P3GATE_NO_SDL
 #include <SDL3/SDL.h>
 #include "../config/p4cfg.h"
+#endif
+#ifdef __vita__
+#include "../vita/message_vita.h"
 #endif
 #ifdef P3_MODAPI
 #include "p3mod_host.h"
@@ -119,6 +123,20 @@ static struct {
     int hashed_files, cached_files, identity_files;
 } G;
 
+/* The Vita: no command line and no mod manager beside the game, and a card too slow to hash a mod at the start. */
+#ifdef P3GATE_TEST
+int p3gate_test_vita;
+#define ON_VITA p3gate_test_vita
+#elif defined(__vita__)
+#define ON_VITA 1
+#else
+#define ON_VITA 0
+#endif
+
+static P4ModsCheckCost g_check_cost;
+static char g_damage[160];     /* what is wrong with the file that failed the scan ("" = it cannot be read) */
+static int g_loose_voices;     /* files in folders named after a battle model archive the mod does not hold whole */
+
 /* A texture pack file the guard refused (on a texture worker thread, usually): the stop is posted here and the game thread acts on it at its
  * next frame (p3gate_poll). 0 nothing, 1 being written, 2 posted, 3 handled. */
 static atomic_int g_posted;
@@ -141,7 +159,14 @@ static void say(const char *fmt, ...)
 static void notice(const char *title, const char *text)
 {
 #ifndef P3GATE_NO_SDL
-    if (player_run()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, text, NULL);
+    if (!player_run()) return;
+#ifdef __vita__
+    (void)title;
+    if (G.state == P3GATE_STATE_REFUSED) p3vita_message_continue(text);
+    else p3vita_message(text);
+#else
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, text, NULL);
+#endif
 #else
     (void)title;
     (void)text;
@@ -227,6 +252,7 @@ static void drift_stop(const char *what, const char *detail)
              "changed since: another Aemulus Build, or a mod update in Reloaded-II, while the game runs? The game stops now; start it again to "
              "use the new files.",
              what, detail);
+    if (ON_VITA) snprintf(text, sizeof text, "%s changed while the game was running. The game has to close. Start it again.\n\n%s", what, detail);
     say("STOP (%s): %s", mp_code_name(MP_ERR_DRIFT), text);
     fflush(stderr);
 #ifdef P3GATE_TEST
@@ -531,6 +557,8 @@ unsigned p3gate_classify(const P3GateLaunchFacts *f, int *dev_saves, char *why, 
     return 4; /* MC_P_PROOF */
 }
 
+static int ends_ci(const char *s, const char *suffix);
+
 /* ---- the selection ---- */
 
 static const char *nz(const char *v) { return v != NULL && v[0] != '\0' ? v : NULL; }
@@ -577,6 +605,60 @@ int p3gate_apply_selection(const P3GateSelection *sel)
     return 0;
 }
 
+typedef struct {
+    const char *dir;
+    int entries, top, inner;     /* everything, the game's folders at the top, sub-folders that hold them */
+    char below[P4MODS_PATH_MAX]; /* the last such sub-folder; while looking for `mods`, that folder */
+    int find_mods, nested;
+} FolderLook;
+
+static int same_name(const char *a, const char *b) { return strlen(a) == strlen(b) && ends_ci(a, b); }
+
+static void look_entry(const char *name, void *user)
+{
+    static const char *const game[] = {"DATA", "BTL", "BGM", "ENV"};
+    FolderLook *l = user;
+    char path[P4MODS_PATH_MAX];
+    if (!strcmp(name, ".") || !strcmp(name, "..") || snprintf(path, sizeof path, "%s/%s", l->dir, name) >= (int)sizeof path) return;
+    if (l->find_mods) {
+        if (same_name(name, "MODS")) snprintf(l->below, sizeof l->below, "%s", path);
+        return;
+    }
+    l->entries++;
+    if (!p4_os_is_dir_nofollow(path)) return;
+    for (size_t i = 0; i < sizeof game / sizeof game[0]; i++)
+        if (same_name(name, game[i])) { l->top++; return; }
+    if (!l->nested) {
+        FolderLook in = {.dir = path, .nested = 1};
+        if (p4_os_list_dir(path, look_entry, &in) == 0 && in.top) {
+            l->inner++;
+            snprintf(l->below, sizeof l->below, "%s", path);
+        }
+    }
+}
+
+/* The Vita's mod folder: `chosen` ([mods] folder), else `mods` in the settings folder. A copy one folder too deep is found. "" = no mod. */
+void p3gate_vita_folder(const char *chosen, const char *settings_dir, char out[P4MODS_PATH_MAX])
+{
+    FolderLook look = {.dir = settings_dir, .find_mods = 1}, in = {0};
+    char why[600];
+    out[0] = '\0';
+    if (nz(chosen)) snprintf(look.below, sizeof look.below, "%s", chosen);
+    else if (!nz(settings_dir) || p4_os_list_dir(settings_dir, look_entry, &look) != 0 || !look.below[0]) return;
+    in.dir = look.below;
+    if (p4_os_list_dir(look.below, look_entry, &in) != 0) {
+        if (nz(chosen)) snprintf(out, P4MODS_PATH_MAX, "%s", chosen); /* the scan names it */
+        return;
+    }
+    if (in.entries == 0) return;
+    if (in.top || in.inner == 1) {
+        snprintf(out, P4MODS_PATH_MAX, "%s", in.top ? look.below : in.below);
+        return;
+    }
+    snprintf(why, sizeof why, "%.300s holds %s. The folders BTL and DATA of one mod must be in it", look.below, in.inner ? "more than one mod" : "no mod");
+    p3gate_selection_error(why);
+}
+
 int p3gate_select_launch(int kind, const P4ModsLaunch *launch, const char *cli_textures, int readonly, P3GateSelection *out)
 {
     P3GateSelectIn in;
@@ -605,6 +687,18 @@ int p3gate_select_launch(int kind, const P4ModsLaunch *launch, const char *cli_t
         in.cfg_mods = genv("P4PC_MODS_DIR");         /* a developer's explicit executable: the environment only (as before) */
         in.cfg_reloaded = genv("P4PC_RELOADED");
     }
+#elif defined(__vita__)
+    {
+        static char folder[P4MODS_PATH_MAX];
+        char settings[P4MODS_PATH_MAX];
+        char *slash;
+        snprintf(settings, sizeof settings, "%s", p4cfg_path() ? p4cfg_path() : "");
+        if ((slash = strrchr(settings, '/')) != NULL) *slash = '\0';
+        else settings[0] = '\0';
+        if (!G.safe) p3gate_vita_folder(p4cfg_get("mods.folder"), settings, folder);
+        in.cfg_mods = folder;
+        in.cfg_reloaded = genv("P4PC_RELOADED");
+    }
 #else
     in.cfg_mods = genv("P4PC_MODS_DIR");         /* Android: the launch's environment only */
     in.cfg_reloaded = genv("P4PC_RELOADED");
@@ -627,6 +721,8 @@ static int cmp_cache(const void *a, const void *b) { return strcmp(((const Cache
 
 static void cache_path(char *out, size_t cap) { snprintf(out, cap, "%s/mods-hashes.tsv", G.state_dir); }
 
+#define CACHE_HEAD "orpheus-mods-checked 1\n"
+
 static void cache_load(void)
 {
     char path[P4MODS_PATH_MAX + 32], line[P4MODS_PATH_MAX + 200];
@@ -635,6 +731,10 @@ static void cache_load(void)
     cache_path(path, sizeof path);
     f = p4_host_fopen(path, "rb");
     if (f == NULL) return;
+    if (!fgets(line, sizeof line, f) || strcmp(line, CACHE_HEAD) != 0) { /* written before files were checked */
+        fclose(f);
+        return;
+    }
     while (fgets(line, sizeof line, f)) {
         char sha[MP_HEX], *p = line, *fields[5];
         int nf = 0;
@@ -695,6 +795,7 @@ static void cache_save(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     f = p4_host_fopen(tmp, "wb");
     if (f == NULL) return;
+    fputs(CACHE_HEAD, f);
     /* only the entries this plan used: the cache never grows past the selected sets */
     for (int i = 0; i < G.ncache; i++)
         if (G.cache[i].used)
@@ -726,8 +827,27 @@ static int hash_file(const char *path, uint64_t size, char out[MP_HEX])
     return total == size ? 0 : -1;
 }
 
-/* the file's sha256 and identity: from the cache when the identity is unchanged, else read */
-static int file_facts(const char *host, GateFile *gf, char sha[MP_HEX])
+/* A texture pack file is presentation only (outside the content hash, docs/MODS.md): it is admitted by its identity, never read at the start.
+ * The plan's file line carries this identity digest where the other kinds carry the content sha256; the guard compares the same identity before
+ * every read (p3gate_texture_file). */
+static int file_identity(const P4OSEntryFacts *facts, GateFile *gf, char sha[MP_HEX])
+{
+    const P4OSEntryFacts st = *facts;
+    char text[96];
+    int n;
+    if (!st.is_file) return -1;
+    gf->size = st.size;
+    gf->mtime = st.mtime;
+    gf->ctime = st.ctime;
+    n = snprintf(text, sizeof text, "orpheus-file-identity 1\n%llu %lld %lld\n", (unsigned long long)st.size, (long long)st.mtime, (long long)st.ctime);
+    mp_sha256(text, (size_t)n, sha);
+    G.identity_files++;
+    return 0;
+}
+
+/* the file's sha256 (on the Vita a digest of its identity) and identity: from the cache when the identity is unchanged, else read. A mod's file
+ * (mod_key, else NULL) is checked before it enters the cache, so a later start opens no unchanged file */
+static int file_facts(const char *host, const char *mod_key, GateFile *gf, char sha[MP_HEX])
 {
     P4HostStat st;
     CacheEntry *c;
@@ -742,7 +862,11 @@ static int file_facts(const char *host, GateFile *gf, char sha[MP_HEX])
         G.cached_files++;
         return 0;
     }
-    if (hash_file(host, st.size, sha) != 0) return -1;
+    if (mod_key != NULL && p4mods_check_file(host, mod_key, g_damage, sizeof g_damage, &g_check_cost) != 0) return -1;
+    if (ON_VITA) {
+        const P4OSEntryFacts facts = {.size = st.size, .mtime = st.mtime, .ctime = st.ctime, .is_file = 1};
+        if (file_identity(&facts, gf, sha) != 0) return -1;
+    } else if (hash_file(host, st.size, sha) != 0) return -1;
     /* the identity again: a file being written while it was read is not a stable source */
     {
         P4HostStat again;
@@ -776,24 +900,6 @@ static int file_facts(const char *host, GateFile *gf, char sha[MP_HEX])
     return 0;
 }
 
-/* A texture pack file is presentation only (outside the content hash, docs/MODS.md): it is admitted by its identity, never read at the start.
- * The plan's file line carries this identity digest where the other kinds carry the content sha256; the guard compares the same identity before
- * every read (p3gate_texture_file). */
-static int file_identity(const P4OSEntryFacts *facts, GateFile *gf, char sha[MP_HEX])
-{
-    const P4OSEntryFacts st = *facts;
-    char text[96];
-    int n;
-    if (!st.is_file) return -1;
-    gf->size = st.size;
-    gf->mtime = st.mtime;
-    gf->ctime = st.ctime;
-    n = snprintf(text, sizeof text, "orpheus-file-identity 1\n%llu %lld %lld\n", (unsigned long long)st.size, (long long)st.mtime, (long long)st.ctime);
-    mp_sha256(text, (size_t)n, sha);
-    G.identity_files++;
-    return 0;
-}
-
 /* ---- scanning the selected sources ---- */
 
 typedef struct {
@@ -813,7 +919,7 @@ static void add_scanned(const char *key, const char *relative, long long size, v
     if (s->failed) return;
     snprintf(host, sizeof host, "%s/%s", s->root, relative);
     memset(&gf, 0, sizeof gf);
-    if ((s->kind == MP_KIND_TEXTURES ? (c->facts ? file_identity(c->facts, &gf, sha) : -1) : file_facts(host, &gf, sha)) != 0) {
+    if ((s->kind == MP_KIND_TEXTURES ? (c->facts ? file_identity(c->facts, &gf, sha) : -1) : file_facts(host, key, &gf, sha)) != 0) {
         s->failed = 1;
         snprintf(c->failed_file, sizeof c->failed_file, "%s", relative);
         return;
@@ -917,6 +1023,27 @@ static int tex_walk(ScanCtx *ctx, const char *dir, const char *rel, int depth)
     return rc;
 }
 
+/* Aemulus's Build merges BTL/MODEL/PACK/BC001F/bc001f.acx into BC001F.PAC; the game never asks for the loose file. */
+static void count_loose_voices(const GateSource *s)
+{
+    static const char folder[] = "BTL/MODEL/PACK/";
+    const size_t n = sizeof folder - 1;
+    for (int i = 0; i < s->n; i++) {
+        const char *key = s->files[i].key, *slash;
+        char archive[MP_KEY_MAX];
+        if (strncmp(key, folder, n) != 0 || (slash = strchr(key + n, '/')) == NULL) continue;
+        snprintf(archive, sizeof archive, "%.*s.PAC", (int)(slash - key), key);
+        g_loose_voices += find_file(s, archive) == NULL;
+    }
+}
+
+const char *p3gate_loose_voices_notice(void)
+{
+    if (!G.armed || g_loose_voices == 0) return NULL;
+    return "The party keeps its English voices in battle. The rest of the mod works.\n\nThis folder holds the mod as it was downloaded. "
+           "Build the mod with Aemulus on a PC, and use the folder that Aemulus writes.";
+}
+
 static int scan_source(int kind, const char *provider, const char *root, int package, int folders_only, MpSource *ms, char *why, size_t why_cap)
 {
     GateSource *gs;
@@ -953,8 +1080,13 @@ static int scan_source(int kind, const char *provider, const char *root, int pac
         else snprintf(why, why_cap, "%s cannot be read whole (a folder that cannot be listed, a name or path too long, or too deep)", gs->root);
         return -1;
     }
+    if (gs->failed && g_damage[0]) {
+        snprintf(why, why_cap, "%s is damaged or was not copied whole (%s). Copy the mod again", ctx.failed_file, g_damage);
+        return -1;
+    }
     if (gs->failed) { snprintf(why, why_cap, "%s/%s cannot be read whole (or changed while it was read)", gs->root, ctx.failed_file); return -1; }
     if (gs->n > 1) qsort(gs->files, (size_t)gs->n, sizeof *gs->files, cmp_gate_file);
+    if (kind != MP_KIND_TEXTURES) count_loose_voices(gs);
     return 0;
 }
 
@@ -1298,7 +1430,7 @@ static int build_input(const char *elf_path, char *why, size_t why_cap)
         GateFile gf;
         char sha[MP_HEX];
         memset(&gf, 0, sizeof gf);
-        if (file_facts(elf_path, &gf, sha) == 0) {
+        if (file_facts(elf_path, NULL, &gf, sha) == 0) {
             snprintf(G.in.disc_sha256, sizeof G.in.disc_sha256, "%s", sha);
             snprintf(G.disc_status, sizeof G.disc_status, "bound");
         }
@@ -1396,7 +1528,7 @@ static void fixture_file(P4ContentDigest *d, const char *name, const char *path)
     char sha[MP_HEX];
     GateFile gf;
     memset(&gf, 0, sizeof gf);
-    if (path != NULL && path[0] && file_facts(path, &gf, sha) == 0) fixture_field(d, name, sha);
+    if (path != NULL && path[0] && file_facts(path, NULL, &gf, sha) == 0) fixture_field(d, name, sha);
     else fixture_field(d, name, path != NULL && path[0] ? "unreadable" : "");
 }
 
@@ -1488,6 +1620,7 @@ static void disarm(int code, const char *why)
         snprintf(text, sizeof text, "Your mods were not started: %s.\n\nThe game starts with every mod off (none of the selected mods is used, "
                  "not even the ones that are fine). `p3pc --orpheus-mods plan --explain` shows the whole plan.",
                  why);
+    if (ON_VITA) snprintf(text, sizeof text, "The mod is not used, because of this problem:\n\n%s\n\nThe game starts without the mod.", why);
     say("REFUSED %s: %s", mp_code_name(code), why);
     say("nothing is armed: every mod source is off for this run");
     write_receipt();
@@ -1545,6 +1678,7 @@ int p3gate_resolve(const char *elf_path)
         say("plan: %d sources, %d files hashed (%.1f MB), %d from the hash cache%s, %d texture files by identity, in %.0f ms", G.in.n_sources,
             G.hashed_files, (double)G.hashed_bytes / 1048576.0, G.cached_files, G.state_dir[0] ? "" : " (none: no settings folder)", G.identity_files,
             (double)(p4_os_now_ns() - t0) / 1e6);
+        say("checked the sound archives: %d files opened, %lld bytes read", g_check_cost.files, g_check_cost.bytes);
     }
     cache_save();
     if (rc != 0) {
@@ -1569,7 +1703,8 @@ int p3gate_resolve(const char *elf_path)
         disarm(rc, why);
         return MP_MODE_OFF;
     }
-    if (p3gate_boot_check(G.state_dir, G.plan.plan_sha256)) {
+    /* on a Vita closing the game early is how a player leaves it, and a folder that is deleted turns the mod off: no count of unfinished starts */
+    if (!ON_VITA && p3gate_boot_check(G.state_dir, G.plan.plan_sha256)) {
         disarm(MP_ERR_BOOT, "two unfinished starts with this plan");
         return MP_MODE_OFF;
     }
@@ -1638,6 +1773,7 @@ static void mount_stop(const char *detail)
              "The mods of this run could not be mounted as Orpheus planned them (%s). Orpheus never plays a part of a mod set. The game stops now; "
              "start it again (or with --safe-mode for no mods at all).",
              detail);
+    if (ON_VITA) snprintf(text, sizeof text, "The mod could not be loaded. Start the game again. To play without the mod, delete its folder.");
     say("STOP (%s): %s", mp_code_name(MP_ERR_DRIFT), text);
     fflush(stderr);
 #ifdef P3GATE_TEST
@@ -1664,7 +1800,7 @@ int p3gate_commit_mount(int mounted_layers)
     write_receipt();
 #ifndef P3GATE_NO_SDL
     /* the boot record's completion watch starts only now: the plan is armed, the rules confirmed and the mount the plan's */
-    if (G.state_dir[0]) {
+    if (!ON_VITA && G.state_dir[0]) {
         SDL_Thread *t = SDL_CreateThread(boot_watch, "modgate-boot", NULL);
         if (t != NULL) SDL_DetachThread(t);
         else say("the boot record's watch cannot start: this start is not marked complete");

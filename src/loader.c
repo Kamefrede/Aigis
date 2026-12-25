@@ -222,6 +222,9 @@ int main(int argc, char **argv) {
     }
     /* resolve before mount: one launch plan of everything selected, armed whole or not at all (nothing selected: nothing happens) */
     (void)p3gate_resolve(path);
+#ifdef P4PC_PLAYER_DISC
+    if (argc <= 1 || mods_launch) p4iso_mods_loose_voices();
+#endif
     p4lat_install(); /* P4PC_LATENCY_TRACE: the pad-to-blank latency trace (before the first frame) */
     {
         const int gate = p3gate_state();

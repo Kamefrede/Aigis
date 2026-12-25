@@ -74,6 +74,7 @@ int (*p4gl_texreplace_guard)(const char *path);
 void (*p4gl_texreplace_guard_poll)(void);
 const char *(*p4gl_texpack_admitted)(void);
 void (*p4gl_texpack_report)(int on, const char *why);
+extern int p3gate_test_vita;
 void p3gate_test_nonce(const char *nonce);
 void p3gate_test_fail_layer(int position);
 int p4_settings_register(const P4SettingsEntry *entry) { (void)entry; return 0; }
@@ -441,7 +442,7 @@ int main(int argc, char **argv)
             char *cache = slurp("state/mods-hashes.tsv");
             int lines = 0;
             for (const char *p = cache; p && *p; p++) lines += *p == '\n';
-            CHECK(cache != NULL && lines == p3gate_test_counts(0) + p3gate_test_counts(1) && strstr(cache, "/tex/") == NULL); /* the pack is not in it */
+            CHECK(cache != NULL && lines == 1 + p3gate_test_counts(0) + p3gate_test_counts(1) && strstr(cache, "/tex/") == NULL); /* the pack is not in it */
             free(cache);
         }
         printf("cache-run %d: %d files hashed, %d from the cache, %d by identity\n", start, p3gate_test_counts(0), p3gate_test_counts(1), p3gate_test_counts(2));
@@ -746,6 +747,21 @@ int main(int argc, char **argv)
         r = slurp("state/admission.txt");
         CHECK(r != NULL && strstr(r, "textures off") != NULL);
         free(r);
+    } else if (!strcmp(scenario, "vita-folder") || !strcmp(scenario, "vita-damaged")) {
+        char settings[1200], found[P4MODS_PATH_MAX];
+        const int cut = !strcmp(scenario, "vita-damaged");
+        p3gate_test_vita = 1;
+        snprintf(settings, sizeof settings, "%s/ini", base);
+        put("ini/orpheus.ini", "x");
+        p3gate_vita_folder("", settings, found);
+        CHECK(found[0] == '\0'); /* no folder */
+        put("ini/Mods/Undub/data/Sound/V100001.AFS", cut ? "AFS" : "not an archive");
+        p3gate_vita_folder("", settings, found);
+        CHECK(strstr(found, "/ini/Mods/Undub") != NULL); /* another case, one folder too deep */
+        p4_os_setenv("P4PC_MODS_DIR", found, 1);
+        p3gate_resolve(NULL);
+        CHECK(p3gate_state() == P3GATE_STATE_REFUSED && !p3gate_armed()); /* damaged: the disc's own files */
+        CHECK(p3gate_loose_voices_notice() == NULL);
     } else if (!strcmp(scenario, "boot-nonce")) {
         char state[1200];
         static const char a[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -92,7 +92,11 @@ const char *p4cfg_template(void)
            "# Extra stick dead zone (0 to 50 percent); the game already has its own.\n"
            "deadzone = 0\n"
            "# Stick sensitivity (0.5 to 2.0): 1.33 reaches the full range at 75 percent of the stick's travel, 1.0 at its end.\n"
-           "axis_scale = 1.33\n";
+           "axis_scale = 1.33\n"
+           "\n"
+           "[mods]\n"
+           "# The folder of a mod that Aemulus built. Empty: the folder mods beside this file, if there is one.\n"
+           "folder =\n";
 #else
     return "# Persona 3 FES PC settings. Delete a line to get its default; P4PC_* environment variables override this file (docs/platform/settings.md).\n"
            "\n"
