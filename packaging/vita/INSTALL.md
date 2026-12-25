@@ -26,6 +26,18 @@ You do not need `libshacccg.suprx`.
 
 The first start copies the game's program from your disc image into the same folder. Keep the disc image there: the game reads it all the time.
 
+## Japanese voices
+
+The game can speak Japanese if you use an undubbed image. A community undub patch, applied to your own disc image, makes one.
+
+1. Close the game.
+2. Name the undubbed image `p3fes.iso`.
+3. Copy it over the `p3fes.iso` in the game's folder.
+4. Start the game.
+
+Your saves carry over, in both directions. All text stays English. The undubbed image can have another size than your disc image. To go back, copy your
+own image there again.
+
 ## Saves
 
 Saves are in `ux0:data/Orpheus/Persona3FES/save/mc0/`. Copy that folder to back them up.
