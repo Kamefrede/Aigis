@@ -52,7 +52,7 @@ You need a Windows PC, your own disc image, and about 600 MB more on the memory 
 10. Close the game on the Vita.
 11. Create the folder `ux0:data/Orpheus/Persona3FES/mods/`.
 12. Copy the folders `BTL` and `DATA` from the output folder into it.
-13. Start the game.
+13. Start the game. The first start with the mod takes about 10 seconds longer.
 
 If a file is damaged, a message names it and the game starts with English voices. Copy that file again.
 
