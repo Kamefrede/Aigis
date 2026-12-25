@@ -5,17 +5,20 @@ wait title=17 title_ready title_cursor=0 stable=3
 goto first if ctr7>=1
 sleep 60
 shot title
+sleep 2
 label first
 press cross
 wait title=9 title_ready title_cursor=0 stable=3
 goto second if ctr7>=1
 sleep 60
 shot title-load
+sleep 2
 label second
 press cross
 sleep 150
 goto third if ctr7>=1
 shot load
+sleep 2
 inc 7
 press down
 sleep 30

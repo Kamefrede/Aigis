@@ -10,8 +10,10 @@ teleport hit 3400 nudge=up post=3                        # 3F -> the 4F landing:
 talk idle=60 until battle timeout=40000                   # the cut-ins first (nothing takes control until the fight)
 wait battle=command timeout=6000
 shot battle-wheel
+sleep 2
 talk idle=40 until nobattle timeout=12000                # Attack, the first foe (Cowardly Maya x 2); the result, EXP, LEVEL UP pages
 shot battle-over
+sleep 2
 talk idle=60 until field=f007_002 control timeout=60000  # Yukari "Are you okay!?", the Velvet Room (Igor), the hospital of 4/17, the school of 4/18, the dorm
 shot lounge-4-18
 exit 0

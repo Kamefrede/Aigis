@@ -2,34 +2,42 @@
 include w5_camp_open.route
 sleep 60
 shot camp
+sleep 2
 include w5_camp_root_to.route N=0
 sleep 120
 shot camp-skill
+sleep 2
 include camp_root.route
 include w5_camp_root_to.route N=1
 sleep 120
 shot camp-item
+sleep 2
 include camp_root.route
 include w5_camp_root_to.route N=2
 sleep 120
 shot camp-persona
+sleep 2
 include camp_root.route
 include w5_camp_root_to.route N=3
 sleep 120
 shot camp-equip
+sleep 2
 include camp_root.route
 include w5_camp_root_to.route N=4
 sleep 120
 shot camp-status
+sleep 2
 include camp_root.route
 include w5_camp_root_to.route N=6
 wait tw=H_CampSystemMenuDraw:0:3 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
 sleep 60
 shot camp-system
+sleep 2
 include w5_sys_to.route N=4
 wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
 sleep 60
 shot camp-config
+sleep 2
 press circle
 include w5_sys_to.route N=5
 wait choice_ready timeout=600

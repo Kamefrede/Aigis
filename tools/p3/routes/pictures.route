@@ -4,8 +4,10 @@
 include lib/pictures_title.route
 sleep 90
 shot lounge
+sleep 2
 include lib/pictures_menus.route
 include lib/pictures_load.route
 sleep 90
 shot entrance
+sleep 2
 include lib/pictures_battle.route

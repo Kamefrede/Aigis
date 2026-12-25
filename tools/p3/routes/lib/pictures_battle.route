@@ -7,6 +7,7 @@ press cross
 talk idle=60 until control timeout=8000
 sleep 90
 shot floor
+sleep 2
 teleport hit 3402 nudge=up post=3
 spam cross every=30 until control timeout=3000
 measure                                                  # the start blur is made of the frames before it
@@ -18,10 +19,12 @@ sleep 10
 shot battle-start-20
 sleep 15
 shot battle-start-35
+sleep 2
 talk idle=60 until battle=command timeout=3000
 talk idle=60 nomenu until wheel_ready timeout=3000
 sleep 60
 shot wheel
+sleep 2
 foehp 30000
 partyhp 999
 nav down until wheel=1 timeout=900
@@ -29,12 +32,14 @@ press cross
 wait bstate=1 ui_ready stable=3 timeout=300
 sleep 40
 shot skills
+sleep 2
 nav down until skill=1 timeout=900
 press cross
 wait battle=target timeout=400
 wait ui_ready stable=3 timeout=300
 sleep 40
 shot target
+sleep 2
 press cross
 sleep 60
 shot agi-60
@@ -44,6 +49,7 @@ sleep 30
 shot agi-120
 sleep 30
 shot agi-150
+sleep 2
 foehp 30000
 partyhp 999
 talk idle=60 until battle=command or task="battle result" timeout=3000
@@ -65,9 +71,11 @@ sleep 30
 shot bufu-90
 sleep 30
 shot bufu-120
+sleep 2
 foehp 1
 sleep 30
 shot bufu-150
+sleep 2
 talk idle=60 until task="battle result" timeout=3000     # Attack, until the last foe falls
 label result
 sleep 60
