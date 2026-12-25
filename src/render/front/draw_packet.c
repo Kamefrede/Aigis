@@ -243,7 +243,7 @@ int p4gl_atomic_draw(void *atomic)
     if (gv.lockedAddr != NULL) *gv.lockedAddr = 0;
     if (!p4pkt_active()) return 1;
 
-    p4rw_gather_lights();
+    p4rw_gather_lights(0);
     P4PktLights lights;
     memset(&lights, 0, sizeof lights);
     memcpy(lights.ambient, p4rw_lights.amb, sizeof lights.ambient);
@@ -258,7 +258,7 @@ int p4gl_atomic_draw(void *atomic)
     bucket_counts(&gv, skin == NULL ? (const float *)gv.verts : NULL, mvp, f32_at(camera, P4_CAMERA_NEAR), counts);
     const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles,
                                     skin ? ptr_at(skin, P4_SKIN_MATRICES) : NULL, skin ? ptr_at(skin, P4_SKIN_INDICES) : NULL,
-                                    skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
+                                    skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, sector ? 0 : gv.flags,
                                     skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};
     for (uint32_t b = 0; b <= (uint32_t)gv.numMaterials; b++) {
         if (counts[b] == 0) continue;

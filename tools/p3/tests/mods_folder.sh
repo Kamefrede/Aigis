@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs tools/p3/tests/mods_folder_test.c (the mods folder over the real VFS, synthetic files, no disc) and tools/p3/tests/reloaded_test.c (Reloaded-II's
-# setup read natively, synthetic) on a build host inside the p4pc-ci container, for Linux x86-64, Linux i386 and (under Wine) win64. Nothing is built or run on the local machine.
+# setup read natively, synthetic) and tools/p3/tests/title_rows_test.c (the 16:9 title rows, issue #9) on a build host inside the p4pc-ci container, for Linux x86-64, Linux i386 and (under Wine) win64. Nothing is built or run on the local machine.
 #
 #   tools/p3/tests/mods_folder.sh [--host <build-host>] [--targets x64,lx,w64] [--keep]
 #
@@ -20,7 +20,7 @@ done
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 DIR=orpheus-mods-folder-$$
 cd "$ROOT" || exit 2
-tar cf - include/p4pc src/platform/files src/platform/os src/platform/content_digest.c tools/p3/tests/mods_folder_test.c tools/p3/tests/reloaded_test.c \
+tar cf - include/p4pc src/platform/files src/platform/os src/platform/content_digest.c src/platform/config tools/p3/tests/title_rows_test.c tools/p3/tests/mods_folder_test.c tools/p3/tests/reloaded_test.c \
   | ssh -o BatchMode=yes "$HOST" "rm -rf ~/$DIR && mkdir -p ~/$DIR && tar xf - -C ~/$DIR" || { echo "copy to $HOST failed" >&2; exit 2; }
 ssh -o BatchMode=yes "$HOST" "cat > ~/$DIR/run.sh" <<'EOS'
 #!/bin/bash
@@ -52,6 +52,17 @@ for tg in ${1//,/ }; do
     echo "$t[$tg]: rc=$r: $(echo "$out" | tail -1)"
     [ $r -eq 0 ] || { echo "$out" | grep -v '^p3pc: mods: \(replaces\|adds\)' | tail -20; rc=1; }
   done
+  # issue #9: the 16:9 title rows' predicate, one process per case (the answer is latched)
+  CF="-O2 -g1 -Wall -Wextra $FL -I../include -I../src/platform/config"
+  rm -f title_rows_test.$EXE
+  if $CC $CF -o title_rows_test.$EXE ../tools/p3/tests/title_rows_test.c ../src/platform/config/p3_widescreen.c -lm 2> cc-title.log; then
+    n=$(WINEPREFIX=${WINEPREFIX:-} timeout -s KILL 300 $RUN ./title_rows_test.$EXE | tr -d '\r'); bad=0
+    for i in $(seq 0 $((n - 1))); do WINEPREFIX=${WINEPREFIX:-} timeout -s KILL 300 $RUN ./title_rows_test.$EXE $i >> title.log 2>&1 || bad=$((bad + 1)); done
+    echo "title_rows_test[$tg]: rc=$bad: $n cases, $bad failed"
+    [ $bad -eq 0 ] || { cat title.log; rc=1; }
+  else
+    echo "title_rows_test[$tg]: compile failed"; tail -15 cc-title.log; rc=1
+  fi
   unset WINEPREFIX
   cd ..
 done

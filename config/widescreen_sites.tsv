@@ -1,5 +1,7 @@
 # The 16:9 layout of the game (docs/p3/WIDESCREEN.md): one row per change of the community PCSX2 widescreen patch for SLUS-21621 (pcsx2_patches, [Widescreen 16:9]),
 # applied by tools/p3/p3_widescreen.py (a mirror pass of tools/gen_port.py) to the decomp's C, each guarded by p3ws_active() (video.aspect 16:9). Format: see the tool's header.
+# The title screen's rows (FUN_0026E780, FUN_0026A2C0) ask p3ws_title_active() (`tlit` = `lit` with that test): a file mod that replaces the title
+# screen's art turns them off (video.widescreen_title, docs/MODS.md).
 # kind	patch rows (retail addresses the patch changes)	scope	nth	old	new	note
 stmt	007cad1c	FUN_00197350	1	kwlnCameraResizeView(camera, &locals.cameraView, 0.5f, gAspectRatio);	kwlnCameraResizeView(camera, &locals.cameraView, 0.5f, (p3ws_active() ? 1.7777777f : gAspectRatio));	X-FOV: the main camera's first view window; retail reads the data word the patch rewrites (3faaaaab -> 3fe38e38)
 stmt	007cad1c	FUN_001A4580	1	viewWindow.x = 1.3333334f * viewWindow.y;	viewWindow.x = (p3ws_active() ? 1.7777777f : 1.3333334f) * viewWindow.y;	X-FOV: every later field/battle/event FOV change builds the window from the same word (retail loads it at 001a45d0)
@@ -34,12 +36,12 @@ stmt	0022d7c4,0022d804,000c0030,000c0034,000c0038,000c003c,000c0040,000c0044,000
 stmt	0022d904,000c0050,000c0054,000c0058,000c005c,000c0060,000c0064,000c0068	FUN_0022C8A0	1	bpTexSetQuadRect(work->frameQuad[1].vertex, rect);	if (p3ws_active()) rect[2] *= 0.75f;\n    bpTexSetQuadRect(work->frameQuad[1].vertex, rect);	frame 1 (and frame 2, which reuses rect): 0.75 as wide
 stmt	0022dd98,000c0070,000c0074,000c0078,000c007c,000c0080,000c0084,000c0088	FUN_0022C8A0	1	bpTexSetQuadRect(work->conditionQuad.vertex, rect);	if (p3ws_active()) rect[2] *= 0.75f;\n        bpTexSetQuadRect(work->conditionQuad.vertex, rect);	Emoticon (in the battles): 0.75 as wide
 stmt	003c9084	FUN_003C9000	1	sprite->x = (float)x;	if (!p3ws_active()) { sprite->x = (float)x; }	Popup portraits (left top, in the battles): the x store is removed (the sprite stays at 0)
-stmt	0026e7d4,0026e7e4	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_active() ? 1.3359375f : 1.0f);	Title menu fix: the width factor of the five background quads is 1.3359375 (0x3fab0000)
-stmt	0026e818	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_active() ? 1.3359375f : 1.0f);	
-stmt	0026e84c	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_active() ? 1.3359375f : 1.0f);	
-stmt	0026e880	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_active() ? 1.3359375f : 1.0f);	
-stmt	0026eaac	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_active() ? 1.3359375f : 1.0f);	
-lit	0026b524,0026b534	FUN_0026A2C0	1	313.90002f	(313.90002f * 0.75f)	Select Episode (shadow): 0.75 as wide
+stmt	0026e7d4,0026e7e4	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_title_active() ? 1.3359375f : 1.0f);	Title menu fix: the width factor of the five background quads is 1.3359375 (0x3fab0000)
+stmt	0026e818	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_title_active() ? 1.3359375f : 1.0f);	
+stmt	0026e84c	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_title_active() ? 1.3359375f : 1.0f);	
+stmt	0026e880	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_title_active() ? 1.3359375f : 1.0f);	
+stmt	0026eaac	FUN_0026E780	1	layout[2] = 1.0f;	layout[2] = (p3ws_title_active() ? 1.3359375f : 1.0f);	
+tlit	0026b524,0026b534	FUN_0026A2C0	1	313.90002f	(313.90002f * 0.75f)	Select Episode (shadow): 0.75 as wide
 lit	0012633c	FUN_00125D70	1	449.0f	501.0f	Menu (status) main character x position #2: 449 -> 501
 lit	00126530	FUN_00125D70	2	449.0f	501.0f	
 stmt	00126890,001268b0	FUN_00126710	1	vertices[1].u.els.u = 1.0f;	vertices[1].u.els.u = (p3ws_active() ? 1.3359375f : 1.0f);	Main character (in-game menu) shadow: the top-right u is 1.3359375 (0x3fab0000), the bottom-right keeps 1.0
@@ -92,7 +94,7 @@ lit	00139470	FUN_001392D0	2	28.0f	37.5f	x/size constant of `H_Maestro_DrawTextur
 lit	003c90ac	FUN_003C9000	1	4096.0f	3072.0f	x/size constant of `sprite->xScale = (u16)(4096.0f * scaleX);` (4096 -> 3072)
 lit	003ab7f8	FUN_003AB320	2	64.0f	0.0f	x/size constant of `fclMiscDrawSlotSprite(x, (s32)(-16.0f + 64.0f * sinf(1.5707964f * (f32)(14 - an` (64 -> 0)
 lit	0022dd58	FUN_0022C8A0	1	116.0f	104.0f	x/size constant of `rect[0] = 116.0f + posX;` (116 -> 104)
-lit	0026ea50	FUN_0026E780	1	232.0f	310.0f	x/size constant of `layout[2] = 232.0f / (f32)width;` (232 -> 310)
+tlit	0026ea50	FUN_0026E780	1	232.0f	310.0f	x/size constant of `layout[2] = 232.0f / (f32)width;` (232 -> 310)
 stmt	004477c0,007ed32c,007ed330,007ed334,007ed338	FUN_0043CA30	11	work->pos3[1].x, work->pos3[1].y, 0x100, 0x1c0	work->pos3[1].x + (p3ws_active() ? 184.0f : 0.0f), work->pos3[1].y, 0x100, 0x1c0	Tartarus floor select (glow/outline and tower): the call's x is 184 further right (the patch's hooked draw subtracts -184.0, 0xc338)
 stmt	00443370	FUN_0043CA30	6	work->pos3[1].x, work->pos3[1].y, 0x100, 0x1c0	work->pos3[1].x + (p3ws_active() ? 184.0f : 0.0f), work->pos3[1].y, 0x100, 0x1c0	
 stmt	00442c88	FUN_0043CA30	5	work->pos3[1].x, work->pos3[1].y, 0x100, 0x1c0	work->pos3[1].x + (p3ws_active() ? 184.0f : 0.0f), work->pos3[1].y, 0x100, 0x1c0	

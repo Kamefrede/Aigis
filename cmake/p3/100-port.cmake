@@ -53,6 +53,7 @@ add_library(p3port OBJECT
   src/platform/mod/modplan.c
   src/platform/files/iso9660.c
   src/platform/files/disc_check.c
+  src/platform/files/program_variant.c
   src/platform/files/io_worker.c
   src/platform/files/sce_file.c
   src/platform/files/sce_cdvd.c
@@ -156,7 +157,8 @@ elseif(P3_RENDER STREQUAL "gl")
   target_sources(p3port PRIVATE
     src/render/p4gl_atomic.c src/render/p4gl_camera.c src/render/p4gl_context.c src/render/p4gl_gl.c src/render/packet/p4pkt_rec.c
     src/render/p4gl_rt.c src/render/p4gl_fence.c src/render/p4gl_ring.c src/render/p4gl_profile.c src/render/p4gl_im2d.c src/render/p4gl_im3d.c
-    src/render/p4gl_raster.c src/render/p4gl_yuv.c src/render/p4gl_readback.c src/render/p4gl_state.c src/render/p4gl_texpack.c)
+    src/render/p4gl_raster.c src/render/p4gl_yuv.c src/render/p4gl_readback.c src/render/p4gl_state.c src/render/p4gl_startfail.c
+    src/render/p4gl_texpack.c)
 else()
   message(FATAL_ERROR "P3_RENDER must be gl or packet, not ${P3_RENDER}")
 endif()

@@ -8,12 +8,14 @@
  */
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "p4pc/dt.h"
 #include "p4pc/os.h"
 
 extern int32_t func_0050d3a0(void);
 extern int32_t func_0050d3f0(void);
+extern int32_t func_00540560(void); /* adxm.c: the ADXM is set up */
 
 int32_t OSDisableInterrupts(void)
 {
@@ -48,11 +50,25 @@ int32_t ADXM_IsSetupThrd(void)
 
 void ADXM_WaitVsync(void)
 {
+    volatile int32_t *armed = (volatile int32_t *)P4_G2H(0x0078869C);
+    static unsigned early;
+
     if (p4_dt_active) {
         return; /* the 60 Hz mode (src/platform/dt.c): the flip of each update paces it; the CRI server's passes go on without waking the game thread */
     }
-    *(volatile int32_t *)P4_G2H(0x0078869C) = 1;
+    *armed = 1;
     func_00540098();
+    /* The server pass clears the word when it wakes us (0x00540F60). Still armed: the sleep ended at once on a wakeup that was
+     * queued before. Returning then hung every async load on a slow machine: this wait is where the async loader thread gets the
+     * CPU; the port's frame flip is itself a thread wait (retail polls the GS), so a late frame let the server queue the next
+     * wakeup during the flip, the next call returned at once again, and so on for ever. So wait for the pass. */
+    while (*armed == 1 && func_00540560()) { /* ADXM set up: its server passes run */
+        early++;
+        if (early == 1u || early % 1000u == 0u) {
+            fprintf(stderr, "p4pc: ADXM_WaitVsync: a queued wakeup ended the wait; waiting for the server pass (%u)\n", early);
+        }
+        func_00540098();
+    }
 }
 
 /* 0x00539858 ADX_GetCoefficient: the two ADX predictor coefficients (Q12) of a low-pass at

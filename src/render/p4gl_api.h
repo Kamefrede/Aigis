@@ -38,7 +38,7 @@ static inline const char *p4gl_api_angle(void)
 /* 1 when the renderer should create an OpenGL ES 3.0 context, 0 for desktop OpenGL 3.3 core. */
 static inline int p4gl_api_wants_es(void)
 {
-    const char *api = getenv("P4PC_GL_API");
+    const char *api = SDL_getenv("P4PC_GL_API"); /* SDL's: it sees the value p4gl_api_window_fallback sets (on Windows the C library's getenv does not) */
 
     if (api != NULL && api[0] != '\0') {
         return strcmp(api, "gles") == 0 || strcmp(api, "es") == 0;
@@ -47,9 +47,9 @@ static inline int p4gl_api_wants_es(void)
 }
 
 /* 1 when the projected model shadows use the native stencil (P4PC_DATE_STENCIL; p4gl_gl.c, p4gl_im2d.c p4gl_date_stencil_begin) instead of one
- * destination-alpha snapshot per mesh. On by default on Windows and Linux (the same pixels, states and audio as the snapshot path in every route of
- * the proof matrix on the four desktop targets, battle shots exact), off by default on Android (not measured on a device yet). P4PC_DATE_STENCIL=1
- * or =0 decides either way. A window or render target without an 8-bit stencil keeps the snapshot path (p4gl_date_stencil_available). */
+ * destination-alpha snapshot per mesh. On by default on every platform: on Windows and Linux (the same pixels, states and audio as the snapshot path in
+ * every route of the proof matrix on the four desktop targets, battle shots exact) and on Android (the GLES window gets its 8-bit stencil from SDL's
+ * EGL config like the desktop; the phone's before/after shadow captures are in the shadowand report). P4PC_DATE_STENCIL=1 or =0 decides either way. A window or render target without an 8-bit stencil keeps the snapshot path (p4gl_date_stencil_available). */
 static inline int p4gl_api_date_stencil_wanted(void)
 {
     const char *v = getenv("P4PC_DATE_STENCIL");
@@ -57,18 +57,14 @@ static inline int p4gl_api_date_stencil_wanted(void)
     if (v != NULL && v[0] != '\0') {
         return v[0] == '1';
     }
-#if defined(__ANDROID__)
-    return 0;
-#else
     return 1;
-#endif
 }
 
 /* 1 when the API was asked for by the run (P4PC_GL_API or P4PC_ANGLE) rather than taken from the build's default. A default that cannot be
  * had (a driver with no ES profile, no ES library) falls back to desktop OpenGL; an explicit request fails instead (p4gl_context_open). */
 static inline int p4gl_api_explicit(void)
 {
-    const char *api = getenv("P4PC_GL_API");
+    const char *api = SDL_getenv("P4PC_GL_API");
 
     return (api != NULL && api[0] != '\0') || p4gl_api_angle() != NULL;
 }
@@ -145,24 +141,36 @@ static inline void p4gl_api_set_attributes(void)
     if (p4gl_api_date_stencil_wanted()) SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 
-/* SDL_CreateWindow for the GL attributes set (p4gl_api_set_attributes). macOS: SDL's Cocoa driver sets up the ES path's EGL display when it
- * creates the window, so a Mac where ANGLE has no display fails here, before p4gl_context_open could fall back to desktop OpenGL; with the
- * build's default ES the window is made again for desktop OpenGL then, and the rest of the run takes desktop OpenGL as P4PC_GL_API=gl would
- * (an ES context attempt on that window leaves SDL without Apple's OpenGL entry points). A run that asked for ES (P4PC_GL_API, P4PC_ANGLE)
- * fails instead. */
+/* The window could not be made for the build's default OpenGL ES: 1 = the attributes are set for desktop OpenGL 3.3 core, make it again (the
+ * rest of the run takes desktop OpenGL, as with P4PC_GL_API=gl: the same renderer). A driver without an OpenGL ES profile fails the window
+ * itself, not the context: on Windows SDL then looks for an EGL library, there is none, and the error is "Could not initialize OpenGL / GLES
+ * library" (GitHub issue #10; Wine and Proton have no such profile either). On macOS SDL's Cocoa driver sets up the ES path's EGL display when
+ * it creates the window, so a Mac where ANGLE has no display fails here too. 0 = nothing else to try: a run that asked for ES (P4PC_GL_API,
+ * P4PC_ANGLE), and Android and iOS, which have no desktop OpenGL. */
+static inline int p4gl_api_window_fallback(void)
+{
+#if defined(__ANDROID__) || defined(P4PC_GL_VIA_EGL)
+    return 0;
+#else
+    if (!p4gl_api_wants_es() || p4gl_api_explicit()) {
+        return 0;
+    }
+    fprintf(stderr, "p4gl: SDL_CreateWindow (OpenGL ES 3.0) failed: %s; trying desktop OpenGL 3.3 core\n", SDL_GetError());
+    SDL_setenv_unsafe("P4PC_GL_API", "gl", 1);
+    SDL_GL_ResetAttributes();
+    p4gl_api_set_attributes_desktop();
+    return 1;
+#endif
+}
+
+/* SDL_CreateWindow for the GL attributes set (p4gl_api_set_attributes), with the fallback above. */
 static inline SDL_Window *p4gl_api_create_window(const char *title, int width, int height, SDL_WindowFlags flags)
 {
     SDL_Window *window = SDL_CreateWindow(title, width, height, flags);
 
-#if defined(__APPLE__) && !defined(P4PC_GL_VIA_EGL)
-    if (window == NULL && p4gl_api_wants_es() && !p4gl_api_explicit()) {
-        fprintf(stderr, "p4gl: SDL_CreateWindow (OpenGL ES 3.0) failed: %s; trying desktop OpenGL 3.3 core\n", SDL_GetError());
-        SDL_setenv_unsafe("P4PC_GL_API", "gl", 1);
-        SDL_GL_ResetAttributes();
-        p4gl_api_set_attributes_desktop();
+    if (window == NULL && p4gl_api_window_fallback()) {
         window = SDL_CreateWindow(title, width, height, flags);
     }
-#endif
     return window;
 }
 

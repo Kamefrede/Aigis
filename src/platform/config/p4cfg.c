@@ -35,6 +35,7 @@ static const struct {
     {"video.resolution", "P4PC_RESOLUTION"}, {"video.fit", "P4PC_PRESENT_FIT"}, {"video.present", "P4PC_PRESENT"}, {"audio.volume", "P4PC_VOLUME"},
     {"audio.latency", "P4PC_AUDIO_LATENCY"},
     {"video.cutscene_fov", "P4PC_CUTSCENE_FOV"},
+    {"video.widescreen_title", "P4PC_WIDESCREEN_TITLE"},
     {"input.deadzone", "P4PC_STICK_DEADZONE"}, {"input.axis_scale", "P4PC_AXIS_SCALE"},
     {"video.aspect", "P4PC_ASPECT"},
     {"video.movie_fit", "P4PC_MOVIE_FIT"}, {"video.dynamic", "P4PC_DYNRES"}, {"video.feedback", "P4PC_FEEDBACK"}, {"video.framerate", "P4PC_FRAMERATE"},
@@ -799,6 +800,9 @@ static void readVideo(P4CfgVideo *video, const char *resolution)
                       v != NULL && strcmp(v, "stretch") == 0 ? P4CFG_MOVIE_STRETCH : P4CFG_MOVIE_BARS;
     v = p4cfg_get("video.cutscene_fov");
     video->cutsceneFov = v == NULL || strcmp(v, "wide") != 0;
+    v = p4cfg_get("video.widescreen_title");
+    video->widescreenTitle = v != NULL && SDL_strcasecmp(v, "on") == 0 ? P4CFG_WS_TITLE_ON :
+                             v != NULL && SDL_strcasecmp(v, "off") == 0 ? P4CFG_WS_TITLE_OFF : P4CFG_WS_TITLE_AUTO;
     v = p4cfg_get("video.vsync");
     video->vsync = v == NULL || SDL_strcasecmp(v, "auto") == 0 ? 2 : boolValue(v, 2);
     v = p4cfg_get("video.feedback");

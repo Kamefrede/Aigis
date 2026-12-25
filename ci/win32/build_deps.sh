@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Windows (i686-w64-mingw32 or x86_64-w64-mingw32, UCRT) or, with the triple x86_64-linux-gnu, the native Linux x86_64 libraries p4pc links: SDL3 and the LGPL
+# Builds the Windows (i686-w64-mingw32 or x86_64-w64-mingw32, UCRT) or, with the triple x86_64-linux-gnu or i386-linux-gnu, the native Linux libraries p4pc links: SDL3 and the LGPL
 # FFmpeg subset the movie decoder uses (libavcodec with the MPEG-2 decoder and parser, libavutil,
 # libswscale), as shared libraries (DLLs) so the LGPL relink condition holds like the Linux build.
 #
@@ -23,6 +23,7 @@ case $triple in
   i686-w64-mingw32)   sysproc=i686;  ffarch=x86 ;;
   x86_64-w64-mingw32) sysproc=AMD64; ffarch=x86_64 ;;
   x86_64-linux-gnu)   sysproc=x86_64; ffarch=x86_64 ;;
+  i386-linux-gnu)     sysproc=i686; ffarch=x86_32 ;;
   aarch64-linux-gnu) sysproc=aarch64; ffarch=aarch64 ;;
   *) echo "build_deps: unsupported triple $triple" >&2; exit 1 ;;
 esac
@@ -36,7 +37,8 @@ FFMPEG_URL=https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz
 
 export PATH="$llvm/bin:$PATH"
 native=0; linux_cross=0
-case $triple in x86_64-linux-gnu) native=1 ;; aarch64-linux-gnu) native=1; linux_cross=1 ;; esac
+m32=    # (the i386 libraries: the same compiler with -m32, on an x86_64 system with the 32-bit development packages)
+case $triple in x86_64-linux-gnu) native=1 ;; i386-linux-gnu) native=1; m32=-m32 ;; aarch64-linux-gnu) native=1; linux_cross=1 ;; esac
 if [ $native = 1 ]; then
   cc=clang; cxx=clang++
   if [ $linux_cross = 1 ]; then cc=aarch64-linux-gnu-gcc; cxx=aarch64-linux-gnu-g++; fi
@@ -60,7 +62,10 @@ sdl_recipe="SDL3 $SDL_VER $SDL_SHA"
 if [ ! -f "$prefix/$sdl_sentinel" ] || [ "$(cat "$prefix/sdl.recipe" 2>/dev/null)" != "$sdl_recipe" ]; then
   fetch "$SDL_URL" "$SDL_SHA" SDL3-$SDL_VER.tar.gz
   rm -rf "$work/sdl" && mkdir -p "$work/sdl" && tar -xzf "$dl/SDL3-$SDL_VER.tar.gz" -C "$work/sdl" --strip-components=1
-  if [ $native = 1 ]; then sdl_target="-DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER=$cxx"
+  if [ -n "$m32" ]; then
+    sdl_target="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=$sysproc -DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER=$cxx -DCMAKE_C_FLAGS=$m32 -DCMAKE_CXX_FLAGS=$m32 -DCMAKE_ASM_FLAGS=$m32 -DCMAKE_LIBRARY_ARCHITECTURE=$triple -DCMAKE_INSTALL_LIBDIR=lib"
+    export PKG_CONFIG_LIBDIR=/usr/lib/$triple/pkgconfig:/usr/share/pkgconfig
+  elif [ $native = 1 ]; then sdl_target="-DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER=$cxx"
   else sdl_target="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$sysproc -DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER=$cxx -DCMAKE_RC_COMPILER=$triple-windres"; fi
   if [ $linux_cross = 1 ]; then
     sdl_target="-DCMAKE_C_COMPILER=$cc -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_LIBRARY_ARCHITECTURE=aarch64-linux-gnu"
@@ -88,6 +93,8 @@ if [ ! -f "$prefix/$av_sentinel" ] || [ "$(cat "$prefix/ffmpeg.opts" 2>/dev/null
   rm -rf "$work/ffmpeg" && mkdir -p "$work/ffmpeg" && tar -xJf "$dl/ffmpeg-$FFMPEG_VER.tar.xz" -C "$work/ffmpeg" --strip-components=1
   patch -d "$work/ffmpeg" -p1 < "$hca_patch"
   if [ $native = 1 ]; then ff_target="--arch=$ffarch --target-os=linux --cc=$cc"
+    # i386: position-independent code, and no hand-written x86 assembly (some of FFmpeg's writes into the code at load time, which hardened systems refuse)
+    [ -z "$m32" ] || ff_target="$ff_target --extra-cflags=$m32 --extra-ldflags=$m32 --enable-pic --disable-asm"
   else ff_target="--arch=$ffarch --target-os=mingw32 --enable-cross-compile --cross-prefix=$triple- --cc=$cc --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip"; fi
   if [ $linux_cross = 1 ]; then
     ff_target="--arch=aarch64 --target-os=linux --enable-cross-compile --cross-prefix=aarch64-linux-gnu- --cc=$cc"

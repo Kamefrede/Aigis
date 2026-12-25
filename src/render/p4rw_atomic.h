@@ -145,8 +145,9 @@ int p4rw_view_sector(P4GeomView *v, const void *sector);
 const void *p4rw_view_material(const P4GeomView *v, uint32_t b);
 const void *p4rw_skin_of(const void *geometry);
 const void *p4rw_hierarchy_of(const void *atomic);
-/* Fills p4rw_lights: the summed ambient light and up to two directional lights linked into the world. */
-void p4rw_gather_lights(void);
+/* Fills p4rw_lights: the summed ambient light and up to two directional lights linked into the world, of the lights
+ * that light atomics (world 0) or world sectors (1). */
+void p4rw_gather_lights(int world);
 
 /* RpMatFX (p4rw_atomic.c has the record's layout): the plugin offset's address, the record's words, the effect kinds. */
 #define P4_MATFX_PLUGIN_ADDR 0x007CE738u

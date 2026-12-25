@@ -20,6 +20,7 @@
 #include "p4pc/p3_widescreen.h"
 #include "p4gl.h"
 #include "p4gl_api.h"
+#include "p4gl_startfail.h"
 #include "p4gl_fence.h"
 #include "p4gl_ring.h"
 #include "p4gl_win.h"
@@ -33,6 +34,16 @@
 #include "../viewer/p4png.h"
 
 static P4GlContext sContext;
+/* The step p4gl_context_open failed at, and the system's words for it: what p4gl_context_open_device tells the player. */
+static P4GlStartFail sFail;
+static char sFailDetail[256];
+
+static int openFailed(P4GlStartFail why, const char *detail)
+{
+    sFail = why;
+    snprintf(sFailDetail, sizeof sFailDetail, "%s", detail != NULL ? detail : "");
+    return -1;
+}
 /* Set once the battle simulator's no-device backend has replaced the GL entry points (p4gl_context_open). */
 static int sNoDevice;
 
@@ -424,14 +435,18 @@ int p4gl_context_open(void)
         return 0;
     }
     if (p4pc_pad_sdl_init() != 0) {
-        fprintf(stderr, "p4gl: SDL init for the GL window failed: %s\n", SDL_GetError());
-        return -1;
+        int noDisplay = 0;
+        const char *error = p4pc_pad_sdl_start_error(&noDisplay);
+
+        fprintf(stderr, "p4gl: SDL init for the GL window failed: %s\n", error);
+        return openFailed(noDisplay ? P4GL_FAIL_DISPLAY : P4GL_FAIL_WINDOW, error);
     }
     window = p4pc_pad_sdl_window();
     if (window == NULL) {
         fprintf(stderr, "p4gl: no window for the GL context\n");
-        return -1;
+        return openFailed(P4GL_FAIL_WINDOW, "no window");
     }
+    p4gl_log_adapters();
     p4gl_api_set_attributes();
     renderThreadPolicy();
     sContext = p4gl_win_create_context(window);
@@ -445,10 +460,11 @@ int p4gl_context_open(void)
     }
     if (sContext == NULL) {
         fprintf(stderr, "p4gl: SDL_GL_CreateContext (%s) failed: %s\n", p4gl_api_wants_es() ? "OpenGL ES 3.0" : "3.3 core", p4gl_win_error());
-        return -1;
+        return openFailed(P4GL_FAIL_CONTEXT, p4gl_win_error());
     }
     if (!p4gl_win_make_current(window, sContext)) {
         fprintf(stderr, "p4gl: SDL_GL_MakeCurrent failed: %s\n", p4gl_win_error());
+        openFailed(P4GL_FAIL_CONTEXT, p4gl_win_error());
         p4gl_win_destroy_context(sContext);
         sContext = NULL;
         return -1;
@@ -456,7 +472,7 @@ int p4gl_context_open(void)
     if (p4gl_gl_load() != 0) {
         p4gl_win_destroy_context(sContext);
         sContext = NULL;
-        return -1;
+        return openFailed(P4GL_FAIL_FUNCTIONS, NULL);
     }
     p4pc_fpu_check("the GL driver's first calls");
     p4gl_fence_bind();
@@ -497,7 +513,7 @@ int p4gl_context_open(void)
         updateAspect(window);
         dynresConfigure(video);
         if (((want != NULL && want[0] == '1') || sPresentBlit) && p4gl_readback_framebuffer() == 0) {
-            if (!renderSize(window, p4cfg_video(), &w, &h) || p4gl_readback_target_create(w, h, 640, 448) != 0) return -1;
+            if (!renderSize(window, p4cfg_video(), &w, &h) || p4gl_readback_target_create(w, h, 640, 448) != 0) return openFailed(P4GL_FAIL_SURFACE, NULL);
             sOffscreen = 1;
             fprintf(stderr, "p4gl: rendering %ux%u pixels in virtual640x448 space\n", w, h);
             crashDisplayNote(window, w, h);
@@ -506,6 +522,11 @@ int p4gl_context_open(void)
         if (p4gl_fence_depth() > 0) {
             fprintf(stderr, "p4gl: GPU frames in flight bounded to %d (fence ring, opt-in: P4PC_FRAMES_IN_FLIGHT=%d)\n", p4gl_fence_depth(), p4gl_fence_depth());
         }
+    }
+    if (getenv("P4PC_GL_SHADERCHECK") != NULL) {
+        const int refused = p4gl_gl_shadercheck();
+
+        exit(refused != 0 ? 1 : 0);
     }
     registerAspectSetting();
     p4gl_frame_rasters_open();
@@ -524,10 +545,7 @@ void p4gl_context_open_device(void)
         return;
     }
     fprintf(stderr, "p4pc: no OpenGL context, the game cannot start\n");
-    if (p4cfg_player_run()) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Persona 3 FES",
-                                 "Persona 3 FES could not create an OpenGL context. Update the graphics driver; the log names the reason.", NULL);
-    }
+    p4gl_start_failed(sFail != P4GL_FAIL_NONE ? sFail : P4GL_FAIL_CONTEXT, sFailDetail);
     exit(1);
 }
 

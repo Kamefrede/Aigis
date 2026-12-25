@@ -12,6 +12,8 @@ void p4pc_trap_configure(void);
 /* Maps PS2 RAM and the EE register page, loads every PT_LOAD segment of the
  * ELF at its link address, and returns the ELF entry point. Exits on error. */
 uint32_t p4pc_load_image(const char *path);
+/* The end of the highest loaded segment (0 before a load). A patched boot program may append one above the game's memory. */
+uint32_t p4pc_image_top(void);
 
 /* Golden provider: maps RAM without opening an image or disc. The provider
  * composes exclusively from its manifest. Refusal leaves image_loaded false

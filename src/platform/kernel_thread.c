@@ -16,8 +16,14 @@
  *    at 60 Hz (INTC cause 2, which p4pc_intc_raise dispatches). Callbacks run in interrupt
  *    context: the i-variant wrappers do not switch threads, and a callback that blocks is fatal.
  *  - Failures return -1. Error codes are not modelled.
- *    Successful wake/suspend/resume and thread-status calls return zero;
- *    thread-status flags are written to the result object.
+ *  - Return values on success are the EE kernel's, recorded on real hardware (ps2autotests
+ *    tests/kernel/ee/thread/*.expected) and in ps2tek "BIOS EE Syscalls": StartThread, SleepThread,
+ *    WakeupThread, iWakeupThread, SuspendThread and ResumeThread return the thread id;
+ *    ReferThreadStatus returns the thread's THS_* status (also written to the result object);
+ *    RotateThreadReadyQueue returns the priority. Game code compares these with a thread id
+ *    (ADXM's server pass, 0x00540F60: `WakeupThread(tid) == tid`), so a 0 here is not harmless:
+ *    it left ADXM_WaitVsync's handshake word set for ever (every async load could then hang).
+ *    A WakeupThread or iWakeupThread on the running thread fails (-1), as on hardware.
  *
  * ThreadParam is the layout the game uses (HSfdThreadParam in h_sfdply.c): status, function,
  * stack, stackSize, gpReg, initialPriority, currentPriority, attributes, option. SemaParam is
@@ -993,12 +999,12 @@ static int32_t kt_rotate(int32_t prio, int may_yield) {
         cur->state = KT_READY;
         cur->order = ++kt_order;
         kt_switch_away();
-        return 0;
+        return prio;
     }
     head = kt_head_ready(prio);
     if (head != 0)
         kt_threads[head].order = ++kt_order;
-    return 0;
+    return prio;
 }
 
 int32_t func_00503010(int32_t prio) {
@@ -1068,7 +1074,7 @@ int32_t func_00503050(void) {
 static int32_t kt_refer(int32_t id, kt_thread_param *info) {
     kt_thread *t = kt_thr(id);
     int32_t status;
-    if (t == NULL || info == NULL)
+    if (t == NULL)
         return -1;
     switch (t->state) {
     case KT_RUN:
@@ -1088,6 +1094,8 @@ static int32_t kt_refer(int32_t id, kt_thread_param *info) {
         /* SUSPEND replaces READY; a waiting thread reports WAIT | SUSPEND. */
         status = t->state == KT_WAIT ? (THS_WAIT | THS_SUSPEND) : THS_SUSPEND;
     }
+    if (info == NULL)
+        return status; /* "self thread stat with null struct: 01" (stat.expected) */
     info->status = status;
     info->function = t->entry;
     /* a default stack is host memory or the stack arena: what the game declared is what it is told */
@@ -1098,7 +1106,7 @@ static int32_t kt_refer(int32_t id, kt_thread_param *info) {
     info->currentPriority = t->priority;
     info->attributes = t->attr;
     info->option = t->option;
-    return 0;
+    return status;
 }
 
 /* ReferThreadStatus (0x30). */
@@ -1144,14 +1152,15 @@ int32_t func_005042a0(int32_t id, uint32_t arg) {
     return func_00502f80(id, arg);
 }
 
-/* SleepThread (0x32): blocks until WakeupThread. A queued wakeup is consumed instead. */
+/* SleepThread (0x32): blocks until WakeupThread. A queued wakeup is consumed instead. Returns the
+ * calling thread's id either way, -1 when ReleaseWaitThread ended the sleep. */
 int32_t func_00503080(void) {
     kt_thread *t;
     kt_enter();
     t = &kt_threads[kt_cur];
     if (t->wakeup_count > 0) {
         t->wakeup_count--;
-        return 0;
+        return kt_cur;
     }
     t->state = KT_WAIT;
     t->sleeping = 1;
@@ -1163,7 +1172,8 @@ int32_t func_00503080(void) {
     return t->wait_result;
 }
 
-/* A WakeupThread on a thread that is not asleep is queued, and the next SleepThread consumes it. */
+/* A WakeupThread on a thread that is not asleep is queued, and the next SleepThread consumes it.
+ * Returns the woken thread's id. */
 static int32_t kt_wakeup(int32_t id) {
     kt_thread *t = kt_thr(id);
     if (t == NULL || t->state == KT_DORMANT)
@@ -1171,25 +1181,25 @@ static int32_t kt_wakeup(int32_t id) {
     if (t->state == KT_WAIT && t->sleeping) {
         kt_wake_ra = __builtin_return_address(0);
         kt_wake_intr = kt_in_intr;
-        kt_make_ready(t, 0);
+        kt_make_ready(t, id);
     } else
         t->wakeup_count++;
-    return 0;
+    return id;
 }
 
-/* WakeupThread (0x33). */
+/* WakeupThread (0x33): refused for the running thread. */
 int32_t func_00503090(int32_t id) {
     int32_t r;
     kt_enter();
-    r = kt_wakeup(id);
+    r = id == kt_cur ? -1 : kt_wakeup(id);
     kt_leave();
     return r;
 }
 
-/* iWakeupThread (-52). */
+/* iWakeupThread (-52): refused for the running (interrupted) thread. */
 int32_t func_005030a0(int32_t id) {
     kt_init();
-    return kt_wakeup(id);
+    return id == kt_cur ? -1 : kt_wakeup(id);
 }
 
 /* func_00504028: the interrupt-safe wake the sound server's vsync pass uses (retail 0x00504028). The retail
@@ -1197,9 +1207,10 @@ int32_t func_005030a0(int32_t id) {
  * thread, calls iWakeupThread (func_005030a0). When the target is the thread the interrupt landed on it
  * cannot wake it directly, so it queues the id and signals a semaphore for a helper thread to do it
  * later. Here a wake of the running thread just counts (kt_wakeup), which is what the helper achieves,
- * so both paths are iWakeupThread. */
+ * so both paths are kt_wakeup. */
 int32_t func_00504028(int32_t id) {
-    return func_005030a0(id);
+    kt_init();
+    return kt_wakeup(id);
 }
 
 /* SuspendThread (0x37): a READY thread becomes SUSPEND and a waiting one WAIT-SUSPEND (its wait
@@ -1210,7 +1221,7 @@ static int32_t kt_suspend(int32_t id) {
     if (t == NULL || t->state == KT_DORMANT || t->state == KT_RUN || t->suspended)
         return -1;
     t->suspended = 1;
-    return 0;
+    return id;
 }
 
 /* ResumeThread (0x39): a SUSPEND thread rejoins the ready queue at the tail; a WAIT-SUSPEND one
@@ -1222,7 +1233,7 @@ static int32_t kt_resume(int32_t id) {
     t->suspended = 0;
     if (t->state == KT_READY)
         t->order = ++kt_order;
-    return 0;
+    return id;
 }
 
 int32_t func_005030d0(int32_t id) {
@@ -1633,6 +1644,37 @@ static void kt_stall_test_note(void) {
     }
 }
 
+/* P4PC_LATE_FRAME_TEST=<every_flips>,<ms>[,<from_flip>]: dev-only, default off. Every <every_flips>-th counted flip is late by <ms>: half of it passes, a kernel call serves the timers (a frame's
+ * work makes them all the time), the other half passes, and the flip then waits with a VBLANK possibly overdue, which is where a slow frame (a heavy present, a busy machine) shows. A real-time
+ * run with the host clock sleeps; a virtual or carried clock is advanced (what device polls do), since it otherwise moves only when every thread waits. The tool for the async loader
+ * starvation behind ADXM_WaitVsync (tools/p3/tests/adxm_vsync_test.c). */
+static void kt_late_frame_test(void) {
+    static int on = -1;
+    static unsigned long every, ms, from;
+
+    if (on < 0) {
+        const char *e = getenv("P4PC_LATE_FRAME_TEST");
+
+        on = e != NULL && sscanf(e, "%lu,%lu,%lu", &every, &ms, &from) >= 2 && every > 0 && ms > 0;
+        if (on)
+            fprintf(stderr, "p4pc: late frame test: %lu ms late every %lu flips from flip %lu\n", ms, every, from);
+    }
+    if (on > 0 && kt_flips >= from && kt_flips % every == 0) {
+        int half;
+
+        for (half = 0; half < 2; half++) {
+            if (kt_vtime())
+                kt_virtual_ns += (uint64_t)ms * 500000ull;
+            else
+                p4_os_sleep_ns((uint64_t)ms * 500000ull);
+            if (half == 0) {
+                kt_service_timers();
+                kt_reschedule();
+            }
+        }
+    }
+}
+
 void p4pc_vsync_wait(void) {
     p4dt_work_note();
     if (p4dt_sub_update()) { /* a sub-tick update of the 60 Hz mode (src/platform/dt.c): the flip's wait only, it is not a counted flip */
@@ -1650,6 +1692,7 @@ void p4pc_vsync_wait(void) {
         }
         t0 = now;
     }
+    kt_late_frame_test();
     p4pc_wait_frame_boundary();
     kt_flip_started_ns = p4_os_now_ns();
     if (kt_frame_timing_hook != NULL)

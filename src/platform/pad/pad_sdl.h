@@ -127,6 +127,9 @@ int p4pc_pad_virtual_stick(int x, int y, unsigned frames);
  * (0x79 analog, 0x41 digital). scePadRead calls it. */
 void p4pc_pad_build_packet(const P4PadSnapshot *snap, int analog, uint8_t *out);
 
+/* Why p4pc_pad_sdl_init failed (SDL's error; "" when it did not); *noDisplay: the video subsystem itself did not start. */
+const char *p4pc_pad_sdl_start_error(int *noDisplay);
+
 /* The SDL window created by p4pc_pad_sdl_init, or NULL before it. Rendering may share it. */
 struct SDL_Window *p4pc_pad_sdl_window(void);
 

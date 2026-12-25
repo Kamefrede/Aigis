@@ -20,6 +20,7 @@
 #include "p4gl_date_rect.h"
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
+#include "p4gl_envcolor.h"
 #include "p4gl_trace.h"
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
@@ -133,7 +134,7 @@ typedef struct P4GpuSkin {
     "#define uUvM mat3(uD[20].xyz, uD[21].xyz, uD[22].xyz)\n" \
     "#define uBlended int(uD[22].w)\n" \
     "#define uEnvMap int(uD[23].x)\n" \
-    "#define uEnvColor uD[23].y\n" \
+    "#define uEnvColor uD[23].yzw\n" \
     "#define uPrelitScale int(uD[23].z)\n"
 
 /* GPU skinning (skin_gpu_prepare): programs for a skinned draw get these pieces before the vertex body (the attributes, the bone palette block and the blend), the others
@@ -254,7 +255,7 @@ static const char kAtomicFragmentSource[] =
     "    /* Expanded portrait masks may sample beyond their image, never tile it. */\n"
     "    if (A_MODELUV && (any(lessThan(vUv, vec2(0.0))) || any(greaterThan(vUv, vec2(1.0))))) discard;\n"
     "    vec4 c = (vCol / vFogZ) * uMatColor;\n"
-    "    if (uEnvMap != 0) c = vec4(vec3(uEnvColor), 1.0);\n"
+    "    if (uEnvMap != 0) c = vec4(uEnvColor, uMatColor.a); /* p4gl_envcolor.h */\n"
     "    /* The GS interpolates and holds the vertex colour in whole steps of 1/128 (0x80 is 1.0): the texture stage multiplies the texel by that integer and\n"
     "     * shifts, so the colour the shader got as a float loses the fraction before it meets the texel. */\n"
     "    c.rgb = floor(c.rgb * 128.0 + 1.0 / 64.0) / 128.0;\n"
@@ -676,7 +677,14 @@ static inline __attribute__((always_inline)) void fill_vertices(const P4GeomView
             bmin[axis] = v->pos[axis] < bmin[axis] ? v->pos[axis] : bmin[axis];
             bmax[axis] = v->pos[axis] > bmax[axis] ? v->pos[axis] : bmax[axis];
         }
-        if (g->normals) {
+        if (g->normals && g->mesh != NULL) {
+            /* A world sector's normals are RpVertexNormal: three signed bytes (scale 1/128) and a pad byte, not three floats. */
+            const int8_t *packed = (const int8_t *)g->normals + (size_t)i * 4u;
+
+            v->nrm[0] = (float)packed[0] * (1.0f / 128.0f);
+            v->nrm[1] = (float)packed[1] * (1.0f / 128.0f);
+            v->nrm[2] = (float)packed[2] * (1.0f / 128.0f);
+        } else if (g->normals) {
             memcpy(v->nrm, (const uint8_t *)g->normals + (size_t)i * 12u, 12);
         } else {
             memset(v->nrm, 0, 12);
@@ -1999,7 +2007,8 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     savedBlended = sD[22][3];
     sD[22][3] = 1.0f; /* the pass adds to the frame */
     sD[23][0] = 1.0f;
-    sD[23][1] = 0.5f * coefficient; /* the pipe's vertex colour: 0x06 of 0x80 for the coefficient 0.1 */
+    p4gl_env_vertex_color((const uint8_t *)mat + P4_MATERIAL_COLOR, ptr_at(mat, P4_MATERIAL_TEXTURE) != NULL, coefficient,
+                          &sD[23][1]); /* the pipe's vertex colour: the first pass's colour x coefficient */
     d_flush();
     p4gl_glEnable(GL_BLEND);
     p4gl_glBlendEquation(GL_FUNC_ADD);
@@ -2342,7 +2351,7 @@ int p4gl_atomic_draw(void *atomic)
     p4gl_glUseProgram(sProgram);
     memcpy(sD[18], kLightDir, sizeof kLightDir);
     sD[13][3] = (float)(sViewerLight && gv.normals != NULL);
-    p4rw_gather_lights();
+    p4rw_gather_lights(sector);
     if (p4pkt_active()) {
         P4PktLights lights;
         memset(&lights, 0, sizeof lights);
@@ -2562,4 +2571,22 @@ int p4gl_atomic_draw(void *atomic)
     p4gl_frame_mask_restore();
     p4gl_depth_restore();
     return 1;
+}
+
+/* P4PC_GL_SHADERCHECK (p4gl_gl.c): every draw state's program, plain and skinned on the GPU, and the one that branches at run time. */
+void p4gl_atomic_shadercheck(int *built, int *failed)
+{
+    for (int index = 0; index < (P4_ATOMIC_VARIANTS + 1) * (1 + P4_ATOMIC_SKIN_BUCKETS); index++) {
+        if (program_select(index)) {
+            (*built)++;
+        } else {
+            (*failed)++;
+        }
+        if (sPrograms[index].program != 0) {
+            p4gl_glDeleteProgram(sPrograms[index].program);
+            sPrograms[index].program = 0;
+        }
+    }
+    sProgramKey = -1;
+    p4gl_glUseProgram(0);
 }

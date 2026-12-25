@@ -15,6 +15,8 @@ Two checks, both read the mirror's own text and tools/p3/data/retail_sigs.tsv (r
             indirect callers (VOID-CB) are listed with --all: every chain ends at a root, and a root is a FALL-OFF or VOID row above (or a translated function, which returns
             correctly): `return callee(...)` does not compile against a void callee, so fixing the roots types the chain
 
+A script command handler (gScrCmdTable) is never "read by nobody": the VM reads its result, so its VOID and FALL-OFF rows fail whatever the columns say.
+
 Each finding is judged against `config/return_ledger.tsv` (`function<TAB>class<TAB>reason`): a function the retail result of which nobody reads (reason says why) is accepted; anything else
 fails. A stale ledger row (the function is no longer found) fails too, so the ledger cannot rot. Exit 0 when every finding is in the ledger.
 
@@ -38,6 +40,20 @@ sys.path.insert(0, str(HERE))
 import abi_lib as L  # noqa: E402
 
 ADDR_NAME = re.compile(r"(?:FUN|func|sub|thunk_FUN)_([0-9a-fA-F]{8})\b")
+
+
+def script_commands():
+    """the retail addresses of the script command handlers: the function words of gScrCmdTable (0x007b92b0, 502 rows of {handler, parameter count}).
+    The command VM (FUN_0035cf20) calls a handler again next frame while it returns 0, so its result is read although no retail_sigs column says so
+    by name: a `void` handler left the register to chance (Orpheus#6: a black screen in the Tartarus tutorial)"""
+    out = set()
+    for ln in (ROOT / "config" / "retail_fnptr_words.txt").read_text(encoding="utf-8").splitlines():
+        f = ln.split(":")[-1].split()
+        if len(f) == 2 and re.fullmatch(r"[0-9a-f]{8}", f[0]) and re.fullmatch(r"[0-9a-f]{8}", f[1]):
+            word = int(f[0], 16)
+            if 0x007B92B0 <= word < 0x007B92B0 + 502 * 8 and (word - 0x007B92B0) % 8 == 0:
+                out.add(int(f[1], 16))
+    return out
 
 
 def symbol_addrs(decomp):
@@ -278,6 +294,10 @@ def main():
             c = chain(addr)
             if c:
                 found[k] = (cls, name, addr, rtype, f, line, detail + "; returns on the result of " + ", ".join(c))
+    commands = script_commands()
+    for k, (cls, name, addr, rtype, f, line, detail) in enumerate(found):
+        if addr in commands and cls in ("VOID-CHAIN", "VOID-CB", "VOID-PASSIVE", "FALL-OFF-CB", "FALL-OFF-PASSIVE"):
+            found[k] = (cls.split("-CHAIN")[0].split("-CB")[0].split("-PASSIVE")[0], name, addr, rtype, f, line, "a script command (the VM reads its result): " + detail)
     seen = set()
     bad = []
     rows = []

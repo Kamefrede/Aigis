@@ -5,6 +5,11 @@
 # class const: not an address.  class port-owned: a key or storage of the port.
 # Regenerate the evidence of the p3 rows with tools/p3/audit_literals.py (it reads the retail executables, which are not in the repository).
 # file	value	class	evidence
+src/render/p4gl_rt2d.c	0095edf0	p3	manual:Rt2d CTM stack, guest RwMatrix pointers (func_004aaa60 / func_004aae00 index it)
+src/render/p4gl_rt2d.c	0095ee70	p3	manual:Rt2d CTM stack top index (func_004aaa60 increments, func_004aad50 decrements)
+src/render/p4gl_rt2d.c	0095ef98	p3	manual:func_0046bd00 first path node of the fill (front chain of func_00470e10)
+src/render/p4gl_rt2d.c	0095ef9c	p3	manual:func_0046bd00 last path node before the closing one (back chain of func_00470e10)
+src/render/p4gl_rt2d.c	0095efc4	p3	manual:func_0046bd00 vertex count of the fill strip
 include/p4pc/eefloat.h	007fffff	const	float mantissa mask
 include/p4pc/eefloat.h	00800000	const	float implicit bit
 include/p4pc/game_profile.h	00100000	const	image base (the same in both executables)
@@ -902,6 +907,7 @@ src/platform/state_dump.c	007cd540	p3	twin:00762ea0
 src/platform/state_dump.c	007ce108	p3	symbol:gFrameCount (decomp symbols_recovered; kwlnUpdate increments it once per frame, as Persona 4's 0x00764290)
 src/platform/state_dump.c	007ce2a0	p3	twin:007643a8
 src/platform/state_dump.c	0083a21c	p3	twin:0079b1cc
+src/render/p4rw_atomic.c	00960070	p3	manual: RwEngineInstance, the engine block (config/rwclean/bind/p3.h); curWorld at +4
 src/render/p4rw_atomic.h	007ce738	p3	twin:007646d0
 src/render/p4rw_atomic.h	0095de14	p3	twin:00886494
 src/render/p4rw_atomic.h	0095de18	p3	twin:00886498
@@ -911,6 +917,7 @@ src/render/p4gl_device.c	0077e710	p3	twin:0070b840
 src/render/p4gl_device.c	0077f010	p3	twin:0070c140
 src/render/p4gl_device.c	0077f0f0	p3	content:0070c220
 src/render/p4gl_device.c	00965730	p3	twin:0088c9b0
+src/render/p4gl_im2d.c	0095c0e0	p3	symbol:gSmapTexture
 src/render/p4gl_im2d.c	00100000	const	lowest guest RAM address / 2^20 words of texture memory
 src/render/p4gl_image.c	00808081	const	division by 255 magic number
 src/render/p4gl_image.c	00965840	p3	twin:0088cac0
@@ -1099,3 +1106,20 @@ src/render/p4gl_rt2d.c	0095efac	p3	manual:func_0046bd00 fill rectangle left (bou
 src/render/p4gl_rt2d.c	0095efb0	p3	manual:func_0046bd00 fill rectangle top
 src/render/p4gl_rt2d.c	0095efbc	p3	manual:func_0046bd00 fill rectangle 1/(right-left)
 src/render/p4gl_rt2d.c	0095efc0	p3	manual:func_0046bd00 fill rectangle 1/(bottom-top)
+src/loader.c	00100000	const	the load address of the boot program (the image's first byte)
+src/platform/files/program_variant.c	00100000	const	the load address of the boot program (the image's first byte)
+src/platform/files/program_variant.c	0011a014	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of gCampSystemMessageBmd in h_perefect2CreateCampSprSetupFileTask)
+src/platform/files/program_variant.c	0011a018	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
+src/platform/files/program_variant.c	005d7ae0	p3	symbol:gCampSystemMessageBmd
+src/platform/files/program_variant.c	0029c5e4	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of sBtlRevivalMessageBmd in btlMainInitStateRevivalMes)
+src/platform/files/program_variant.c	0029c5e8	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
+src/platform/files/program_variant.c	006935c0	p3	symbol:sBtlRevivalMessageBmd
+src/platform/files/program_variant.c	0045df48	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of sNameEntryMessageBmd in the name entry confirm)
+src/platform/files/program_variant.c	0045df4c	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
+src/platform/files/program_variant.c	006b4c00	p3	symbol:sNameEntryMessageBmd
+src/platform/files/program_variant.c	0083aaa0	p3	symbol:gDatCalendarEventNames
+src/platform/files/program_variant.c	0016c458	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (the count of the loop that fills gDatCalendarEventNames)
+src/platform/files/program_variant.c	0016c434	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of gDatCalendarEventNames in datParseItemTblFile)
+src/platform/files/program_variant.c	0016c438	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
+src/platform/files/program_variant.c	0015a278	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of gDatCalendarEventNames on the calendar screen)
+src/platform/files/program_variant.c	0015a27c	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)

@@ -18,6 +18,9 @@
 #include "p4pc/tables.h"
 
 static int image_loaded;
+static uint32_t image_top; /* end of the highest PT_LOAD segment */
+
+uint32_t p4pc_image_top(void) { return image_top; }
 static int elf_forbidden;
 int p4pc_image_loaded(void) { return image_loaded; }
 
@@ -193,6 +196,7 @@ uint32_t p4pc_load_image(const char *path) {
     if (elf_forbidden) fail_why("open PS2 ELF", "forbidden after golden_composed selection");
     image_range_count = 0;
     image_loaded = 0;
+    image_top = 0;
     FILE *fp = p4_os_fopen_rb(path);
     if (fp == NULL) fail("open image");
 
@@ -229,6 +233,7 @@ uint32_t p4pc_load_image(const char *path) {
         if (segment_count < IMAGE_PROGRAM_MAX)
             segments[segment_count++] = (p4pc_image_guest_range_t){
                 ph.p_vaddr, ph.p_vaddr + ph.p_memsz, 0};
+        if (ph.p_vaddr + ph.p_memsz > image_top) image_top = ph.p_vaddr + ph.p_memsz;
         fprintf(stderr, "p4pc: loaded 0x%08x..0x%08x (file 0x%zx, bss 0x%zx)\n",
                 (unsigned)ph.p_vaddr, (unsigned)(ph.p_vaddr + ph.p_memsz),
                 (size_t)ph.p_filesz, (size_t)(ph.p_memsz - ph.p_filesz));

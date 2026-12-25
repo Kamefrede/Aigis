@@ -45,6 +45,8 @@ int p4mods_register(void);
 void p4mods_report(void);
 /* Number of files the registered layers hold (0 = no mods layer). */
 int p4mods_file_count(void);
+/* Whether a mounted mod layer holds this file of DATA.CVM ("OPED/OP_TITLE.BIN": upper case, '/', without DATA/; a layer may name it with or without). */
+int p4mods_replaces_data(const char *key);
 /* Number of registered mod layers (the mods folder and each Reloaded-II mod with game files). */
 int p4mods_layer_count(void);
 

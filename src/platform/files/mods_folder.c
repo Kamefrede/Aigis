@@ -597,6 +597,19 @@ int p4mods_file_count(void)
 
 int p4mods_layer_count(void) { return mods_registered ? layer_count : 0; }
 
+int p4mods_replaces_data(const char *key)
+{
+    char labelled[MODS_KEY_MAX + 6];
+
+    if (!mods_registered || snprintf(labelled, sizeof labelled, "DATA/%s", key) >= (int)sizeof labelled) return 0;
+    for (int i = 0; i < layer_count; i++) {
+        const int plain = find_key(layers[i], key), data = find_key(layers[i], labelled);
+
+        if ((plain >= 0 && !layers[i]->entries[plain].directory) || (data >= 0 && !layers[i]->entries[data].directory)) return 1;
+    }
+    return 0;
+}
+
 /* The Reloaded-II mods (reloaded.h), all or none: a set that cannot be loaded whole is not loaded at all (the log says why). Without a gate
  * only (with the gate, p4mods_register mounts the staged layers). */
 static void register_reloaded(void)

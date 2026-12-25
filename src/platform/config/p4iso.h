@@ -20,6 +20,9 @@ int p4iso_prepare(char *elf, size_t cap);
  * Linux names that path for native crash reports. Automated runs leave their runner's streams untouched. Call before anything prints. */
 void p4iso_player_log(void);
 
+/* The log file p4iso_player_log opened, or NULL (no player log: the streams are the runner's). */
+const char *p4iso_log_path(void);
+
 /* The line the player writes last when the run ends by itself (an atexit handler in src/platform/diag/p4diag.c); a log without it is an unclean end. */
 #define P4_LOG_CLEAN_EXIT "p4diag: clean exit"
 

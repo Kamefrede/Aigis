@@ -295,6 +295,21 @@ static SDL_Window *createHiddenWindow(int width, int height, SDL_WindowFlags fla
 }
 #endif
 
+static char sStartError[256]; /* SDL's words when p4pc_pad_sdl_init failed, for the message window (SDL's own error is overwritten since) */
+static int sStartNoDisplay;
+
+static void noteStartError(int noDisplay)
+{
+    sStartNoDisplay = noDisplay;
+    snprintf(sStartError, sizeof sStartError, "%s", SDL_GetError());
+}
+
+const char *p4pc_pad_sdl_start_error(int *noDisplay)
+{
+    *noDisplay = sStartNoDisplay;
+    return sStartError;
+}
+
 int p4pc_pad_sdl_init(void)
 {
     const char *hidden;
@@ -337,6 +352,7 @@ int p4pc_pad_sdl_init(void)
     #endif
     if (!SDL_Init(SDL_INIT_VIDEO | (sInputMode == 1 ? 0 : SDL_INIT_GAMEPAD))) {
         fprintf(stderr, "p4pc pad: SDL_Init failed: %s\n", SDL_GetError());
+        noteStartError(1);
         sInitState = -1;
         return -1;
     }
@@ -367,6 +383,9 @@ int p4pc_pad_sdl_init(void)
 #ifdef _WIN32
         if (hidden != NULL && hidden[0] == '1') {
             sWindow = createHiddenWindow(video->width, video->height, flags);
+            if (sWindow == NULL && p4gl_api_window_fallback()) {
+                sWindow = createHiddenWindow(video->width, video->height, flags);
+            }
         } else {
             sWindow = p4gl_api_create_window("Orpheus", video->width, video->height, flags);
         }
@@ -379,6 +398,7 @@ int p4pc_pad_sdl_init(void)
     }
     if (sWindow == NULL) {
         fprintf(stderr, "p4pc pad: SDL_CreateWindow failed: %s\n", SDL_GetError());
+        noteStartError(0);
         sInitState = -1;
         return -1;
     }

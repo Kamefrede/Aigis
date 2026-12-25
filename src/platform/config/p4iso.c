@@ -302,6 +302,13 @@ int p4iso_rotate_log(const char *path)
     return 0;
 }
 
+static char sLogPath[1024];
+
+const char *p4iso_log_path(void)
+{
+    return sLogPath[0] != '\0' ? sLogPath : NULL;
+}
+
 void p4iso_player_log(void)
 {
     char path[1024], *slash;
@@ -339,6 +346,7 @@ void p4iso_player_log(void)
     if (p4_host_freopen(path, "w", stdout) == NULL) {
         return;
     }
+    snprintf(sLogPath, sizeof sLogPath, "%s", path);
     setvbuf(stdout, NULL, _IOLBF, 4096);
 #endif
 #ifdef _WIN32

@@ -453,6 +453,8 @@ static void context_probe(void)
     fflush(stdout);
     caps_scan(sIsEs, major, minor);
     sTexGather = p4gl_gl_tex_exact() && (sCaps & P4GL_CAP_GATHER) != 0 && p4gl_gl_feature("P4PC_GS_TEX_GATHER");
+    fprintf(stderr, "p4gl: shaders: GLSL %s (context %s %d.%d)\n", sIsEs ? (sTexGather ? "310 es" : "300 es") : (sTexGather ? "400 core" : "330 core"),
+            sIsEs ? "OpenGL ES" : "OpenGL", major, minor);
     {
         char line[240];
         size_t len = 0;
@@ -2488,4 +2490,28 @@ int p4gl_gl_load(void)
         errcheck_install();
     }
     return missing ? 1 : 0;
+}
+
+/* P4PC_GL_SHADERCHECK=1 (tools/p3/tests/gl_shadercheck.sh): every program the renderer can ask for, with this context's GLSL compiler,
+ * in every form of the header (the output rounding and edge rule corrections a driver can need, and textureGather where it has it). */
+int p4gl_gl_shadercheck(void)
+{
+    const int tie = sTieBias, rounding = sRoundBias, gather = sTexGather;
+    int built = 0, failed = 0;
+
+    for (int g = 0; g <= ((sCaps & P4GL_CAP_GATHER) != 0); g++) {
+        for (int form = 0; form < 4; form++) {
+            sTexGather = g;
+            sTieBias = form & 1;
+            sRoundBias = (form >> 1) & 1;
+            p4gl_atomic_shadercheck(&built, &failed);
+            p4gl_im2d_shadercheck(&built, &failed);
+            p4gl_im3d_shadercheck(&built, &failed);
+            p4gl_yuv_shadercheck(&built, &failed);
+        }
+    }
+    sTieBias = tie, sRoundBias = rounding, sTexGather = gather;
+    fprintf(stderr, "p4gl: shader check: %d programs built, %d refused (%s, %s)\n", built, failed, sIsEs ? "OpenGL ES" : "OpenGL",
+            (sCaps & P4GL_CAP_GATHER) != 0 ? "with and without textureGather" : "no textureGather");
+    return failed;
 }

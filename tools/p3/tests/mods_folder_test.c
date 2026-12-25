@@ -137,6 +137,7 @@ int main(void)
     put("aem/BTL/BATTLE/MSG.TBL", "mod battle text");
     put("aem/BGM/01.ADX", "mod music");
     put("aem/SND/keep.txt", "aemulus keeps SND");
+    put("aem/Data/OpEd/op_title.bin", "mod title art"); /* issue #9: what turns the 16:9 title rows off */
     put("dev/DATA/INIT/ITEMTBL.BIN", "developer items");
     snprintf(mods, sizeof mods, "%s/aem", base);
     snprintf(dev, sizeof dev, "%s/dev", base);
@@ -144,6 +145,7 @@ int main(void)
     /* mods off: no folder, nothing registered */
     p4_os_setenv("P4PC_MODS_DIR", "", 1);
     CHECK(p4mods_register() == 0 && p4mods_file_count() == 0);
+    CHECK(!p4mods_replaces_data("OPED/OP_TITLE.BIN"));
     /* a missing folder: refused, the game would start without mods */
     {
         char missing[1200];
@@ -153,7 +155,11 @@ int main(void)
     }
     p4_os_setenv("P4PC_MODS_DIR", mods, 1);
     CHECK(p4mods_register() == 0);
-    CHECK(p4mods_file_count() == 5); /* the ELF is left out */
+    CHECK(p4mods_file_count() == 6); /* the ELF is left out */
+    CHECK(p4mods_replaces_data("OPED/OP_TITLE.BIN"));  /* named DATA/... in the folder, any case */
+    CHECK(p4mods_replaces_data("FIELD/F001.BIN"));
+    CHECK(!p4mods_replaces_data("OPED/OP_LOGO.BIN"));  /* not in the folder */
+    CHECK(!p4mods_replaces_data("OPED"));              /* a folder is not a file */
     CHECK(vfs_mount(NULL, dev) == 0);
     p4mods_report();
 

@@ -11,6 +11,7 @@ config/widescreen_sites.tsv, one change per line (`#` starts a comment), tab sep
     kind    patch rows (hex, comma list)    scope    nth    old    new    note
 
     kind   `lit`   old is a float/int literal; new is its 16:9 value: the text becomes `(p3ws_active() ? NEW : OLD)`
+           `tlit`  the same for a title screen value: `(p3ws_title_active() ? NEW : OLD)`
            `stmt`  old is a C text of the function and new replaces it (`\\n` = newline; it must test p3ws_active() itself)
            `add`   new is appended to the end of the unit that holds the scope (an accessor of a unit's own variable)
     Rows apply in file order, each to the current text: the n-th occurrence of old then counts the replaced ones that no longer contain it.
@@ -32,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 TABLE = ROOT / "config" / "widescreen_sites.tsv"
 DECL = ("extern int p3ws_active(void);\nextern int p3ws_menu_open(void);\nextern int p3ws_fade_active(void);\n"
-        "extern float p3ws_scene_fov(float);\n")
+        "extern float p3ws_scene_fov(float);\nextern int p3ws_title_active(void);\n")
 MARK = re.compile(r"^[ \t]*//[ \t]*FUN_([0-9A-Fa-f]{8})\b[^\n]*", re.M)
 
 
@@ -42,7 +43,7 @@ def read_rows(path=TABLE):
         if not line.strip() or line.startswith("#"):
             continue
         p = line.split("\t")
-        if len(p) < 6 or p[0] not in ("lit", "stmt", "add"):
+        if len(p) < 6 or p[0] not in ("lit", "tlit", "stmt", "add"):
             raise SystemExit(f"{path}:{n}: expected kind TAB rows TAB scope TAB nth TAB old TAB new [TAB note]")
         kind, addrs, scope, nth, old, new = p[:6]
         note = p[6] if len(p) > 6 else ""
@@ -122,12 +123,13 @@ def apply_row(text, row):
         return text.rstrip("\n") + "\n\n" + row["new"], None
     start, end = ext
     body = text[start:end]
-    if row["kind"] == "lit":
+    if row["kind"] in ("lit", "tlit"):
         hits = list(literal_re(row["old"]).finditer(body))
         if len(hits) < row["nth"]:
             return None, f"{row['scope']}: literal {row['old']} occurs {len(hits)} times, need #{row['nth']}"
         m = hits[row["nth"] - 1]
-        new = f"(p3ws_active() ? {row['new']} : {row['old']})"
+        test = "p3ws_title_active" if row["kind"] == "tlit" else "p3ws_active"
+        new = f"({test}() ? {row['new']} : {row['old']})"
         body2 = body[:m.start()] + new + body[m.end():]
     else:
         idx = -1
@@ -216,7 +218,7 @@ def check(decomp, elf_path):
     if elf_path:
         elf = Path(elf_path).read_bytes()
         for row in rows:
-            if row["kind"] != "lit" or not row["addrs"]:
+            if row["kind"] not in ("lit", "tlit") or not row["addrs"]:
                 continue
             try:
                 want = float(row["old"].rstrip("f"))
@@ -237,23 +239,25 @@ def check(decomp, elf_path):
 def selftest():
     """The row kinds on a synthetic unit: in-order application, the n-th literal after earlier rows, `name:` scopes, `add`, and a row that no longer matches."""
     unit = ("// FUN_00100000\nvoid a(void)\n{\n    x = 428.0f;\n    y = 428.0f + w;\n    layout[2] = 1.0f;\n    layout[2] = 1.0f;\n}\n"
-            "static inline void helper(int q)\n{\n    z = 100.0f - q;\n}\n"
+            "static inline void helper(int q)\n{\n    z = 100.0f - q;\n    w = 7.0f;\n}\n"
             "// FUN_00100100\nvoid b(void)\n{\n    helper(1);\n    x = 428.0f;\n}\n")
     rows = [
         dict(n=1, kind="lit", addrs=[], scope="FUN_00100000", nth=2, old="428.0f", new="480.0f", note=""),
         dict(n=2, kind="stmt", addrs=[], scope="FUN_00100000", nth=1, old="layout[2] = 1.0f;", new="layout[2] = (p3ws_active() ? 1.5f : 1.0f);", note=""),
         dict(n=3, kind="stmt", addrs=[], scope="FUN_00100000", nth=1, old="layout[2] = 1.0f;", new="layout[2] = (p3ws_active() ? 2.5f : 1.0f);", note=""),
         dict(n=4, kind="lit", addrs=[], scope="name:helper", nth=1, old="100.0f", new="22.0f", note=""),
+        dict(n=6, kind="tlit", addrs=[], scope="name:helper", nth=1, old="7.0f", new="9.0f", note=""),
         dict(n=5, kind="add", addrs=[], scope="FUN_00100100", nth=1, old="", new="int p3ws_menu_open(void)\n{\n    return 1;\n}\n", note=""),
     ]
     out = {}
     applied, errors = apply_rows(rows, lambda f: out.get(f, unit), lambda f, t: out.__setitem__(f, t), ["u.c"])
     t = out["u.c"]
-    assert not errors and applied == 5, (applied, errors)
+    assert not errors and applied == 6, (applied, errors)
     assert "x = 428.0f;" in t and "y = (p3ws_active() ? 480.0f : 428.0f) + w;" in t, "the 2nd literal of a, not the 1st, not b's"
     assert t.count("x = 428.0f;") == 2 and "FUN_00100100" in t
     assert "layout[2] = (p3ws_active() ? 1.5f : 1.0f);\n    layout[2] = (p3ws_active() ? 2.5f : 1.0f);" in t, "rows replace the first one left, in order"
     assert "z = (p3ws_active() ? 22.0f : 100.0f) - q;" in t
+    assert "w = (p3ws_title_active() ? 9.0f : 7.0f);" in t, "a title value asks the title test"
     assert t.endswith("int p3ws_menu_open(void)\n{\n    return 1;\n}\n") and t.startswith(DECL)
     bad = [dict(n=9, kind="lit", addrs=[], scope="FUN_00100100", nth=2, old="428.0f", new="1.0f", note="")]
     _, errors = apply_rows(bad, lambda f: unit, lambda f, t: None, ["u.c"])

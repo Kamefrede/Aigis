@@ -20,6 +20,7 @@
 #include "p4gl_readback.h"
 #include "p4gl_yuv_shader.h"
 #include "p4gl_yuv_scale.h"
+#include "p4gl_startfail.h"
 
 #ifndef GL_R8
 #define GL_R8 0x8229
@@ -60,6 +61,7 @@ static int passSetup(void)
     }
     sProgram = p4gl_gl_build_program(kVertex, kP4YuvIntegerFragment, "movie colour");
     if (sProgram == 0) {
+        p4gl_core_program_failed("movie colour");
         return 0;
     }
     p4gl_glUseProgram(sProgram);
@@ -202,4 +204,21 @@ int p4gl_raster_set_yuv420_scaled(P4RwRaster *r, const uint8_t *const plane[3], 
     p4gl_glBindFramebuffer(GL_FRAMEBUFFER, p4gl_readback_framebuffer());
     p4gl_gl_pass_end();
     return sScaleFailed ? -1 : 0;
+}
+
+/* P4PC_GL_SHADERCHECK (p4gl_gl.c): the movie's two programs. */
+void p4gl_yuv_shadercheck(int *built, int *failed)
+{
+    const char *const fragments[] = {kP4YuvIntegerFragment, kP4YuvScaleFragment};
+
+    for (int i = 0; i < 2; i++) {
+        const GLuint program = p4gl_gl_build_program(kVertex, fragments[i], "movie check");
+
+        if (program != 0) {
+            (*built)++;
+            p4gl_glDeleteProgram(program);
+        } else {
+            (*failed)++;
+        }
+    }
 }

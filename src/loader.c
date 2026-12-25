@@ -5,12 +5,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <SDL3/SDL.h>
+
 #include "p4pc/build_id.h"
 #include "p4pc/content.h"
 #include "p4pc/crt.h"
 #include "p4pc/game_profile.h"
 #include "p4pc/image.h"
 #include "p4pc/os.h"
+#include "p4pc/program_variant.h"
 #include "p4pc/save_import.h"
 #include "p4pc/settings.h"
 #include "platform/config/p4cfg.h"
@@ -22,6 +25,7 @@
 #include "platform/mod/modgate.h"
 #ifdef __vita__
 #include "platform/vita/env_vita.h"
+#include "platform/vita/message_vita.h"
 #endif
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__vita__)
@@ -240,6 +244,15 @@ int main(int argc, char **argv) {
     }
 
     uint32_t entry = p4pc_load_image(path);
+    /* before the patches: the functions are compared as they are on the disc (src/platform/files/program_variant.c) */
+    p3_program_scan((const uint8_t *)P4_G2H(0x00100000u), p4pc_image_top());
+    if (p3_program_notice() != NULL && p4cfg_player_run()) {
+#ifdef __vita__
+        p3vita_message_continue(p3_program_notice());
+#else
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Orpheus", p3_program_notice(), NULL);
+#endif
+    }
     size_t patched = p4pc_apply_patches();
     fprintf(stderr, "p3pc: patched %zu function pointers\n", patched);
     fprintf(stderr, "p3pc: entering game (PS2 entry 0x%08x)\n", (unsigned)entry);

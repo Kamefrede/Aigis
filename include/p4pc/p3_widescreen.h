@@ -13,6 +13,8 @@ extern "C" {
 int p3ws_active(void);
 /* auto: the window (drawable) size decides, once: 16:9 within 2 % turns the layout on, any other shape leaves it off (the picture is then laid out as 4:3). */
 void p3ws_decide_auto(int width, int height);
+/* p3ws_active() for the title screen's rows: off when a file mod replaces the title art (video.widescreen_title, docs/MODS.md). */
+int p3ws_title_active(void);
 /* The event camera's field of view for the wide picture: fov / 1.2578125 (the patch's zoom fix), unless video.cutscene_fov = wide. */
 float p3ws_scene_fov(float fov);
 

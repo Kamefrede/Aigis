@@ -7,74 +7,34 @@
 
 #include "p4gl.h"
 #include "p4gl_gl.h"
+#include "p4gl_gsalpha.h"
 #include "p4pc/gmem.h"
 #include "p4pc/platform.h"
 #include "p4pc/lockstep.h"
 
 static int sSkyBlendWarned;
 
-/* Derived from sky2hook src/rw_to_gl.cpp (gsAlphaToBlend), tge-was-taken, reused with permission;
- * see third_party/README.md.
- *
- * GS ALPHA register to GL blending. The register is (A - B) * C / 128 + D with A, B, D picking Cs
- * (0), Cd (1) or zero (2) and C picking As (0), Ad (1) or FIX (2). reg holds A, B, C, D in bits
- * 0-7 and FIX in bits 32-39. Mapped combinations: over (A=Cs, B=Cd, D=Cd; 0x44), additive (A=Cs,
- * B=0, D=Cd; 0x48), subtractive (A=0, B=Cs, D=Cd; 0x42, reverse subtract), modulate (A=Cs, B=0,
- * D=0) and keep-destination (A=0, B=0, D=Cd). All zero fields give Cs, which is blending off.
- * Anything else (the FIX+1 over-bright combination A=Cs, B=Cd, C=FIX, D=Cs, and unused fields)
- * blends as source-alpha over and logs once. The alpha channel takes the source alpha (GS: the frame buffer alpha is As, not blended).
- * DATE is handled by the draw shaders rather than by the blend state. */
+/* GS ALPHA register to GL blending (the mapping: p4gl_gsalpha.h). A value without one blends as source-alpha over and logs once. The alpha channel takes the
+ * source alpha (GS: the frame buffer alpha is As, not blended). DATE is handled by the draw shaders rather than by the blend state. */
 void p4gl_gs_alpha_apply(uint64_t reg)
 {
-    const uint32_t fieldA = (uint32_t)(reg & 3u);
-    const uint32_t fieldB = (uint32_t)((reg >> 2) & 3u);
-    const uint32_t fieldC = (uint32_t)((reg >> 4) & 3u);
-    const uint32_t fieldD = (uint32_t)((reg >> 6) & 3u);
-    const float fix = (float)((reg >> 32) & 0xffu) / 128.0f;
-    GLenum cf;
-    GLenum cf1m;
-    GLenum equation = GL_FUNC_ADD;
-    GLenum src;
-    GLenum dst;
+    P4glGsBlend g;
 
-    if ((reg & 0xffu) == 0u) {
+    if (!p4gl_gs_alpha_map(reg, &g) && !sSkyBlendWarned) {
+        fprintf(stderr, "p4gl: GS ALPHA 0x%02x has no GL blend mapping; using source-alpha blend\n",
+                (unsigned)(reg & 0xffu));
+        sSkyBlendWarned = 1;
+    }
+    if (!g.blend) {
         p4gl_glDisable(GL_BLEND);
         return;
     }
-    cf = fieldC == 0u ? GL_SRC_ALPHA : fieldC == 1u ? GL_DST_ALPHA : GL_CONSTANT_ALPHA;
-    cf1m = fieldC == 0u ? GL_ONE_MINUS_SRC_ALPHA : fieldC == 1u ? GL_ONE_MINUS_DST_ALPHA
-                                                                 : GL_ONE_MINUS_CONSTANT_ALPHA;
-    if (fieldA == 0u && fieldB == 1u && fieldD == 1u) {
-        src = cf;
-        dst = cf1m;
-    } else if (fieldA == 0u && fieldB == 2u && fieldD == 1u) {
-        src = cf;
-        dst = GL_ONE;
-    } else if (fieldA == 2u && fieldB == 0u && fieldD == 1u) {
-        equation = GL_FUNC_REVERSE_SUBTRACT;
-        src = cf;
-        dst = GL_ONE;
-    } else if (fieldA == 0u && fieldB == 2u && fieldD == 2u) {
-        src = cf;
-        dst = GL_ZERO;
-    } else if (fieldA == 2u && fieldB == 2u && fieldD == 1u) {
-        src = GL_ZERO;
-        dst = GL_ONE;
-    } else {
-        if (!sSkyBlendWarned) {
-            fprintf(stderr, "p4gl: GS ALPHA 0x%02x has no GL blend mapping; using source-alpha blend\n",
-                    (unsigned)(reg & 0xffu));
-            sSkyBlendWarned = 1;
-        }
-        src = GL_SRC_ALPHA;
-        dst = GL_ONE_MINUS_SRC_ALPHA;
-    }
     p4gl_glEnable(GL_BLEND);
-    p4gl_glBlendEquation(equation);
-    p4gl_glBlendColor(0.0f, 0.0f, 0.0f, fix);
+    p4gl_glBlendEquation(g.equation);
+    p4gl_glBlendColor(0.0f, 0.0f, 0.0f, g.fix);
     /* The GS blends the colour only; the alpha channel of the frame buffer receives the source alpha, which later
      * draws read back as Ad. */
-    p4gl_glBlendFuncSeparate(src, dst, GL_ONE, GL_ZERO);
+    p4gl_glBlendFuncSeparate(g.src, g.dst, GL_ONE, GL_ZERO);
 }
 
 /* The RpSky ALPHA_1 state as a GS register: A, B, C, D in the low byte, FIX moved from bits 24-31

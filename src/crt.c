@@ -100,10 +100,14 @@ void p4pc_kernel_pre_init(void) {
     }
     memset(P4_G2H(BSS_LO), 0, IMAGE_HI - BSS_LO);
     /* crt0's syscall 0x3D (SetupHeap(0x9ACC80, -1)): the heap runs from the end of the image to the bottom of the main stack
-     * (SetupThread's stack top 0x1F60000 less its 0xA0000). The retail newlib allocator (ee_heap.c) works on guest memory. */
+     * (SetupThread's stack top 0x1F60000 less its 0xA0000). The retail newlib allocator (ee_heap.c) works on guest memory.
+     * A patched boot program may load a segment above the image (a translation's texts): the heap starts after it, or the
+     * first allocations would overwrite it. */
     {
         extern int32_t p4pc_heap_init(void *base, size_t capacity);
-        p4pc_heap_init(P4_G2H(IMAGE_HI), 0x01F60000u - INIT_STACK_SIZE - IMAGE_HI);
+        const uint32_t heap_lo = p4pc_image_top() > IMAGE_HI ? (p4pc_image_top() + 0x7Fu) & ~0x7Fu : IMAGE_HI;
+
+        p4pc_heap_init(P4_G2H(heap_lo), 0x01F60000u - INIT_STACK_SIZE - heap_lo);
     }
     /* crt0's own call: func_0050d658(0, 0, 0, 0, 0, 0, heap end, -1, stack size, args, ExitThread, 0, 0, 0, 0) */
     func_0050d658(0, 0, 0, 0, 0, 0, (void *)(uintptr_t)IMAGE_HI, (void *)(intptr_t)-1, (void *)(uintptr_t)INIT_STACK_SIZE,

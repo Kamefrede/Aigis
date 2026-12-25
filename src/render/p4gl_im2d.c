@@ -30,6 +30,7 @@
 #include "p4gl_profile.h"
 #include "p4gl_readback.h"
 #include "p4gl_texpack.h"
+#include "p4gl_startfail.h"
 #include "p4pc/gmem.h"
 #include "p4pc/ps2_libc.h"
 #include "p4pc/tables.h"
@@ -1270,6 +1271,7 @@ static int im2d_init(void)
     if (!build_variant_program(&sProgs[0], 0, 0, 0, 0, 0) || !build_variant_program(&sProgs[1], 1, 0, 0, 0, 0) || !build_variant_program(&sProgs[2], 0, 1, 0, 0, 0) ||
         !build_variant_program(&sProgs[3], 1, 1, 0, 0, 0)) {
         sFailed = 1;
+        p4gl_core_program_failed("2D drawing");
         return 0;
     }
     if (im2d_zf_on() && !build_variant_program(&sZfProgs[0], 0, 0, 0, 0, 1)) {
@@ -1452,7 +1454,11 @@ static int im2d_prepare_texture(ImTextureState *out)
         out->virtualWidth = frame || camera ? (GLfloat)raster->width : 0;
         out->virtualHeight = frame || camera ? (GLfloat)raster->height : 0;
         out->continuous = frame || camera;
-        out->textured = frame && p4gl_sky_alpha_uses_source() ? 2 : 1;
+        /* A frame read takes colour only (TEX0.TCC = 0) whatever the blend: the frame's alpha channel is what earlier draws left there, and with a blend that does not
+         * read the source alpha it still becomes the written alpha. The battle camera-cut crossfade copies the shown frame into its texture with such a blend
+         * (mdlEffectCaptureCrossfadeDisplay, ALPHA_1 0x2024) and then blends that texture by its alpha: the alpha of every HUD quad's empty texels came through as
+         * squares around the banner and the party panel. */
+        out->textured = frame ? 2 : 1;
         out->nearest = !(frame || camera) && p4gl_render_state(P4GL_RS_TEXTUREFILTER) == 1u;
         out->border = p4gl_texture_border_mode();
     }
@@ -2942,6 +2948,51 @@ static void nb_open_batch_push(const P4GlStateSnap *curSt, int width, int height
 }
 
 /* Every Im2D draw of the game comes through here: a quad that can wait for its batch is kept, anything else flushes the batches and is drawn at once. */
+/* A nearest texel on an exact boundary, as the GS picks it. The game hands the GS S = u * q (q = recipZ) computed with round-toward-zero floats, and where one end of
+ * an axis has an inexact product the samples on a boundary take the texel below it, on every sample of the quad, the exact end included, whichever way the coordinate
+ * runs. The shaders take the later texel (+1/64). The Answer's and the Journey's dungeon minimap draws 19-pixel tiles of 18-texel cells 18 pixels apart, turned by
+ * quarter turns in their UVs: with the later texel a turned tile sat one or two pixels off its neighbour (dark seams and missing wall lines). Retail (Thebel 2F,
+ * PCSX2): an upright tile and a turned one meet without an overlap, and an upright tile's first column is empty. Such an axis is moved 1/32 texel down, which is
+ * 1/64 below the boundary after the shaders' bias. Applied to the minimap's cell tiles only (gSmapTexture): the other nearest-sampled art (bust-ups, cut-ins,
+ * camp pages) has no retail comparison yet. */
+#define P4_SMAP_TEXTURES 0x0095C0E0u /* gSmapTexture[9], the minimap's cell tiles (y_misc.c, smap/smap0..8.tmx) */
+static int im2d_is_smap_tile(uint32_t raster)
+{
+    for (int i = 0; i < 9; i++) {
+        const uint32_t texture = *(const uint32_t *)P4_G2H(P4_SMAP_TEXTURES + 4u * (uint32_t)i);
+
+        if (texture != 0u && *(const uint32_t *)P4_G2H(texture) == raster) { /* RwTexture.raster */
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void im2d_gs_nearest_uv(P4Sky2Vertex *v, int32_t n, float texelsU, float texelsV)
+{
+    int axis;
+
+    for (axis = 0; axis < 2; axis++) {
+        const float texels = axis ? texelsV : texelsU;
+        int inexact = 0;
+        int32_t i;
+
+        for (i = 0; i < n; i++) {
+            const double product = (double)(axis ? v[i].v : v[i].u) * (double)v[i].recipZ;
+
+            inexact |= (double)(float)product != product;
+        }
+        if (!inexact || !(texels > 0.0f)) {
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            float *c = axis ? &v[i].v : &v[i].u;
+
+            *c -= 1.0f / (32.0f * texels);
+        }
+    }
+}
+
 static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t numVertices,
                            const uint16_t *indices, int32_t numIndices)
 {
@@ -2961,6 +3012,16 @@ static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t nu
             clean[i].v = 0.0f;
         }
         vertices = clean;
+    } else if (numVertices > 0 && numVertices <= 64 && p4gl_render_state_or(P4GL_RS_TEXTUREFILTER, 2u) == 1u) {
+        const uint32_t bound = p4gl_render_state_or(P4GL_RS_TEXTURERASTER, 0u);
+
+        if (bound != 0u && im2d_is_smap_tile(bound)) {
+            const P4RwRaster *raster = (const P4RwRaster *)P4_G2H(bound);
+
+            memcpy(clean, vertices, (size_t)numVertices * sizeof clean[0]);
+            im2d_gs_nearest_uv(clean, numVertices, (float)raster->width, (float)raster->height);
+            vertices = clean;
+        }
     }
 
     if (!nb_im2d_batch_on() || sInFlush || !isQuad || p4gl_drawlog_wanted() || p4gl_gs_log_on()) {
@@ -3071,4 +3132,36 @@ void p4gl_im2d_context_lost(void)
     sCellBase = SIZE_MAX;
     sReady = sFailed = 0;
     sPrewarmKey = -1;
+}
+
+/* P4PC_GL_SHADERCHECK (p4gl_gl.c): every Im2D program: destination alpha test or the exact ADD/SUB or neither; AA1 line, clipped canvas
+ * and rect cells; and the exact-cell programs with every one of their four switches. */
+void p4gl_im2d_shadercheck(int *built, int *failed)
+{
+    const int tex = sXTex, cont = sXCont, noAlpha = sXNoAlpha, exactInt = sXInt;
+
+    for (int zf = 0; zf < 2; zf++) {
+        for (int date = 0; date < 2 - zf; date++) {
+            for (int cells = 0; cells <= 4; cells++) {
+                for (int form = 0; form < (cells >= 3 ? 16 : 4); form++) {
+                    ImProgram program;
+
+                    memset(&program, 0, sizeof program);
+                    sXTex = cells >= 3 && (form & 1) != 0;
+                    sXCont = cells >= 3 && (form & 2) != 0;
+                    sXNoAlpha = cells >= 3 && (form & 4) != 0;
+                    sXInt = cells >= 3 && (form & 8) != 0;
+                    if (build_variant_program(&program, date, cells >= 3 ? 0 : form & 1, cells >= 3 ? 0 : (form >> 1) & 1, cells, zf)) {
+                        (*built)++;
+                        p4gl_glDeleteProgram(program.program);
+                    } else {
+                        (*failed)++;
+                        fprintf(stderr, "p4gl: shader check: Im2D zf=%d date=%d cells=%d form=%d refused\n", zf, date, cells, form);
+                    }
+                }
+            }
+        }
+    }
+    sXTex = tex, sXCont = cont, sXNoAlpha = noAlpha, sXInt = exactInt;
+    p4gl_glUseProgram(0);
 }

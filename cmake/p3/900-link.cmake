@@ -9,6 +9,14 @@ set(P4_CALL_TRAP_ARGS "")
 foreach(_traps IN LISTS P4_CALL_TRAP_FILES)
   list(APPEND P4_CALL_TRAP_ARGS --call-traps "${_traps}")
 endforeach()
+
+# What a Linux program that goes into a release package is linked with: the calls that would ask for a glibc newer than the release's
+# floor go to the older versions (src/platform/os/linux_glibc_floor.c; the floor is checked by tools/p3/release/package.sh).
+function(p4_linux_release_link target)
+  target_sources(${target} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform/os/linux_glibc_floor.c")
+  target_link_options(${target} PRIVATE "LINKER:--wrap=fmod" "LINKER:--wrap=fmodf")
+endfunction()
+
 if(P4_PORT64)
   # The 64-bit tables (--ptr64 --coff64 for win64, --ptr64 --arm64 --pic for Android, --ptr64 --pic for Linux x86-64: 060-libraries.cmake): the function table, the traps, the retail data that is reached through p4_g2h instead of by absolute symbols; the objects
   # are the rewritten mirror (150-port64.cmake) and the port sources compiled for x64.
@@ -82,6 +90,7 @@ if(P4_PORT64)
     if(P4_LINUX64_PREFIX)
       target_link_options(p3pc PRIVATE "LINKER:-rpath,${P4_LINUX64_PREFIX}/lib")   # (a build tree's own run against the prefix's libraries)
     endif()
+    p4_linux_release_link(p3pc)
   elseif(P4_VITA)
     include("${CMAKE_SOURCE_DIR}/cmake/vita-link.cmake")
   else()
@@ -127,6 +136,11 @@ else()
   if(P4_WIN32)
     # A GUI subsystem prevents Windows from allocating a visible console for an automated launch; main() and redirected stdio stay.
     target_link_options(p3pc PRIVATE -Wl,--subsystem,windows -Wl,-e,mainCRTStartup)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Linux i386, like x86-64: the libraries a release package carries beside the program are the ones it loads (RUNPATH $ORIGIN and nothing else;
+    # without them in the folder the system's are used). CMake's own build-tree run path would name the build image's library directory instead.
+    set_target_properties(p3pc PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "\$ORIGIN")
+    p4_linux_release_link(p3pc)
   endif()
   p4_ps2_exe(p3pc)
 endif()

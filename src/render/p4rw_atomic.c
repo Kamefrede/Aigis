@@ -26,6 +26,20 @@ void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph)
     v->matStride = sizeof(uint32_t);
 }
 
+/* RwEngineInstance (the engine's globals block): curCamera at +0, curWorld at +4. A world sector is drawn inside its world's camera update, so curWorld is the world the
+ * sector belongs to. RpWorld.flags follows the 8-byte RwObject; rpWORLDNORMALS is 0x10 and rpWORLDLIGHT 0x20. */
+#define P4_RW_GLOBALS 0x00960070u
+#define P4_RW_CURWORLD 4
+#define P4_WORLD_FLAGS 8
+#define P4_WORLD_LIT 0x30u
+
+static uint32_t current_world_flags(void)
+{
+    const uint32_t world = *(const uint32_t *)P4_G2H(P4_RW_GLOBALS + P4_RW_CURWORLD);
+
+    return world != 0 ? *(const uint32_t *)((const uint8_t *)P4_G2H(world) + P4_WORLD_FLAGS) : 0u;
+}
+
 int p4rw_view_sector(P4GeomView *v, const void *sector)
 {
     const uint8_t *mesh = ptr_at(sector, P4_SECTOR_MESH);
@@ -40,6 +54,12 @@ int p4rw_view_sector(P4GeomView *v, const void *sector)
     v->prelit = ptr_at(sector, P4_SECTOR_PRELIT);
     if (mesh == NULL || v->numVertices <= 0 || v->verts == NULL) {
         return 0;
+    }
+    if (v->normals != NULL && (current_world_flags() & P4_WORLD_LIT) == P4_WORLD_LIT) {
+        /* A world with rpWORLDLIGHT and normals is lit by RenderWare with the lights flagged rpLIGHTLIGHTWORLD, which add to the prelit colours as for a lit
+         * geometry. The end of The Answer is fought on such worlds (field 244): drawn from the prelit colours alone the arena's floor came out pale instead of
+         * in the scene's red light. */
+        v->flags = P4_WORLD_LIT;
     }
     v->mesh = mesh;
     v->triangles = mesh;
@@ -73,7 +93,7 @@ const void *p4rw_hierarchy_of(const void *atomic)
 }
 
 /* The lights of the scene: the game's ambient light and up to two directional lights (kwlnGetAmbientLight and the two directional lights, added to the world
- * by the field loader). RpLight: type 3 at +0, subtype at +1 (1 directional, 2 ambient), flags at +2 (bit 0 lights atomics),
+ * by the field loader). RpLight: type 3 at +0, subtype at +1 (1 directional, 2 ambient), flags at +2 (bit 0 lights atomics, bit 1 lights world sectors),
  * parent frame at +4, colour (r, g, b) floats at +24. A directional light shines along its frame's at vector. */
 /* Persona 3 has no K_Clump_GetLight*: its field lights are the kwln renderer's own (kwln.c: the ambient light, the directional light, and the
  * secondary directional light that the character lighting of k_sceneDraw.c colours); the gatherer below sorts them by subtype. */
@@ -83,7 +103,7 @@ extern uint8_t *kwlnGetSecondaryLight(void);
 
 P4Lights p4rw_lights;
 
-void p4rw_gather_lights(void)
+void p4rw_gather_lights(int world)
 {
     uint8_t *(*const get[3])(void) = { kwlnGetAmbientLight, kwlnGetDirectionalLight, kwlnGetSecondaryLight };
     int i;
@@ -93,7 +113,7 @@ void p4rw_gather_lights(void)
         const uint8_t *light = get[i]();
         float c[3];
 
-        if (light == NULL || light[0] != 3 || (light[2] & 1) == 0) {
+        if (light == NULL || light[0] != 3 || (light[2] & (world ? 2 : 1)) == 0) {
             continue;
         }
         {
@@ -233,7 +253,7 @@ int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32
 }
 
 /* The environment-map effect of RpMatFX (effect kind 2): the material draws its triangles a second time with the environment texture, added to the frame
- * (ALPHA (Cs - 0) * FIX + Cd, FIX 0x80), no alpha test, fog to black, the texture looked up by the camera-space normal and tinted by the effect's coefficient. The
+ * (ALPHA (Cs - 0) * FIX + Cd, FIX 0x80), no alpha test, fog to black, the texture looked up by the camera-space normal and tinted by the first pass's colour times the effect's coefficient (p4gl_envcolor.h). The
  * record's slot tagged type 2 holds the frame at +0 (none here), the texture at +4, the coefficient at +8, and the GS ALPHA register and FIX the pipe uses at +0x28
  * and +0x2C. The pass matters less for its colour than for its depth: it has no alpha test, so it writes depth over every pixel of the triangles, which the first
  * pass does not when its fragments fail the test under AFAIL FB_ONLY / RGB_ONLY. The rainy-morning umbrella canopies (GEQUAL 0x5f over alpha 0x39, RGB_ONLY, coefficient

@@ -89,6 +89,7 @@ typedef void GLvoid;
 #define GL_CONSTANT_ALPHA 0x8003
 #define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
 #define GL_FUNC_ADD 0x8006
+#define GL_FUNC_SUBTRACT 0x800A
 #define GL_FUNC_REVERSE_SUBTRACT 0x800B
 #define GL_CULL_FACE 0x0B44
 #define GL_CW 0x0900
@@ -252,6 +253,12 @@ void p4gl_gl_hitch_api(const char *kind, uint64_t start, GLuint object, int widt
 /* Load every entry point above. Returns 0 when all are present and 1 otherwise. Needs a
  * current GL context. */
 int p4gl_gl_load(void);
+/* P4PC_GL_SHADERCHECK: build every shader permutation; the number refused. The modules' halves. */
+int p4gl_gl_shadercheck(void);
+void p4gl_atomic_shadercheck(int *built, int *failed);
+void p4gl_im2d_shadercheck(int *built, int *failed);
+void p4gl_im3d_shadercheck(int *built, int *failed);
+void p4gl_yuv_shadercheck(int *built, int *failed);
 /* The limit a gate judges a frame by: the environment variable `envName` (the ctest limit), or the row of tests/gate_limits.txt for this renderer. */
 const char *p4gl_gate_limit(const char *envName);
 /* Enables (1) or drops (0) glClear / glDrawArrays / glDrawElements; P4PC_TURBO=2 (p4gl_context.c). Call after p4gl_gl_load. */

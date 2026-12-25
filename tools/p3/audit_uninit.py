@@ -77,6 +77,14 @@ def main():
         if v["dkind"] is None or not rest or rest[0] not in ",;":
             skipped["no type, has an initialiser or is not a plain declarator"] += 1
             continue
+        # a divisor is never zeroed: retail reads a register that holds a usable value there, a zero makes inf / NaN on the host and the geometry built from it is
+        # silently dropped (sqrtTwo of the two list screens: the Persona list of Shuffle Time vanished). It needs a reviewed value in mirror_fixes_late.txt.
+        divided = re.compile(r"/\s*\(?\s*" + re.escape(name) + r"\b")
+        uses = [u for u in v["use"] if divided.search(Path(u[0]).read_text(encoding="utf-8", errors="surrogateescape").split(NL)[u[1] - 1])]
+        if uses:
+            print("uninit: %s:%d `%s` is a divisor: not zeroed, give it a value in config/mirror_fixes_late.txt" % (F.short(f), line, name))
+            skipped["a divisor"] += 1
+            continue
         init = " = {0}" if v["dkind"] == "agg" else " = 0"
         if chr(9) in text:
             skipped["a tab in the line (rows are tab-separated)"] += 1

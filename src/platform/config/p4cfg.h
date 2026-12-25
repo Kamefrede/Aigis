@@ -82,11 +82,13 @@ typedef struct {
     float aspectRatio; /* width / height of a P4CFG_ASPECT_FIXED aspect (any N:M, e.g. 21:9, 16:10, 32:9); 0 for the other modes */
     int movieFit;      /* P4CFG_MOVIE_*: movie-only fit; read, but nothing in Persona 3 acts on it (docs/p3/WIDESCREEN.md): no Config row, no template line */
     int cutsceneFov;   /* video.cutscene_fov: 1 matched (default), 0 wide: event cameras zoom as PCSX2's widescreen patch does (p4gl_scene_fov) */
+    int widescreenTitle; /* video.widescreen_title: P4CFG_WS_TITLE_*: the 16:9 title screen's rows (p3ws_title_active) */
     int blit;
     int feedbackNative; /* video.feedback: 1 (native, the default) keeps the frame-feedback copy (the afterimage) at the native sample grid at an enhanced resolution; 0 (full): the target's size */
     int dynamic;       /* video.dynamic: 1 lets the render scale move between 1 and `scale` with the GPU's load (only with scale:2..8; p4gl_dynres.h) */
 } P4CfgVideo;
 
+enum { P4CFG_WS_TITLE_AUTO = 0, P4CFG_WS_TITLE_ON = 1, P4CFG_WS_TITLE_OFF = 2 };
 enum { P4CFG_FIT_STRETCH = 0, P4CFG_FIT_4_3 = 1, P4CFG_FIT_INTEGER = 2 };
 enum { P4CFG_ASPECT_4_3 = 0, P4CFG_ASPECT_16_9 = 1, P4CFG_ASPECT_AUTO = 2, P4CFG_ASPECT_FIXED = 3 };
 enum { P4CFG_RESOLUTION_SCALE = 0, P4CFG_RESOLUTION_NATIVE = 1, P4CFG_RESOLUTION_EXPLICIT = 2 };
