@@ -158,7 +158,8 @@ stage_collect() {
     cp "$work/BUILD.txt" "$src/packaging/vita/INSTALL.md" "$parts/"
     cp -r "$src/packaging/vita/licenses" "$parts/"
     [[ -n "$(find "$parts/licenses" -type f)" ]] || die "packaging/vita/licenses holds no file"
-    "$src/packaging/vita/collect-sources.sh" "$parts/sources"
+    "$src/packaging/vita/collect-sources.sh" "$parts/sources" ||
+        die "collect-sources.sh failed"
     [[ -n "$(find "$parts/sources" -type f)" ]] || die "collect-sources.sh gathered no file"
     [[ -z "$(find "$parts" -type f -empty)" ]] || die "empty files:"$'\n'"$(find "$parts" -type f -empty)"
     leaks="$(grep -rlF "$HOME" "$parts" || true; grep -rlIE "/home/|\b$(id -un)\b" "$parts" --exclude-dir=sources || true)"
