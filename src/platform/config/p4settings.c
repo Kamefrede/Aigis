@@ -29,13 +29,13 @@
 /* ---- the options ---- */
 
 /* No Movie fit row: video.movie_fit changes nothing in Persona 3 (the Sofdec draw never goes through p4gl_movie_draw, docs/p3/WIDESCREEN.md), so a row would offer a dead choice. */
-enum { B_FULLSCREEN, B_RESOLUTION, B_ASPECT, B_FIT, B_VSYNC, B_VOLUME, B_FRAMERATE, B_COUNT };
+enum { B_FULLSCREEN, B_RESOLUTION, B_ASPECT, B_FIT, B_VSYNC, B_VOLUME, B_FRAMERATE, B_PARTY, B_COUNT };
 static const char *const kKeys[B_COUNT] = {"video.fullscreen", "video.resolution", "video.aspect", "video.fit",
-                                           "video.vsync",      "audio.volume",     "video.framerate"};
+                                           "video.vsync",      "audio.volume",     "video.framerate", "game.party_control"};
 /* the environment variable that wins over the file for each: a row whose variable is set cannot change anything */
 static const char *const kEnvs[B_COUNT] = {"P4PC_FULLSCREEN", "P4PC_RESOLUTION", "P4PC_ASPECT", "P4PC_PRESENT_FIT",
-                                            "P4PC_VSYNC",      "P4PC_VOLUME",     "P4PC_FRAMERATE"};
-static int kIndex[B_COUNT] = {0, 1, 2, 3, 4, 5, 6};
+                                            "P4PC_VSYNC",      "P4PC_VOLUME",     "P4PC_FRAMERATE", "P4PC_PARTY_CONTROL"};
+static int kIndex[B_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
 /* the INI values, and what a row shows (the words of recomplauncher.json's choices) */
 static const char *const kFits[] = {"stretch", "4:3", "integer"};
 static const char *const kFitNames[] = {"Stretch", "Keep 4:3", "Multiples"};
@@ -242,6 +242,19 @@ static void framerateAdjust(int direction, void *unused)
     save("video.framerate", v != NULL && atoi(v) >= 60 ? "30" : "60");
 }
 
+static void partyFormat(char *out, size_t cap, void *unused)
+{
+    (void)unused;
+    snprintf(out, cap, "%s", p4cfg_int("game.party_control", 0) != 0 ? "On" : "Off");
+}
+
+static void partyAdjust(int direction, void *unused)
+{
+    (void)direction;
+    (void)unused;
+    save("game.party_control", p4cfg_int("game.party_control", 0) != 0 ? "0" : "1");
+}
+
 static void initBuiltins(void)
 {
     if (gBuiltinInit) return;
@@ -261,6 +274,8 @@ static void initBuiltins(void)
     gBuiltin[B_FRAMERATE] = (P4SettingsEntry){.label = "60 Hz field mode", .format = framerateFormat, .adjust = framerateAdjust, .userdata = (void *)&kIndex[B_FRAMERATE],
         .restart = 1, .flags = P4_SETTINGS_TOGGLE, .key = "video.framerate",
         .description = "EXPERIMENTAL: less delay in the field."};
+    gBuiltin[B_PARTY] = (P4SettingsEntry){.label = "Party control", .format = partyFormat, .adjust = partyAdjust, .userdata = (void *)&kIndex[B_PARTY],
+        .flags = P4_SETTINGS_TOGGLE, .key = "game.party_control", .description = "You command every party member in battle."};
 }
 
 int p4_settings_register(const P4SettingsEntry *entry)
@@ -316,6 +331,7 @@ static int rootRows(int *out)
 #ifdef __vita__
     /* One screen, one renderer, 30 frames a second: the shape, size and pacing of the picture are not a player's to choose. */
     out[n++] = B_VOLUME;
+    out[n++] = B_PARTY;
 #else
     for (int i = 0; i < B_COUNT; i++) if (available(&gBuiltin[i])) out[n++] = i;
 #endif
@@ -1052,7 +1068,7 @@ int p3cfg_activate(int index, int direction)
             return P3CFG_NOTHING;
         }
         if ((entry->flags & P4_SETTINGS_TOGGLE) == 0 && (entry->flags & P4_SETTINGS_ACTION) && direction != 0) return P3CFG_NOTHING;
-        if (code < ROW_EXT && code != B_VOLUME && code != B_FRAMERATE && code != B_ASPECT) {
+        if (code < ROW_EXT && code != B_VOLUME && code != B_FRAMERATE && code != B_ASPECT && code != B_PARTY) {
             /* the video rows: queued to the end of the present, in order */
             if (gVideoCount == sizeof gVideoQueue / sizeof gVideoQueue[0]) {
                 fputs("p4pc settings: video adjustment queue overflow\n", stderr);

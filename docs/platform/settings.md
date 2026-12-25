@@ -44,6 +44,9 @@ mapping. Other player keys are:
   `ReloadedII.json` or its Wine prefix. `--reloaded[=WHERE]` and a start from Reloaded-II's launcher turn it on for that run without writing the file.
   `[mods] reloaded_app` / `P4PC_RELOADED_APP`: the Reloaded-II application id to use when it has more than one for Orpheus. `[mods] reloaded_notice` is
   written by the game (the last "cannot fully work" message seen). See [the player guide](../MODS.md#reloaded-ii).
+- `[game] party_control` / `P4PC_PARTY_CONTROL`: 1 lets the player command every party member in battle, 0 (the default) leaves them to the game's AI. A member has the protagonist's wheel
+  without what is his alone: Tactics, a change of Persona and the fusion spells. A member pays skills with their own HP or SP, takes items from the shared bag, and leaves the battle alone when they escape.
+  The game still picks the command under an ailment that takes it away (charm, fear, rage) and in Orgia Mode.
 - `[game] mode` / `P4PC_MODE`, `[golden]` (`install`, `hca_key`), `[mods] enabled` / `load_order`, `[packs]` and `[lockstep]`: keys of Izanagi's Persona 4 layers (Golden mode, the mod host, the lockstep tooling), which Orpheus does not
   build (`parked/p4`). The template still lists some of them; nothing in Orpheus acts on them (`mods.enabled` and `mods.load_order` are dropped when the file is read).
 - `movie.hwdecode` / `P4PC_MOVIE_HWDECODE`: `auto` (default) or `off`. Android: decode Golden's VP9 movies on the hardware decoder when there is one, libavcodec
@@ -101,11 +104,12 @@ to the retail label colours; the help line the small font): nothing is bundled a
 | V-SYNC | Auto / On / Off (`video.vsync`) | live |
 | VOLUME | 0..100 % in steps of 5 (`audio.volume`) | live |
 | 60 HZ FIELD MODE | ON / OFF, **EXPERIMENTAL** (`video.framerate` 60 / 30, [FRAMERATE](../p3/FRAMERATE.md)) | after a restart |
+| PARTY CONTROL | ON / OFF (`game.party_control`) | from the next turn of a party member |
 | IMPORT SAVE | opens the system file (or folder) picker; the import runs while the screen is open, once a file is chosen | - |
 | CONTROLS | a list: two keyboard keys and one pad button for each of the 16 PS2 buttons, and RESET ALL BINDINGS | live |
 | SUPPORT | a list: LAST RUN, SAVE CRASH REPORT, INCLUDE MY SAVES, REPORT FOLDER, OPEN REPORT FOLDER, DISMISS CRASH NOTICE, and, only while `updates.check` is on, UPDATES / OPEN RELEASE PAGE / CHECK FOR UPDATES NOW, then the CHECK FOR UPDATES toggle; the root row reads NEW when a report is waiting or a release exists | - |
 
-**On the Vita** two of these rows follow the retail ones: VOLUME, and SUPPORT with SAVE CRASH REPORT, INCLUDE MY SAVES and REPORT FOLDER. The console has one screen, one renderer and no keyboard, file dialog or browser, so the
+**On the Vita** three of these rows follow the retail ones: VOLUME, PARTY CONTROL, and SUPPORT with SAVE CRASH REPORT, INCLUDE MY SAVES and REPORT FOLDER. The console has one screen, one renderer and no keyboard, file dialog or browser, so the
 other rows would do nothing there. The port is locked at 30 frames a second: a `video.framerate` in the Vita's `orpheus.ini` is ignored, and only a test's `P4PC_FRAMERATE` turns the 60 Hz mode on. No text there names the PC
 project: a report goes to where the player downloaded the game. `tools/p3/tests/config_rows_test.sh` checks the rows, the texts, the saved volume and the report's zip as the Vita and as the desktop, on the build machine, and
 `tools/p3/routes/cfg-vita.route` takes the pictures.

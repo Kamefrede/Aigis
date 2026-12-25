@@ -16,13 +16,13 @@
 
 #ifdef __vita__
 #define PLATFORM "vita"
-#define ROOT_ROWS "VOLUME,SUPPORT,"
+#define ROOT_ROWS "VOLUME,PARTY CONTROL,SUPPORT,"
 #define SUPPORT_ROWS "SAVE CRASH REPORT,INCLUDE MY SAVES,REPORT FOLDER,"
 #define HELP_LINES 2 /* a third line runs over the page's lower border */
 #define SAVED_HELP "Report saved. Attach the zip where you downloaded this version."
 #else
 #define PLATFORM "desktop"
-#define ROOT_ROWS "FULLSCREEN,RESOLUTION,PICTURE SHAPE,FIT TO WINDOW,V-SYNC,VOLUME,60 HZ FIELD MODE,CONTROLS,SUPPORT,"
+#define ROOT_ROWS "FULLSCREEN,RESOLUTION,PICTURE SHAPE,FIT TO WINDOW,V-SYNC,VOLUME,60 HZ FIELD MODE,PARTY CONTROL,CONTROLS,SUPPORT,"
 #define SUPPORT_ROWS "LAST RUN,SAVE CRASH REPORT,INCLUDE MY SAVES,REPORT FOLDER,OPEN REPORT FOLDER,DISMISS CRASH NOTICE,CHECK FOR UPDATES,"
 #define HELP_LINES 3
 #define SAVED_HELP "Report saved. Attach the zip to an issue."
@@ -176,6 +176,7 @@ int main(void)
     write_file(path, "a save\n");
     unsetenv("P4PC_FRAMERATE");
     unsetenv("P4PC_VOLUME");
+    unsetenv("P4PC_PARTY_CONTROL");
     unsetenv("P4PC_SAVE_DIR");
     setenv("P4PC_SETTINGS_TEST", "1", 1);
     setenv("P4PC_CONFIG", ini, 1);
@@ -201,6 +202,15 @@ int main(void)
     check(volume > 0.94f && volume < 0.96f, "VOLUME is heard", "not 0.95");
     data = read_file(ini, &length);
     check(contains(data, length, "volume = 95"), "VOLUME is saved", data);
+
+    check(p3cfg_row(row_named("PARTY CONTROL"), &row) == 0 && !row.on, "PARTY CONTROL is off by default", "on");
+    p3cfg_activate(row_named("PARTY CONTROL"), 0);
+    check(p3cfg_row(row_named("PARTY CONTROL"), &row) == 0 && row.on, "PARTY CONTROL turns on", "off");
+    data = read_file(ini, &length);
+    check(contains(data, length, "party_control = 1"), "PARTY CONTROL is saved", data);
+    p3cfg_activate(row_named("PARTY CONTROL"), 0);
+    data = read_file(ini, &length);
+    check(contains(data, length, "party_control = 0"), "PARTY CONTROL turns off", data);
 
     check(p3cfg_activate(row_named("SUPPORT"), 0) == P3CFG_ENTERED, "SUPPORT opens", "no list");
     check(!strcmp(rows(), SUPPORT_ROWS), "the rows of SUPPORT", rows());

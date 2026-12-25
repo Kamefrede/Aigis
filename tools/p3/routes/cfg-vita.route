@@ -1,4 +1,4 @@
-# The Vita's Config rows on the title's CONFIG (docs/platform/settings.md "On the Vita"): the first and the last row, VOLUME two steps down, SUPPORT with a report saved without and
+# The Vita's Config rows on the title's CONFIG (docs/platform/settings.md "On the Vita"): the first and the last row, VOLUME two steps down, PARTY CONTROL, SUPPORT with a report saved without and
 # with the saves, back, and CONFIG opened again. Needs P4PC_SETTINGS_TEST=1 or a player run; the volume in orpheus.ini goes down by 10 and crash-reports/ gets two zips.
 wait title=5 timeout=3000
 spam start every=40 until title=8 timeout=4000
@@ -39,6 +39,10 @@ sleep 14
 press left
 sleep 14
 shot cfg-vita-03-volume-changed
+sleep 3
+press down
+sleep 14
+shot cfg-vita-13-party-control
 sleep 3
 press down
 sleep 14

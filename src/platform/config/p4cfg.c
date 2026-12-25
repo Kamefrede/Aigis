@@ -39,7 +39,7 @@ static const struct {
     {"video.aspect", "P4PC_ASPECT"},
     {"video.movie_fit", "P4PC_MOVIE_FIT"}, {"video.dynamic", "P4PC_DYNRES"}, {"video.feedback", "P4PC_FEEDBACK"}, {"video.framerate", "P4PC_FRAMERATE"},
     {"lockstep.directory", "P4PC_LOCKSTEP_DIR"}, {"lockstep.hotkey", "P4PC_LOCKSTEP_HOTKEY"}, {"lockstep.interval", "P4PC_LOCKSTEP_INTERVAL"},
-    {"game.mode", "P4PC_MODE"},
+    {"game.mode", "P4PC_MODE"}, {"game.party_control", "P4PC_PARTY_CONTROL"},
     {"movie.hwdecode", "P4PC_MOVIE_HWDECODE"}, {"movie.hwverify", "P4PC_MOVIE_HWVERIFY"}, {"movie.gpuscale", "P4PC_MOVIE_GPUSCALE"},
     {"movie.gpu", "P4PC_MOVIE_GPU"}, {"movie.thread", "P4PC_MOVIE_THREAD"}, {"movie.skip", "P4PC_MOVIE_SKIP"},
     {"updates.check", "P4PC_UPDATE_CHECK"},
@@ -81,6 +81,8 @@ const char *p4cfg_template(void)
            "[game]\n"
            "# The disc image of your own Persona 3 FES (USA) disc, when it is not the p3fes.iso beside this file.\n"
            "# iso = ux0:data/Orpheus/Persona3FES/p3fes.iso\n"
+           "# 1: you command every party member in battle; 0: they act on their own, as in the original.\n"
+           "party_control = 0\n"
            "\n"
            "[audio]\n"
            "# 0 to 100.\n"
@@ -96,6 +98,8 @@ const char *p4cfg_template(void)
            "\n"
            "[game]\n"
            "# The path of your own Persona 3 FES (USA) disc image (.iso). The game asks for it on the first run and writes it here; delete the line to be asked again.\n"
+           "# 1: you command every party member in battle; 0: they act on their own, as in the original.\n"
+           "party_control = 0\n"
            "\n"
            "[golden]\n"
            "# Private HCA audio key supplied by you, in hexadecimal (up to 16 digits). Empty refuses keyed audio. Do not share this file.\n"
