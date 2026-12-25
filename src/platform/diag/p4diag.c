@@ -399,7 +399,7 @@ static int program_path(char *out, size_t cap)
     (void)cap;
     return 0;
 #elif defined(__vita__)
-    snprintf(out, cap, "app0:eboot.bin");
+    snprintf(out, cap, "app0:/eboot.bin");
 #else
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
 
