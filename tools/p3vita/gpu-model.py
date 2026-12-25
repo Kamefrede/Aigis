@@ -265,7 +265,7 @@ def palette_alpha_min(data, r, depth, row_bytes):
 
 
 def upload_raster(data, r):
-    if (r.type & 7) == 5 and r.pixelBytes == 0 and r.depth == 32 and 0 < r.width <= WIDTH and 0 < r.height <= HEIGHT:
+    if (r.type & 7) == 5 and (r.depth == 16 or r.pixelBytes == 0 and r.depth == 32) and 0 < r.width <= WIDTH and 0 < r.height <= HEIGHT:
         r.target = r.has_texture = True
         return
     if r.pixelBytes == 0 and r.depth == 32:

@@ -1,4 +1,4 @@
-/* The recorded camera and its clears, as gxm.c reads them from the packet stream. Apart from gxm.c so that a host test reaches it
+/* The recorded camera, its targets and its clears, as gxm.c reads them from the packet stream. Apart from gxm.c so that a host test reaches it
  * (tools/p3/tests/gxm_camera_test.c). */
 #ifndef P3_GXM_CAMERA_H
 #define P3_GXM_CAMERA_H
@@ -7,6 +7,22 @@
 #include <stdint.h>
 
 #include "../packet/p4pkt.h"
+
+/* Whether a raster is a camera texture, which the game renders into and samples, and what it starts from: a 32-bit one that the game may have
+ * written (a shadow map), or the 16-bit one a camera cut's crossfade copies the shown frame into, whose pixels only that copy ever writes.
+ * It stays 512x256, as the PS2 fades a softer picture. It gets eight bits a channel, where the GS dithers to five. TEXA (AEM 0, TA1 0x80)
+ * makes the alpha bit the copy sets 1.0, which is the alpha the copy leaves in the eight-bit surface too. */
+typedef enum { GXM_TARGET_NONE, GXM_TARGET_EMPTY, GXM_TARGET_PIXELS } GxmTargetKind;
+
+static inline GxmTargetKind gxm_target_kind(const P4PktRaster *r, int32_t mostWidth, int32_t mostHeight)
+{
+    const int cameraTexture = (r->type & 7u) == 5u; /* rwRASTERTYPECAMERATEXTURE */
+    if (r->width <= 0 || r->height <= 0 || r->width > mostWidth || r->height > mostHeight) return GXM_TARGET_NONE;
+    if (cameraTexture && (r->depth == 16 || (r->depth == 32 && r->pixelBytes == 0))) return GXM_TARGET_EMPTY;
+    if (r->depth == 32 && r->pixelBytes > 0 && (uint32_t)r->stride >= (uint32_t)r->width * 4u && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height)
+        return GXM_TARGET_PIXELS;
+    return GXM_TARGET_NONE;
+}
 
 /* World to clip, as p4gl_camera_object_matrix builds it (GL clip depth; camera +x is the screen's left). The layout model scale and the
  * half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */

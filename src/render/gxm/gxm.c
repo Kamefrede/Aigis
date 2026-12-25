@@ -1166,8 +1166,10 @@ static unsigned sFrameDraw = ~0u;
 #define LIVE_SURFACES 3
 static uint32_t *sLiveMem[LIVE_SURFACES];
 static unsigned sLiveBuffer;
+/* The replay's main surface. The live path draws into its display surfaces instead and keeps the cut's crossfade here (upload_target). */
+static uint32_t *sColourMem;
 
-/* A camera-texture raster (32-bit, with pixels: a shadow map and the like) is a GXM colour surface over the texture's own memory; a target
+/* A camera-texture raster (gxm_target_kind: a shadow map, a camera cut's crossfade) is a GXM colour surface over the texture's own memory; a target
  * pass renders straight into it as its own scene, with no copy. Its width and height, 0 for no surface. */
 static SceGxmColorSurface sTargetSurface[MAX_ASSETS];
 static uint16_t sTargetW[MAX_ASSETS], sTargetH[MAX_ASSETS];
@@ -1225,6 +1227,7 @@ static uint8_t *raster_alloc(int32_t width, size_t bytes)
 static void texels_free(void *texels)
 {
     const int row = map_row(texels);
+    if (texels == sColourMem) return;
     if (row >= 0) sMapHeld[row] = 0;
     else if (pool_holds(&sTexelPool, texels, 1)) pool_free(&sTexelPool, texels);
     else gpu_free(texels);
@@ -1233,10 +1236,13 @@ static void texels_free(void *texels)
 static int upload_target(uint32_t asset, const P4PktRaster *r, const uint8_t *pixels)
 {
     const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
-    uint32_t *texels = target_alloc(r->width, r->height, rowTexels * 4u * (uint32_t)r->height);
+    /* The crossfade's texture, the game's one 16-bit target, comes and goes at every cut, one at a time, where a new block would cost the frame
+     * milliseconds. Nothing clears it: a scene may still read the last cut's, and the game fills it before it draws it. */
+    const int kept = sLive && r->depth == 16;
+    uint32_t *texels = kept ? sColourMem : target_alloc(r->width, r->height, rowTexels * 4u * (uint32_t)r->height);
     sAssetGpu[asset] = texels;
     /* The game's own pixels are the start, cleared when it sent none; GS alpha 0x80 is 1.0, doubled as every alpha here. */
-    if (pixels == NULL) memset(texels, 0, rowTexels * 4u * (uint32_t)r->height);
+    if (pixels == NULL && !kept) memset(texels, 0, rowTexels * 4u * (uint32_t)r->height);
     for (int32_t y = 0; pixels != NULL && y < r->height; y++)
         for (int32_t x = 0; x < r->width; x++) {
             uint32_t c;
@@ -1266,18 +1272,13 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
     const uint8_t *pixels = (const uint8_t *)(r + 1), *palette = pixels + r->pixelBytes;
     /* A frame raster (p4rw_raster.c: 640x448, 32-bit, no pixels): an effect samples the presented frame. The design's display raster is
      * the colour surface last presented, sampled in place (sampled() binds it per frame), with no copy. */
-    /* A camera texture (rwRASTERTYPECAMERATEXTURE 5) is a target surface whether or not the game ever wrote its pixels. */
-    if ((r->type & 7u) == 5u && r->pixelBytes == 0 && r->depth == 32 && r->width > 0 && r->height > 0 && r->width <= WIDTH && r->height <= HEIGHT) {
-        upload_target(asset, r, NULL);
+    const GxmTargetKind target = gxm_target_kind(r, WIDTH, HEIGHT);
+    if (target != GXM_TARGET_NONE) {
+        upload_target(asset, r, target == GXM_TARGET_PIXELS ? pixels : NULL);
         return;
     }
     if (r->pixelBytes == 0 && r->depth == 32) {
         sFrameAsset[asset] = 1;
-        return;
-    }
-    if (r->depth == 32 && r->width > 0 && r->height > 0 && r->width <= WIDTH && r->height <= HEIGHT &&
-        (uint32_t)r->stride >= (uint32_t)r->width * 4u && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height) {
-        upload_target(asset, r, pixels);
         return;
     }
     /* PSMCT16 (format 0x1): A1B5G5R5 with red in the low bits, GXM's U1U5U5U5_ABGR; the GS alpha bit expands to 0x80, 1.0 doubled. */
@@ -4614,7 +4615,7 @@ static int read_capture(const uint8_t *data, size_t size)
             break;
         case P4PKT_TARGET_BEGIN: {
             /* A camera-texture target: its draws become their own scene on the raster's surface. One the back half has no surface for
-             * (not 32-bit, not resident) keeps its draws off the main target: they are dropped, said once per asset. */
+             * (gxm_target_kind, not resident) keeps its draws off the main target: they are dropped, said once per asset. */
             const P4PktTarget *target = (const P4PktTarget *)body;
             const P4PktClear *clear = gxm_clears_begin(&clears);
             const int first = passesBegun++ == 0;
@@ -4627,7 +4628,7 @@ static int read_capture(const uint8_t *data, size_t size)
             if (slot < 0 || sTargetW[slot] == 0 || sPassCount == MAX_PASSES) {
                 static uint8_t told[MAX_ASSETS];
                 if (!told[target->raster % MAX_ASSETS]++) say("p3replay: target raster %u has no surface (%s): its draws are dropped\n", (unsigned)target->raster,
-                                                                    slot < 0 ? "not resident" : sTargetW[slot] == 0 ? "not a 32-bit raster with pixels" : "passes full");
+                                                                    slot < 0 ? "not resident" : sTargetW[slot] == 0 ? "not a camera texture" : "passes full");
                 sPass = MAX_PASSES;
                 break;
             }
@@ -4747,7 +4748,6 @@ static SceGxmDepthStencilSurface sHazeDepth;
 static SceGxmTexture sFusedHazeTexture;
 static SceGxmColorSurface sFusedHazeColour;
 static SceGxmDepthStencilSurface sFusedHazeDepth;
-static uint32_t *sColourMem;
 static SceGxmSyncObject *sLiveSync[LIVE_SURFACES];
 
 int64_t p3gxm_live_step = -1;

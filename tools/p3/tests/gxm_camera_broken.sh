@@ -12,6 +12,11 @@ variants=(
   "the offset's axes swapped@cam->viewOffset[0] / cam->viewWindow[0]@cam->viewOffset[1] / cam->viewWindow[0]"
   "a clear joins the pass before@if (c->inPass) return 1;@return 1;"
   "a clear kept after its pass@c->held = NULL;@"
+  "no surface for a cut's crossfade@r->depth == 16 || @"
+  "a surface for any 16-bit texture@cameraTexture && (r->depth == 16@(r->depth == 16"
+  "the shown frame as a target@cameraTexture && (@("
+  "a target past the screen@ || r->width > mostWidth@"
+  "pixels cut short read@ && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height@"
   "a pass never ends@{ c->inPass = 0; }@{ (void)c; }"
 )
 check() {

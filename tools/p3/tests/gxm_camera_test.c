@@ -1,4 +1,5 @@
-/* gxm_camera_test: camera.h against p4gl_camera_object_matrix's formula, written out per point, and whose clear a recorded clear is.
+/* gxm_camera_test: camera.h against p4gl_camera_object_matrix's formula, written out per point, whose clear a recorded clear is,
+ * and which rasters are targets.
  *   cc -std=c11 -O2 -Isrc/render/packet tools/p3/tests/gxm_camera_test.c -lm -o /tmp/t && /tmp/t */
 #include <math.h>
 #include <stdio.h>
@@ -82,12 +83,35 @@ static void clears(void)
     CHECK(gxm_clears_begin(&c) == NULL); /* a clear serves one pass */
 }
 
+static void targets(void)
+{
+    static const struct { const char *what; P4PktRaster raster; GxmTargetKind kind; } kRasters[] = {
+        {"a cut's crossfade", {.width = 512, .height = 256, .depth = 16, .stride = 1024, .type = 5, .format = 1, .pixelBytes = 512 * 256 * 2}, GXM_TARGET_EMPTY},
+        {"a crossfade with no pixels", {.width = 512, .height = 256, .depth = 16, .stride = 1024, .type = 0x85, .format = 1}, GXM_TARGET_EMPTY},
+        {"a 16-bit texture", {.width = 512, .height = 256, .depth = 16, .stride = 1024, .type = 4, .format = 1, .pixelBytes = 512 * 256 * 2}, GXM_TARGET_NONE},
+        {"a shadow map", {.width = 128, .height = 128, .depth = 32, .stride = 512, .type = 5, .format = 5, .pixelBytes = 128 * 128 * 4}, GXM_TARGET_PIXELS},
+        {"a shadow map with no pixels", {.width = 128, .height = 128, .depth = 32, .stride = 512, .type = 5, .format = 5}, GXM_TARGET_EMPTY},
+        {"a 32-bit texture", {.width = 64, .height = 64, .depth = 32, .stride = 256, .type = 4, .format = 5, .pixelBytes = 64 * 64 * 4}, GXM_TARGET_PIXELS},
+        {"the shown frame", {.width = 640, .height = 448, .depth = 32, .stride = 2560, .type = 2, .format = 5}, GXM_TARGET_NONE},
+        {"a palettised camera texture", {.width = 128, .height = 128, .depth = 8, .stride = 128, .type = 5, .format = 0x25, .pixelBytes = 128 * 128}, GXM_TARGET_NONE},
+        {"a raster wider than the screen", {.width = 1024, .height = 256, .depth = 16, .stride = 2048, .type = 5, .format = 1}, GXM_TARGET_NONE},
+        {"a raster cut short", {.width = 128, .height = 128, .depth = 32, .stride = 512, .type = 5, .format = 5, .pixelBytes = 512}, GXM_TARGET_NONE},
+    };
+    for (unsigned i = 0; i < sizeof kRasters / sizeof *kRasters; i++) {
+        const GxmTargetKind kind = gxm_target_kind(&kRasters[i].raster, 960, 544);
+        if (kind == kRasters[i].kind) continue;
+        printf("%s: target kind %d, not %d\n", kRasters[i].what, (int)kind, (int)kRasters[i].kind);
+        failures++;
+    }
+}
+
 int main(void)
 {
     parallel();
     perspective(0.0f, 0.0f);
     perspective(0.5f, -0.25f);
     clears();
+    targets();
     printf(failures ? "gxm_camera_test: %d failed\n" : "gxm_camera_test: ok\n", failures);
     return failures != 0;
 }
