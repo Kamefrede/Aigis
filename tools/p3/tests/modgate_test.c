@@ -45,6 +45,10 @@
  * selection-error     a selection the launch could not honour: the whole set refused, the rest not played
  * receipt             armed + mounted: admission.txt (state, profile, launch, plan, mount set committed, textures pending), the texture root
  * boot-nonce          a completion from another start (another nonce) does not reset this start's count
+ * vita-folder         the Vita's folder: found in any case and one folder too deep; a file that is no archive refuses the mod
+ * vita-damaged        the same with an archive that is cut
+ * vita-loose          voice pieces that Aemulus's Build merges, beside no archive: armed, and the notice; with the archive there is none
+ * vita-start N        whole starts on the Vita: N=1 checks each file, N=2 opens none, N=3 (one file changed) opens that one
  * cli N               `--orpheus-mods check` of parity package N (the same selection and checks as a start): its plan hash or refusal
  *
  * o2-play (novice1 fix 1: check said OK for a folder of which the game reads nothing):
@@ -81,7 +85,7 @@ int p4_settings_register(const P4SettingsEntry *entry) { (void)entry; return 0; 
 uint32_t p4pc_flip_count(void) { return 0; }
 const char *p4_build_id(void) { return "test"; }
 int p3gate_test_stops(void);
-int p3gate_test_counts(int which); /* 0 hashed, 1 from the hash cache, 2 by identity */
+int p3gate_test_counts(int which); /* 0 hashed, 1 from the hash cache, 2 by identity, 3 opened by the check */
 
 /* drift-tex-worker: the guard called on another thread, as the texture workers do */
 static const char *g_worker_path;
@@ -142,6 +146,19 @@ static void put(const char *relative, const char *text)
     f = fopen(path, "wb");
     if (f == NULL) { fprintf(stderr, "modgate_test: cannot write %s\n", path); exit(2); }
     fputs(text, f);
+    fclose(f);
+}
+
+/* an archive of empty members, as the game's PACs are laid out (mods_check.c) */
+static void put_pac(const char *relative, int members)
+{
+    char path[2048];
+    unsigned char header[256] = "member";
+    FILE *f;
+    put(relative, "");
+    snprintf(path, sizeof path, "%s/%s", base, relative);
+    if ((f = fopen(path, "wb")) == NULL) { fprintf(stderr, "modgate_test: cannot write %s\n", path); exit(2); }
+    while (members-- > 0) fwrite(header, 1, sizeof header, f);
     fclose(f);
 }
 
@@ -300,7 +317,7 @@ int main(int argc, char **argv)
     if (argc < 3) { fprintf(stderr, "usage: modgate_test WORKDIR SCENARIO [EXPECT]\n"); return 2; }
     scenario = argv[2];
     snprintf(base, sizeof base, "%s/%s", argv[1], !strcmp(scenario, "boot-run") ? "boot-run" : scenario);
-    keep_files = !strcmp(scenario, "cache-run") && argc > 3 && strcmp(argv[3], "1") != 0;
+    keep_files = (!strcmp(scenario, "cache-run") || !strcmp(scenario, "vita-start")) && argc > 3 && strcmp(argv[3], "1") != 0;
     /* boot-run: the four starts see the SAME files (rewriting them changes the texture pack's identity in the plan, and with it the plan
      * the boot record counts: on a slow host (Wine) the starts crossed a time-stamp second and planned anew) */
     if (!strcmp(scenario, "boot-run")) keep_files = 1;
@@ -762,6 +779,39 @@ int main(int argc, char **argv)
         p3gate_resolve(NULL);
         CHECK(p3gate_state() == P3GATE_STATE_REFUSED && !p3gate_armed()); /* damaged: the disc's own files */
         CHECK(p3gate_loose_voices_notice() == NULL);
+    } else if (!strcmp(scenario, "vita-loose")) {
+        const char *text;
+        p3gate_test_vita = 1;
+        env("P4PC_MODS_PROFILE", "", 0);
+        env("P4PC_MODS_PROOF", "", 0);
+        put("loose/BTL/MODEL/PACK/BC001F/voice.bin", "a piece");
+        put("loose/BTL/MODEL/PACK/BC002F/voice.bin", "a piece");
+        put_pac("loose/BTL/MODEL/PACK/BC002F.PAC", 2); /* this one is merged */
+        env("P4PC_MODS_DIR", "loose", 1);
+        CHECK(p3gate_loose_voices_notice() == NULL); /* nothing is armed yet */
+        p3gate_resolve(NULL);
+        CHECK(p3gate_armed());
+        text = p3gate_loose_voices_notice();
+        CHECK(text != NULL && strstr(text, "Build the mod with Aemulus") != NULL);
+    } else if (!strcmp(scenario, "vita-start")) {
+        const int start = argc > 3 ? atoi(argv[3]) : 1;
+        p3gate_test_vita = 1;
+        env("P4PC_MODS_PROFILE", "", 0);
+        env("P4PC_MODS_PROOF", "", 0);
+        if (start == 1) {
+            put_pac("undub/BTL/MODEL/PACK/BC001F.PAC", 2);
+            put_pac("undub/BTL/SND_BENC/A.PAC", 1);
+        }
+        put("undub/DATA/SOUND/readme.txt", "no archive");
+        if (start == 3) put_pac("undub/BTL/SND_BENC/A.PAC", 2);
+        env("P4PC_MODS_DIR", "undub", 1);
+        p3gate_resolve(NULL);
+        CHECK(p3gate_armed() && p3gate_loose_voices_notice() == NULL);
+        CHECK(p3gate_test_counts(0) == 0); /* nothing is hashed */
+        CHECK(p3gate_test_counts(3) == (start == 1 ? 2 : start == 2 ? 0 : 1));
+        CHECK(p3gate_test_counts(1) == (start == 1 ? 0 : start == 2 ? 3 : 2));
+        p3gate_after_rules();
+        CHECK(p4mods_register() == 0 && p4mods_file_count() == 3 && p3gate_test_stops() == 0);
     } else if (!strcmp(scenario, "boot-nonce")) {
         char state[1200];
         static const char a[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

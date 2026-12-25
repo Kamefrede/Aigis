@@ -9,7 +9,7 @@ typedef struct {
     long long bytes; /* bytes asked for */
 } P4ModsCheckCost;
 
-/* Checks the .AFS, .ACX, .PAC or .PAK file `host`, whose disc path is `key` (upper case), from its headers and tables; other files pass unopened.
+/* Checks the .AFS, .ACX, .PAC, .PAK, .BD, .HD or .SQ file `host`, whose disc path is `key` (upper case), from its headers and tables; other files pass unopened.
  * 0, or -1 with what is wrong in `why`. */
 int p4mods_check_file(const char *host, const char *key, char *why, size_t cap, P4ModsCheckCost *cost);
 

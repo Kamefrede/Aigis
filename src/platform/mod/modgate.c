@@ -237,7 +237,7 @@ static int g_test_fail_layer = -1;
 void p3gate_test_fail_layer(int position) { g_test_fail_layer = position; } /* the mount refuses this layer (an injected registration failure) */
 static int g_test_stops;
 int p3gate_test_stops(void) { return g_test_stops; }
-int p3gate_test_counts(int which) { return which == 0 ? G.hashed_files : which == 1 ? G.cached_files : G.identity_files; }
+int p3gate_test_counts(int which) { return which == 0 ? G.hashed_files : which == 1 ? G.cached_files : which == 2 ? G.identity_files : g_check_cost.files; }
 #endif
 
 /* Changed bytes are never played: the game stops with a message. */
@@ -267,6 +267,8 @@ static int same_identity(const GateFile *f, const char *host)
 {
     P4HostStat st;
     if (p4_host_stat(host, &st) != 0 || !st.is_file) return 0;
+    /* the plan holds the listing's times on the Vita, and no Vita has shown yet that a look-up by name gives the same ones */
+    if (ON_VITA) return st.size == f->size;
     return st.size == f->size && st.mtime == f->mtime && st.ctime == f->ctime;
 }
 
@@ -846,12 +848,15 @@ static int file_identity(const P4OSEntryFacts *facts, GateFile *gf, char sha[MP_
 }
 
 /* the file's sha256 (on the Vita a digest of its identity) and identity: from the cache when the identity is unchanged, else read. A mod's file
- * (mod_key, else NULL) is checked before it enters the cache, so a later start opens no unchanged file */
-static int file_facts(const char *host, const char *mod_key, GateFile *gf, char sha[MP_HEX])
+ * (mod_key and its facts from the listing, else NULL) is checked before it enters the cache, so a later start opens no unchanged file. The Vita
+ * takes the identity from the listing: a look-up of each file by name is slow on a memory card. */
+static int file_facts(const char *host, const char *mod_key, const P4OSEntryFacts *listed, GateFile *gf, char sha[MP_HEX])
 {
     P4HostStat st;
     CacheEntry *c;
-    if (p4_host_stat(host, &st) != 0 || !st.is_file) return -1;
+    if (ON_VITA && listed != NULL) st = (P4HostStat){.size = listed->size, .mtime = listed->mtime, .ctime = listed->ctime, .is_file = listed->is_file};
+    else if (p4_host_stat(host, &st) != 0) return -1;
+    if (!st.is_file) return -1;
     gf->size = st.size;
     gf->mtime = st.mtime;
     gf->ctime = st.ctime;
@@ -866,10 +871,10 @@ static int file_facts(const char *host, const char *mod_key, GateFile *gf, char 
     if (ON_VITA) {
         const P4OSEntryFacts facts = {.size = st.size, .mtime = st.mtime, .ctime = st.ctime, .is_file = 1};
         if (file_identity(&facts, gf, sha) != 0) return -1;
-    } else if (hash_file(host, st.size, sha) != 0) return -1;
-    /* the identity again: a file being written while it was read is not a stable source */
-    {
+    } else {
         P4HostStat again;
+        if (hash_file(host, st.size, sha) != 0) return -1;
+        /* the identity again: a file being written while it was read is not a stable source */
         if (p4_host_stat(host, &again) != 0 || again.size != st.size || again.mtime != st.mtime || again.ctime != st.ctime) return -1;
     }
     if (c != NULL) {
@@ -905,21 +910,19 @@ static int file_facts(const char *host, const char *mod_key, GateFile *gf, char 
 typedef struct {
     GateSource *gs;
     MpSource *ms;
-    const P4OSEntryFacts *facts; /* a texture pack file: its facts from the listing */
     char failed_file[P4MODS_PATH_MAX];
 } ScanCtx;
 
-static void add_scanned(const char *key, const char *relative, long long size, void *user)
+static void add_scanned(const char *key, const char *relative, const P4OSEntryFacts *facts, void *user)
 {
     ScanCtx *c = user;
     GateSource *s = c->gs;
     char host[P4MODS_PATH_MAX * 2], sha[MP_HEX], canon[MP_KEY_MAX];
     GateFile gf;
-    (void)size;
     if (s->failed) return;
     snprintf(host, sizeof host, "%s/%s", s->root, relative);
     memset(&gf, 0, sizeof gf);
-    if ((s->kind == MP_KIND_TEXTURES ? (c->facts ? file_identity(c->facts, &gf, sha) : -1) : file_facts(host, key, &gf, sha)) != 0) {
+    if ((s->kind == MP_KIND_TEXTURES ? file_identity(facts, &gf, sha) : file_facts(host, key, facts, &gf, sha)) != 0) {
         s->failed = 1;
         snprintf(c->failed_file, sizeof c->failed_file, "%s", relative);
         return;
@@ -1013,9 +1016,7 @@ static int tex_walk(ScanCtx *ctx, const char *dir, const char *rel, int depth)
             size_t k;
             for (k = 0; crel[k]; k++) key[k] = (char)(crel[k] >= 'a' && crel[k] <= 'z' ? crel[k] - 'a' + 'A' : crel[k]);
             key[k] = '\0';
-            ctx->facts = &w.facts[i];
-            add_scanned(key, crel, 0, ctx);
-            ctx->facts = NULL;
+            add_scanned(key, crel, &w.facts[i], ctx);
         }
     }
     free(w.names);
@@ -1430,7 +1431,7 @@ static int build_input(const char *elf_path, char *why, size_t why_cap)
         GateFile gf;
         char sha[MP_HEX];
         memset(&gf, 0, sizeof gf);
-        if (file_facts(elf_path, NULL, &gf, sha) == 0) {
+        if (file_facts(elf_path, NULL, NULL, &gf, sha) == 0) {
             snprintf(G.in.disc_sha256, sizeof G.in.disc_sha256, "%s", sha);
             snprintf(G.disc_status, sizeof G.disc_status, "bound");
         }
@@ -1528,7 +1529,7 @@ static void fixture_file(P4ContentDigest *d, const char *name, const char *path)
     char sha[MP_HEX];
     GateFile gf;
     memset(&gf, 0, sizeof gf);
-    if (path != NULL && path[0] && file_facts(path, NULL, &gf, sha) == 0) fixture_field(d, name, sha);
+    if (path != NULL && path[0] && file_facts(path, NULL, NULL, &gf, sha) == 0) fixture_field(d, name, sha);
     else fixture_field(d, name, path != NULL && path[0] ? "unreadable" : "");
 }
 
@@ -1675,7 +1676,7 @@ int p3gate_resolve(const char *elf_path)
             mp_resolve(&G.in, &G.plan);
             fixture_hash();
         }
-        say("plan: %d sources, %d files hashed (%.1f MB), %d from the hash cache%s, %d texture files by identity, in %.0f ms", G.in.n_sources,
+        say("plan: %d sources, %d files hashed (%.1f MB), %d from the hash cache%s, %d files by size and time, in %.0f ms", G.in.n_sources,
             G.hashed_files, (double)G.hashed_bytes / 1048576.0, G.cached_files, G.state_dir[0] ? "" : " (none: no settings folder)", G.identity_files,
             (double)(p4_os_now_ns() - t0) / 1e6);
         say("checked the sound archives: %d files opened, %lld bytes read", g_check_cost.files, g_check_cost.bytes);

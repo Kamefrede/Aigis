@@ -34,7 +34,7 @@
 typedef struct {
     char *key;      /* canonical: upper case, '/'-separated */
     char *relative; /* host spelling, '/'-separated */
-    long long size; /* files only */
+    P4OSEntryFacts facts;
     unsigned char directory, reported;
 } ModEntry;
 
@@ -294,7 +294,7 @@ static const P4ModsGuard *mods_guard; /* the launch plan's (src/platform/mod/mod
 
 void p4mods_set_guard(const P4ModsGuard *guard) { mods_guard = guard; }
 
-static int add_entry(ModLayer *layer, const char *relative, int directory, long long size)
+static int add_entry(ModLayer *layer, const char *relative, int directory, const P4OSEntryFacts *facts)
 {
     char key[MODS_KEY_MAX];
     size_t n = strlen(relative);
@@ -318,7 +318,7 @@ static int add_entry(ModLayer *layer, const char *relative, int directory, long 
         free(e->relative);
         return -1;
     }
-    e->size = size;
+    e->facts = *facts;
     e->directory = (unsigned char)(directory != 0);
     e->reported = 0;
     layer->count++;
@@ -327,26 +327,29 @@ static int add_entry(ModLayer *layer, const char *relative, int directory, long 
 }
 
 typedef struct {
-    char host[P4MODS_PATH_MAX + MODS_KEY_MAX];
-    char relative[MODS_KEY_MAX];
-    int depth, failed, toolong;
-    char (*names)[260];
+    char name[260];
+    P4OSEntryFacts facts;
+} WalkEntry;
+
+typedef struct {
+    int failed, toolong;
+    WalkEntry *entries;
     int count, capacity;
 } Walk;
 
-static void collect_name(const char *name, void *user)
+static void collect_entry(const char *name, const P4OSEntryFacts *facts, void *user)
 {
     Walk *w = user;
-    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return;
-    if (strlen(name) >= 260) { w->toolong = 1; return; }
+    if (strlen(name) >= sizeof w->entries->name) { w->toolong = 1; return; }
     if (w->count == w->capacity) {
         int capacity = w->capacity ? w->capacity * 2 : 64;
-        char (*grown)[260] = realloc(w->names, (size_t)capacity * sizeof *grown);
+        WalkEntry *grown = realloc(w->entries, (size_t)capacity * sizeof *grown);
         if (grown == NULL) { w->failed = 1; return; }
-        w->names = grown;
+        w->entries = grown;
         w->capacity = capacity;
     }
-    memcpy(w->names[w->count++], name, strlen(name) + 1);
+    memcpy(w->entries[w->count].name, name, strlen(name) + 1);
+    w->entries[w->count++].facts = *facts;
 }
 
 /* Inputs of Aemulus's Build or of PCSX2 inside a package (docs/p3/MODS-FILES.md): never game files, so a package layer leaves them out
@@ -381,16 +384,16 @@ static int walk_dir(ModLayer *layer, const char *host, const char *relative, int
 
     memset(&w, 0, sizeof w);
     if (depth > MODS_DEPTH_MAX) { layer->incomplete++; return 0; }
-    if (p4_os_list_dir(host, collect_name, &w) != 0 || w.failed) {
-        free(w.names);
+    if (p4_os_list_dir_facts(host, collect_entry, &w) != 0 || w.failed) {
+        free(w.entries);
         if (!w.failed && depth > 0) layer->incomplete++; /* an unreadable sub-folder */
         return w.failed ? -1 : (depth == 0 ? -1 : 0);
     }
     if (w.toolong) layer->incomplete++;
     for (int i = 0; i < w.count && rc == 0; i++) {
         char child_host[P4MODS_PATH_MAX + MODS_KEY_MAX], child_relative[MODS_KEY_MAX];
-        const char *name = w.names[i];
-        P4HostStat st;
+        const char *name = w.entries[i].name;
+        const P4OSEntryFacts *facts = &w.entries[i].facts;
 
         if (snprintf(child_host, sizeof child_host, "%s/%s", host, name) >= (int)sizeof child_host ||
             snprintf(child_relative, sizeof child_relative, "%s%s%s", relative, relative[0] ? "/" : "", name) >= (int)sizeof child_relative) {
@@ -398,14 +401,14 @@ static int walk_dir(ModLayer *layer, const char *host, const char *relative, int
             layer->incomplete++;
             continue;
         }
-        if (p4_os_is_dir_nofollow(child_host)) {
+        if (facts->is_dir) {
             if (layer->package && aemulus_input_dir(name)) {
                 layer->skipped++;
                 continue;
             }
-            rc = add_entry(layer, child_relative, 1, 0);
+            rc = add_entry(layer, child_relative, 1, facts);
             if (rc == 0) rc = walk_dir(layer, child_host, child_relative, depth + 1);
-        } else if (p4_os_is_file_nofollow(child_host) && p4_host_stat(child_host, &st) == 0 && st.is_file) {
+        } else if (facts->is_file) {
             /* Aemulus keeps the game executable (and a disc image) at the top of its output folder; neither is a game file. A package's
              * top-level files (Package.xml, Preview.png, ModConfig.json) are its metadata. */
             if ((depth == 0 && (ends_with_ci(name, ".elf") || ends_with_ci(name, ".iso") || layer->folders_only)) ||
@@ -413,12 +416,12 @@ static int walk_dir(ModLayer *layer, const char *host, const char *relative, int
                 layer->skipped++;
                 continue;
             }
-            rc = add_entry(layer, child_relative, 0, (long long)st.size);
+            rc = add_entry(layer, child_relative, 0, facts);
         } else {
             layer->skipped++;
         }
     }
-    free(w.names);
+    free(w.entries);
     return rc;
 }
 
@@ -568,7 +571,7 @@ static int guard_layer(const ModLayer *layer, int position)
     for (int i = 0; i < layer->count && n < layer->files; i++)
         if (!layer->entries[i].directory) {
             keys[n] = layer->entries[i].key;
-            sizes[n++] = layer->entries[i].size;
+            sizes[n++] = (long long)layer->entries[i].facts.size;
         }
     rc = mods_guard->layer(layer->provider, position, n, keys, sizes, mods_guard->user);
     free(keys);
@@ -678,7 +681,7 @@ int p4mods_stage(const char *dir, const char *label, const char *provider, int p
         return -1;
     }
     for (int i = 0; i < layer->count; i++)
-        if (!layer->entries[i].directory) visit(layer->entries[i].key, layer->entries[i].relative, layer->entries[i].size, user);
+        if (!layer->entries[i].directory) visit(layer->entries[i].key, layer->entries[i].relative, &layer->entries[i].facts, user);
     staged_layers[staged_count++] = layer;
     return 0;
 }
@@ -703,7 +706,7 @@ int p4mods_set_digest(int mounted, char out[65])
         for (int i = 0; i < layer->count; i++) {
             if (layer->entries[i].directory) continue;
             digest_text(&d, layer->entries[i].key);
-            snprintf(num, sizeof num, "%lld", layer->entries[i].size);
+            snprintf(num, sizeof num, "%lld", (long long)layer->entries[i].facts.size);
             digest_text(&d, num);
         }
     }
@@ -779,7 +782,7 @@ int p4mods_scan(const char *dir, int package, int folders_only, P4ModsVisit visi
     ModLayer *layer = index_layer(dir, "a scanned folder", "scan", package, folders_only);
     if (layer == NULL) return -1;
     for (int i = 0; i < layer->count; i++)
-        if (!layer->entries[i].directory) visit(layer->entries[i].key, layer->entries[i].relative, layer->entries[i].size, user);
+        if (!layer->entries[i].directory) visit(layer->entries[i].key, layer->entries[i].relative, &layer->entries[i].facts, user);
     free_layer(layer);
     return 0;
 }
@@ -841,11 +844,11 @@ void p4mods_report(void)
             if (vfs_disc_locate(e->key, &offset, &size) == 0) {
                 replaced++;
                 if (lines++ < MODS_REPORT_MAX)
-                    fprintf(stderr, "p3pc: mods: replaces %s (%lld bytes on the disc, %lld in the mod)%s%s\n", e->key, size, e->size, from[0] ? " from " : "", from);
+                    fprintf(stderr, "p3pc: mods: replaces %s (%lld bytes on the disc, %lld in the mod)%s%s\n", e->key, size, (long long)e->facts.size, from[0] ? " from " : "", from);
             } else {
                 added++;
                 if (lines++ < MODS_REPORT_MAX)
-                    fprintf(stderr, "p3pc: mods: adds %s (%lld bytes; not on the disc, read only if the game asks for it)%s%s\n", e->key, e->size,
+                    fprintf(stderr, "p3pc: mods: adds %s (%lld bytes; not on the disc, read only if the game asks for it)%s%s\n", e->key, (long long)e->facts.size,
                             from[0] ? " from " : "", from);
             }
         }

@@ -14,7 +14,7 @@ GATE="src/platform/mod/modgate.c src/platform/files/mods_check.c src/platform/mo
       src/platform/files/vfs.c src/platform/files/iso9660.c src/platform/mod/p3mod_host.c src/platform/mod/p3mod_bridge.c src/platform/mod/p3mod_registry.c
       src/platform/mod/p3mod_trace.c src/platform/mod/p3mod_broker.c src/platform/mod/modcaps.c src/platform/mod/modwire.c"
 SCENARIOS="off safe safe-env armed drift-open drift-mount drift-tex drift-tex-worker bad-folder bad-rules rules-host-refused boot stale catalogue override-checked frozen
-           classify proof-ok dev-saves dev-mods mount-moved mount-fail mount-lost override-refused tex-deep lock-bad selection selection-error receipt boot-nonce vita-folder vita-damaged"
+           classify proof-ok dev-saves dev-mods mount-moved mount-fail mount-lost override-refused tex-deep lock-bad selection selection-error receipt boot-nonce vita-folder vita-damaged vita-loose"
 # a proof request without the harness, from every kind of start (stage0fix: the profile is the launch's, never the environment's)
 ESCALATIONS="noarg mods aemulus reloaded elf unknown audiodriver config othersave ordinary"
 for tg in $TARGETS; do
@@ -26,7 +26,7 @@ for tg in $TARGETS; do
          [ -d $WINEPREFIX ] || timeout -s KILL 300 wineboot --init < /dev/null > /dev/null 2>&1 ;;
     *) echo "unknown target $tg"; rc=2; continue ;;
   esac
-  CF="-std=gnu11 -O1 -g1 -Wall -Wextra -D_FILE_OFFSET_BITS=64 $FL -Iinclude -Isrc -Isrc/platform/files -Isrc/platform/mod -include p4pc/compat.h"
+  CF="-std=gnu11 -O1 -g1 -Wall -Wextra -Wno-macro-redefined -D_FILE_OFFSET_BITS=64 $FL -Iinclude -Isrc -Isrc/platform/files -Isrc/platform/mod -include p4pc/compat.h"
   if ! $CC $CF -o "$out/modplan_test.$tg.$EXE" tools/p3/tests/modplan_test.c src/platform/mod/modplan.c src/platform/content_digest.c 2> "$out/cc-plan.$tg.log"; then
     echo "modplan_test[$tg]: compile failed"; tail -20 "$out/cc-plan.$tg.log"; rc=1; continue
   fi
@@ -38,6 +38,15 @@ for tg in $TARGETS; do
   echo "modplan_test[$tg]: rc=$x: $(echo "$r" | tail -1)"; [ $x = 0 ] || { echo "$r" | grep FAIL | head -20; rc=1; }
   echo "$r" | tr -d '\r' | grep '^case ' | sed "s/^/  [$tg] /" > "$out/cases.$tg.txt"   # Wine's console output ends lines with CR LF
   w="$out/w-$tg"; rm -rf "$w"; mkdir -p "$w"
+  if $CC $CF -o "$out/mods_check_test.$tg.$EXE" tools/p3/tests/mods_check_test.c src/platform/files/mods_check.c src/platform/files/iso9660.c src/platform/content_digest.c $OS $LIBS 2> "$out/cc-check.$tg.log"; then
+    r=$($RUN "$out/mods_check_test.$tg.$EXE" "$w/check.bin" 2>&1); x=$?
+    echo "mods_check_test[$tg]: rc=$x: $(echo "$r" | tail -1)"; [ $x = 0 ] || { echo "$r" | tail -15; rc=1; }
+  else echo "mods_check_test[$tg]: compile failed"; tail -20 "$out/cc-check.$tg.log"; rc=1; fi
+  if [ $tg = x64 ]; then # the Vita's code: one host is enough
+    if $CC $CF -D__vita__ -DP4PC_PLAYER_DISC=1 -Isrc/platform -ffunction-sections -Wl,--gc-sections -o "$out/mods_notice_test" tools/p3/tests/mods_notice_test.c \
+        src/platform/config/p4iso.c 2> "$out/cc-notice.log"; then r=$("$out/mods_notice_test" 2>/dev/null); x=$?; echo "mods_notice_test: rc=$x: $r"; [ $x = 0 ] || rc=1
+    else echo "mods_notice_test: compile failed"; tail -20 "$out/cc-notice.log"; rc=1; fi
+  fi
   for s in $SCENARIOS; do
     r=$(env -i PATH="$PATH" HOME="$HOME" ${WINEPREFIX:+WINEPREFIX=$WINEPREFIX WINEDEBUG=-all} $RUN "$out/modgate_test.$tg.$EXE" "$w" $s 2>&1); x=$?
     echo "modgate_test[$tg] $s: rc=$x: $(echo "$r" | tail -1)"; [ $x = 0 ] || { echo "$r" | tail -15; rc=1; }
@@ -68,6 +77,10 @@ for tg in $TARGETS; do
   for start in 1 2; do
     r=$(env -i PATH="$PATH" HOME="$HOME" ${WINEPREFIX:+WINEPREFIX=$WINEPREFIX WINEDEBUG=-all} $RUN "$out/modgate_test.$tg.$EXE" "$w" cache-run $start 2>&1); x=$?
     echo "modgate_test[$tg] cache-run $start: rc=$x: $(echo "$r" | tail -1)"; [ $x = 0 ] || { echo "$r" | tail -15; rc=1; }
+  done
+  for start in 1 2 3; do
+    r=$(env -i PATH="$PATH" HOME="$HOME" ${WINEPREFIX:+WINEPREFIX=$WINEPREFIX WINEDEBUG=-all} $RUN "$out/modgate_test.$tg.$EXE" "$w" vita-start $start 2>&1); x=$?
+    echo "modgate_test[$tg] vita-start $start: rc=$x: $(echo "$r" | tail -1)"; [ $x = 0 ] || { echo "$r" | tail -15; rc=1; }
   done
   for want in legacy legacy off legacy; do
     r=$(env -i PATH="$PATH" HOME="$HOME" ${WINEPREFIX:+WINEPREFIX=$WINEPREFIX WINEDEBUG=-all} $RUN "$out/modgate_test.$tg.$EXE" "$w" boot-run $want 2>&1); x=$?

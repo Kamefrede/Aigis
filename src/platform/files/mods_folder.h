@@ -6,6 +6,8 @@
 
 #include <stddef.h>
 
+#include "p4pc/os.h"
+
 #define P4MODS_PATH_MAX 1024
 #define P4MODS_LAYERS_MAX 64 /* read-only mod layers (vfs.c holds 64 and the developer's override directory) */
 
@@ -59,9 +61,9 @@ int p4mods_aemulus_notice(const char *mods_dir, char *message, size_t cap);
 /* ---- the gate (src/platform/mod/modgate.h): additive; with no guard set everything above works as before ---- */
 
 /* Indexes `dir` exactly as a layer would be indexed (the same files left out, the same case collisions resolved) and visits every file:
- * its canonical key, its host spelling relative to `dir` and its size. `package`/`folders_only` as for a Reloaded-II mod (1/1 = an Aemulus
+ * its canonical key, its host spelling relative to `dir` and its facts from the listing. `package`/`folders_only` as for a Reloaded-II mod (1/1 = an Aemulus
  * package at the mod's top). 0, or -1 when the folder cannot be read. Registers nothing. */
-typedef void (*P4ModsVisit)(const char *key, const char *relative, long long size, void *user);
+typedef void (*P4ModsVisit)(const char *key, const char *relative, const P4OSEntryFacts *facts, void *user);
 int p4mods_scan(const char *dir, int package, int folders_only, P4ModsVisit visit, void *user);
 
 /* The launch plan's guard. armed: 0 = register no layer at all. layer: called for each layer before it joins the VFS, in mount order

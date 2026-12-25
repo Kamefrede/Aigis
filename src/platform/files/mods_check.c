@@ -12,7 +12,11 @@
 #define AFS_MEMBER_MAX 0x7fff800 /* a table entry holds the size in 65,535 sectors at most */
 #define ACX_SOUNDS_MAX 1024      /* the disc's largest has 17 */
 #define HEADER 256
-#define ENEMY_SAMPLES_MAX 0x19000 /* an enemy bank's room in the sound memory (h_sndcom.c, H_SndCom_Init) */
+/* The room of the sound banks (h_sndcom.c: H_SndCom_Init, sIopTransferStagingBuffer) */
+#define ENEMY_SAMPLES_MAX 0x19000
+#define COMSE_SAMPLES_MAX 0x96000
+#define BSE_SAMPLES_MAX 0xaf000
+#define BANK_HEADER_MAX 0x10000
 
 typedef struct {
     FILE *fp;
@@ -136,18 +140,42 @@ static int check_pac(Archive *a, const char *key, long long base, long long size
     return (model && members < 2) || (enemy_bank && members < 3) ? damaged(a, "a part of it is missing") : 0;
 }
 
+static int check_samples(Archive *a, const char *key)
+{
+    const long long room = ends_with(key, "/COMSE.BD") ? COMSE_SAMPLES_MAX : ends_with(key, "/BSE.BD") ? BSE_SAMPLES_MAX : a->size;
+
+    if (a->size == 0) return damaged(a, "it is empty");
+    return a->size > room ? damaged(a, "its sounds are larger than the game has room for") : 0;
+}
+
+/* A bank's .HD or .SQ: a version chunk, then a chunk whose last word is the size of the file. */
+static int check_bank(Archive *a, const char *type, long long room)
+{
+    unsigned char head[32];
+
+    if (read_at(a, 0, head, sizeof head) != 0) return -1;
+    if (memcmp(head, "IECSsreV", 8) != 0 || memcmp(head + 16, type, 8) != 0) return damaged(a, "it is not a sound bank");
+    if (le32(head + 28) > a->size) return damaged(a, "it ends too early");
+    return a->size > room ? damaged(a, "it is larger than the game has room for") : 0;
+}
+
 int p4mods_check_file(const char *host, const char *key, char *why, size_t cap, P4ModsCheckCost *cost)
 {
     const int afs = ends_with(key, ".AFS"), acx = ends_with(key, ".ACX"), pac = ends_with(key, ".PAC") || ends_with(key, ".PAK");
+    const int bd = ends_with(key, ".BD"), hd = ends_with(key, ".HD"), sq = ends_with(key, ".SQ");
     Archive a = {.why = why, .cap = cap, .cost = cost};
     P4OSFileIdentity identity;
     int rc;
 
-    if (!afs && !acx && !pac) return 0;
+    if (!afs && !acx && !pac && !bd && !hd && !sq) return 0;
     if ((a.fp = p4_os_fopen_rb(host)) == NULL) return damaged(&a, "it cannot be opened");
     cost->files++;
     a.size = p4_os_file_identity(a.fp, &identity) == 0 ? (long long)identity.size : 0;
-    rc = afs ? check_afs(&a, key) : acx ? check_acx(&a, 0, a.size) : check_pac(&a, key, 0, a.size, 0);
+    if (afs) rc = check_afs(&a, key);
+    else if (acx) rc = check_acx(&a, 0, a.size);
+    else if (pac) rc = check_pac(&a, key, 0, a.size, 0);
+    else if (bd) rc = check_samples(&a, key);
+    else rc = hd ? check_bank(&a, "IECSdaeH", BANK_HEADER_MAX) : check_bank(&a, "IECSuqeS", a.size);
     fclose(a.fp);
     return rc;
 }
