@@ -6,6 +6,7 @@
 
 #define GEQUAL 5u
 #define GREATER 6u
+#define NOTEQUAL 7u
 #define KEEP 0u
 #define FB_ONLY 1u
 #define RGB_ONLY 3u
@@ -73,6 +74,26 @@ int main(void)
     assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_PASS && t.failRgbOnly && t.noDepthWrite);
     t = gxm_alpha_test(test1(GEQUAL, 0x40, RGB_ONLY), 1, 0.0f, doubled(0x40));
     assert(t.mode == ALPHA_TEST_TWO_PASS && t.failRgbOnly);
+
+    /* NOTEQUAL 0 is GREATER 0, an alpha being unsigned: the depth-first pass of a translucent model (AFAIL KEEP) leaves out its texture's
+     * holes, and where the texture has none it is drawn with no test. */
+    for (uint32_t k = 0; k <= 128u; k++)
+        for (int sign = -1; sign <= 1; sign++) {
+            t = gxm_alpha_test(test1(NOTEQUAL, 0, KEEP), 1, 0.0f, 1.0f);
+            assert(t.mode == ALPHA_TEST_DISCARD && !t.notDrawn && (doubled(k) * (1.0f + (float)sign * 1e-5f) >= t.threshold) == (k != 0));
+        }
+    t = gxm_alpha_test(test1(NOTEQUAL, 0, KEEP), 1, doubled(1), 1.0f);
+    assert(t.mode == ALPHA_TEST_OFF && t.onePass == ONE_PASS_CANNOT_FAIL);
+
+    /* A test drawn as none is reported, and only such a one: every ATST and AFAIL the game's draws have is drawn. */
+    for (uint32_t atst = 0; atst < 8u; atst++)
+        for (uint32_t afail = 0; afail < 4u; afail++)
+            for (uint32_t ref = 0; ref < 256u; ref += 85u) {
+                const int drawn = atst == 1u || (atst == 0u && afail == FB_ONLY) || ((atst == GEQUAL || atst == GREATER || (atst == NOTEQUAL && ref == 0u)) && afail != 2u);
+                t = gxm_alpha_test(test1(atst, ref, afail), 1, -1.0f, 1.0f);
+                assert(t.notDrawn == !drawn && (drawn || t.mode == ALPHA_TEST_OFF));
+                assert(!gxm_alpha_test(test1(atst, ref, afail) & ~1u, 1, -1.0f, 1.0f).notDrawn);
+            }
 
     /* ATST NEVER with FB_ONLY: no test, no Z. */
     t = gxm_alpha_test(1u | 1u << 12, 1, -1.0f, 1.0f);

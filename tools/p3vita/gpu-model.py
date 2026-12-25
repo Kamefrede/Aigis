@@ -526,6 +526,8 @@ def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
     atst, afail, ref = (test1 >> 1) & 7, (test1 >> 12) & 3, (test1 >> 4) & 0xFF
     if atst == 0 and afail == 1:
         return 0, 0, 1
+    if atst == 7 and ref == 0:
+        atst = 6
     if atst not in (5, 6) or afail not in (0, 1, 3):
         return 0, 0, 0
     least = ref + 1 if atst == 6 else ref

@@ -1799,6 +1799,10 @@ static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
         d->failRgbOnly = test.failRgbOnly;
         d->onePass = test.onePass;
         d->alphaThreshold = test.threshold;
+        if (test.notDrawn) {
+            static uint8_t told[32]; /* by ATST and AFAIL */
+            if (!told[(s->test1 >> 1 & 7u) | (s->test1 >> 12 & 3u) << 3]++) say("p3replay: GS TEST 0x%x drawn with no alpha test\n", (unsigned)s->test1);
+        }
         if (test.noDepthWrite) d->depthWrite = 0;
         if (test.onePass == ONE_PASS_CANNOT_PASS && test.failRgbOnly) d->mask &= (uint8_t)~SCE_GXM_COLOR_MASK_A;
     }
@@ -1877,7 +1881,7 @@ static Draw *new_draw(const P4PktState *s, uint8_t kind, float vertexAlphaMin, f
     float textureAlphaMin;
     d->texture = sampled(s->texture, s->filter, s->addressU, s->addressV, &textureAlphaMin);
     d->textureOpaque = textureAlphaMin == 1.0f;
-    /* GS TEST_1: ATE, ATST GEQUAL/GREATER with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
+    /* GS TEST_1: ATE, ATST GEQUAL/GREATER (or NOTEQUAL 0) with ref, AFAIL KEEP (0) discards; FB_ONLY (1) and RGB_ONLY (3) still write colour (see
      * p4gl_gs_test_func). ATST NEVER with FB_ONLY is "colour only, no Z" for every fragment. The fragment's alpha is the texel's times the
      * vertex colour's (fragment_source; fog and fix touch RGB only), so its smallest is the product of the two smallest. */
     d->alphaMin = textureAlphaMin < 0.0f || vertexAlphaMin < 0.0f ? -1.0f : textureAlphaMin * vertexAlphaMin;

@@ -12,7 +12,9 @@
  * - cannot pass: the draw fails with FB_ONLY or RGB_ONLY and the largest alpha any fragment can have (alphaMax) is below the threshold, with
  *   as much to spare, so every fragment writes what a failing one does and none its depth (a persona fading in or out, all of it at once);
  * - cannot matter: the draw writes no depth and fails with FB_ONLY, so a failing fragment writes what a passing one writes.
- * A plain discard (AFAIL KEEP) that cannot fail is off. alphaMin below 0 is unknown and keeps the test. */
+ * A plain discard (AFAIL KEEP) that cannot fail is off. alphaMin below 0 is unknown and keeps the test.
+ *
+ * An alpha is unsigned, so NOTEQUAL 0 is GREATER 0. A test drawn as none though the GS has one is marked (notDrawn), for the caller to report. */
 #ifndef P3_GXM_ALPHATEST_H
 #define P3_GXM_ALPHATEST_H
 
@@ -33,6 +35,7 @@ typedef struct {
     uint8_t failRgbOnly;  /* the failing half, or with CANNOT_PASS the draw, writes RGB only (RGB_ONLY) */
     uint8_t noDepthWrite; /* ATST NEVER with FB_ONLY, or CANNOT_PASS: colour for every fragment, no Z */
     uint8_t onePass;      /* ONE_PASS_*: why the test is off though TEST_1 has one; 0 otherwise */
+    uint8_t notDrawn;     /* TEST_1 has a test the GXM back half does not draw: every fragment passes */
     float threshold;      /* a fragment passes when its alpha >= threshold */
 } GxmAlphaTest;
 
@@ -56,14 +59,18 @@ static inline float gxm_gs_alpha(float a) { return floorf(a * 128.0f + 1.0f / 25
 
 static inline GxmAlphaTest gxm_alpha_test(uint32_t test1, int depthWrite, float alphaMin, float alphaMax)
 {
-    GxmAlphaTest t = {ALPHA_TEST_OFF, 0, 0, 0, 0.0f};
-    const uint32_t atst = (test1 >> 1) & 7u, afail = (test1 >> 12) & 3u, ref = (test1 >> 4) & 0xffu;
-    if ((test1 & 1u) == 0u) return t;
+    GxmAlphaTest t = {ALPHA_TEST_OFF, 0, 0, 0, 0, 0.0f};
+    const uint32_t recorded = (test1 >> 1) & 7u, afail = (test1 >> 12) & 3u, ref = (test1 >> 4) & 0xffu;
+    const uint32_t atst = recorded == 7u && ref == 0u ? 6u : recorded;
+    if ((test1 & 1u) == 0u || atst == 1u) return t;
     if (atst == 0u && afail == 1u) {
         t.noDepthWrite = 1;
         return t;
     }
-    if ((atst != 5u && atst != 6u) || (afail != 0u && afail != 1u && afail != 3u)) return t;
+    if ((atst != 5u && atst != 6u) || afail == 2u) {
+        t.notDrawn = 1;
+        return t;
+    }
     const uint32_t least = atst == 6u ? ref + 1u : ref; /* the smallest whole GS alpha that passes */
     const float level = least >= 128u ? 1.0f : (float)(least * 2u) / 255.0f;
     t.threshold = least > 128u ? 2.0f : level - ALPHA_TEST_MARGIN;
