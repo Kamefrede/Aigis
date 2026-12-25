@@ -2,7 +2,7 @@
  *
  * Builds small ISO 9660 images in the working directory (sectors 0-15 empty, a primary volume descriptor at 16, a root directory at 18, an optional subdirectory at 19, the
  * executable at 20) and checks each case's status and its sentence, word for word (these are the sentences of the launcher's setup screen and of the game's message box):
- *   - a good image: passes; a good image that is not the retail size: passes with a warning; the retail size exactly (a sparse 4,594,302,976-byte file, Linux hosts): passes, no warning;
+ *   - a good image: passes; a whole image that is not the retail size: passes, no warning; the retail size exactly (a sparse 4,594,302,976-byte file, Linux hosts): passes, no warning;
  *   - truncated: ends inside a sector (the 3,142,743,584 bytes of Raikaru/Orpheus#1: a sparse file on Linux hosts), ends between sectors inside the executable, ends before the root directory;
  *   - not an ISO: random bytes, a CSO / ZIP / CHD header (named), an empty file, a stub, a volume whose blocks are not 2048 bytes;
  *   - another disc: the Persona 4 executable in the root, SLUS_216.21 only in a subdirectory;
@@ -218,7 +218,8 @@ int main(int argc, char **argv)
 
     /* usable */
     CHECK(make_image(IMG, good, 0) != 0);
-    expect("good image, not the retail size", IMG, P4_DISC_OK, "", "This disc image is 655 KB; the US disc is 4.6 GB.");
+    expect("a whole image, not the retail size", IMG, P4_DISC_OK, "", "");
+    CHECK(run_check(IMG, &r) == 0 && r.warning[0] == '\0');
     CHECK(run_check(IMG, &r) == 0 && r.exe_offset == EXE_AT * 2048 && r.exe_size == EXE_BYTES);
     s = good;
     s.exe_name = "slus_216.21;1";

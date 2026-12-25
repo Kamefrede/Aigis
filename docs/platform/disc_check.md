@@ -34,9 +34,10 @@ that fails is the answer:
 "X of Y": X is the file's size, Y the disc's size as its own volume descriptor states it (the retail disc: 4,594,302,976 bytes, redump 4125), else the retail size. Sizes are decimal (GB = 10^9 bytes), as a file
 manager shows them.
 
-**Warnings do not block.** A file that passes but is not the retail length (trimmed dumps exist), or that is shorter than its own volume descriptor says although the executable is whole, passes with a note:
-`This disc image is 4.2 GB; the US disc is 4.6 GB. Orpheus will try to start it, but if the game stops partway, copy the file again.` / `This disc image looks cut short (4.2 GB of 4.6 GB). ...`. The note goes
-to the log on every platform and, on the Android setup screen, under "Disc image: ready".
+**Warnings do not block.** A file that is shorter than its own volume descriptor says although the executable is whole passes with a note:
+`This disc image looks cut short (4.2 GB of 4.6 GB). Orpheus will try to start it, but if the game stops partway, copy the file again.` The note goes to the log on every platform and, on the Android setup
+screen, under "Disc image: ready". An image that is as long as its descriptor says passes with no note, whatever its size: a rebuilt image (a community undub patch applied to the player's own disc image:
+4,534,960,128 bytes) is whole and a different length.
 
 Rule 4 is deliberately a hard stop: an interrupted copy almost never ends on a sector boundary (2047 in 2048 chances), and an image whose length is not whole sectors is another format (a raw 2352-byte `.bin`).
 `SLUS_216.21` is the last file of the retail disc (at byte 4,564,203,520 of 4,594,302,976), so a copy that does end on a boundary is cut inside it, and rule 6 (the executable has to lie inside the file) says

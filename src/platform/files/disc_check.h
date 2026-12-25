@@ -10,8 +10,8 @@
  *   3. the size is a whole number of 2048-byte sectors: else it is a copy cut short (when the volume says it should be longer) or another image format;
  *   4. the root directory lists SLUS_216.21 (the US disc's executable): else it is another disc, or a copy cut short before its directory;
  *   5. SLUS_216.21 has a plausible size, lies inside the file and starts with the ELF magic.
- * A disc image whose size is not the retail 4,594,302,976 bytes (or that is shorter than its own volume descriptor says) passes with a warning, not a failure: trimmed dumps exist, and
- * when the executable is found the game is tried. Nothing here writes anything. */
+ * A disc image that is shorter than its own volume descriptor says passes with a warning, not a failure: trimmed dumps exist, and when the executable is found the game is tried. One of
+ * another size than the retail 4,594,302,976 bytes that is as long as its descriptor says is whole (a rebuilt image). Nothing here writes anything. */
 #ifndef P4PC_PLATFORM_FILES_DISC_CHECK_H
 #define P4PC_PLATFORM_FILES_DISC_CHECK_H
 

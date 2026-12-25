@@ -51,7 +51,7 @@ attached with).
 **Checking the disc image.** The picked file is checked before the game is asked to use it ([the disc image check](disc_check.md), `src/platform/files/disc_check.c`): `OrpheusLauncher` hands the descriptor to
 `libdisccheck.so` (the check and one JNI function, `nativeCheckDisc`; the setup screen does not load the game) when the picker returns and whenever the screen opens, shows the answer under
 "Disc image:" in plain words (*This file is incomplete: 3.1 GB of 4.6 GB. Copy it again.*, *This isn't the US Persona 3 FES disc (SLUS_216.21 not found).*, a compressed CSO/CHD/ZIP named as such, ...) and keeps
-**Start** disabled until the file passes; a file that passes but is not the retail length shows an amber note and Start works. `android_main.c` runs the same check at the start, for a file that changed since,
+**Start** disabled until the file passes; a file that passes but is shorter than its own volume says shows an amber note and Start works. `android_main.c` runs the same check at the start, for a file that changed since,
 an old grant or an `am start`: a failure is a message box (a scripted run only logs it) and the app ends with status 2, and `image.c` is never reached with a missing file. Raikaru/Orpheus#1 (a Retroid Pocket 6
 with an `.iso` of 3,142,743,584 bytes that held no `SLUS_216.21`) was an app that closed with nothing said.
 

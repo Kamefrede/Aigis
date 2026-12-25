@@ -150,22 +150,18 @@ static int fail(P4DiscReport *r, P4DiscStatus status, const unsigned char *head)
     return -1;
 }
 
-/* The note for an image that passes but is not the retail size. */
-static void note_size(P4DiscReport *r)
+/* The note for an image that passes but ends before its own volume descriptor says. An image of another size than the retail disc's that is as long as
+ * its descriptor says is whole: a rebuilt image, such as a community patch's. */
+static void note_cut_short(P4DiscReport *r)
 {
     char have[32], whole[32];
 
-    if (r->file_size == P4_GAME_DISC_BYTES && r->volume_bytes <= r->file_size) {
+    if (r->volume_bytes <= r->file_size) {
         return;
     }
     p4_disc_format_size(r->file_size, have, sizeof have);
-    if (r->volume_bytes > r->file_size) {
-        p4_disc_format_size(r->volume_bytes, whole, sizeof whole);
-        snprintf(r->warning, sizeof r->warning, "This disc image looks cut short (%s of %s). Orpheus will try to start it, but if the game stops partway, copy the file again.", have, whole);
-    } else {
-        p4_disc_format_size(P4_GAME_DISC_BYTES, whole, sizeof whole);
-        snprintf(r->warning, sizeof r->warning, "This disc image is %s; the " P4_GAME_REGION_SHORT " disc is %s. Orpheus will try to start it, but if the game stops partway, copy the file again.", have, whole);
-    }
+    p4_disc_format_size(r->volume_bytes, whole, sizeof whole);
+    snprintf(r->warning, sizeof r->warning, "This disc image looks cut short (%s of %s). Orpheus will try to start it, but if the game stops partway, copy the file again.", have, whole);
 }
 
 static long long (*sSize)(FILE *);
@@ -241,6 +237,6 @@ int p4_disc_check(FILE *fp, P4DiscReport *r)
         return fail(r, P4_DISC_BAD_EXE, NULL);
     }
     r->status = P4_DISC_OK;
-    note_size(r);
+    note_cut_short(r);
     return 0;
 }
