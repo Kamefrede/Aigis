@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Plays one of the port's input scripts (tools/p3/routes, docs/input-scripts.md) on the original game in PCSX2, headless.
 
-    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--fps N] [--no-states] [--poke ADDR=VALUE]
+    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide]
 
 OUT gets shot_NAME.png (640x448, straight from PCSX2's GS output) and NAME.p2s (a savestate) for each `shot NAME` of the route.
 SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encounter makes each Shadow of a floor that encounter, as the port's
 P4PC_TEST_ENCOUNTER does. --fps limits the speed, default none. --poke writes a word at each game frame.
+--wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
+no other layout. The picture is still 640x448, to be shown 16:9.
 
 How: a pnach patch replaces the game's scePadRead with a stub that counts a game frame and stands still until the player answers with
 the buttons. The player reads the game's words in PCSX2's shared memory through the port's own script player (engine.c), so nothing is
@@ -14,7 +16,7 @@ missed at any speed, and a picture is taken while the game stands. Exit code: th
 P3VITA_PCSX2_ROOT: app/squashfs-root (the AppImage, extracted) and portable/bios. P3VITA_ISO: the retail disc. P3VITA_DISPLAY: a free
 X display, default :690. One run for each root at a time.
 """
-import argparse, ctypes, glob, os, shutil, signal, socket, struct, subprocess, sys, time
+import argparse, ctypes, glob, os, shutil, signal, socket, struct, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "../../.."))
@@ -36,6 +38,14 @@ STUB = [  # scePadRead(port $4, slot $5, data $6)
 RENDERERS = {"software": 13, "opengl": 12, "vulkan": 14}
 PINE_SAVE_STATE = 9
 STATE_SLOT = 1
+SHOT_LAG = 2  # the game frame after the one that asked, plus the one on screen while the game stands: the frame that the port's `shot` shows
+
+
+def wide_rows(bin_dir):
+    with zipfile.ZipFile(os.path.join(bin_dir, "resources/patches.zip")) as archive:
+        text = archive.read(next(n for n in archive.namelist() if n.endswith(f"_{CRC}.pnach"))).decode()
+    section = text.split("[Widescreen 16:9]", 1)[1].split("\n[", 1)[0]
+    return [line.strip() + "\n" for line in section.splitlines() if line.startswith("patch=")]
 
 
 def write_config(root, bin_dir, a):
@@ -66,6 +76,8 @@ def write_config(root, bin_dir, a):
         words += [(PICK_ENCOUNTER + 4 * i, w) for i, w in enumerate((0x3C020001, 0x03E00008, 0x34420000 | a.encounter))]
     with open(os.path.join(data, "cheats", f"SLUS-21621_{CRC}.pnach"), "w") as f:
         f.writelines(f"patch=1,EE,{at:08X},word,{word:08X}\n" for at, word in words)
+        if a.wide:
+            f.writelines(wide_rows(bin_dir))
     with open(os.path.join(data, "inis/PCSX2.ini"), "w") as f:
         f.write(f"""[UI]
 SettingsVersion = 1
@@ -245,9 +257,9 @@ def play(game, a):
     game.map_ram()
     engine, mail = game.engine, game.ram + MAIL
     frame, answer = game.word(MAIL), game.word(MAIL + 4)
-    flip_limit, started, shot, code = 60000, time.time(), None, None
+    flip_limit, started, shots, code = 60000, time.time(), [], None
     first_flip = None
-    while code is None:
+    while code is None or shots:
         if frame.value == answer.value and not engine.engine_wait(mail, answer.value, flip_limit):
             print("play.py: the game stands still", file=sys.stderr)
             code = 4
@@ -255,14 +267,13 @@ def play(game, a):
         if first_flip is None:
             first_flip = time.time()
             print(f"play.py: first game frame after {first_flip - started:.1f} s", file=sys.stderr)
-        if shot:
+        if shots and shots[0][0] == engine.engine_flips():
+            _, shot = shots.pop(0)
             name = os.path.basename(shot)[len("shot_"):-len(".png")]
             game.picture(shot)
             if not a.no_states:
                 game.state(os.path.join(a.out, name + ".p2s"))
             print(f"play.py: picture {name}", file=sys.stderr)
-            engine.engine_shot_done()
-            shot = None
         if engine.engine_flips() % 8 == 0:
             game.feed_log()
             game.check_alive()
@@ -270,7 +281,8 @@ def play(game, a):
             game.word(address).value = value
         buttons = engine.engine_flip()
         if engine.engine_shot():
-            shot = engine.engine_shot().decode()
+            shots.append((engine.engine_flips() + SHOT_LAG - 1, engine.engine_shot().decode()))
+            engine.engine_shot_done()
         if buttons < 0:
             code = -1 - buttons
             buttons = 0
@@ -298,6 +310,7 @@ def main():
     p.add_argument("--encounter", type=lambda v: int(v, 0), default=0)
     p.add_argument("--fps", type=float, default=0)
     p.add_argument("--no-states", action="store_true")
+    p.add_argument("--wide", action="store_true")
     p.add_argument("--poke", type=poke, action="append", default=[])
     a = p.parse_args()
     a.iso, a.out = os.environ["P3VITA_ISO"], os.path.abspath(a.out)
