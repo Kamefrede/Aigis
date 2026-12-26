@@ -90,7 +90,6 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_DAY 0x0083679cu            /* days since 4/5, s16; the time of day is the byte at +2 */
 #define FLAG_EVENING 2693            /* FLG_TIME_IS_EVENING */
 #define FLAG_CALENDAR_BUSY 5136      /* FLG_CLND_ACTION_RUNNING */
-#define A_SCENE_REQUEST 0x000fff40u  /* free on both sides: below the game, above the PS2's kernel, and before the words of tools/p3vita/pcsx2/play.py */
 #define SCENE_REQUEST_SIZE 0x1cu
 #define SEQ_FIELD 2                  /* AdminiSeqId (decomp/include/Main/admini.h) */
 #define SEQ_EVENT 3
@@ -2620,8 +2619,11 @@ static void setCalendar(const SceneRequest *r)
  * memory at the next change, so sceneStep takes the pointer back at once. */
 static void requestScene(const SceneRequest *r, uint32_t w)
 {
-    uint8_t *request = (uint8_t *)P4_G2H(A_SCENE_REQUEST);
+    static uint8_t *request;   /* the game reads it by its guest address */
 
+    if (request == NULL && (request = p4_guest_stack_alloc(SCENE_REQUEST_SIZE)) == NULL) {
+        die("no guest memory for the request of a scene");
+    }
     memset(request, 0, SCENE_REQUEST_SIZE);
     if (r->seq == SEQ_EVENT) {
         const uint32_t event[3] = { (uint32_t)r->major, (uint32_t)r->minor, (uint32_t)r->sub };
@@ -2633,7 +2635,7 @@ static void requestScene(const SceneRequest *r, uint32_t w)
 
         memcpy(request, area, sizeof area);
     }
-    wr32(w + 0x1cu, A_SCENE_REQUEST);
+    wr32(w + 0x1cu, P4_H2G(request));
     wr8(w + 0x20u, SCENE_REQUEST_SIZE);
     wr8(w + 0x21u, 1);
     wr8(w + 9u, r->seq);

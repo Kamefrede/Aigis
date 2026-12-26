@@ -22,6 +22,10 @@ static char shot_path[600];
 void *p4_g2h_slow(uint32_t a) { (void)a; return p4_guest_base; }
 uint32_t p4_h2g_slow(const void *p) { (void)p; return 0; }
 
+/* The one caller is the request of the `event` and `area` steps: below the game, above the PS2's kernel, and before the words of play.py. */
+#define SCENE_REQUEST 0x000fff40u
+void *p4_guest_stack_alloc(size_t size) { (void)size; return P4_G2H(SCENE_REQUEST); }
+
 uint32_t p4pc_flip_count(void) { return flips; }
 void p4gl_context_capture_next(const char *path) { snprintf(shot_path, sizeof shot_path, "%s", path); }
 int p4gl_context_capture_written(void) { return shot_path[0] == '\0'; }

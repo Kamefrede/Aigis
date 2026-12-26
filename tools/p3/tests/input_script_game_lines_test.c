@@ -28,6 +28,7 @@ void p4gl_context_capture_next(const char *path) { (void)path; }
 int p4gl_context_capture_written(void) { return 0; }
 void p4gl_context_draw_between(unsigned delay, unsigned count) { (void)delay; (void)count; }
 uint32_t p4pc_flip_count(void) { return 0; }
+void *p4_guest_stack_alloc(size_t size) { (void)size; return NULL; }
 void p4pc_pace_from_measure(void) {}
 void p4pc_rng_log_set(int on) { (void)on; }
 void p4pc_state_dump_request(unsigned flip) { (void)flip; }
