@@ -58,7 +58,7 @@ def choose_place(unit):
 
 def title_id(vpk):
     with zipfile.ZipFile(vpk) as archive:
-        return re.search(rb"[A-Z]{4}\d{5}", archive.read("sce_sys/param.sfo")).group().decode()
+        return re.search(rb"[A-Z][A-Z0-9]{3}\d{5}", archive.read("sce_sys/param.sfo")).group().decode()
 
 
 class Runner:
