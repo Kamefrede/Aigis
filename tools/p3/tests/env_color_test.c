@@ -1,5 +1,5 @@
-/* The environment-map pass's vertex colour (src/render/p4gl_envcolor.h) against the PS2: the RGB the GS draws of the pass carry, as the atomic fragment shader rounds
- * them (whole steps of 1/128). The values are from PCSX2 GS dumps: the motorbike in the Tartarus entrance (coefficient 0.2, untextured and textured parts), a battle
+/* The environment-map pass's vertex colour in full light (src/render/p4gl_envcolor.h) against the PS2: the RGB the GS draws of the pass carry, as the atomic
+ * fragment shader rounds them (whole steps of 1/128). The shaders multiply it by the lit vertex colour, 1 in these cases; gxm_meshalpha_test.c holds that factor. The values are from PCSX2 GS dumps: the motorbike in the Tartarus entrance (coefficient 0.2, untextured and textured parts), a battle
  * with Erebus' model (coefficient 0.8, textured, material f4f4ef; another enemy at 0.5) and the planar shadow's black. */
 #include <math.h>
 #include <stdint.h>

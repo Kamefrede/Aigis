@@ -2,7 +2,8 @@
  * whole screen, with what sceGxmDraw is asked for run on one pixel and compared with the GS's.
  * An alpha test that fails whole with ZB_ONLY draws depth and neither colour nor alpha.
  * A run of shadows (DATE) tests each fragment's alpha: one that fails leaves its pixel open to the next.
- * An environment pass with ALPHA 0x58 (Cs * Ad + Cd) adds its map by the alpha its base left, and a mask drawn before it is kept where it reads. */
+ * An environment pass with ALPHA 0x58 (Cs * Ad + Cd) adds its map by the alpha its base left, and a mask drawn before it is kept where it reads.
+ * An environment pass draws its map in its base's vertex colour, prelit plus lights, by the vertex program the draw is given. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,8 @@ uint32_t p4pc_flip_count(void) { return 0; }
 uint64_t p4_os_now_ns(void) { return 0; }
 
 #define CHECK(ok, ...) do { if (!(ok)) { printf(__VA_ARGS__); putchar('\n'); exit(1); } } while (0)
-enum { STREAM = 65536, QUAD = 1, TEXTURES = 2 }; /* assets: the presented frame, the quad, then kTexels */
+enum { STREAM = 65536, QUAD = 1, PRELIT_QUAD, LIT_QUAD, PRELIT_LIT_QUAD, TEXTURES }; /* assets: the presented frame, the quads, then kTexels */
+enum { PRELIT_RED = 40 }; /* of the quads with a prelit colour */
 static const uint8_t kTexels[][2] = {{128, 128}, {0, 128}, {128, 4}, {12, 40}, {4, 6}}; /* each texture's alphas, left and right (GS, 0x80 is 1) */
 enum { TEXTURE_COUNT = sizeof kTexels / sizeof *kTexels };
 static uint8_t sStream[STREAM] __attribute__((aligned(16)));
@@ -43,11 +45,33 @@ static void stencil_op(uint32_t stencil, unsigned ref)
     else CHECK(op == (uint32_t)SCE_GXM_STENCIL_OP_KEEP, "stencil op %u", (unsigned)op);
 }
 
+/* The red the bound vertex program gives the draw d, whose vertices are all alike, by what its source says of the colour. */
+static float vertex_red(const Draw *d)
+{
+    unsigned s = 0;
+    while (s < MESH_PROGRAMS && (sMeshPrograms[s].vp == NULL || sMeshPrograms[s].vp != sState.want.vp)) s++;
+    CHECK(s < MESH_PROGRAMS, "a mesh drawn by no mesh program");
+    const char *source = mesh_program_source(s);
+    const MeshVertex *v = d->vertices;
+    float red = (float)v->col[0] / 255.0f;
+    if (strstr(source, "c.rgb = min(prelit.rgb + l, ") != NULL) {
+        red += d->u[16];
+        for (int l = 0; l < 2; l++) {
+            const float *at = &d->u[20 + l * 8];
+            red += d->u[24 + l * 8] * gxm_maxf(-(at[0] * v->nrm[0] + at[1] * v->nrm[1] + at[2] * v->nrm[2]), 0.0f);
+        }
+        red = gxm_minf(red, 1.0f);
+    }
+    if (strstr(source, "oCol = u[9];") != NULL) return d->u[36];
+    CHECK(strstr(source, "oCol = c * u[9];") != NULL || strstr(source, "oCol = float4(c.rgb * u[9].rgb, u[9].a);") != NULL, "a vertex colour of another form");
+    return red * d->u[36];
+}
+
 /* One fragment of the mesh draw d by its program `half`, white texels, black or lit by the vertex colour. */
 static void mesh_fragment(const Draw *d, int half, uint32_t stencil, unsigned ref)
 {
     if (!stencil_passes(stencil, ref)) return;
-    const float cs = d->u[36], as = (d->u[59] > 0.0f ? 1.0f : (float)kTexels[d->cutTexture - TEXTURES][sHalf] * 2.0f / 255.0f) * d->u[39], ad = sPixel.alpha;
+    const float cs = vertex_red(d), as = (d->u[59] > 0.0f ? 1.0f : (float)kTexels[d->cutTexture - TEXTURES][sHalf] * 2.0f / 255.0f) * d->u[39], ad = sPixel.alpha;
     const unsigned test = d->variant[half] >> FP_TEST_SHIFT;
     if (test == TEST_KEEP_PASSING && as < d->alphaThreshold) return;
     if (test == TEST_KEEP_FAILING && as > nextafterf(d->alphaThreshold, -INFINITY)) return;
@@ -102,6 +126,21 @@ static void texture(uint8_t left, uint8_t right)
     for (int i = 0; i < 256; i++) memcpy(t + 128 + i * 4, (const uint8_t[4]){255, 255, 255, i == 0 ? left : right}, 4);
 }
 
+/* The quad over the whole screen, facing the camera, with the lights and the prelit colour `kind` names. */
+static void quad(int kind)
+{
+    const int lit = kind == LIT_QUAD || kind == PRELIT_LIT_QUAD, prelit = kind == PRELIT_QUAD || kind == PRELIT_LIT_QUAD;
+    P4PktGeometry *g = chunk(P4PKT_GEOMETRY, sizeof *g + 80 + (lit ? 48 : 0) + (prelit ? 16 : 0) + 16);
+    *g = (P4PktGeometry){.vertexCount = 4, .triangleCount = 2, .materialCount = 1, .flags = lit ? 0x30u : 0u, .positionBytes = 48, .uvBytes = 32,
+                         .normalBytes = lit ? 48 : 0, .prelitBytes = prelit ? 16 : 0, .triangleBytes = 16, .digest = {(uint8_t)kind}};
+    float *f = (float *)(g + 1);
+    for (int k = 0; k < 4; k++, f += 3) f[0] = k & 1 ? 11.0f : -11.0f, f[1] = k & 2 ? 11.0f : -11.0f, f[2] = 10.0f;
+    for (int k = 0; k < 4 && lit; k++, f += 3) f[2] = -1.0f;
+    for (int k = 0; k < 4; k++, f += 2) f[0] = (float)(k & 1), f[1] = (float)(k >> 1);
+    for (int k = 0; k < 4 && prelit; k++, f++) memcpy(f, (const uint8_t[4]){PRELIT_RED, 90, 160, 255}, 4);
+    memcpy(f, (const uint16_t[8]){0, 1, 2, 0, 2, 1, 3, 0}, 16);
+}
+
 static void begin(int first)
 {
     static uint32_t flip;
@@ -111,12 +150,7 @@ static void begin(int first)
     if (first) {
         *(P4PktRaster *)chunk(P4PKT_RASTER, sizeof(P4PktRaster)) =
             (P4PktRaster){.guest = 0x100, .width = 640, .height = 448, .depth = 32, .stride = 2560, .type = 2, .format = 5};
-        P4PktGeometry *g = chunk(P4PKT_GEOMETRY, sizeof *g + 4 * 20 + 2 * 8);
-        *g = (P4PktGeometry){.vertexCount = 4, .triangleCount = 2, .materialCount = 1, .positionBytes = 48, .uvBytes = 32, .triangleBytes = 16};
-        float *f = (float *)(g + 1);
-        for (int k = 0; k < 4; k++) f[k * 3] = k & 1 ? 11.0f : -11.0f, f[k * 3 + 1] = k & 2 ? 11.0f : -11.0f, f[k * 3 + 2] = 10.0f;
-        for (int k = 0; k < 4; k++) f[12 + k * 2] = (float)(k & 1), f[13 + k * 2] = (float)(k >> 1);
-        memcpy(f + 20, (const uint16_t[8]){0, 1, 2, 0, 2, 1, 3, 0}, 16);
+        for (int k = QUAD; k < TEXTURES; k++) quad(k);
         for (int k = 0; k < TEXTURE_COUNT; k++) texture(kTexels[k][0], kTexels[k][1]);
     }
     *(P4PktTarget *)chunk(P4PKT_TARGET_BEGIN, sizeof(P4PktTarget)) = (P4PktTarget){P4PKT_NONE, 0};
@@ -135,7 +169,7 @@ static void end(float colour, float alpha)
 }
 
 /* The quad in a material colour and GS state; envAlpha: an environment pass by that ALPHA, its map white. */
-static void mesh(uint32_t colour, uint32_t test1, int zWrite, uint32_t cutout, uint32_t envAlpha)
+static void mesh_of(uint32_t geometry, uint32_t colour, uint32_t test1, int zWrite, uint32_t cutout, uint32_t envAlpha)
 {
     if (envAlpha != 0) {
         P4PktMaterial *m = chunk(P4PKT_MATERIAL, sizeof *m);
@@ -145,8 +179,13 @@ static void mesh(uint32_t colour, uint32_t test1, int zWrite, uint32_t cutout, u
     P4PktDrawMesh *d = chunk(P4PKT_DRAW_MESH, sizeof *d);
     *d = (P4PktDrawMesh){.state = {.zTest = 1, .zWrite = (uint8_t)zWrite, .cull = 1, .vertexAlpha = 1, .date = test1 >> 14 & 1u, .alpha1 = 0x44u, .test1 = test1,
                                    .texture = TEXTURES + cutout, .filter = 2, .addressU = 1, .addressV = 1, .materialColour = colour},
-                         .geometry = QUAD, .indexCount = 6};
+                         .geometry = geometry, .indexCount = 6};
     d->world[0] = d->world[5] = d->world[10] = 1.0f;
+}
+
+static void mesh(uint32_t colour, uint32_t test1, int zWrite, uint32_t cutout, uint32_t envAlpha)
+{
+    mesh_of(QUAD, colour, test1, zWrite, cutout, envAlpha);
 }
 
 /* Alpha alone, over the whole screen. */
@@ -184,6 +223,24 @@ static void environment(uint32_t envAlpha, uint32_t alpha)
     CHECK((before->alphaReads != 0) == (envAlpha == 0x58u), "ALPHA 0x%x: the mask is drawn over %u boxes", (unsigned)envAlpha, (unsigned)before->alphaReads);
     const Draw *env = drawn(MESH, 7, SCE_GXM_COLOR_MASK_ALL);
     if (envAlpha == 0x58u) CHECK(env != NULL && env->box[0] == 0 && env->box[1] == 0 && env->box[2] == WIDTH && env->box[3] == HEIGHT, "not the box it reads");
+}
+
+/* A quad of its own colour or lit, and its map by ALPHA 0x68: base, then base's vertex colour x 0.5. Ambient light, and one light along the
+ * view that shines on the quad's face. */
+static void lit_environment(uint32_t geometry, float ambient, float directional)
+{
+    begin(0);
+    P4PktLights *lights = chunk(P4PKT_LIGHTS, sizeof *lights);
+    *lights = (P4PktLights){.ambient = {ambient, ambient, ambient}, .directionalCount = 1, .at = {{0.0f, 0.0f, 1.0f}},
+                            .colour = {{directional, directional, directional}}};
+    mesh_of(geometry, 0xff808080u, 0x1003u, 1, 0, 0x68u);
+    sHalf = 0;
+    end(0.0f, 1.0f);
+    const float prelit = geometry == LIT_QUAD ? 0.0f : (float)PRELIT_RED / 255.0f;
+    const float light = fminf(prelit + (geometry == PRELIT_QUAD ? 0.0f : ambient + directional), 1.0f);
+    const float map = 128.0f * 255.0f * 0.00197001174f * 0.5f / 128.0f, want = stored(stored(128.0f / 255.0f * light) + map * light);
+    CHECK(fabsf(sPixel.colour - want) < 1.5f / 255.0f, "quad %u in light %.2f: with its map %.1f, the GS %.1f", (unsigned)geometry, light,
+          sPixel.colour * 255.0f, want * 255.0f);
 }
 
 /* The passes of a black material: none is drawn after a shadow no fragment of which fails its test; one that can fail leaves its alpha to the pass. */
@@ -258,6 +315,11 @@ int main(void)
         environment(0x58u, alpha);
         environment(0x68u, alpha);
     }
+    lit_environment(PRELIT_QUAD, 1.0f, 1.0f);
+    lit_environment(LIT_QUAD, 0.1f, 0.0f);
+    lit_environment(LIT_QUAD, 0.1f, 0.2f);
+    lit_environment(LIT_QUAD, 0.5f, 0.75f);
+    lit_environment(PRELIT_LIT_QUAD, 0.1f, 0.1f);
     depth_alone(0);
     depth_alone(0x68u);
     black(0);

@@ -22,6 +22,8 @@ variants=(
   "a shadow that writes no alpha closing its pixel@(d->mask & SCE_GXM_COLOR_MASK_A) != 0 ? SCE_GXM_STENCIL_OP_ZERO@1 ? SCE_GXM_STENCIL_OP_ZERO"
   "a faint shadow left out@d->blend == 1 && alphaMax == 0.0f;@d->blend == 1;"
   "a shadow that fails in part left out@!d->failRgbOnly && alphaMax <=@alphaMax > 0.0f || alphaMax <="
+  "the map in the material's colour alone@    oCol = float4(c.rgb * u[9].rgb, u[9].a);\\n\";@    oCol = u[9];\\n\";"
+  "the map of a lit mesh without its lights@? skin | lit | fog | MV_ENV :@? skin | fog | MV_ENV :"
   "a black pass read by the frame's alpha@if (envAddsByFrame && black) {@if (0) {"
 )
 check() {
