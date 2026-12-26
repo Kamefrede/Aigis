@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Host test for tools/p3vita/sweep-scenes.py: its choice of units and moments, and how it follows a run. Needs no disc and no emulator.
+
+Run: python3 tools/p3/tests/sweep_scenes_test.py
+"""
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("sweep_scenes", ROOT / "tools" / "p3vita" / "sweep-scenes.py")
+ss = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ss)
+FAILS = []
+
+
+def check(got, want, what):
+    if got != want:
+        FAILS.append(what)
+        print("FAIL: %s: got %r, want %r" % (what, got, want))
+
+
+def row(kind, unit, reach, differs, group="g", note=""):
+    return dict(kind=kind, id=unit, reach=reach, differs=differs, group=group, note=note)
+
+
+def area(unit, differs="always; light=001", **more):
+    return row("area", unit, "%d,%d,1" % (int(unit[1:4]), int(unit[5:8])), differs, **more)
+
+
+def event(unit, differs="date not fixed", place="6,2,0", frames=1000, note="", **more):
+    return row("event", unit, "%d,%d" % (int(unit[1:4]), int(unit[5:8])), differs, note="area %s; %d frames; %s" % (place, frames, note), **more)
+
+
+def test_choice():
+    rows = [area("F006_001", "t0; default light, no file"), area("F006_002", "t5; light=102"), area("F014_005", group="h"), area("F021_001", "piece 1", group="i"),
+            area("F004_003", "after the story flag; light=303", group="j")]
+    check(ss.first_of_groups(rows[:2]), {"F006_002"}, "a unit with a light of its own leads its group")
+    check([bool(ss.left_out(r)) for r in rows], [False, False, True, True, True], "units left out")
+
+
+def test_moments():
+    for differs, major, want in (("t1-4 4/27-9/22; light=501", 6, ("6/10", 4)), ("t0,t5,t8 and t1-4 4/27-9/22; none", 14, ("5/11", 5)),
+                                 ("always; light=0", 21, ("5/11", 8)), ("always; light=3", 34, ("5/11", 6))):
+        check(ss.area_moment(area("F006_001", differs), major), want, "moment of an area: " + differs)
+    for differs, major, answer, want in (("7/23 t6; light", 10, False, ("7/23", 6)), ("Answer 4/2 t6; light", 42, True, ("3/31", 6)),
+                                         ("date not fixed; light", 7, False, ("5/11", 6)), ("date not fixed; light", 4, True, ("3/31", 5))):
+        check(ss.event_moment(event("E001_001", differs), major, answer), want, "moment of an event: " + differs)
+    for length in (2, 33, 121, 1000, 9000):
+        frames = ss.event_frames(length)
+        check((len(frames) <= 8, frames[-1] < length), (True, True), "frames of an event of %d" % length)
+
+
+def test_routes():
+    """The route parses in flatten.py, and a run holds no more `rng` lines than the script player keeps."""
+    units = [ss.make_unit(r) for r in [event("E501_020", note="from link 1 rank"), area("F008_001")] * (ss.MOST_UNITS_A_RUN // 2)]
+    check("link=1 " in units[0].steps[2], True, "the link of a link's event")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "a.route"
+        ss.write_route(path, units)
+        flat = subprocess.run([sys.executable, ss.ROUTES / "flatten.py", path], capture_output=True, text=True, check=True).stdout
+    check(sum(l.startswith("rng ") for l in flat.splitlines()) <= 512, True, "rng lines in the longest run")
+
+
+class FakeGame:
+    """Writes the log of a run at once and has ended."""
+
+    def __init__(self, folder, texts):
+        self.log, self.shots, self.texts = folder / "log", folder, list(texts)
+        self.process = types.SimpleNamespace(poll=lambda: 5)
+
+    def start(self, units):
+        self.log.write_text(self.texts.pop(0))
+
+    def kill(self):
+        pass
+
+
+def test_run():
+    def said(flip, text):
+        return "[input_script] log: flip=%d unit %s\n" % (flip, text)
+
+    units = [ss.make_unit(area("F006_00%d" % n)) for n in (1, 2, 3)]
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        side = ss.Side("port", units, types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
+        late = "[input_script] line 9 TIMEOUT: no start -> else F006_002_dead: area f006_002\n"
+        game = FakeGame(folder, [said(10, "F006_001 begins") + said(90, "F006_001 done") + said(91, "F006_002 begins") + late + said(99, "F006_002 failed"),
+                                 said(5, "F006_003 begins"), said(5, "F006_002 begins") + late + said(9, "F006_002 failed")])
+        plays = []
+        while batch := side.take():
+            plays.append([u.id for u in batch])
+            ss.Run(side, game, batch, threading.Event()).play()
+        check(plays, [["F006_001", "F006_002", "F006_003"], ["F006_003"], ["F006_002"]], "a failure in a batch is tried again alone")
+        status = {u.id: (folder / "out" / u.id / "port/status").read_text().split("\t") for u in units}
+        check([status[u][0] for u in sorted(status)], ["done", "failed", "failed"], "results")
+        check(status["F006_001"][2], "80", "frames")
+        check("no start" in status["F006_002"][4] and "the game ended" in status["F006_003"][4], True, "reasons")
+        check(len(ss.Side("port", units, side.options).pending), 0, "nothing is played twice")
+
+
+def test_spoiled_run():
+    """An event that leaves the picture changed ends the run: what the log says after the check does not count."""
+    def said(text):
+        return "[input_script] log: flip=9 unit %s\n" % text
+
+    units = [ss.make_unit(event("E001_00%d" % n)) for n in (1, 2)]
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        side = ss.Side("original", units, types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
+        first = side.take()
+        for name, colour in (("start", "gray"), ("E001_001", "red")):
+            subprocess.run(["magick", "-size", "8x8", "xc:" + colour, folder / ("shot_check.%s.png" % name)], check=True)
+        game = FakeGame(folder, [said("start checked") + said("E001_001 begins") + said("E001_001 done") + said("E001_001 checked") + said("E001_002 begins")])
+        ss.Run(side, game, first, threading.Event()).play()
+        check([u.id for u in side.take()], ["E001_002"], "the unit after a spoiled picture waits for a new run")
+
+
+for test in (test_choice, test_moments, test_routes, test_run, test_spoiled_run):
+    test()
+print("sweep_scenes_test: %s" % ("FAILED" if FAILS else "ok"))
+sys.exit(bool(FAILS))
