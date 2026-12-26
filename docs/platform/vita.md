@@ -76,6 +76,7 @@ Packet records lie on 4-byte boundaries. A 64-bit field must be a `P4PktU64`, or
 - It lets misaligned NEON stores pass where the console faults.
 - Turn asynchronous pipeline compilation off and surface sync on, or draws are missing and readbacks are 0.
 - `tools/p3vita/build-vita3k.sh` builds it with this port's fixes. Mesa older than 26.2.6 can deadlock it.
+- It draws what lies nearer than the near plane, which the console cuts. Our build cuts it too with `VITA3K_NEAR_CLIP=1`, which `tools/p3vita/vita3k-headless.sh` sets.
 
 ## Traps of the toolchain
 

@@ -45,6 +45,9 @@
 #                               LDM/STM, VLDR/VSTR/VLDM/VSTM, exclusives, VLDn/VSTn with an alignment qualifier) ends the app with its PC and
 #                               address in the log; x86 let them through, so a hardware-only crash in p4pkt_end passed in Vita3K. A dynarmic
 #                               patch (a check_alignment option, x64 backend only) and a vita3k one. Off and unchanged without the variable.
+#   near-clip                   with VITA3K_NEAR_CLIP=1, what lies nearer than the near plane is cut at it, as on a PCH-1000: the vertex shader
+#                               clamped each vertex's depth to 0, so geometry before the camera was flattened onto the near plane and drawn.
+#                               Off and unchanged without the variable. Cached shaders of the two modes lie in folders of their own.
 # Qt 6.11 (newer than Ubuntu's) comes from aqtinstall through uvx, as in Vita3K's CI. A binary built from another commit is rebuilt.
 #
 # One Vita3K binary can serve several projects, so the build lives in ~/.cache/vita-shared/vita3k, with its

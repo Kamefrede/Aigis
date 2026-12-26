@@ -145,7 +145,8 @@ launch() {
     # picks a driver by itself when none is named, so the driver is named to keep every run on the same one.
     # VITA3K_STRICT_ALIGNMENT=1: the accesses that fault on the Vita when misaligned (LDRD/STRD, LDM/STM, VLDR/VSTR, hinted VLDn/VSTn)
     # end the app in Vita3K too, as an "Alignment fault at PC" line in vita3k.log, instead of passing on the x86 host.
-    env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER=d3d12 VITA3K_STRICT_ALIGNMENT=1 \
+    # VITA3K_NEAR_CLIP=1: what lies nearer than the near plane is cut, as on the Vita, instead of drawn flattened onto it.
+    env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER=d3d12 VITA3K_STRICT_ALIGNMENT=1 VITA3K_NEAR_CLIP=1 \
         XDG_CONFIG_HOME="$root/xdg/config" XDG_DATA_HOME="$root/xdg/data" XDG_CACHE_HOME="$root/xdg/cache" \
         "$app_run" "$@" -r "$title_id" >"$session/vita3k.log" 2>&1 &
     echo $! >"$session/vita3k.pid"

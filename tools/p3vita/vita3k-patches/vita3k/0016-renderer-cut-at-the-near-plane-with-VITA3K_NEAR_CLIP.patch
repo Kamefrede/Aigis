@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: p3vita contributors <noreply@example.com>
+Date: Sat, 26 Dec 2026 18:22:02 +0000
+Subject: [PATCH] renderer: cut at the near plane with VITA3K_NEAR_CLIP=1
+
+A PCH-1000 leaves out what lies nearer than the near plane and cuts a
+triangle that crosses it exactly at the edge. The vertex shader clamped
+each vertex's depth to 0 instead, so the near part was flattened onto the
+near plane and drawn, before the host could clip it.
+
+With VITA3K_NEAR_CLIP=1 the depth is not clamped and the host's own
+clipping cuts at depth 0. The far side, clipped by the host already, does
+not change. The depth is also computed without dividing by w, so a vertex
+at w = 0 stays finite. Such shaders are cached in a folder of their own.
+
+Without the variable nothing changes, as games may rely on the clamp.
+
+Co-Authored-By: Claude Obsidian Guillotine 73 <noreply@anthropic.com>
+---
+ vita3k/features/include/features/state.h |  1 +
+ vita3k/renderer/include/renderer/state.h |  3 ++
+ vita3k/renderer/src/creation.cpp         |  7 ++++
+ vita3k/shader/src/spirv_recompiler.cpp   | 43 +++++++++++++++---------
+ 4 files changed, 39 insertions(+), 15 deletions(-)
+
+diff --git a/vita3k/features/include/features/state.h b/vita3k/features/include/features/state.h
+index df71be20..292e59d3 100644
+--- a/vita3k/features/include/features/state.h
++++ b/vita3k/features/include/features/state.h
+@@ -30,6 +30,7 @@ struct FeatureState {
+     bool enable_memory_mapping = false; ///< Is the host GPU memory directly mapped with gxm memory?
+     bool support_scaled_attribute_formats = true; // can we pass integer to the shader and read them as floats? This is not supported on some Android GPUs
+     bool use_texture_viewport = false; ///< Are we using texture viewports in the shader
++    bool clip_near_plane = false; ///< Cut geometry at the near plane as the console does, instead of flattening what is nearer onto it. Set by VITA3K_NEAR_CLIP=1.
+     bool use_f16_conversion = false; ///< Vulkan: convert halves with OpFConvert, the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains
+ 
+     bool is_programmable_blending_supported() const {
+diff --git a/vita3k/renderer/include/renderer/state.h b/vita3k/renderer/include/renderer/state.h
+index 95fabeb4..73adbfa7 100644
+--- a/vita3k/renderer/include/renderer/state.h
++++ b/vita3k/renderer/include/renderer/state.h
+@@ -263,6 +263,9 @@ struct State {
+ 
+     void set_app(const char *title_id, const char *self_name) {
+         shaders_path = cache_path / "shaders" / title_id / self_name;
++        // The vertex shaders differ, so their cache does too.
++        if (features.clip_near_plane)
++            shaders_path += "-near-clip";
+         shaders_log_path = log_path / "shaderlog" / title_id / self_name;
+     }
+ };
+diff --git a/vita3k/renderer/src/creation.cpp b/vita3k/renderer/src/creation.cpp
+index c482f4ef..b94fbdda 100644
+--- a/vita3k/renderer/src/creation.cpp
++++ b/vita3k/renderer/src/creation.cpp
+@@ -33,6 +33,8 @@
+ #include <util/tracy.h>
+ 
+ #include <bit>
++#include <cstdlib>
++#include <string_view>
+ 
+ namespace renderer {
+ 
+@@ -286,6 +288,11 @@ bool init(FrameHost &frame, std::unique_ptr<State> &state, Backend backend, cons
+ 
+     state->current_backend = backend;
+ 
++    const char *near_clip = std::getenv("VITA3K_NEAR_CLIP");
++    state->features.clip_near_plane = near_clip && std::string_view(near_clip) == "1";
++    if (state->features.clip_near_plane)
++        LOG_INFO("VITA3K_NEAR_CLIP: geometry nearer than the near plane is cut");
++
+     state->draw_counters = DrawCounters::from_environment();
+     if (state->draw_counters && backend == Backend::OpenGL) {
+         state->draw_counters->count_fragments = true;
+diff --git a/vita3k/shader/src/spirv_recompiler.cpp b/vita3k/shader/src/spirv_recompiler.cpp
+index f66cf228..ac441ea8 100644
+--- a/vita3k/shader/src/spirv_recompiler.cpp
++++ b/vita3k/shader/src/spirv_recompiler.cpp
+@@ -1934,23 +1934,36 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
+                     z_offset = b.createLoad(z_offset, spv::NoPrecision);
+                     z_scale = b.createLoad(z_scale, spv::NoPrecision);
+ 
+-                    // screen_z = z_offset + z_scale * (z / w)
+-                    z = b.createBinOp(spv::OpFDiv, f32, z, w);
+-                    z = b.createBinOp(spv::OpFMul, f32, z, z_scale);
+-                    z = b.createBinOp(spv::OpFAdd, f32, z, z_offset);
+-
+-                    // z values below 0 get clamped
+-                    z = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { z, zero });
+-
+-                    if (!translation_state.is_vulkan) {
+-                        // convert [0,1] depth range (gxp, vulkan) to [-1,1] depth range (opengl)
+-                        z = b.createBinOp(spv::OpFMul, f32, z, b.makeFloatConstant(2.0f));
+-                        z = b.createBinOp(spv::OpFAdd, f32, z, b.makeFloatConstant(-1.0f));
++                    if (features.clip_near_plane) {
++                        // screen_z * w = z_offset * w + z_scale * z
++                        // Left unclamped, the host clips it at screen_z = 0. Without the division, w = 0 stays finite.
++                        z = b.createBinOp(spv::OpFMul, f32, z, z_scale);
++                        z = b.createBinOp(spv::OpFAdd, f32, z, b.createBinOp(spv::OpFMul, f32, w, z_offset));
++
++                        if (!translation_state.is_vulkan) {
++                            // convert [0,w] depth range (gxp, vulkan) to [-w,w] depth range (opengl)
++                            z = b.createBinOp(spv::OpFMul, f32, z, two);
++                            z = b.createBinOp(spv::OpFSub, f32, z, w);
++                        }
++                    } else {
++                        // screen_z = z_offset + z_scale * (z / w)
++                        z = b.createBinOp(spv::OpFDiv, f32, z, w);
++                        z = b.createBinOp(spv::OpFMul, f32, z, z_scale);
++                        z = b.createBinOp(spv::OpFAdd, f32, z, z_offset);
++
++                        // z values below 0 get clamped
++                        z = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMax, { z, zero });
++
++                        if (!translation_state.is_vulkan) {
++                            // convert [0,1] depth range (gxp, vulkan) to [-1,1] depth range (opengl)
++                            z = b.createBinOp(spv::OpFMul, f32, z, b.makeFloatConstant(2.0f));
++                            z = b.createBinOp(spv::OpFAdd, f32, z, b.makeFloatConstant(-1.0f));
++                        }
++
++                        // multiply by w because it will be re-divided by w during screen normalization
++                        z = b.createBinOp(spv::OpFMul, f32, z, w);
+                     }
+ 
+-                    // multiply by w because it will be re-divided by w during screen normalization
+-                    z = b.createBinOp(spv::OpFMul, f32, z, w);
+-
+                     b.createStore(z, z_ref);
+                 }
+ 
+-- 
+2.53.0
+
