@@ -119,8 +119,13 @@ def test_skills():
           [(0x160, None, [275, 276]), (3, 0xd0, []), (0x130, None, []), (None, None, [9])], "AI commands")
 
 
+def test_personas():
+    flags = [8, 0x80] + [8] * 190 + [0x30, 0x30, 0x18, 0x30]
+    check(sl.persona_owners(flags, [2, 3, 5, 0]), {1: 1, 0xc0: 2, 0xc1: 3}, "persona owners, without empty rows and rows of nobody")
+
+
 def main():
-    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills):
+    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills, test_personas):
         test()
     print("sweep_list_test: " + ("FAILED (%d)" % len(FAILS) if FAILS else "ok"))
     return 1 if FAILS else 0

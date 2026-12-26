@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """List what a comparison of the port with the PS2 original has to cover, read from the retail Persona 3 FES (USA) disc.
 
-    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py [--kind event|area|encounter|skill]... > units.tsv
+    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py [--kind KIND]... > units.tsv
 
 One unit a line, tab separated, after a header line. Totals go to stderr. The list is game data: keep it out of git.
 
-    kind     event, area, encounter or skill (all without --kind)
+    kind     event, area, encounter, skill or persona (all without --kind)
     id       unique within the kind
-    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS
+    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number
     differs  what tells the unit from its neighbours: dates month/day, times of day tN, the light file
     group    units with one group key share files or code: a sweep takes one of each group first
     note     who starts it, what it holds, `unreferenced: reason` when nothing on the disc or in the known code does
@@ -20,6 +20,8 @@ area       Every room a script, a door, a dungeon floor or the code enters, once
 encounter  Every number a script, a floor or a room can start, in the Journey (j) and the Answer (a). `cover=ARENA` marks a small set that
            shows every enemy model and every arena. Enemies that join during a fight are in no table and not listed.
 skill      Every number with an effect file of its own, or with a user. One group shares the same .BED: nearly every .SE differs, so it does not count.
+persona    Every persona with an entry in PERSONA.TBL or PERSONA_F.TBL, and those the boss code summons. One group shares the model's bytes and the
+           summoner's cut-in. The light of the summon itself is the same for all of them. Personas that events show are not known.
            The note names who uses it, and the fights to see it in when only enemies, items or the party do.
 """
 import argparse
@@ -774,7 +776,68 @@ def list_skills(game):
     print("skill: %d numbers only repeat the plain hit and nothing uses them, left out: %s" % (len(empty), spans(empty)), file=sys.stderr)
 
 
-KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills}
+# ---- personas
+
+PERSONA_EMPTY, PERSONA_PARTY = 0x08, 0x10       # flags of a persona row
+# btlVoice.c, btlBossElizabeth.c btlUnitInitPersona: personas that the code gives to an enemy
+CODE_PERSONAS = {0x06: "boss", 0x07: "boss", 0xd0: "boss", 0xd1: "boss", 0xd2: "boss"}
+
+
+def persona_owners(flags, party):
+    """{persona: member} of one story: the hero's have an entry without the party flag, the party's go by the row of the party table."""
+    out = {n: 1 for n, flag in enumerate(flags) if not flag & (PERSONA_EMPTY | PERSONA_PARTY)}
+    for row, member in enumerate(party):
+        n = PARTY_PERSONAS + row
+        if member in MEMBERS and n < len(flags) and flags[n] & PERSONA_PARTY and not flags[n] & PERSONA_EMPTY:
+            out[n] = member
+    return out
+
+
+def persona_owners_of(game):
+    """{persona: {story: member}}"""
+    out = collections.defaultdict(dict)
+    for book, end in BOOKS:
+        entries, _, party, *_ = tbl_banks(game.btl.read("BATTLE/PERSONA%s.TBL" % end))
+        owners = persona_owners([flags for flags, in rows(entries, "<H12x")], [struct.unpack_from("<H", party, 622 * row)[0] for row in range(32)])
+        for n, member in owners.items():
+            out[n][book] = member
+    return out
+
+
+def list_personas(game):
+    names = [flw_dis.cstr(n) for n, in rows(tbl_banks(game.btl.read("BATTLE/MSG.TBL"))[3], "<17s")]
+    models = {n: digest(game.btl.read("MODEL/PERSONA/PS%03X.RMD" % n)) for n in range(256)}
+    dummy = models[0]
+    owners = persona_owners_of(game)
+    bosses = collections.defaultdict(set)
+    for n, source in CODE_PERSONAS.items():
+        bosses[n].add(source + " code")
+    for _, call, who, _ in ai_calls(game):
+        persona = ai_action(call)[1]
+        if persona:
+            bosses[persona].add(who)
+    unused = [n for n in range(256) if n not in owners and n not in bosses and models[n] != dummy]
+    first = {}
+    for n in range(256):
+        first.setdefault(models[n], n)
+    for n in sorted({*owners, *bosses, *unused}):
+        stories = owners.get(n, {})
+        members = sorted(set(stories.values()))
+        note = ["MODEL/PERSONA/PS%03X.RMD" % n + (", the empty model" if models[n] == dummy else "")]
+        if stories:
+            note.append("summoned by " + ", ".join(MEMBERS[m] for m in members))
+        if n in bosses:
+            note.append("an enemy's: " + shorten(bosses[n]))
+        if not stories and n not in bosses:
+            note.append("unreferenced: a model without an entry that can be summoned")
+        note.append("whether an event shows it is not known")
+        by = "+".join(MEMBERS[m] for m in members) or ("enemy" if n in bosses else "nobody")
+        story = "Journey and Answer" if len(stories) == 2 else {"j": "Journey", "a": "Answer"}[next(iter(stories))] if stories else "no story table"
+        yield ("persona", "p%03x" % n, "0x%x" % n, "%s; %s" % (names[n] if n < len(names) and names[n] else "no name", story),
+               "model of 0x%03x, summon by %s" % (first[models[n]], by), "; ".join(note))
+
+
+KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas}
 
 
 def main():
