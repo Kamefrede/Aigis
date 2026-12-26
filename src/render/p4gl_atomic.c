@@ -25,6 +25,7 @@
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
 #include "p4gl_skin.h"
+#include "p4viewcut.h"
 #include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
 
@@ -62,7 +63,7 @@ typedef struct P4AtomicCacheEntry {
     uint8_t *alphaRange; /* per material bucket: the smallest and largest vertex alpha of its triangles (alpha-test pass culling) */
     P4AtomicVertex *cpuVerts; /* the vertices as the build made them (what fill_vertices gives), kept by the first draw of this entry across the camera plane so that the next ones copy them instead of filling them again */
     uint8_t skinAlphaLo, skinAlphaHi; /* the same over the whole mesh, of the last skinned upload */
-    float bmin[3], bmax[3]; /* the bounds of the vertex positions (the camera-plane test of draw_crosses_camera_plane, the rectangle of a destination-alpha snapshot: p4gl_date_rect.h) */
+    float bmin[3], bmax[3]; /* the bounds of the vertex positions (the plane test of draw_crosses_planes, the rectangle of a destination-alpha snapshot: p4gl_date_rect.h) */
     float skinMin[3], skinMax[3]; /* the bounds of the last skinned upload's world-space positions, when skinBounds (made only for a draw with the destination alpha test) */
     uint8_t skinBounds;
     uint8_t modelEdgeCount, modelBasis[2]; /* 0: unprepared; 255: invalid mask */
@@ -313,7 +314,7 @@ static uint32_t sCacheNext;
 static uint16_t sCacheHash[P4_ATOMIC_HASH_SIZE];
 static int sReady;
 static GLuint sVao;
-static GLuint sClipVao, sClipVbo, sClipIbo; /* the buffers a draw across the camera plane is uploaded to (clip_near_prepare) */
+static GLuint sClipVao, sClipVbo, sClipIbo; /* the buffers a draw across the camera plane is uploaded to (clip_prepare) */
 /* The fragment shader is built per draw state (A_DATE, A_MODELUV, A_TEX, A_BORDER, A_ALPHA, A_LIT, A_FOG: each 0 or 1): the draws of a frame use a handful of the 128, and a
  * program without the branches of the others needs fewer registers and runs more fragments at once. Built the first time a draw needs one (the binary cache keeps it). */
 typedef struct AtomicProgram {
@@ -833,46 +834,82 @@ fail:
  * byte of the 3D points (the vertex fog byte is linear in the camera depth, so the vertex shader's value at the new vertex, which lies at the near plane, is the same). The
  * GS's affine interpolation of the colour is then taken between vertices in front of the camera, which is what the clip-w scaling of the vertex shader emulates and is exact
  * only there: a vertex behind the camera has a negative w, and the scaled values blow up. The rain mist of the morning of 05/07 (a slab from in front of the camera to behind
- * it, vertex alpha 0xcb to 0, fog byte 0.22 to 1) drew a hard-edged bright band across the stone wall (public issue 19, "the line"). A draw with a vertex closer than the near
- * plane is therefore drawn from a clipped copy of its triangles (clip_near_prepare). The bounds of the positions (the cache entry's, found at the build) clear the draws that
- * cannot reach the plane without touching their vertices; a draw whose bounds do reach it is confirmed vertex by vertex (stopping at the first). Skinned meshes (positions in
+ * it, vertex alpha 0xcb to 0, fog byte 0.22 to 1) drew a hard-edged bright band across the stone wall (public issue 19, "the line"). The other planes of p4viewcut.h cut an
+ * atomic the same way. A draw with a vertex outside a plane it is cut at is therefore drawn from a clipped copy of its triangles (clip_prepare). The bounds of the positions (the cache entry's, found at the build) clear the draws that
+ * cannot reach a plane without touching their vertices; a draw whose bounds do reach it is confirmed vertex by vertex (stopping at the first). Skinned meshes (positions in
  * world space, rebuilt every frame) are left alone. P4PC_NEARPLANE=0 turns the clipping off. */
-static int draw_crosses_camera_plane(const P4AtomicCacheEntry *e, const P4GeomView *gv, const float mvp[16], float nearPlane)
+static inline float clip_within(const float plane[4], const float *p)
+{
+    return plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3];
+}
+
+static unsigned draw_crosses_planes(const P4AtomicCacheEntry *e, const P4GeomView *gv, const float plane[P4_VIEW_PLANES][4], unsigned planes)
+{
+    const float *positions = (const float *)gv->verts;
+    unsigned crossed = 0;
+    int k;
+    int32_t i;
+
+    if (positions == NULL) {
+        return 0;
+    }
+    for (k = 0; k < P4_VIEW_PLANES; k++) {
+        const float *n = plane[k];
+        float least = n[3];
+
+        if ((planes >> k & 1u) == 0) {
+            continue;
+        }
+        for (i = 0; i < 3; i++) {
+            least += n[i] * (n[i] < 0.0f ? e->bmax[i] : e->bmin[i]);
+        }
+        for (i = 0; least < 0.0f && i < gv->numVertices; i++) {
+            if (clip_within(n, positions + 3 * i) < 0.0f) {
+                crossed |= 1u << k;
+                break;
+            }
+        }
+    }
+    return crossed;
+}
+
+/* The planes the draw is cut at, over its positions, and which of them it crosses. The near one stands a little past the
+ * camera's own. A mesh fitted to the layout's canvas is moved after this (canvasScale, canvasShift): the near plane alone. */
+static unsigned draw_cut_planes(const P4AtomicCacheEntry *e, const P4GeomView *gv, const void *atomic, const void *camera, int sector, const float mvp[16],
+                                float plane[P4_VIEW_PLANES][4])
 {
     static int enabled = -1;
-    const float *positions = (const float *)gv->verts;
-    float minW = 1e30f;
-    int corner;
-    int32_t i;
+    const float nearPlane = f32_at(camera, P4_CAMERA_NEAR);
+    unsigned planes = P4_VIEW_NEAR_BIT;
+    float rows[16];
+    int i;
 
     if (enabled < 0) {
         enabled = p4gl_gl_feature("P4PC_NEARPLANE");
     }
-    if (!enabled || positions == NULL || gv->numVertices <= 0) {
-        return 0;
-    }
-    if (fabsf(mvp[3]) + fabsf(mvp[7]) + fabsf(mvp[11]) < 1e-6f) {
+    if (!enabled || fabsf(mvp[3]) + fabsf(mvp[7]) + fabsf(mvp[11]) < 1e-6f) {
         return 0; /* a parallel camera (the field's shadow camera): w is 1 everywhere and its near plane is a depth, not a w */
     }
-    for (corner = 0; corner < 8; corner++) {
-        const float x = (corner & 1) != 0 ? e->bmax[0] : e->bmin[0];
-        const float y = (corner & 2) != 0 ? e->bmax[1] : e->bmin[1];
-        const float z = (corner & 4) != 0 ? e->bmax[2] : e->bmin[2];
-        const float w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+    if (!sector && p4gl_layout_model_scale() == 1.0f) {
+        float sphere[4], toCamera[4][4], worldToClip[16];
 
-        minW = w < minW ? w : minW;
-    }
-    if (minW >= nearPlane) {
-        return 0;
-    }
-    for (i = 0; i < gv->numVertices; i++) {
-        const float w = mvp[3] * positions[3 * i] + mvp[7] * positions[3 * i + 1] + mvp[11] * positions[3 * i + 2] + mvp[15];
-
-        if (w < nearPlane) {
-            return 1;
+        p4rw_atomic_sphere(atomic, sphere);
+        if (p4gl_camera_object_matrix(NULL, camera, toCamera, worldToClip)) {
+            for (i = 0; i < 16; i++) {
+                rows[i] = worldToClip[(i & 3) * 4 + (i >> 2)];
+            }
+            planes = p4_view_cut(sphere, rows);
         }
     }
-    return 0;
+    for (i = 0; i < 16; i++) {
+        rows[i] = mvp[(i & 3) * 4 + (i >> 2)];
+    }
+    for (i = 0; i < P4_VIEW_PLANES; i++) {
+        p4_view_plane(rows, &kP4ViewPlane[i], kP4ViewPlane[i].reach, plane[i]);
+    }
+    memcpy(plane[P4_VIEW_NEAR], rows + 12, sizeof plane[P4_VIEW_NEAR]);
+    plane[P4_VIEW_NEAR][3] -= nearPlane * 1.001f + 1e-4f;
+    return draw_crosses_planes(e, gv, plane, planes);
 }
 
 static inline __attribute__((always_inline)) void clip_lerp(P4AtomicVertex *o, const P4AtomicVertex *a, const P4AtomicVertex *b, float t)
@@ -903,8 +940,8 @@ static uint32_t *sClipIndices;
 static size_t sClipIndexCap;
 static uint32_t *sClipRanges;
 static size_t sClipRangeCap;
-static float *sClipW;
-static size_t sClipWCap;
+static uint8_t *sClipOutside; /* the planes each vertex is outside of */
+static size_t sClipOutsideCap;
 
 static inline __attribute__((always_inline)) int clip_grow(void **p, size_t *cap, size_t need, size_t unit)
 {
@@ -932,11 +969,11 @@ static int near_cache_enabled(void)
     return enabled;
 }
 
-/* Fills *out with a copy of *e whose buffers hold the draw's triangles clipped at the near plane (the triangles in front of it unchanged, the ones behind it dropped, the
- * ones across it cut, the new vertices appended). Returns 0 when the scratch cannot be had; the draw then goes on unclipped. */
-static inline __attribute__((always_inline)) int clip_near_prepare(P4AtomicCacheEntry *e, const P4GeomView *g, const float mvp[16], float nearPlane, P4AtomicCacheEntry *out)
+/* Fills *out with a copy of *e whose buffers hold the draw's triangles clipped at the planes `crossed` (the triangles within them unchanged, the ones outside one dropped, the
+ * ones across them cut, the new vertices appended). Returns 0 when the scratch cannot be had; the draw then goes on unclipped. */
+static inline __attribute__((always_inline)) int clip_prepare(P4AtomicCacheEntry *e, const P4GeomView *g, const float plane[P4_VIEW_PLANES][4], unsigned crossed, P4AtomicCacheEntry *out)
 {
-    const float wClip = nearPlane * 1.001f + 1e-4f;
+    const uint32_t most = (uint32_t)__builtin_popcount(crossed); /* the corners a triangle gains */
     const uint32_t buckets = (uint32_t)g->numMaterials + 1u;
     P4Tri *tris = NULL;
     int32_t numTris;
@@ -952,11 +989,11 @@ static inline __attribute__((always_inline)) int clip_near_prepare(P4AtomicCache
     if (numTris < 0) {
         return 0;
     }
-    if (!clip_grow((void **)&sClipVerts, &sClipVertCap, (size_t)g->numVertices + 2u * (size_t)numTris + 1u, sizeof *sClipVerts) ||
-        !clip_grow((void **)&sClipOut, &sClipOutCap, 2u * (size_t)numTris + 1u, sizeof *sClipOut) ||
-        !clip_grow((void **)&sClipIndices, &sClipIndexCap, 6u * (size_t)numTris + 1u, sizeof *sClipIndices) ||
+    if (!clip_grow((void **)&sClipVerts, &sClipVertCap, (size_t)g->numVertices + 2u * most * (size_t)numTris + 1u, sizeof *sClipVerts) ||
+        !clip_grow((void **)&sClipOut, &sClipOutCap, (1u + most) * (size_t)numTris + 1u, sizeof *sClipOut) ||
+        !clip_grow((void **)&sClipIndices, &sClipIndexCap, 3u * (1u + most) * (size_t)numTris + 1u, sizeof *sClipIndices) ||
         !clip_grow((void **)&sClipRanges, &sClipRangeCap, 2u * (size_t)buckets, sizeof *sClipRanges) ||
-        !clip_grow((void **)&sClipW, &sClipWCap, (size_t)g->numVertices, sizeof *sClipW)) {
+        !clip_grow((void **)&sClipOutside, &sClipOutsideCap, (size_t)g->numVertices, sizeof *sClipOutside)) {
         free(tris);
         return 0;
     }
@@ -970,55 +1007,63 @@ static inline __attribute__((always_inline)) int clip_near_prepare(P4AtomicCache
         }
     }
     for (i = 0; i < g->numVertices; i++) {
-        const P4AtomicVertex *v = &sClipVerts[i];
+        int k;
 
-        sClipW[i] = mvp[3] * v->pos[0] + mvp[7] * v->pos[1] + mvp[11] * v->pos[2] + mvp[15];
+        sClipOutside[i] = 0;
+        for (k = 0; k < P4_VIEW_PLANES; k++) {
+            if ((crossed >> k & 1u) != 0 && !(clip_within(plane[k], sClipVerts[i].pos) >= 0.0f)) {
+                sClipOutside[i] |= (uint8_t)(1u << k);
+            }
+        }
     }
     nv = (uint32_t)g->numVertices;
     for (t = 0; t < numTris; t++) {
         const P4Tri *tri = &tris[t];
-        int in[3];
-        int nIn = 0;
-        uint32_t poly[4];
-        int n = 0;
+        const uint8_t *o = sClipOutside;
+        const unsigned across = o[tri->idx[0]] | o[tri->idx[1]] | o[tri->idx[2]];
+        uint32_t poly[2][3 + P4_VIEW_PLANES];
+        int now = 0;
+        int n = 3;
         int k;
 
-        for (k = 0; k < 3; k++) {
-            in[k] = sClipW[tri->idx[k]] >= wClip;
-            nIn += in[k];
-        }
-        if (nIn == 3) {
+        if (across == 0) {
             sClipOut[nOut++] = *tri;
             continue;
         }
-        if (nIn == 0) {
+        if ((o[tri->idx[0]] & o[tri->idx[1]] & o[tri->idx[2]]) != 0) {
             continue;
         }
-        for (k = 0; k < 3; k++) {
-            const int k2 = (k + 1) % 3;
-            const uint32_t ia = tri->idx[k];
-            const uint32_t ib = tri->idx[k2];
+        memcpy(poly[0], tri->idx, sizeof tri->idx);
+        for (k = 0; k < P4_VIEW_PLANES && n != 0; k++) {
+            const uint32_t *from = poly[now];
+            uint32_t *to = poly[now ^ 1];
+            int left = 0;
+            int c;
 
-            if (in[k]) {
-                poly[n++] = ia;
+            if ((across >> k & 1u) == 0) {
+                continue;
             }
-            if (in[k] != in[k2]) {
-                const float wa = sClipW[ia];
-                const float wb = sClipW[ib];
+            for (c = 0; c < n && left < 3 + (int)most; c++) { /* rounding must not leave it a corner more than it can have */
+                const uint32_t ia = from[c];
+                const uint32_t ib = from[c + 1 == n ? 0 : c + 1];
+                const float da = clip_within(plane[k], sClipVerts[ia].pos);
+                const float db = clip_within(plane[k], sClipVerts[ib].pos);
 
-                clip_lerp(&sClipVerts[nv], &sClipVerts[ia], &sClipVerts[ib], (wClip - wa) / (wb - wa));
-                poly[n++] = nv++;
+                if (da >= 0.0f) {
+                    to[left++] = ia;
+                }
+                if ((da >= 0.0f) != (db >= 0.0f) && left < 3 + (int)most && nv < sClipVertCap) {
+                    clip_lerp(&sClipVerts[nv], &sClipVerts[ia], &sClipVerts[ib], da / (da - db));
+                    to[left++] = nv++;
+                }
             }
+            n = left < 3 ? 0 : left;
+            now ^= 1;
         }
-        sClipOut[nOut].idx[0] = poly[0];
-        sClipOut[nOut].idx[1] = poly[1];
-        sClipOut[nOut].idx[2] = poly[2];
-        sClipOut[nOut].bucket = tri->bucket;
-        nOut++;
-        if (n == 4) {
-            sClipOut[nOut].idx[0] = poly[0];
-            sClipOut[nOut].idx[1] = poly[2];
-            sClipOut[nOut].idx[2] = poly[3];
+        for (k = 2; k < n; k++) {
+            sClipOut[nOut].idx[0] = poly[now][0];
+            sClipOut[nOut].idx[1] = poly[now][k - 1];
+            sClipOut[nOut].idx[2] = poly[now][k];
             sClipOut[nOut].bucket = tri->bucket;
             nOut++;
         }
@@ -2327,8 +2372,13 @@ int p4gl_atomic_draw(void *atomic)
         return 0;
     }
 
-    if (!skinned && draw_crosses_camera_plane(e, &gv, mvp, f32_at(camera, P4_CAMERA_NEAR)) && clip_near_prepare(e, &gv, mvp, f32_at(camera, P4_CAMERA_NEAR), &clipped)) {
-        e = &clipped;
+    if (!skinned) {
+        float plane[P4_VIEW_PLANES][4];
+        const unsigned crossed = draw_cut_planes(e, &gv, atomic, camera, sector, mvp, plane);
+
+        if (crossed != 0 && clip_prepare(e, &gv, plane, crossed, &clipped)) {
+            e = &clipped;
+        }
     }
     p4gl_glUseProgram(sProgram);
     memcpy(sD[18], kLightDir, sizeof kLightDir);
@@ -2462,6 +2512,7 @@ int p4gl_atomic_draw(void *atomic)
                 const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;
 
                 p4pkt_state_now(&state);
+                if (!sector && !skinned) p4rw_atomic_sphere(atomic, state.sphere);
                 if (sD[11][3] != 0.0f) { /* bind_material bound the material's texture */
                     const uint32_t sampler = p4gl_texture_bound_sampler();
 

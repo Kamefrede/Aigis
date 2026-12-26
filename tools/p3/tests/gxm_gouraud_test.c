@@ -8,6 +8,7 @@
 #include "../../../src/render/gxm/indices.h"
 
 static uint32_t sSeed = 7;
+static int sLost;
 static float random_in(float lo, float hi)
 {
     sSeed = sSeed * 1664525u + 1013904223u;
@@ -68,17 +69,30 @@ static int projected_shows(const GxmImVertex *v, double x, double y, double colo
     return 1;
 }
 
+/* The planes a triangle's corners are outside of together, and the polygon they leave, as a list of triangles. */
+static int near_cut(const GxmImVertex v[3], GxmImVertex list[6])
+{
+    GxmImVertex polygon[GXM_GOURAUD_CORNERS];
+    unsigned crossed = 0;
+    for (int k = 0; k < 3; k++) crossed |= gxm_gouraud_outside(&v[k], P4_VIEW_NEAR_BIT);
+    const int corners = gxm_gouraud_cut(&v[0], &v[1], &v[2], crossed, polygon);
+    expect(corners <= 4, "the corners the near plane leaves");
+    int count = 0;
+    for (int k = 2; k < corners; k++) list[count++] = polygon[0], list[count++] = polygon[k - 1], list[count++] = polygon[k];
+    return count;
+}
+
 static void triangles(void)
 {
     int compared = 0, cut = 0;
     for (int n = 0; n < 4000; n++) {
-        GxmImVertex v[3], out[GXM_GOURAUD_CORNERS];
+        GxmImVertex v[3], out[6];
         int behind = 0;
         for (int k = 0; k < 3; k++) {
             v[k] = corner(random_in(n % 2 ? -4.0f : 1.01f, 12.0f));
             behind += v[k].pos[2] + v[k].pos[3] < 0.0f;
         }
-        const int count = gxm_gouraud_near(&v[0], &v[1], &v[2], out);
+        const int count = near_cut(v, out);
         expect(count == (behind == 3 ? 0 : behind == 1 ? 6 : 3), "the corners a cut leaves");
         cut += behind == 1 || behind == 2;
         for (int k = 0; k < count; k++) {
@@ -248,8 +262,8 @@ static void may_bend(void)
         for (int k = 0; k < triangles * 3; k++) index[k] = (uint16_t)random_in(0, 7.99f);
         float bend = 0.0f;
         for (int t = 0; t < triangles; t++) {
-            GxmImVertex out[GXM_GOURAUD_CORNERS];
-            const int count = gxm_gouraud_near(&v[index[t * 3]], &v[index[t * 3 + 1]], &v[index[t * 3 + 2]], out);
+            GxmImVertex out[6];
+            const int count = near_cut((const GxmImVertex[3]){v[index[t * 3]], v[index[t * 3 + 1]], v[index[t * 3 + 2]]}, out);
             for (int k = 0; k < count; k += 3) bend = gxm_maxf(bend, gxm_gouraud_bend(&out[k], &out[k + 1], &out[k + 2]));
         }
         uint8_t spans[4];
@@ -307,9 +321,120 @@ static void corners(void)
 #endif
 }
 
+/* A camera at the origin looking along z, y down, its picture's edge at |x| = |y| = z. */
+static void view(float rows[16], float near, float far)
+{
+    const float r[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, (far + near) / (far - near), -2.0f * far * near / (far - near), 0, 0, 1, 0};
+    memcpy(rows, r, sizeof r);
+}
+
+/* A triangle of the street lamp's sun beam as the original has it, and the corners it hands the GS, in pixels of 640x448 (x, y, rgb, a). */
+static void beam(void)
+{
+    static const float corner[3][5] = {{-396.8278f, 3519.2062f, 4179.0136f, 40.188f, 0.0f}, {-513.0124f, 4269.3035f, 4079.9489f, 40.188f, 0.0f},
+                                       {-1594.4203f, -123.4556f, 204.8262f, 125.588f, 47.871f}};
+    static const float shown[5][4] = {{289.61f, 412.63f, 40.2f, 0.0f}, {280.92f, 453.0f, 40.2f, 0.0f}, {243.96f, 453.0f, 59.7f, 10.9f},
+                                      {-5.0f, 415.47f, 102.0f, 34.6f}, {-5.0f, 373.88f, 103.0f, 35.2f}};
+    static const float wide[4] = {0, 0, 3000, 2.5e10f}, small[4] = {0, 0, 3000, 100};
+    float rows[16];
+    view(rows, 150.0f, 6000.0f);
+    GxmImVertex v[3];
+    for (int k = 0; k < 3; k++) {
+        const float *c = corner[k];
+        v[k] = (GxmImVertex){.pos = {c[0], c[1], rows[10] * c[2] + rows[11], c[2]}, .col = {c[3] / 255.0f, c[3] / 255.0f, c[3] / 255.0f, c[4] / 255.0f}, .fog = 1.0f};
+    }
+    for (int whole = 0; whole < 2; whole++) {
+        const unsigned planes = p4_view_cut(whole ? small : wide, rows);
+        GxmImVertex out[GXM_GOURAUD_CORNERS];
+        unsigned crossed = 0;
+        for (int k = 0; k < 3; k++) crossed |= gxm_gouraud_outside(&v[k], planes);
+        const int count = gxm_gouraud_cut(&v[0], &v[1], &v[2], crossed, out);
+        if (whole) {
+            expect(crossed == 0 && count == 3 && memcmp(out, v, sizeof v) == 0, "a triangle cut in a mesh the original draws whole");
+            continue;
+        }
+        expect(count == 5, "the corners of the beam");
+        for (int n = 0; n < 5; n++) {
+            int found = 0;
+            for (int k = 0; k < count; k++) {
+                const float x = 320.0f + 320.0f * out[k].pos[0] / out[k].pos[3], y = 224.0f + 224.0f * out[k].pos[1] / out[k].pos[3];
+                found |= fabsf(x - shown[n][0]) < 0.02f && fabsf(y - shown[n][1]) < 0.02f && fabsf(out[k].col[0] * 255.0f - shown[n][2]) < 0.06f &&
+                         fabsf(out[k].col[3] * 255.0f - shown[n][3]) < 0.06f;
+            }
+            expect(found, "a corner of the beam");
+        }
+    }
+}
+
+/* The sphere's test, plane by plane: a sphere that touches a plane from within is whole, and one a little past it is not. */
+static void spheres(void)
+{
+    static const float reach[2] = {1727.94f / 320.0f, 1823.94f / 224.0f};
+    float rows[16];
+    view(rows, 150.0f, 6000.0f);
+    expect(p4_view_cut((const float[4]){0, 0, 3000, 0}, rows) == P4_VIEW_NEAR_BIT, "no sphere");
+    for (int n = 0; n < 6; n++)
+        for (int past = 0; past < 2; past++) {
+            const float r = 40.0f, off = past ? 1.0f : -1.0f, side = n & 1 ? -1.0f : 1.0f;
+            float sphere[4] = {0, 0, 3000, r};
+            if (n < 2) sphere[2] = n == 0 ? 150.0f + r - off : 6000.0f - r + off;
+            else sphere[n / 2 - 1] = side * (reach[n / 2 - 1] * 3000.0f - r * sqrtf(1.0f + reach[n / 2 - 1] * reach[n / 2 - 1]) + off * 5.0f);
+            expect(p4_view_cut(sphere, rows) == (past ? P4_VIEW_ALL_BITS : P4_VIEW_NEAR_BIT), "a sphere at a plane");
+        }
+}
+
+/* Any triangle cut at the six planes: no corner past one, and every point of it that is within them all still in the polygon (but for slivers, which
+ * shares gives up on). */
+static void view_cuts(void)
+{
+    float rows[16];
+    int most = 0, inView = 0;
+    view(rows, 1.0f, 20.0f);
+    for (int n = 0; n < 20000; n++) {
+        GxmImVertex v[3], out[GXM_GOURAUD_CORNERS];
+        unsigned crossed = 0;
+        for (int k = 0; k < 3; k++) {
+            v[k] = corner(random_in(-4, 24));
+            const float spread = random_in(5, 40);
+            v[k].pos[0] = random_in(-1, 1) * spread, v[k].pos[1] = random_in(-1, 1) * spread, v[k].pos[2] = rows[10] * v[k].pos[3] + rows[11];
+            crossed |= gxm_gouraud_outside(&v[k], P4_VIEW_ALL_BITS);
+        }
+        const int count = gxm_gouraud_cut(&v[0], &v[1], &v[2], crossed, out);
+        expect(count == 0 || (count >= 3 && count <= gxm_gouraud_most(crossed)), "the corners the view leaves");
+        most = count > most ? count : most;
+        for (int k = 0; k < count; k++)
+            for (int p = 0; p < P4_VIEW_PLANES; p++) expect(gxm_gouraud_within(&out[k], p) > -1e-3f, "a corner past a plane");
+        for (int s = 0; s < 8; s++) {
+            const float i = random_in(0, 1), j = random_in(0, 1) * (1.0f - i), share[3] = {1.0f - i - j, i, j};
+            GxmImVertex at = {.fog = 1.0f};
+            float edge = INFINITY;
+            for (int k = 0; k < 3; k++) for (int c = 0; c < 4; c++) at.pos[c] += share[k] * v[k].pos[c], at.col[c] += share[k] * v[k].col[c];
+            for (int p = 0; p < P4_VIEW_PLANES; p++) edge = gxm_minf(edge, gxm_gouraud_within(&at, p));
+            if (edge < 0.05f) continue;
+            int in = 0;
+            for (int k = 2; k < count; k++) {
+                double p[3][2], in3[3];
+                const GxmImVertex *t[3] = {&out[0], &out[k - 1], &out[k]};
+                for (int c = 0; c < 3; c++) for (int a = 0; a < 2; a++) p[c][a] = t[c]->pos[a] / t[c]->pos[3];
+                in |= shares(p, at.pos[0] / at.pos[3], at.pos[1] / at.pos[3], in3);
+            }
+            double whole[3][2], unused[3];
+            for (int c = 0; c < 3; c++) for (int a = 0; a < 2; a++) whole[c][a] = v[c].pos[a] / v[c].pos[3];
+            if (v[0].pos[3] > 1.0f && v[1].pos[3] > 1.0f && v[2].pos[3] > 1.0f && !shares(whole, at.pos[0] / at.pos[3], at.pos[1] / at.pos[3], unused)) continue;
+            inView++;
+            if (!in) sLost++;
+        }
+    }
+    expect(most >= 7, "no triangle many planes cut");
+    expect(inView > 5000 && sLost * 200 < inView, "a piece in view lost");
+}
+
 int main(void)
 {
     corners();
+    beam();
+    spheres();
+    view_cuts();
     triangles();
     may_bend();
     rays();

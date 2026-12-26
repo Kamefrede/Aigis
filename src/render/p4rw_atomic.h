@@ -15,6 +15,7 @@
 /* Retail layout offsets (decomp/include/rw/sky2/rpworld.h, rwcore.h, rwplcore.h). */
 #define P4_ATOMIC_PARENT 4         /* RwObject.parent: the RwFrame */
 #define P4_ATOMIC_GEOMETRY 24      /* RpAtomic.geometry */
+#define P4_ATOMIC_WORLD_SPHERE 44  /* RpAtomic.worldBoundingSphere (RwSphere) */
 #define P4_FRAME_LTM 80            /* RwFrame.ltm (RwMatrix) */
 #define P4_GEOM_FLAGS 8           /* RpGeometry.flags: rpGEOMETRYLIGHT 0x20, rpGEOMETRYNORMALS 0x10 */
 #define P4_GEOM_LOCKED 12          /* RpGeometry.lockedSinceLastInst (u16) */
@@ -140,6 +141,9 @@ typedef struct P4Lights {
 extern P4Lights p4rw_lights;
 
 void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph);
+
+/* An atomic's world bounding sphere, centre and radius, as RpAtomicGetWorldBoundingSphere brings it up to date. */
+void p4rw_atomic_sphere(const void *atomic, float sphere[4]);
 /* Returns 0 when the sector has no vertices or no mesh header to draw from. */
 int p4rw_view_sector(P4GeomView *v, const void *sector);
 const void *p4rw_view_material(const P4GeomView *v, uint32_t b);

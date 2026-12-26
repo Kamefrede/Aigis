@@ -146,7 +146,7 @@ static const BucketEntry *bucket_entry(const P4GeomView *g, int withTriangles)
 
 /* The indices (3 per triangle) of every material bucket, from the triangles the GL cache draws (p4rw_gather_triangles: bad and
  * degenerate triangles dropped). When a vertex lies closer than the near plane, the GL path draws a copy clipped there
- * (p4gl_atomic.c clip_near_prepare): a triangle wholly behind the plane goes, and a bucket left empty is not drawn. The packet build
+ * (p4gl_atomic.c clip_prepare): a triangle wholly behind the plane goes, and a bucket left empty is not drawn. The packet build
  * sends the same draws, each with its whole bucket: the back half's GPU clips at the near plane, which cuts what GL's copy cuts (a
  * triangle behind the plane draws nothing either way). Skinned meshes are not clipped (positions = NULL). */
 static void bucket_counts(const P4GeomView *g, const float *positions, const float mvp[16], float nearPlane, uint32_t *counts)
@@ -253,6 +253,8 @@ int p4gl_atomic_draw(void *atomic)
     memcpy(lights.colour, p4rw_lights.col, sizeof lights.colour);
     p4pkt_lights(&lights);
 
+    float sphere[4] = {0.0f};
+    if (!sector && skin == NULL) p4rw_atomic_sphere(atomic, sphere);
     float m[4][4], mvp[16];
     if (!p4gl_camera_object_matrix(sector ? NULL : world, camera, m, mvp)) return 0;
     memset(counts, 0, sizeof(uint32_t) * ((size_t)gv.numMaterials + 1u));
@@ -269,6 +271,7 @@ int p4gl_atomic_draw(void *atomic)
         P4PktState state;
 
         p4pkt_state_now(&state);
+        memcpy(state.sphere, sphere, sizeof state.sphere);
         state.texture = raster != NULL ? P4_H2G(raster) : 0u;
         if (raster != NULL) {
             /* The material's own RwTexture sampler, as the GL backend binds it, not the render states a sprite left behind. */

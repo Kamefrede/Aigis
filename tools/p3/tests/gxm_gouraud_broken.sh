@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gxm_gouraud_broken.sh: gxm_gouraud_test must fail for gouraud.h with any one of these wrong. Run from the repository's root.
+# gxm_gouraud_broken.sh: gxm_gouraud_test must fail for gouraud.h or p4viewcut.h with any one of these wrong. Run from the repository's root.
 set -euo pipefail
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # name @ the text @ what replaces its first match
@@ -8,11 +8,22 @@ variants=(
   "coordinates straight across@v->uv[0] *= q, v->uv[1] *= q;@"
   "no 1 / w@v->fog = q;@v->fog = 1.0f;"
   "the depth kept@v->pos[3] = 1.0f;@"
-  "no near plane@const float here = p->pos[2] + p->pos[3], there = q->pos[2] + q->pos[3];@const float here = 1.0f, there = 1.0f;"
-  "the eye's plane for the near one@const float here = p->pos[2] + p->pos[3], there = q->pos[2] + q->pos[3];@const float here = p->pos[3], there = q->pos[3];"
-  "a cut corner with the front one's colour@front->col[i] + t * (behind->col[i] - front->col[i])@front->col[i]"
-  "a cut corner with the front one's coordinates@front->uv[i] + t * (behind->uv[i] - front->uv[i])@front->uv[i]"
-  "half of a cut triangle@    return 6;@    return 3;"
+  "no cut at all@if ((crossed >> plane & 1u) == 0) continue;@continue;"
+  "the eye's plane for the near one@return p->reach * v->pos[3] + p->side * v->pos[p->axis];@return p->reach * v->pos[3] + (plane == 0 ? 0.0f : p->side * v->pos[p->axis]);"
+  "the picture's own edge@return p->reach * v->pos[3]@return v->pos[3]"
+  "one plane alone@plane < P4_VIEW_PLANES && count != 0; plane++) {@plane < P4_VIEW_PLANES && count != 0; plane += 6) {"
+  "every mesh cut@    return P4_VIEW_NEAR_BIT;
+}@    return P4_VIEW_ALL_BITS;
+}"
+  "a sphere's middle alone@within * within < r * r@within * within < 0.0f * r"
+  "the sphere against the picture's edge@kP4ViewPlane[k].whole, n)@kP4ViewPlane[k].reach, n)"
+  "the frame's 4:3 height for its width@325.0f / 320.0f, 1727.94f@229.0f / 224.0f, 1727.94f"
+  "a corner lost@const int most = gxm_gouraud_most(crossed);@const int most = 4;"
+  "a cut corner with the inner one's colour@in->col[i] + t * (beyond->col[i] - in->col[i])@in->col[i]"
+  "a cut corner with the inner one's coordinates@in->uv[i] + t * (beyond->uv[i] - in->uv[i])@in->uv[i]"
+  "half of a cut triangle@    return count;
+}@    return count > 3 ? 3 : count;
+}"
   "the bend without alpha@for (int i = 0; i < 4; i++) range = gxm_maxf(range, fabsf(@for (int i = 0; i < 3; i++) range = gxm_maxf(range, fabsf("
   "the bend by plain depths@const float a = sqrtf(near), b = sqrtf(far);@const float a = near, b = far;"
   "the bend of two sides@for (int k = 0; k < 3; k++) {
@@ -49,12 +60,16 @@ check() {
     to=${to%$'\n'}
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
     cp src/render/gxm/*.h "$dir/src/render/gxm/"
+    cp src/render/p4viewcut.h "$dir/src/render/"
     cp tools/p3/tests/gxm_gouraud_test.c "$dir/tools/p3/tests/"
-    FROM=$from TO=$to python3 - "$dir/src/render/gxm/gouraud.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
+    FROM=$from TO=$to python3 - "$dir/src/render/gxm/gouraud.h" "$dir/src/render/p4viewcut.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
 import os, sys
-text = open(sys.argv[1]).read()
-if os.environ['FROM'] not in text: sys.exit(1)
-open(sys.argv[1], 'w').write(text.replace(os.environ['FROM'], os.environ['TO'], 1))
+for name in sys.argv[1:]:
+    text = open(name).read()
+    if os.environ['FROM'] in text:
+        open(name, 'w').write(text.replace(os.environ['FROM'], os.environ['TO'], 1))
+        sys.exit(0)
+sys.exit(1)
 P
     cc -std=gnu11 -O2 -w -D__ARM_NEON -Itools/p3vita/gxm-host "$dir/tools/p3/tests/gxm_gouraud_test.c" -lm -o "$dir/test" || { echo "NOT BUILT: $name"; return 1; }
     if timeout 60 "$dir/test" >"$dir/out" 2>&1; then echo "NOT CAUGHT: $name"; return 1; fi

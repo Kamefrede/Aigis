@@ -371,7 +371,7 @@ static int expand_lines(GLenum mode, const P4ClipVertex *verts, uint32_t numVert
 
 /* The retail pipe cuts a triangle with a vertex behind the camera at the near plane before the GS sees it, giving the new vertices the colour, UV and fog byte of the 3D points
  * (clip space is an affine image of the 3D points, so the same linear parameter gives them). The shader makes the colour and the fog screen-affine by scaling them with w, which
- * is exact only while every w is positive: a vertex behind the camera blows the scaled values up (src/render/p4gl_atomic.c draw_crosses_camera_plane has the full account;
+ * is exact only while every w is positive: a vertex behind the camera blows the scaled values up (src/render/p4gl_atomic.c draw_cut_planes has the full account;
  * public issue 19). The vertices here are already in clip space, so the cut is made on them: a triangle list, strip or fan with a vertex outside the near plane (z + w < 0, w > 0 for
  * the rest) is drawn as a triangle list of cut triangles. P4PC_NEARPLANE=0 turns it off. */
 static P4ClipVertex *sCutVerts;

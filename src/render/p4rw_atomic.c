@@ -7,6 +7,14 @@
 #include "p4rw_atomic.h"
 #include "packet/p4pkt.h"
 
+void p4rw_atomic_sphere(const void *atomic, float sphere[4])
+{
+    extern void *func_004912b0(void *atomic); /* RpAtomicGetWorldBoundingSphere */
+
+    func_004912b0((void *)(uintptr_t)atomic);
+    memcpy(sphere, (const uint8_t *)atomic + P4_ATOMIC_WORLD_SPHERE, 4 * sizeof *sphere);
+}
+
 void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph)
 {
     memset(v, 0, sizeof *v);

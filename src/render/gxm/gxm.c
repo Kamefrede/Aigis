@@ -1493,6 +1493,7 @@ typedef struct {
     uint32_t bucket;        /* MESH: its bucket there */
     uint8_t rays;           /* MESH: its light rays cut to what shows (cut_rays): its vertices and indices are the frame's, an Im draw's */
     uint8_t quadCut;        /* MESH: its vertices and indices are its quad's cut to what shows (cut_quad) */
+    float sphere[4];        /* MESH: P4PktState.sphere */
     uint8_t projected;      /* rays: its vertices are on the screen already, for its colour to go straight across it (gouraud.h) */
     uint8_t sprites;        /* Im3D: a list of sprites (gxm_sprites_read): six indices and four vertices each, two triangles a run once cut */
     GxmSprite *placed;      /* sprites: each on its target, by its vertices' number over 4; NULL until something asks (place_sprites) */
@@ -2571,6 +2572,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->noAlpha = alpha->most == 0 || m->state.materialColour >> 24 == 0;
     d->geometry = slot;
     d->bucket = m->materialIndex;
+    memcpy(d->sphere, m->state.sphere, sizeof d->sphere);
     d->cutTexture = m->state.texture;
     MeshVertex *v = sMeshVertices[slot];
     d->boneCount = boneCount;
@@ -3406,15 +3408,15 @@ static void geometry_to_clip(const Draw *d, float clip[4][4])
     }
 }
 
-/* A mesh to be drawn straight across the screen: its vertices in clip space, those in front of the near plane at least once in index. */
+/* A mesh to be drawn straight across the screen: its vertices in clip space, in front of the near plane. */
 typedef struct {
     ImVertex *vertex;
     uint16_t *index;
     uint32_t vertices, indices; /* 0: drawn as it is */
 } BentMesh;
 
-/* The bucket's triangles over vertices of their own, each made once, into made; those cut by the near plane are taken as what is left of
- * them. `first`: no triangle before it bends. Leaves made empty when none does. */
+/* The bucket's triangles over vertices of their own, each made once, into made; those the original cuts (p4viewcut.h) are taken as what
+ * is left of them. `first`: no triangle before it bends. Leaves made empty when none does. */
 static void bend_mesh(const Draw *d, const uint16_t *index, uint32_t corners, uint32_t first, const float clip[4][4], BentMesh *made)
 {
     static uint16_t place[65536]; /* of a geometry's vertex among the mesh's own */
@@ -3438,28 +3440,39 @@ static void bend_mesh(const Draw *d, const uint16_t *index, uint32_t corners, ui
     memcpy(mesh.clip, clip, sizeof mesh.clip);
     ImVertex *v = frame_alloc(count * sizeof *v);
     float bend = 0.0f;
-    if (gxm_gouraud_corners(&mesh, which, count, v)) {
+    const int front = gxm_gouraud_corners(&mesh, which, count, v);
+    const unsigned planes = p4_view_cut(d->sphere, d->u);
+    uint8_t outside[GXM_GOURAUD_TRIANGLES * 3]; /* the planes each vertex is outside of */
+    unsigned crossed = 0;
+    if (!front || planes != P4_VIEW_NEAR_BIT)
+        for (uint32_t k = 0; k < count; k++) crossed |= outside[k] = (uint8_t)gxm_gouraud_outside(&v[k], planes);
+    if (crossed == 0) {
         for (uint32_t k = first * 3u; k < corners && bend <= GXM_GOURAUD_BEND_MOST; k += 3u) /* one triangle is enough */
             bend = gxm_gouraud_bend(&v[order[k]], &v[order[k + 1u]], &v[order[k + 2u]]);
         if (bend > GXM_GOURAUD_BEND_MOST) *made = (BentMesh){v, order, count, corners};
         return;
     }
-    ImVertex *out = frame_alloc(corners / 3u * GXM_GOURAUD_CORNERS * sizeof *out);
-    uint32_t kept = 0;
+    uint32_t most = 0;
+    for (uint32_t k = 0; k < corners; k += 3u) most += (uint32_t)gxm_gouraud_most(outside[order[k]] | outside[order[k + 1u]] | outside[order[k + 2u]]);
+    ImVertex *out = frame_alloc(most * sizeof *out);
+    uint16_t *fan = frame_alloc((most - corners / 3u * 2u) * 3u * sizeof *fan);
+    uint32_t kept = 0, indices = 0;
     for (uint32_t k = 0; k < corners; k += 3u) {
-        const int left = gxm_gouraud_near(&v[order[k]], &v[order[k + 1u]], &v[order[k + 2u]], out + kept);
-        for (int c = 0; c < left && k >= first * 3u && bend <= GXM_GOURAUD_BEND_MOST; c += 3)
-            bend = gxm_gouraud_bend(out + kept + c, out + kept + c + 1, out + kept + c + 2);
+        const uint8_t a = outside[order[k]], b = outside[order[k + 1u]], c = outside[order[k + 2u]];
+        if ((a & b & c) != 0) continue;
+        const int left = gxm_gouraud_cut(&v[order[k]], &v[order[k + 1u]], &v[order[k + 2u]], a | b | c, out + kept);
+        for (int n = 2; n < left; n++) {
+            const uint32_t i[3] = {kept, kept + (uint32_t)n - 1u, kept + (uint32_t)n};
+            if (k >= first * 3u && bend <= GXM_GOURAUD_BEND_MOST) bend = gxm_gouraud_bend(&out[i[0]], &out[i[1]], &out[i[2]]);
+            for (int m = 0; m < 3; m++) fan[indices++] = (uint16_t)i[m];
+        }
         kept += (uint32_t)left;
     }
-    if (bend <= GXM_GOURAUD_BEND_MOST) return;
-    uint16_t *each = frame_alloc(kept * sizeof *each);
-    for (uint32_t k = 0; k < kept; k++) each[k] = (uint16_t)k;
-    *made = (BentMesh){out, each, kept, kept};
+    if (bend > GXM_GOURAUD_BEND_MOST) *made = (BentMesh){out, fan, kept, indices};
 }
 
-/* The triangles of a mesh whose colour in perspective parts from the GS's by more than GXM_GOURAUD_BEND_MOST levels, in clip space and cut at
- * the near plane; none for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
+/* The triangles of a mesh whose colour in perspective parts from the GS's by more than GXM_GOURAUD_BEND_MOST levels, in clip space and cut
+ * where the original cuts it; none for a mesh to be drawn as it is. Only a rigid, unfogged one that writes no depth, blended by its
  * colour: another pass must not meet its depth again, as the CPU's may differ from the mesh program's in the last bit. The bucket's range of
  * colour, its box and then its triangles' depths (gxm_gouraud_may_bend) settle nearly every mesh that does not bend before a vertex is
  * lit. */
@@ -3558,7 +3571,7 @@ static ImVertex ray_corner(const GxmRayShape *shape, const float place[3][4], co
  * by gpu-model.py. Only an unlit, unfogged, unculled, rigid mesh with no test and no depth write, its UV as recorded and its alpha read by no
  * later draw, all of it quads gxm_ray_quad takes, those that show with no side in common, each with a shape worth its corners; any other stays whole. The rays
  * move every frame, so their vertices are made anew, seen through the camera here, for the Im program. The rays of a `bent` mesh (bent_corners)
- * are cut along their diagonal too, for the GS's colour at each corner; one with a ray across the near plane stays whole. */
+ * are cut along their diagonal too, for the GS's colour at each corner; one with a ray the original cuts stays whole. */
 static void cut_rays(Draw *d, int bent)
 {
     static const float asRecorded[6] = {1, 0, 0, 1, 0, 0};
@@ -3608,14 +3621,19 @@ static void cut_rays(Draw *d, int bent)
 
     float clip[4][4];
     geometry_to_clip(d, clip);
-    for (unsigned n = 0; bent && n < rays; n++) {
-        float ahead[3]; /* of the near plane; the fourth corner's is the second's and third's less the first's */
-        for (int k = 0; k < 3; k++) {
-            const float *p = position[ray[n].corner[k]];
-            ahead[k] = clip[2][3] + clip[3][3];
-            for (int i = 0; i < 3; i++) ahead[k] += (clip[2][i] + clip[3][i]) * p[i];
+    const unsigned planes = bent ? p4_view_cut(d->sphere, d->u) : 0u;
+    for (int plane = 0; planes >> plane != 0; plane++) {
+        if ((planes >> plane & 1u) == 0) continue;
+        float by[4];
+        p4_view_plane(clip[0], &kP4ViewPlane[plane], kP4ViewPlane[plane].reach, by);
+        for (unsigned n = 0; n < rays; n++) {
+            float within[3]; /* the fourth corner's is the second's and third's less the first's */
+            for (int k = 0; k < 3; k++) {
+                const float *p = position[ray[n].corner[k]];
+                within[k] = by[0] * p[0] + by[1] * p[1] + by[2] * p[2] + by[3];
+            }
+            if (!(within[0] > 0.0f && within[1] > 0.0f && within[2] > 0.0f && within[1] + within[2] > within[0])) return;
         }
-        if (!(ahead[0] > 0.0f && ahead[1] > 0.0f && ahead[2] > 0.0f && ahead[1] + ahead[2] > ahead[0])) return;
     }
     if (bent) vertexCount = indexCount / 3u * GXM_GOURAUD_RAY_CORNERS;
     ImVertex *vertex = frame_alloc(vertexCount * sizeof *vertex), *const first = vertex;

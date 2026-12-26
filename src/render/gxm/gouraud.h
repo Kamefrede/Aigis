@@ -1,8 +1,7 @@
 /* The GS interpolates a vertex colour straight across the screen, and only the texture coordinates (STQ) in perspective; the SGX interpolates
  * both in perspective. Over a triangle that runs away from the eye the two part: the school gate's sun beams, whose near end has alpha 0 and
  * whose far end is up to forty times as deep, showed their texture's rainbow over half the screen. A mesh whose colour parts by more than
- * GXM_GOURAUD_BEND_MOST levels is therefore projected on the CPU: cut at the near plane as the front half cuts it (p4gl_atomic.c
- * clip_near_prepare), then, with no texture, divided by w, so that everything goes straight. With one it stays in perspective, for the
+ * GXM_GOURAUD_BEND_MOST levels is therefore projected on the CPU: cut where the original cuts it (p4viewcut.h), then, with no texture, divided by w, so that everything goes straight. With one it stays in perspective, for the
  * texture unit to take its coordinates as the SGX interpolates them, and its colour goes straight as (colour * w) / w, both in perspective. */
 #ifndef P3_GXM_GOURAUD_H
 #define P3_GXM_GOURAUD_H
@@ -11,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include "im2d.h"
+#include "../p4viewcut.h"
 
 /* The most levels of 255 a mesh's colour may part from the GS's and still be drawn in perspective. A beam parts by 44 to 105. The wide soft
  * lights under this (a floor's glow, 9) change by no more than their own shading and would each cost the CPU their vertices. */
@@ -18,8 +18,8 @@
 
 /* The most triangles of a mesh drawn so: the beams have 20 to 36, the full moon's shade 119. */
 #define GXM_GOURAUD_TRIANGLES 128
-/* What a triangle becomes at most: cut at the near plane, two. */
-#define GXM_GOURAUD_CORNERS 6
+/* The corners a triangle has at most once cut at the six planes, one more each. */
+#define GXM_GOURAUD_CORNERS 9
 
 /* The largest distance, as a share of the colour's range, between a colour gone straight across the screen and one in perspective, along a
  * side whose ends are `near` and `far` deep. */
@@ -58,7 +58,7 @@ static inline int gxm_gouraud_side_bends(const uint8_t *const colour[3], const f
 }
 
 /* 0 when no triangle can part by more than GXM_GOURAUD_BEND_MOST levels, seen from its corners' depths alone: a colour parts by at most the
- * triangle's range times gxm_gouraud_share of its nearest and farthest corners, and what the near plane leaves of it lies between them.
+ * triangle's range times gxm_gouraud_share of its nearest and farthest corners, and what a cut leaves of it lies between them.
  * `depth` is the clip matrix's w row over a position, `front` its z row and w row together, `range` the most a channel spans over a triangle,
  * 0 to 1; prelit, whose colours part by at most `reach`, tells each side's of a triangle not cut. Else the first triangle that may, from 1:
  * one not wholly in front of the eye does. */
@@ -101,38 +101,59 @@ static inline float gxm_gouraud_bend(const GxmImVertex *a, const GxmImVertex *b,
     return most;
 }
 
-/* A clip-space triangle's part in front of the near plane (z = -w) as triangles; returns its corners, 0, 3 or 6. A cut side is always walked
- * from its end in front, so two triangles that share it are cut at the same point. */
-static inline int gxm_gouraud_near(const GxmImVertex *a, const GxmImVertex *b, const GxmImVertex *c, GxmImVertex out[GXM_GOURAUD_CORNERS])
+/* How far a corner is within a plane of p4viewcut.h, in clip space. */
+static inline float gxm_gouraud_within(const GxmImVertex *v, int plane)
 {
-    if (a->pos[2] + a->pos[3] >= 0.0f && b->pos[2] + b->pos[3] >= 0.0f && c->pos[2] + c->pos[3] >= 0.0f) {
-        out[0] = *a, out[1] = *b, out[2] = *c;
-        return 3;
-    }
-    const GxmImVertex *corner[4] = {a, b, c, a};
-    GxmImVertex kept[4];
-    int count = 0;
-    for (int k = 0; k < 3; k++) {
-        const GxmImVertex *p = corner[k], *q = corner[k + 1];
-        const float here = p->pos[2] + p->pos[3], there = q->pos[2] + q->pos[3];
-        if (here >= 0.0f) kept[count++] = *p;
-        if ((here >= 0.0f) == (there >= 0.0f)) continue;
-        const GxmImVertex *front = here >= 0.0f ? p : q, *behind = here >= 0.0f ? q : p;
-        const float inside = here >= 0.0f ? here : there, outside = here >= 0.0f ? there : here, t = inside / (inside - outside);
-        GxmImVertex *cut = &kept[count++];
-        for (int i = 0; i < 4; i++) {
-            cut->pos[i] = front->pos[i] + t * (behind->pos[i] - front->pos[i]);
-            cut->col[i] = front->col[i] + t * (behind->col[i] - front->col[i]);
+    const P4ViewPlane *p = &kP4ViewPlane[plane];
+    return p->reach * v->pos[3] + p->side * v->pos[p->axis];
+}
+
+/* The planes of `planes` a corner is outside of. */
+static inline unsigned gxm_gouraud_outside(const GxmImVertex *v, unsigned planes)
+{
+    unsigned outside = 0;
+    for (int k = 0; k < P4_VIEW_PLANES; k++)
+        if ((planes >> k & 1u) != 0 && !(gxm_gouraud_within(v, k) >= 0.0f)) outside |= 1u << k;
+    return outside;
+}
+
+/* The corners a triangle cut at the planes `crossed` has at most. */
+static inline int gxm_gouraud_most(unsigned crossed) { return 3 + __builtin_popcount(crossed); }
+
+/* What the planes `crossed` leave of a clip-space triangle, as a polygon that is a fan from its first corner; returns its corners, 0 or 3 to
+ * gxm_gouraud_most. A cut side is always walked from its end within, so two triangles that share it are cut at the same point. */
+static inline int gxm_gouraud_cut(const GxmImVertex *a, const GxmImVertex *b, const GxmImVertex *c, unsigned crossed, GxmImVertex *out)
+{
+    const int most = gxm_gouraud_most(crossed);
+    GxmImVertex polygon[2][GXM_GOURAUD_CORNERS] = {{*a, *b, *c}};
+    int now = 0, count = 3;
+    for (int plane = 0; plane < P4_VIEW_PLANES && count != 0; plane++) {
+        if ((crossed >> plane & 1u) == 0) continue;
+        const GxmImVertex *from = polygon[now];
+        GxmImVertex *kept = polygon[now ^= 1];
+        int left = 0;
+        float here = gxm_gouraud_within(&from[0], plane);
+        for (int k = 0; k < count && left < most; k++) { /* rounding must not leave it a corner more than it can have */
+            const GxmImVertex *p = &from[k], *q = &from[k + 1 == count ? 0 : k + 1];
+            const float there = gxm_gouraud_within(q, plane), last = here;
+            here = there;
+            if (last >= 0.0f) kept[left++] = *p;
+            if ((last >= 0.0f) == (there >= 0.0f) || left == most) continue;
+            const GxmImVertex *in = last >= 0.0f ? p : q, *beyond = last >= 0.0f ? q : p;
+            const float inside = last >= 0.0f ? last : there, outside = last >= 0.0f ? there : last, t = inside / (inside - outside);
+            GxmImVertex *cut = &kept[left++];
+            for (int i = 0; i < 4; i++) {
+                cut->pos[i] = in->pos[i] + t * (beyond->pos[i] - in->pos[i]);
+                cut->col[i] = in->col[i] + t * (beyond->col[i] - in->col[i]);
+            }
+            for (int i = 0; i < 2; i++) cut->uv[i] = in->uv[i] + t * (beyond->uv[i] - in->uv[i]);
+            if (plane == P4_VIEW_NEAR) cut->pos[2] = -cut->pos[3];
+            cut->fog = in->fog;
         }
-        for (int i = 0; i < 2; i++) cut->uv[i] = front->uv[i] + t * (behind->uv[i] - front->uv[i]);
-        cut->pos[2] = -cut->pos[3];
-        cut->fog = front->fog;
+        count = left < 3 ? 0 : left;
     }
-    if (count < 3) return 0;
-    for (int k = 0; k < 3; k++) out[k] = kept[k];
-    if (count == 3) return 3;
-    out[3] = kept[0], out[4] = kept[2], out[5] = kept[3];
-    return 6;
+    for (int k = 0; k < count; k++) out[k] = polygon[now][k];
+    return count;
 }
 
 #ifdef __ARM_NEON
@@ -152,7 +173,7 @@ static inline float32x4_t gxm_gouraud_bytes(uint8x8_t bytes)
     return vaddq_f32(vmulq_n_f32(whole, 0x1.01p-8f), vmulq_n_f32(whole, 0x1.010102p-24f));
 }
 
-/* The vertices `which` in clip space, into out; returns 1 when all are in front of the near plane (z = -w), what gxm_gouraud_near keeps whole. */
+/* The vertices `which` in clip space, into out; returns 1 when all are in front of the near plane (z = -w). */
 static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *which, uint32_t count, GxmImVertex *out)
 {
     const float *u = m->u, *b = m->bones;

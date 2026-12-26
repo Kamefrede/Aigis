@@ -59,7 +59,8 @@ typedef struct {
     uint32_t fogColor;
     uint32_t materialColour; /* RwRGBA multiplying texel and vertex colour (mesh: RpMaterial colour; Im3D: the draw's; else ffffffff) */
     uint32_t alphaFix;  /* GS ALPHA FIX: bits 32-39 of the PTank's own ALPHA, else bits 24-31 of the RpSky ALPHA_1 word */
-    uint32_t reserved[5];
+    float sphere[4];    /* mesh: the atomic's world bounding sphere, centre and radius (p4viewcut.h); radius 0: a world sector, a skinned mesh or an older capture */
+    uint32_t reserved;
 } P4PktState;
 
 typedef struct { uint32_t renderStates[24]; uint32_t alpha1, test1, frameMask; } P4PktFrameBegin;
