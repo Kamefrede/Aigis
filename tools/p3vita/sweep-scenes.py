@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Take the same pictures of every event scene and area on the PS2 original (PCSX2) and on the port (Vita3K), unattended.
+"""Take the same pictures of every event scene, area and movie on the PS2 original (PCSX2) and on the port (Vita3K), unattended.
 
-    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py --kind event --kind area > units.tsv
+    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py --kind event --kind area --kind movie > units.tsv
     P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-scenes.py units.tsv OUT --first --original 3 --port 2 \\
         --vpk GAME.vpk --pcsx2 PCSX2_ROOT --card SAVE --answer-card ANSWER_SAVE
 
@@ -10,7 +10,8 @@
     OUT/not-pictured.tsv         the units left out by a rule, each with its reason
 
 MOMENT is f0120 for frame 120 of an event. In an area it is stand (where the hero arrives), left and right (the camera turned with L1 and R2), or
-busy (a scene of the area's own plays first). N counts neighbouring pictures: light, water and people move.
+busy (a scene of the area's own plays first). N counts neighbouring pictures: light, water and people move. In a movie it is p10_f0078: frame 78 by the
+player's own count, at 10 % of its length. The status of a movie says which frame each picture shows, and what was played from the first frame to the last.
 
 A run of an emulator plays a batch of units. When a unit fails, it is recorded and the next run starts after it. A failure in the middle of a batch
 is tried once more at the head of its own run, as an earlier unit can be the cause. A unit with a status is not played again: delete the status, or
@@ -89,6 +90,8 @@ def left_out(row):
         return "nothing leads to block 0, and the step `area` does not take it"
     if row["kind"] == "area" and room(row)[0] in GENERATED_MAJORS and room(row)[1] == 0:
         return "a generated floor: entered alone it has no rooms and stays black, so it needs a route through the dungeon"
+    if row["kind"] == "movie" and row["reach"] == "-":
+        return "no number of the movie table plays this file"
     if row["differs"].startswith("after the story flag"):
         return "its light needs a story flag, which no step can set"
     return None
@@ -172,6 +175,21 @@ def area_steps(row, major, minor):
             "label %s_left" % unit, "log unit %s failed the area sent the hero to another one" % unit, "goto %s_next" % unit], 180
 
 
+def movie_frames(length):
+    return {percent: length * percent // 100 for percent in (10, 30, 50, 70, 90)}
+
+
+def movie_steps(row):
+    unit, length = row["id"], int(re.search(r"(\d+) frames", row["note"])[1])
+    limit = 1000 + 2 * length
+    steps = ["movie %s timeout=%d else=%s_dead" % (row["reach"], START_FLIPS, unit)]
+    for percent, frame in movie_frames(length).items():
+        steps += ["wait movie_frame=%d or movie_over stable=1 timeout=%d else=%s_dead" % (frame - 1, limit, unit),   # the picture shows the next frame
+                  "assert movie_frame=%d else=%s_done" % (frame - 1, unit), "shot %s.p%d_f%04d-0" % (unit, percent, frame)]
+    steps.append("wait movie_over timeout=%d else=%s_dead" % (limit, unit))
+    return steps, 240 + length // 5
+
+
 def check_steps(name):
     return ["area %s timeout=%d else=%s_lost" % (CHECK_AREA, START_FLIPS, name), "wait control timeout=600 else=%s_lost" % name, "sleep 40",
             "shot check.%s" % name, "sleep 6", "log unit %s checked" % name, "goto %s_next" % name, "label %s_lost" % name, "exit 5", "label %s_next" % name]
@@ -182,6 +200,8 @@ def make_unit(row):
     answer = row["differs"].startswith("Answer") or place is not None and place[0] in ANSWER_MAJORS
     if row["kind"] == "area":
         steps, seconds = area_steps(row, *place)
+    elif row["kind"] == "movie":
+        steps, seconds = movie_steps(row)
     elif place is None:
         steps, seconds = older_event_steps(row)
     else:
@@ -189,7 +209,7 @@ def make_unit(row):
     steps = ["log unit %s begins" % unit, RANDOM, *steps,
              "label %s_done" % unit, "log unit %s done" % unit, "goto %s_check" % unit,
              "label %s_dead" % unit, "sleep 4", "shot %s.failed-0" % unit, "sleep 6", "log unit %s failed" % unit, "exit 5",
-             "label %s_check" % unit, *(check_steps(unit) if row["kind"] == "event" else ["label %s_next" % unit])]
+             "label %s_check" % unit, *(check_steps(unit) if row["kind"] in ("event", "movie") else ["label %s_next" % unit])]
     return Unit(unit, row["kind"], "answer" if answer else "journey", steps, seconds)
 
 
@@ -340,6 +360,7 @@ class Side:
 
 
 UNIT_LINE = re.compile(r"\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed|checked)(.*)")
+MOVIE_LINE = re.compile(r"\[input_script\] log: flip=\d+ (?:picture \S+\.(\w+)-\d+ shows movie (frame \d+)|movie \d+ over: (.*))")
 ELSE_LINE = re.compile(r"\[input_script\] line \d+ (.*) -> else \S+: (.*)")
 
 
@@ -351,6 +372,7 @@ class Run:
         self.units = collections.OrderedDict((u.id, u) for u in units)
         self.head = units[0].id
         self.current, self.reason, self.last_line = None, "", ""
+        self.movie = []
         self.changed, self.flip, self.read = time.time(), 0, 0
         self.spoiled = False
 
@@ -402,11 +424,14 @@ class Run:
                 self.last_line = line.strip()[:200]
             if found := ELSE_LINE.search(line):
                 self.reason = "%s (%s)" % (found[1], found[2])
+            if found := MOVIE_LINE.search(line):
+                self.movie.append(found[3] or "%s shows %s" % (found[1], found[2]))
             if not (found := UNIT_LINE.search(line)):
                 continue
             flip, unit, what, text = int(found[1]), found[2], found[3], found[4].strip()
             if what == "begins":
                 self.current, self.changed, self.flip, self.reason = unit, time.time(), flip, ""
+                self.movie = []
             elif what == "checked":
                 self.changed = time.time()
                 if self.looks_spoiled(unit):
@@ -414,7 +439,7 @@ class Run:
                     self.spoiled = True
                     return
             elif unit == self.current:
-                self.close(what, flip, text or self.reason if what == "failed" else "")
+                self.close(what, flip, text or self.reason if what == "failed" else "; ".join(self.movie))
 
     def overdue(self):
         spent = time.time() - self.changed
@@ -470,7 +495,7 @@ def options():
     part.add_argument("--first", action="store_true", help="one unit of each group")
     part.add_argument("--rest", action="store_true", help="all the others")
     part.add_argument("--only", help="these units, with commas, in this order")
-    p.add_argument("--kind", choices=("event", "area"))
+    p.add_argument("--kind", choices=("event", "area", "movie"))
     p.add_argument("--original", type=int, default=0, metavar="N", help="PCSX2 runs at once")
     p.add_argument("--port", type=int, default=0, metavar="N", help="Vita3K runs at once")
     p.add_argument("--batch", type=int, default=20, help="units in one run (%(default)s)")
@@ -497,7 +522,7 @@ def options():
 
 def choose(rows, a):
     """(the rows to play, [(id, reason)] of those left out)"""
-    rows = [r for r in rows if r["kind"] in ((a.kind,) if a.kind else ("event", "area"))]
+    rows = [r for r in rows if r["kind"] in ((a.kind,) if a.kind else ("event", "area", "movie"))]
     out = [(r["id"], left_out(r)) for r in rows if left_out(r)]
     rows = [r for r in rows if not left_out(r)]
     if a.only:

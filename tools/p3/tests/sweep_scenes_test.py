@@ -55,6 +55,28 @@ def test_moments():
         check((len(frames) <= 8, frames[-1] < length), (True, True), "frames of an event of %d" % length)
 
 
+def movie(unit, number, frames):
+    return row("movie", unit, number, "0:08.7", note="SFD/%s.SFD; 1 bytes; %d frames; from the title" % (unit.upper(), frames))
+
+
+def test_movies():
+    """Each picture is asked for one frame ahead, and the status keeps the frame that it shows."""
+    check(bool(ss.left_out(movie("sound/p3ct003", "-", 749))), True, "a movie without a number is left out")
+    unit = ss.make_unit(movie("p3ct002_00", "28", 260))
+    asked = unit.steps.index("shot p3ct002_00.p10_f0026-0")
+    check(unit.steps[asked - 2].startswith("wait movie_frame=25 "), True, "a picture is asked for one frame ahead")
+    line = "[input_script] log: flip=%d %s\n"
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        side = ss.Side("original", [unit], types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
+        subprocess.run(["magick", "-size", "8x8", "xc:gray", folder / "shot_p3ct002_00.p10_f0026-0.png"], check=True)
+        game = FakeGame(folder, [line % (1, "unit p3ct002_00 begins") + line % (40, "picture p3ct002_00.p10_f0026-0 shows movie frame 26")
+                                 + line % (300, "movie 28 over: frames 0 to 259") + line % (301, "unit p3ct002_00 done")])
+        ss.Run(side, game, side.take(), threading.Event()).play()
+        status = (folder / "out/p3ct002_00/original/status").read_text().rstrip("\n").split("\t")
+        check((status[0], status[4]), ("done", "p10_f0026 shows frame 26; frames 0 to 259"), "status of a movie")
+
+
 def test_routes():
     """The route parses in flatten.py, and a run holds no more `rng` lines than the script player keeps."""
     units = [ss.make_unit(r) for r in [event("E501_020", note="from link 1 rank"), area("F008_001")] * (ss.MOST_UNITS_A_RUN // 2)]
@@ -121,7 +143,7 @@ def test_spoiled_run():
         check([u.id for u in side.take()], ["E001_002"], "the unit after a spoiled picture waits for a new run")
 
 
-for test in (test_choice, test_moments, test_routes, test_run, test_spoiled_run):
+for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_spoiled_run):
     test()
 print("sweep_scenes_test: %s" % ("FAILED" if FAILS else "ok"))
 sys.exit(bool(FAILS))
