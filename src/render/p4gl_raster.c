@@ -1058,40 +1058,6 @@ void p4gl_frame_rasters_present(void)
     }
 }
 
-
-
-/* RpSkyTextureSetMipmapK (retail 0x004D8320): the texture's raster (texture +0) gets TEX1.K = trunc(16 * k) clamped to
- * -2048..2047 in the sky raster record's halfword at +0x14 (low 12 bits, the top four kept). The port keeps no GS
- * texture state: the value is stored in the raster's slot, where the sampler can read it. Returns the texture, or 0 for
- * a texture without a raster. */
-void *RpSkyTextureSetMipmapK(void *texture, float k)
-{
-    P4RwRaster *raster;
-    uint32_t rasterAddr;
-    P4RwSlot *slot;
-    int32_t v;
-
-    if (texture == NULL) {
-        return NULL;
-    }
-    memcpy(&rasterAddr, texture, sizeof rasterAddr);
-    raster = (P4RwRaster *)P4_G2H(rasterAddr);
-    if (raster == NULL) {
-        return NULL;
-    }
-    v = (int32_t)(16.0f * k);
-    v = v < -2048 ? -2048 : v > 2047 ? 2047 : v;
-    slot = p4rw_slot_find(raster);
-    if (slot != NULL) {
-        if (slot->mipK != (int16_t)v) {
-            p4gl_im2d_flush();
-        }
-        slot->mipK = (int16_t)v;
-    }
-    return texture;
-}
-
-
 void p4gl_raster_context_lost(void)
 {
     for (unsigned i = 0; i < P4RW_RASTER_SLOTS; i++) {

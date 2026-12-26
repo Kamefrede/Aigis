@@ -239,4 +239,3 @@ func 0046bd00
 func 004ac120 ret=i args=pp  # (Rt2d image collect: f12 is only passed through to callees, the float written last is scratch)
 func 004ab8c0
 func 00490050
-func 004d8320

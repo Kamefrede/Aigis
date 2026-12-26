@@ -309,9 +309,26 @@ uint32_t p4rw_raster_guest_of(const void *texture)
     return raster != NULL ? P4_H2G(raster) : 0u;
 }
 
+/* Retail 004d8320 (RpSkyTextureSetMipmapK): TEX1.K of the texture's raster, in 1/16. The game calls it when it loads a room that is a world, with a K
+ * from the texel density of the room's triangles (func_004bcbf0). Returns the texture, or NULL for one without a raster. */
+void *func_004d8320(void *texture, float k)
+{
+    const uint32_t raster = p4rw_raster_guest_of(texture);
+
+    if (raster == 0u) {
+        return NULL;
+    }
+    P4RwSlot *slot = p4rw_slot_find((const P4RwRaster *)P4_G2H(raster));
+    const int32_t sixteenths = (int32_t)(16.0f * k);
+    if (slot != NULL) {
+        slot->mipK = (int16_t)(sixteenths < -2048 ? -2048 : sixteenths > 2047 ? 2047 : sixteenths);
+    }
+    return texture;
+}
+
 /* The raster a mesh samples. The GS takes the mip level from the depth alone, log2(depth) + K, not from the size on the screen. The disc's textures all
  * have K = -4 and at most 5 levels past the first: at a near plane of 100 the level is already 2.6, and it is past 5 from a depth of 512 on. So a mesh gets
- * the last level, unless the near plane's level is closer to the first. */
+ * the last level, unless the near plane's level is closer to the first. It is in a room that is a world: there the game sets K to -11 and less. */
 uint32_t p4rw_mesh_raster(const void *texture)
 {
     const uint32_t raster = p4rw_raster_guest_of(texture);

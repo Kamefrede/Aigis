@@ -44,8 +44,21 @@ static void check(const char *what, uint32_t filter, int projection, float nearP
     }
 }
 
+/* A room that is a world: the file's K is -4, then the game sets the room's own (values of the original's memory). */
+static void check_room(const char *what, float k, int levels, const uint32_t *want)
+{
+    check(what, 6, P4_CAMERA_PERSPECTIVE, 100.0f, -4.0f, levels, last);
+    if (func_004d8320(texture, k) != texture || p4rw_mesh_raster(texture) != P4_H2G(want)) {
+        fprintf(stderr, "mesh_level_test: FAIL %s, K %g\n", what, k);
+        fails++;
+    }
+}
+
 int main(void)
 {
+    check_room("4 levels in the arena f232_006", -58.0f, 4, first);
+    check_room("5 levels in the arena f236_001", -11.5625f, 5, first);
+    check_room("a room that keeps K", -4.0f, 5, last);
     check("the classroom's windows", 6, P4_CAMERA_PERSPECTIVE, 100.0f, -4.0f, 3, last);
     check("the most levels", 6, P4_CAMERA_PERSPECTIVE, 100.0f, -4.0f, 5, last);
     check("no levels", 6, P4_CAMERA_PERSPECTIVE, 100.0f, -4.0f, 0, first);
@@ -57,6 +70,6 @@ int main(void)
         fprintf(stderr, "mesh_level_test: FAIL no texture\n");
         fails++;
     }
-    printf("mesh_level_test: 8 cases, %d failed\n", fails);
+    printf("mesh_level_test: 11 cases, %d failed\n", fails);
     return fails != 0;
 }
