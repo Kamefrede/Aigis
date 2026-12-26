@@ -31,8 +31,9 @@
  * atomic's frame has no part in it: Shuffle Time's light spots (platFlags 0) move the frame to the
  * centre their positions already include. The sprite program (0x005ca730) adds and subtracts
  * size * raster size * recipViewWindow / 4 around the projected centre, before the division by w.
- * A tank with a matrix per particle (the field rain, data flags colour | matrix) is placed by the
- * matrix: its row 3 is the centre unless a position cluster overrides it.
+ * A tank with a matrix per particle (data flag 0x8) is placed by the matrix: its row 3 is the centre
+ * unless a position cluster overrides it. Persona 3 FES never makes one: its two creation sites
+ * (0x0024971c, 0x00323550) ask for positions, so nothing on this disc reaches the matrix path below.
  * Billboards: a quad of width and height `size` centred on the position in the camera plane,
  * rotated by the 2D rotation; the corners are top-left, top-right, bottom-right, bottom-left of
  * the picture on the screen. The camera's +x is the screen's left (p4gl_camera_projection), so
@@ -43,8 +44,7 @@
  * Distress drops (64x64 tex 03360, the game's particle angles all positive) the texture's +u axis
  * runs (cos angle, +sin angle) in screen (right, down) pixels, so the -sin terms go to camera -y
  * (the screen's down); the old +sin terms turned every particle counter-clockwise (the upside-down
- * distress drops). The field rain and other matrix quads keep their matrices; only billboards use
- * this rotation.
+ * distress drops). Matrix quads keep their matrices; only billboards use this rotation.
  * A matrix supplies the quad's full right and up dimensions (the size cluster is dead then).
  * rpPTANKDFLAGUSECENTER (cCenter) is not applied; no tank on this disc sets it. The clone pipeline
  * is not drawn. Colour is material colour x texel x particle colour, where the particle colour is
@@ -382,7 +382,7 @@ int p4gl_ptank_draw(void *atomic)
         to_camera(m, f32_at(pos, 0), f32_at(pos, 4), f32_at(pos, 8), centerCam);
         if (mat != NULL) {
             /* The matrix, like cSize, contains full dimensions. Retail's matrix generator
-             * expands +/- half of each row; using the full row quadruples a rain quad's area. */
+             * expands +/- half of each row; using the full row quadruples a quad's area. */
             const float right[3] = {0.5f * f32_at(mat, 0), 0.5f * f32_at(mat, 4), 0.5f * f32_at(mat, 8)};
             const float up[3] = {0.5f * f32_at(mat, 16), 0.5f * f32_at(mat, 20), 0.5f * f32_at(mat, 24)};
 
