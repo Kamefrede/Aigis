@@ -18,7 +18,7 @@
  * func_004aa410 stored at 0x0095ee74, in the middle of the camera's view window. That extent is
  * the whole view window (twice RwCamera.viewWindow), so screen x = x and screen y = 448 - y,
  * except where the 16:9 layout changes it (config/widescreen_sites.tsv, 004aa444 and 004aa460):
- * the canvas is then scaled about the middle of the screen.
+ * the canvas is then scaled about the middle of the screen. A band across the whole canvas still reaches both edges (rt2d_band.h).
  *
  * Brush layout, set by func_004a5470 (decomp/src/rw/rwext.c), its corners named in Rt2d's
  * y-up space and interpolated over the bounds of the untransformed path:
@@ -32,6 +32,7 @@
 
 #include "p4gl.h"
 #include "p4pc/gmem.h"
+#include "rt2d_band.h"
 
 #define P4_RT2D_BRUSH 0x0095ef88u /* current Rt2d brush */
 #define P4_RT2D_FRONT 0x0095ef98u /* first node of the path: the front chain of the strip */
@@ -57,9 +58,9 @@ typedef struct Rt2dBrush {
     float uv3[2], uv2[2], uv0[2], uv1[2];
 } Rt2dBrush;
 
-/* One strip vertex: the path node at `node`, coloured and textured by its place in the path's bounds, moved by the CTM and put on the screen. */
+/* One strip vertex: the path node at `node`, coloured and textured by its place in the path's bounds, moved by the CTM. x is still the canvas's. */
 static void rt2d_vertex(P4Sky2Vertex *v, uint32_t node, const Rt2dBrush *b, const float bounds[4], const float ctm[6],
-                        const float scale[2])
+                        float scaleY)
 {
     const float x = P4_GF32(node + 4u);
     const float y = P4_GF32(node + 8u);
@@ -72,8 +73,8 @@ static void rt2d_vertex(P4Sky2Vertex *v, uint32_t node, const Rt2dBrush *b, cons
     int i;
 
     memset(v, 0, sizeof *v);
-    v->x = 320.0f + (tx - 320.0f) * scale[0];
-    v->y = 224.0f - (ty - 224.0f) * scale[1];
+    v->x = tx;
+    v->y = 224.0f - (ty - 224.0f) * scaleY;
     v->z = 65535.0f - 100.0f; /* RwIm2DGetNearScreenZ() - 100, as H_Fade_Anim's fill quad uses */
     v->recipZ = 1.0f;
     for (i = 0; i < 4; i++) {
@@ -154,7 +155,12 @@ int p4gl_rt2d_fill_draw(void)
             const uint32_t k = first + i;
             const uint32_t node = (k & 1u) == 0u ? front + (k / 2u) * P4_RT2D_NODE : back - (k / 2u) * P4_RT2D_NODE;
 
-            rt2d_vertex(&v[i], node, &b, bounds, ctm, scale);
+            rt2d_vertex(&v[i], node, &b, bounds, ctm, scale[1]);
+        }
+        if (count != 4u || !rt2d_band(v, scale[0])) {
+            for (i = 0; i < n; i++) {
+                v[i].x = 320.0f + (v[i].x - 320.0f) * scale[0];
+            }
         }
         func_004edba0(4, (uint8_t *)v, (int32_t)n); /* rwPRIMTYPETRISTRIP */
     }
