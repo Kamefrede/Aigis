@@ -26,12 +26,13 @@
  *   +0x68 cCenter  +0x70 cSize  +0x78 cRotate  +0x7c cColor  +0x80 cVtxColor[4]  +0x90 cUV[4]
  *   +0xb0 cMatrix
  *
- * Generators: the 3D sprite generator (platFlags 2) places each particle by its position, which is
- * object space. The 2D generator (platFlags 0) with only a position places it in screen space under
- * a half-scale VU1 projection, which putting through the camera draws wrongly (sky2hook skips it
- * too); such tanks are skipped with one log line. A tank with a matrix per particle (the field rain,
- * data flags colour | matrix, built by the 2D generator) is placed by the matrix whichever generator
- * made it, so it is drawn: the matrix's row 3 is the centre unless a position cluster overrides it.
+ * Placement: positions are world space, whichever generator platFlags names. Each of the retail draw
+ * paths (0x00478cc0, 0x0047a050, 0x0047a710) gives VU1 the camera's view matrix alone, so the
+ * atomic's frame has no part in it: Shuffle Time's light spots (platFlags 0) move the frame to the
+ * centre their positions already include. The sprite program (0x005ca730) adds and subtracts
+ * size * raster size * recipViewWindow / 4 around the projected centre, before the division by w.
+ * A tank with a matrix per particle (the field rain, data flags colour | matrix) is placed by the
+ * matrix: its row 3 is the centre unless a position cluster overrides it.
  * Billboards: a quad of width and height `size` centred on the position in the camera plane,
  * rotated by the 2D rotation; the corners are top-left, top-right, bottom-right, bottom-left of
  * the picture on the screen. The camera's +x is the screen's left (p4gl_camera_projection), so
@@ -65,9 +66,7 @@ extern void p4_sincosf(float angle, float *sine, float *cosine);
 /* RpPTank plugin offset in RpAtomic (retail gp-global, config/symbol_data_addrs.txt). */
 #define iGpffffba80 P4_GPDATA(int32_t, 0xba80)
 
-#define P4_ATOMIC_PARENT 4          /* RwObject.parent: the RwFrame */
 #define P4_ATOMIC_GEOMETRY 24       /* RpAtomic.geometry */
-#define P4_FRAME_LTM 80             /* RwFrame.ltm (RwMatrix) */
 #define P4_GEOM_MATERIALS 32        /* RpGeometry.matList.materials */
 #define P4_MATERIAL_TEXTURE 0       /* RpMaterial.texture */
 #define P4_MATERIAL_COLOR 4         /* RpMaterial.color (RwRGBA) */
@@ -75,9 +74,7 @@ extern void p4_sincosf(float angle, float *sine, float *cosine);
 
 #define PT_MAXCOUNT 0x00
 #define PT_ACTCOUNT 0x04
-#define PT_PLATFLAGS 0x44
 #define PT_PUBLIC 0x50
-#define PT_PLAT_SPR3DGEN 2u
 
 #define PD_CLUSTER 0x04
 #define PD_USERDATA 0x4c
@@ -127,7 +124,6 @@ static P4ClipVertex *sVerts;
 static uint32_t *sIndices;
 static uint32_t sCapacity;   /* particles the buffers hold */
 static uint32_t sIndexed[2]; /* particles sIndices is written for, as sprites or (1) as matrix quads: one of the two is 0 */
-static uint32_t sWarnedPlat = 0xffffffffu;
 
 /* A pointer field of a retail struct is a 4-byte guest address (read through memcpy: the offsets are not all aligned). */
 static const void *ptr_at(const void *base, size_t off)
@@ -224,7 +220,7 @@ static int ensure_capacity(uint32_t particles)
     return 1;
 }
 
-/* Camera-space point of object-space (x, y, z) under m (object to camera). */
+/* Camera-space point of world-space (x, y, z) under m (world to camera). */
 static void to_camera(float m[4][4], float x, float y, float z, float out[3])
 {
     int r;
@@ -234,7 +230,7 @@ static void to_camera(float m[4][4], float x, float y, float z, float out[3])
     }
 }
 
-/* Camera-space direction of the object-space vector (x, y, z): the rotation part of m. */
+/* Camera-space direction of the world-space vector (x, y, z): the rotation part of m. */
 static void dir_to_camera(float m[4][4], const float v[3], float out[3])
 {
     int r;
@@ -279,13 +275,11 @@ int p4gl_ptank_draw(void *atomic)
     const uint8_t *pd;
     const uint8_t *userData;
     const void *camera;
-    const void *frame;
     const void *geometry;
     const void *materials;
     const void *material = NULL;
     P4ClipDrawParams params;
     uint32_t flags;
-    uint32_t platFlags;
     int32_t count;
     int32_t i;
     int k;
@@ -317,7 +311,6 @@ int p4gl_ptank_draw(void *atomic)
     if (p4pkt_rec_traced()) {
         fprintf(stderr, "p4pkt: ptank draw on the captured flip, %d particles (recorded as Im3D)\n", (int)count); /* the replay's PTank gap check */
     }
-    platFlags = (uint32_t)i32_at(record, PT_PLATFLAGS);
     camera = p4gl_camera_current();
     if (camera == NULL) {
         fprintf(stderr, "p4gl_ptank: PTank drawn outside a camera update\n");
@@ -335,25 +328,11 @@ int p4gl_ptank_draw(void *atomic)
     uv2 = cluster_at(pd, flags, CL_UV2);
     uv4 = cluster_at(pd, flags, CL_UV4);
     cnsVtxColor = (flags & DF_CNSVTXCOLOR) != 0u;
-    /* The 2D sprite generator (platFlags 0) places a particle in screen space under a half-scale VU1
-     * projection when it has only a position; sky2hook skips those, and so does this. A tank with a
-     * matrix per particle (the field rain, dataFlags 0xA) carries its world placement in the matrix
-     * whichever generator built it, so it is drawn. */
-    if (platFlags != PT_PLAT_SPR3DGEN && matrix.data == NULL && !(flags & DF_CNSMATRIX)) {
-        if (sWarnedPlat != platFlags) {
-            fprintf(stderr, "p4gl_ptank: platFlags 0x%x without a matrix is the screen-space generator; PTank skipped\n",
-                    (unsigned)platFlags);
-            sWarnedPlat = platFlags;
-        }
-        return 0;
-    }
     if (position.data == NULL && matrix.data == NULL && !(flags & DF_CNSMATRIX)) {
         return 0;
     }
 
-    frame = ptr_at(atomic, P4_ATOMIC_PARENT);
-    if (!p4gl_camera_object_matrix(frame != NULL ? (const uint8_t *)frame + P4_FRAME_LTM : NULL,
-                                   camera, m, mvp) ||
+    if (!p4gl_camera_object_matrix(NULL, camera, m, mvp) ||
         !p4gl_camera_projection(camera, proj)) {
         return 0;
     }
