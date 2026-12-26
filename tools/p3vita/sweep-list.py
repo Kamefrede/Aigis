@@ -15,7 +15,7 @@ One unit a line, tab separated, after a header line. Totals go to stderr. The li
 Times: t0 before dawn, t1 early morning, t2 morning, t3 lunch, t4 afternoon, t5 after school, t6 evening, t7 late night, t8 Dark Hour.
 
 event      Every EVENT/*.PM2. Its starters are script commands, the dated tables of EVENT/COMUPACK.PAK and EVENT/AEGIS_SEQ.BIN, and CODE_EVENTS.
-area       Every room a script, a dungeon floor or the code enters, once per light file whose bytes differ. Which times and dates a story really
+area       Every room a script, a door, a dungeon floor or the code enters, once per light file whose bytes differ. Which times and dates a story really
            lets the player in is not resolved. People and models that a script or a flag swaps are not lights: the note counts their variants.
 encounter  Every number a script, a floor or a room can start, in the Journey (j) and the Answer (a). `cover=ARENA` marks a small set that
            shows every enemy model and every arena. Enemies that join during a fight are in no table and not listed.
@@ -40,7 +40,8 @@ WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE)
 # comuTimerSequence.c, comuFunction.c, datCalendar.c: events started with numbers written in the code
 CODE_EVENTS = {(0x8c, 4): "", (0x8d, 1): "4/21", (0x6f, 2): "4/27", (0x320, 1): "", (0x321, 1): "", (0x322, 1): "", (0x323, 1): "",
                (0x328, 1): "", (0x329, 1): "", (0x32a, 1): "", (0x32b, 1): "", (0x32c, 2): "", (0x334, 1): "", (0x335, 1): "", (0x35d, 1): ""}
-CODE_AREAS = {(6, 3): "comuTimerSequence.c", (7, 1): "comuTimerSequence.c", (7, 2): "comuTimerSequence.c"}
+CODE_AREAS = {(6, 3): "comuTimerSequence.c", (7, 1): "comuTimerSequence.c", (7, 2): "comuTimerSequence.c", (1, 1): "the town map"}
+SHOP_AREAS = ((8, 4), (8, 5), (8, 6), (8, 7))     # fclShop.c: a menu loads them, so the light is that of the plain number
 
 ANSWER_MAJORS = {4, 5, 39, *range(41, 49), *range(71, 79)}
 SCRIPT_ARENA = (221, 1)     # battle.c btlScrCmd_CALL_BATTLE, for a row without an arena
@@ -50,6 +51,9 @@ THEBEL_BOSS_SPAWNS = range(0x1d2, 0x1d6)    # k_unit.c K_FldUnit_SpawnEnemies: 0
 
 SEASONS = ("3/1-4/26", "4/27-9/22", "9/23-12/3", "12/4-2/28")
 DAYTIME = (1, 2, 3, 4)
+
+
+DEBUG = " (debug)"          # after a caller whose procedure is named debug or test
 
 
 # ---- file formats
@@ -100,7 +104,7 @@ def scene(data):
 
 # ---- scripts
 
-Call = collections.namedtuple("Call", "command args procedure")
+Call = collections.namedtuple("Call", "command args procedure debug")
 
 
 def script_calls(data, index, commands, wanted=WANTED):
@@ -108,6 +112,7 @@ def script_calls(data, index, commands, wanted=WANTED):
     sections = flw_dis.load(data, index)
     procs, po = sections[0]
     starts = {struct.unpack_from("<I", data, po + 32 * j + 24)[0]: j for j in range(procs)}
+    debug = {j for j in range(procs) if flw_dis.cstr(data[po + 32 * j:po + 32 * j + 24]).lower().startswith(("debug", "test"))}
     count, o = sections[2]
     calls, stack, pc, proc = [], [], 0, 0
 
@@ -144,7 +149,7 @@ def script_calls(data, index, commands, wanted=WANTED):
         elif name == "COMM":
             args = tuple(pop() for _ in range(commands[short][1]))
             if short in wanted:
-                calls.append(Call(short, args, proc))
+                calls.append(Call(short, args, proc, proc in debug))
         pc += 1
     return calls
 
@@ -201,7 +206,7 @@ class Game:
         disc._walk(self.btl, *self.btl.root, "", self.btl_files)
         self.commands = flw_dis.cmd_table(image.iso.read(disc.ELF))
         self.comu = pack_entries(self.data.read("EVENT/COMUPACK.PAK"))
-        self.rooms = collections.defaultdict(dict)      # (major, minor): {light and people file: bytes}
+        self.rooms = collections.defaultdict(dict)      # (major, minor): {light, people or door file: bytes}
         self.events = {}
         self.floors = {book: [f[:2] for f in rows(self.data.read("FIELD/TABLE/%s.BIN" % name), "<HH12x")]
                        for book, name in (("j", "DUNGEONAT"), ("a", "DUNGEONFES"))}
@@ -216,7 +221,7 @@ class Game:
             name = path.rsplit("/", 1)[1]
             room = self.rooms[int(name[1:4]), int(name[5:8])]
             for entry, data in entries.items():
-                if entry.endswith((".ENV", ".FBN")):
+                if entry.endswith((".ENV", ".FBN")) or entry == "H%s.BIN" % name[1:8]:
                     room.setdefault(entry, data)
             yield name, entries
 
@@ -235,15 +240,20 @@ class Game:
         return "j" * script.journey + "a" * script.answer
 
     def calls(self, *commands):
+        """(script, call, the caller as text)"""
         for script in self.scripts:
             for call in script.calls:
                 if call.command in commands:
-                    yield script, call
+                    yield script, call, "%s:%d%s" % (script.name, call.procedure, DEBUG if call.debug else "")
 
 
 def shorten(names, most=4):
     names = sorted(set(names))
     return ", ".join(names[:most]) + (" +%d more" % (len(names) - most) if len(names) > most else "")
+
+
+def callers(names):
+    return ("only debug scripts start it: " if all(n.endswith(DEBUG) for n in names) else "from ") + shorten(names)
 
 
 def spans(numbers):
@@ -308,9 +318,8 @@ def list_events(game):
         sources[number, variant].append(source)
         if date:
             dates[number, variant].append(date)
-    for script, call in game.calls(CMD_EVENT, CMD_EVENT_LINK):
+    for script, call, source in game.calls(CMD_EVENT, CMD_EVENT_LINK):
         number, variant = call.args[:2]
-        source = "%s:%d" % (script.name, call.procedure)
         if number is None:
             print("event: %s starts a computed event number" % source, file=sys.stderr)
         elif variant is None:
@@ -330,7 +339,7 @@ def list_events(game):
         s = scene(data)
         found = sources.get(key, [])
         if found:
-            note = "from " + shorten(found)
+            note = callers(found)
         elif key[0] in whole:
             note = "from %s, variant computed" % whole[key[0]]
         elif key[0] in numbers:
@@ -353,6 +362,7 @@ def list_events(game):
 
 # ---- areas
 
+FLOOR_PIECES = (*range(1, 9), 18)    # k_fldrc.c K_Fldrc_QueueFieldResources
 LIGHT_KEPT_BY_DAY = {(6, 4), (6, 5), (6, 7), (6, 8), (6, 21), (6, 22), (7, 1), (7, 3), (7, 4), (7, 5), (7, 6), (7, 7), (7, 14), (7, 15), (9, 3), (9, 4),
                      (9, 5), (9, 6), (10, 2), (14, 2), (15, 1), (16, 4), (16, 5)}
 LIGHT_KEPT_AFTER_SCHOOL = {(7, 14), (7, 15), (9, 3), (9, 4), (9, 5), (9, 6)}
@@ -392,6 +402,11 @@ def light_file(room, major, minor, alternate):
     return room.get("F%03d_%03d.ENV" % (major, alternate))
 
 
+def doors(hits):
+    """The rooms that a room's hit table (44-byte rows) leads to without a script."""
+    return [(major, minor) for script, major, minor in rows(hits, "<16xHHH22x") if script == 0xffff and major]
+
+
 def when_text(moments):
     """{(time, season)} as text; a time whose seasons are all there is named without dates."""
     by_seasons = collections.defaultdict(list)
@@ -422,12 +437,12 @@ def area_lights(room, major, minor):
 def list_areas(game):
     entered = collections.defaultdict(list)
     fixed = collections.defaultdict(set)
-    for script, call in game.calls(CMD_FIELD, CMD_FIELD_CLEAR):
+    for script, call, source in game.calls(CMD_FIELD, CMD_FIELD_CLEAR):
         major, minor, _, alternate = call.args
         if major is None or minor is None:
             print("area: %s enters a computed room" % script.name, file=sys.stderr)
             continue
-        entered[major, minor].append("%s:%d" % (script.name, call.procedure))
+        entered[major, minor].append(source)
         if alternate:
             fixed[major, minor].add(alternate)
     for book, floors in game.floors.items():
@@ -440,6 +455,20 @@ def list_areas(game):
     for room, source in CODE_AREAS.items():
         entered[room].append(source)
 
+    stages = {(s.major, s.minor) for s in map(scene, game.event_files().values()) if s}
+    waiting, seen = list(set(entered) | stages), set()
+    while waiting:
+        here = waiting.pop()
+        if here not in seen:
+            seen.add(here)
+            for there in doors(game.rooms.get(here, {}).get("H%03d_%03d.BIN" % here, b"")):
+                entered[there].append("door of %d,%d" % here)
+                waiting.append(there)
+
+    menus = set(SHOP_AREAS) - set(entered)
+    for room in SHOP_AREAS:
+        entered[room].append("the shop menu")
+
     for (major, minor), sources in sorted(entered.items()):
         room = game.rooms.get((major, minor))
         name = "F%03d_%03d" % (major, minor)
@@ -447,7 +476,7 @@ def list_areas(game):
             yield "area", name, "%d,%d,%d" % (major, minor, minor), "no files", name, "unreferenced: entered by %s, but its pack is not on the disc" % shorten(sources)
             continue
         people = sum(n.endswith(".FBN") for n in room)
-        lights = area_lights(room, major, minor)
+        lights = [(minor, light_file(room, major, minor, minor), "always")] if (major, minor) in menus else area_lights(room, major, minor)
         for alternate in sorted(fixed[major, minor]):
             data = light_file(room, major, minor, alternate)
             if data not in [d for _, d, _ in lights]:
@@ -455,13 +484,15 @@ def list_areas(game):
         for alternate, data, when in lights:
             light = "light=%03d" % alternate if data is not None else "default light, no file"
             yield ("area", "%s_%03d" % (name, alternate), "%d,%d,%d" % (major, minor, alternate), "%s; %s" % (when, light), name,
-                   "%d people files; from %s" % (people, shorten(sources)))
-    stages = {(s.major, s.minor) for s in map(scene, game.event_files().values()) if s}
+                   "%d people files; %s" % (people, callers(sources)))
     closed = {room for room in game.rooms if room not in entered and room[0] < ARENA_BASE}
     print("area: %d rooms serve only as stages of events, see the events" % len(closed & stages), file=sys.stderr)
     for major, minor in sorted(closed - stages):
         name = "F%03d_%03d" % (major, minor)
-        yield "area", name, "%d,%d,%d" % (major, minor, minor), "-", name, "unreferenced: no script, floor, event or known code leads here"
+        if (major, 0) in entered and minor in FLOOR_PIECES:
+            yield ("area", name, "%d,0,0" % major, "piece %d" % minor, "F%03d_000" % major, "a room the generated floors of %d are built from" % major)
+            continue
+        yield "area", name, "%d,%d,%d" % (major, minor, minor), "-", name, "unreferenced: no script, door, floor, event or known code leads here"
 
 
 # ---- encounters
@@ -512,9 +543,9 @@ def list_encounters(game):
             found[number][0].add(own if own != (0, 0) else arena)
             found[number][1].add(source)
 
-        for script, call in game.calls(CMD_BATTLE):
+        for script, call, source in game.calls(CMD_BATTLE):
             if book in game.books(script, call) and call.args[0] is not None:
-                start(call.args[0], SCRIPT_ARENA, "%s:%d" % (script.name, call.procedure))
+                start(call.args[0], SCRIPT_ARENA, source)
         for floor, (major, minor) in enumerate(game.floors[book]):
             generated = (21 <= major <= 28 or 41 <= major <= 48) and minor == 0
             if not generated and not 51 <= major <= 58:
@@ -537,6 +568,9 @@ def list_encounters(game):
                 start(number, (51 + ARENA_BASE, 1), "room 51,1")
         idle = sum(any(row[0]) for i, row in enumerate(table) if i not in found)
         print("encounter: %s has %d rows with enemies that nothing starts" % (name, idle), file=sys.stderr)
+        empty = [n for n in found if not any(table[n][0])]
+        if empty:
+            print("encounter: %s started without enemies, left out: %s" % (name, shorten("%d by %s" % (n, shorten(found.pop(n)[1])) for n in empty)), file=sys.stderr)
         for number, (arenas, sources) in found.items():
             fights[book, number] = arenas, sources
             enemies = {("enemy", e) for e in table[number][0] if e}
@@ -551,7 +585,7 @@ def list_encounters(game):
     for (book, number), (arenas, sources) in sorted(fights.items(), key=lambda f: (f[0][0] == "a", f[0][1])):
         enemies = [e for e in tables[book][number][0] if e]
         arena_text = " ".join("%d_%03d" % a for a in sorted(arenas))
-        notes = ["enemies " + " ".join("%d" % e for e in enemies) if enemies else "no enemies in its row", "arena " + arena_text, "from " + shorten(sources)]
+        notes = ["enemies " + " ".join("%d" % e for e in enemies), "arena " + arena_text, callers(sources)]
         notes += ["no model file for enemy %d" % e for e in sorted(set(enemies)) if "MODEL/PACK/EM%03X.PAC" % e not in game.btl_files]
         notes += ["no pack for arena %d_%03d" % a for a in sorted(arenas) if a not in game.rooms]
         if marks[book, number]:

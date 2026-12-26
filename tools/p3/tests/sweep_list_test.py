@@ -30,7 +30,7 @@ def pack(*files):
 
 def flow(procedures, code):
     """an FLW0 with the given procedure starts and (op, operand) instructions"""
-    procs = b"".join(b"p".ljust(24, b"\0") + struct.pack("<II", at, 0) for at in procedures)
+    procs = b"".join(name.ljust(24, b"\0") + struct.pack("<II", at, 0) for name, at in procedures)
     body = b"".join(struct.pack("<i", c) if isinstance(c, int) else struct.pack("<Hh", *c) for c in code)
     at = 0x20 + 16 * 3
     sections = struct.pack("<IIiI", 0, 32, len(procedures), at) + struct.pack("<IIiI", 1, 32, 0, at + len(procs))
@@ -53,6 +53,8 @@ def test_formats():
     except ValueError:
         pass
     check(sl.tbl_banks(struct.pack("<I", 14) + b"a" * 14 + b"\0" * 14 + struct.pack("<I", 2) + b"bb"), [b"a" * 14, b"bb"], "table banks")
+    hit = lambda script, major, minor: b"\xff" * 16 + struct.pack("<HHHH", script, major, minor, 1) + b"\0" * 20
+    check(sl.doors(hit(0xffff, 0, 0) + hit(0xffff, 34, 2) + hit(5, 2, 0)), [(34, 2)], "doors of a hit table")
     check(sl.scene(pm2(0x24, 204)), sl.Scene(91, 6, 4, 120, 204), "event scene info")
     check(sl.scene(pm2(0x10, 0)), None, "an older event file names no room")
 
@@ -63,8 +65,8 @@ def test_scripts():
     push = lambda n: (29, n)
     # arguments are pushed last first: event 140 = 100 + 40, variant from a variable, then a second procedure with a leftover on no stack
     code = [push(0), (30, 1), (0, 0), 100, push(40), (14, 0), (8, 118), push(1), (9, 0), push(5), push(2), (8, 118)]
-    calls = sl.script_calls(b"junk" * 4 + flow([0, 9], code), 0, commands)
-    check(calls, [sl.Call(118, (140, None, 0), 0), sl.Call(118, (2, 5, None), 1)], "script calls")
+    calls = sl.script_calls(b"junk" * 4 + flow([(b"init", 0), (b"debug_go", 9)], code), 0, commands)
+    check(calls, [sl.Call(118, (140, None, 0), 0, False), sl.Call(118, (2, 5, None), 1, True)], "script calls")
 
 
 def test_dates():
