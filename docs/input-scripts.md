@@ -69,6 +69,7 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 game's own scripts do. When the game does not start the scene within `timeout`, the step fails and says what it waited for. They set no story flags and no party.
 A scene that reads those shows what the save has: after 3/3, for instance, a flag hides the days to the full moon in the date display.
 
+`event` has played four events in one run on the original. The port has no finished run of it yet.
 `event` ends as the scene begins, while the screen can still be white. Wait for `event_frame=N` before a picture. Then `talk until event_over` plays it to
 the end, and the next `event` can follow. A scene stops at its own last frame, so a wait for a later one never ends. `lib/event_pictures.route` does all this.
 
