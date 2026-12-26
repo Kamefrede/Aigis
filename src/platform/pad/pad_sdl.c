@@ -40,7 +40,9 @@
 #include "p4pc/walk_script.h"
 #ifdef __vita__
 #include <psp2/ctrl.h>
+#include <psp2/rtc.h>
 #include <psp2/touch.h>
+#include "rear_tap.h"
 #endif
 #include "../../render/p4gl_api.h"
 #include "../../render/p4gl_win.h"
@@ -622,11 +624,12 @@ static void readGamepad(P4PadSnapshot *out)
 
 #ifdef __vita__
 /* The Vita's own buttons and sticks, read through sceCtrl's Ext2 call, which reports the handheld's L/R as L1/R1 and a PS TV DualShock's L1..R3
- * as they are. SDL's Vita joystick reads the same buffer but needs its event pump and gives no rear touch. The handheld has no L2/R2/L3/R3: the
- * rear touch pad's left and right halves are L2 and R2 (the calendar and event menus page with them); L3 and R3 stay unmapped, read by no
- * player-facing screen in the decomp. */
+ * as they are. SDL's Vita joystick reads the same buffer but needs its event pump and gives no rear touch. The handheld has no L2/R2/L3/R3: a
+ * short tap on the rear touch pad's left or right half presses L2 or R2 once (the calendar and event menus page with them). A resting finger does nothing,
+ * because L2 and R2 also turn the field camera. L3 and R3 stay unmapped, read by no player-facing screen in the decomp. */
 static int sVitaPad;   /* 1 handheld, 2 PS TV */
 static SceTouchPanelInfo sRearPanel;
+static RearTaps sRearTaps;
 
 static void vitaPadInit(void)
 {
@@ -645,6 +648,35 @@ static int vitaAxis(uint8_t b)
     const int d = (int)b - 128;
 
     return d < 0 ? d * 256 : d * 32767 / 127;
+}
+
+#define REAR_SAMPLES 16 /* 267 ms at 60 a second, as long as the longest wait between two reads that rear_tap.h accepts */
+
+static uint32_t readRearTaps(void)
+{
+    static SceTouchData data[REAR_SAMPLES]; /* static: the game's threads have small stacks */
+    static RearSample samples[REAR_SAMPLES];
+    SceTouchData newest;
+    SceRtcTick now = {0}; /* the calendar's clock: the process's own may stand still while the game is suspended */
+    unsigned taps;
+    int count = 0;
+
+    /* Only sceTouchRead gives the samples since the last read, but it waits for one when there is none: ask first. */
+    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &newest, 1) > 0 && newest.timeStamp > sRearTaps.lastSample) {
+        count = sceTouchRead(SCE_TOUCH_PORT_BACK, data, REAR_SAMPLES);
+    }
+    for (int i = 0; i < count; i++) {
+        samples[i].time = data[i].timeStamp;
+        samples[i].count = (int)data[i].reportNum;
+        for (int f = 0; f < samples[i].count; f++) {
+            samples[i].finger[f].id = data[i].report[f].id;
+            samples[i].finger[f].x = data[i].report[f].x;
+            samples[i].finger[f].y = data[i].report[f].y;
+        }
+    }
+    sceRtcGetCurrentTick(&now);
+    taps = rear_tap_read(&sRearTaps, now.tick, samples, count, (sRearPanel.minAaX + sRearPanel.maxAaX) / 2);
+    return (taps & REAR_TAP_LEFT ? SCE_CTRL_L2 : 0u) | (taps & REAR_TAP_RIGHT ? SCE_CTRL_R2 : 0u);
 }
 
 static void readVitaPad(P4PadSnapshot *out)
@@ -666,16 +698,7 @@ static void readVitaPad(P4PadSnapshot *out)
         return;
     }
     held = ctrl.buttons;
-    if (sVitaPad == 1) {
-        SceTouchData rear;
-        const int midX = (sRearPanel.minAaX + sRearPanel.maxAaX) / 2;
-
-        if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &rear, 1) >= 0) {
-            for (i = 0; i < rear.reportNum; i++) {
-                held |= rear.report[i].x < midX ? SCE_CTRL_L2 : SCE_CTRL_R2;
-            }
-        }
-    }
+    if (sVitaPad == 1) held |= readRearTaps();
     for (i = 0; i < sizeof kVita / sizeof kVita[0]; i++) {
         if (held & kVita[i].vita) {
             setBit(out, kVita[i].bit);

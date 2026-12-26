@@ -28,6 +28,11 @@ You do not need `libshacccg.suprx`.
 
 The first start copies the game's program from the disc image into the game's folder. Keep the disc image there: the game reads it as you play.
 
+## Controls
+
+The Vita's buttons and sticks are those of the PS2 pad. A short tap on the left or right half of the rear touch pad presses L2 or R2 once, and a resting finger does nothing.
+On a PS TV, use the L2 and R2 of your controller.
+
 ## Party control
 
 In battle, your party members act on their own. To command them yourself, open Config and turn **PARTY CONTROL** on.

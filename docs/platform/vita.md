@@ -37,6 +37,11 @@ Measured on a retail PCH-1000 through vitaGL (OpenGL on GXM), before the present
 - SceShaccCg, the shader compiler, runs only on a Vita or in Vita3K, the emulator. The release carries compiled programs (`tools/p3vita/pack-shaders.sh`).
 - Every blend of the PS2 writes the source alpha. Battles read the frame's alpha for shadows, so keep it right.
 
+## Controls
+
+- A short tap on the left or right half of the rear touch pad presses L2 or R2 once, and a resting finger does nothing (`rear_tap.h`).
+- A scripted run does not read the Vita's own controls. `tools/p3/tests/rear_tap_test.sh` is their only test.
+
 ## CPU costs
 
 - The game thread runs at about 1.4 to 1.8 cycles an instruction. About 6 million instructions fill a frame.
