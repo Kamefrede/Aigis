@@ -959,7 +959,8 @@ static const char kSeedSource[] =
     "    col = dst;\n"
     "}\n";
 
-/* DATE by the native colour read (the switch): the GS test, then ALPHA 0x44's (Cs - Cd) * As + Cd, and the source alpha written. */
+/* DATE by the native colour read (the switch): the GS test, then ALPHA 0x44's (Cs - Cd) * As + Cd, and the source alpha written. It has no alpha
+ * test (TEST_1 ATE), which the stencil route has: a fragment that fails one is drawn and closes its pixel to the shadows after it. */
 static const char kDateSource[] =
     "varying in __regformat unsigned char4 dst : FRAGCOLOR;\n"
     "varying out __regformat unsigned char4 col : COLOR;\n"
@@ -1789,24 +1790,25 @@ static SceGxmTexture sampled(uint32_t asset, uint32_t filterMode, uint32_t addre
 
 #define IM_ALPHA_MAX_INDICES 64u /* a picture, not a cloud of particles: what looking at each vertex may cost */
 
-/* The draw's alpha test and blending, by its depth write and the range its fragments' alpha lies in: alphaMin (Draw), and alphaMax. */
+/* The draw's alpha test and blending, by its depth write and the range its fragments' alpha lies in: alphaMin (Draw), and alphaMax.
+ * A DATE draw writes no depth, and one that fails in part with RGB_ONLY draws its passing half alone. A failing fragment leaves the frame's
+ * alpha, so the pixel stays open to the fragments after it, as on the GS, but the colour it would blend is lost: with the shadows' GEQUAL 8,
+ * at most 7/128 of the way to the shadow's. Its half would cost a boss fight's 43 such draws 0.7 ms of vertex work (gpu-model.py). */
 static void alpha_test(Draw *d, const P4PktState *s, float alphaMax)
 {
     d->test1 = s->test1;
-    if (!d->date) {
-        const GxmAlphaTest test = gxm_alpha_test(s->test1, d->depthWrite, d->alphaMin, alphaMax);
-        d->testMode = test.mode;
-        d->failRgbOnly = test.failRgbOnly;
-        d->onePass = test.onePass;
-        d->alphaThreshold = test.threshold;
-        if (test.notDrawn) {
-            static uint8_t told[32]; /* by ATST and AFAIL */
-            if (!told[(s->test1 >> 1 & 7u) | (s->test1 >> 12 & 3u) << 3]++) say("p3replay: GS TEST 0x%x drawn with no alpha test\n", (unsigned)s->test1);
-        }
-        if (test.noDepthWrite) d->depthWrite = 0;
-        if (test.onePass == ONE_PASS_CANNOT_PASS && test.failRgbOnly) d->mask &= (uint8_t)~SCE_GXM_COLOR_MASK_A;
-        if (test.onePass == ONE_PASS_DEPTH_ONLY) d->mask = SCE_GXM_COLOR_MASK_NONE;
+    const GxmAlphaTest test = gxm_alpha_test(s->test1, d->date ? 0 : d->depthWrite, d->alphaMin, alphaMax);
+    d->testMode = d->date && test.mode == ALPHA_TEST_TWO_PASS ? ALPHA_TEST_DISCARD : test.mode;
+    d->failRgbOnly = test.failRgbOnly;
+    d->onePass = test.onePass;
+    d->alphaThreshold = test.threshold;
+    if (test.notDrawn) {
+        static uint8_t told[32]; /* by ATST and AFAIL */
+        if (!told[(s->test1 >> 1 & 7u) | (s->test1 >> 12 & 3u) << 3]++) say("p3replay: GS TEST 0x%x drawn with no alpha test\n", (unsigned)s->test1);
     }
+    if (test.noDepthWrite) d->depthWrite = 0;
+    if (test.onePass == ONE_PASS_CANNOT_PASS && test.failRgbOnly) d->mask &= (uint8_t)~SCE_GXM_COLOR_MASK_A;
+    if (test.onePass == ONE_PASS_DEPTH_ONLY) d->mask = SCE_GXM_COLOR_MASK_NONE;
     /* Blending off where it cannot change a pixel, since blending costs every fragment (the bench's no-blend variant, gpu-model.py PARAMS
      * blend): a draw writing alpha alone writes As under every blend (ONE, ZERO on alpha, blended_with), and (Cs - Cd) * As + Cd is Cs when
      * every texel and vertex gives As 1 and no test drops a fragment. That draw is then opaque, so the GPU's hidden-surface removal can skip
@@ -2257,6 +2259,8 @@ static Draw *extra_pass(const Draw *base)
     p->testMode = 0;
     p->onePass = 0;
     p->date = 0;
+    p->seen = NULL;
+    p->seenCount = 0;
     p->fogAdded = 0; /* no MV_FOG_ADDED program reads the second UV set or maps the environment */
     p->alphaMin = -1.0f; /* its texture is its own */
     return p;
@@ -2502,6 +2506,21 @@ static int shadow_holds_alpha(const Draw *shadow, const P4PktState *s)
     return shadow->date && !s->zWrite && s->materialColour >> 24 < 255u && gxm_alpha_test(s->test1, 0, shadow->alphaMin, 1.0f).mode == ALPHA_TEST_OFF;
 }
 
+/* Leaves the whole draw out: wholly_unseen. */
+static void leave_out(Draw *d)
+{
+    d->seen = d->indices;
+    d->seenCount = 0;
+}
+
+/* A shadow whose every fragment fails its alpha test and leaves the frame as it was: with KEEP, or with RGB_ONLY blended by an alpha of 0. */
+static int shadow_changes_nothing(const Draw *d, float alphaMax)
+{
+    if (!d->date) return 0;
+    if (d->onePass == ONE_PASS_CANNOT_PASS) return d->failRgbOnly && d->blend == 1 && alphaMax == 0.0f;
+    return d->testMode == ALPHA_TEST_DISCARD && !d->failRgbOnly && alphaMax <= d->alphaThreshold - ALPHA_TEST_MARGIN / 2.0f;
+}
+
 /* 1 when the draw (and its RpMatFX passes) is added, -1 when it has no pixel to draw, 0 when it cannot be drawn. */
 static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const float clip[16], const P4PktCamera *cam, const P4PktMaterial *mat)
 {
@@ -2543,7 +2562,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
 
     const float materialAlpha = (float)(m->state.materialColour >> 24) / 255.0f;
     const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
-    Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, (float)alpha->most / 255.0f * materialAlpha);
+    const float alphaMax = (float)alpha->most / 255.0f * materialAlpha;
+    Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, alphaMax);
     if (d->fog) {
         /* A bucket wholly nearer than the fog's start has a fog factor of 1 throughout: drawn as with fog off. */
         const float *box = sMeshBucketBox[slot][m->materialIndex];
@@ -2571,6 +2591,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const int split = !d->heapIndices && alpha->mixed && materialAlpha == 1.0f && d->testMode == ALPHA_TEST_TWO_PASS && d->textureOpaque &&
                       d->blend == 1 && d->depthTest && d->depthWrite;
     if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, split || order_free(d) || flat_shadow(d, &m->state, alpha));
+    if (shadow_changes_nothing(d, alphaMax)) leave_out(d);
 
     memcpy(d->u, clip, 16 * sizeof(float));
     const float ka = mat ? mat->surface[0] : 1.0f, kd = mat ? mat->surface[2] : 1.0f;
@@ -3164,12 +3185,6 @@ static void box_union(uint16_t box[4], const uint16_t add[4])
 
 /* Every triangle of the draw is left out (drop_unseen, join_flashes). */
 static int wholly_unseen(const Draw *d) { return d->seen != NULL && d->seenCount == 0; }
-
-static void leave_out(Draw *d)
-{
-    d->seen = d->indices;
-    d->seenCount = 0;
-}
 
 static void read_alpha(AlphaAhead *a, const uint16_t box[4])
 {
@@ -7692,9 +7707,9 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
         if (d->date) {
             set_depth(0, 0);
             if (dateRoute == DATE_STENCIL && !seeded) {
-                /* The run's own stencil value where the live alpha has GS bit 7, over the pixels its draws can reach; the DATE meshes then
-                 * pass EQUAL and ZERO it, so a later fragment fails, as on the GS, where the shadow's own alpha write (below 0x80) makes it
-                 * fail. A value no earlier run or clipped pair of the scene used: a pixel the seed leaves alone (alpha below 255, or outside
+                /* The run's own stencil value where the live alpha has GS bit 7, over the pixels its draws can reach; the DATE draws then
+                 * pass EQUAL and ZERO it where they write alpha, so a later fragment fails, as on the GS, where the shadow's own alpha write
+                 * (below 0x80) makes it fail. A fragment that fails its alpha test writes none and leaves the value. A value no earlier run or clipped pair of the scene used: a pixel the seed leaves alone (alpha below 255, or outside
                  * the box) holds no earlier value equal to it, so it fails as on the GS. The scene starts at the background stencil, 0. */
                 uint16_t box[4], part[4][4], rest[4];
                 run_box(i, pass, skip, box);
@@ -7705,9 +7720,11 @@ static void draw_pass(unsigned pass, unsigned skip, int dateRoute, SceSize *ring
                 sState.want.vp = d->vp;
                 if (d->kind == MESH) sState.want.u = sDraws[i].u;
                 sState.want.stream[0] = stream;
-                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_ZERO, 0xff, 0xff);
                 seeded = 1;
             }
+            if (dateRoute == DATE_STENCIL)
+                gxm_want_stencil(&sState, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                 (d->mask & SCE_GXM_COLOR_MASK_A) != 0 ? SCE_GXM_STENCIL_OP_ZERO : SCE_GXM_STENCIL_OP_KEEP, 0xff, 0xff);
             set_depth(1, 0);
             if (dateRoute == DATE_NATIVE) {
                 sState.want.fp = sDateFp;

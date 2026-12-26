@@ -469,6 +469,7 @@ class Draw:
         self.mesh_switches = None  # mesh: gxm.c assign_mesh_program's switches (MV_*); None: the generic program
         self.dual = 0         # gxm.c Draw.dual: the blend (1 over, 2 add) of the dual pass main draws with it (dual_joins), 0: none
         self.rgb_alone = False  # a mesh whose every fragment fails its test with RGB_ONLY: no alpha, no depth
+        self.changes_nothing = False  # a shadow left out by its alpha test (date_changes_nothing)
         self.extra_alpha = -1.0  # an environment pass: its texture's smallest alpha
         self.extra = None     # "dual" or "env" for an RpMatFX pass
         self.skinned = False
@@ -547,6 +548,16 @@ def alpha_test_main(test1, depth_write, alpha_min, alpha_max=1.0):
     elif afail == 2:
         return 0, 0, 0
     return (0 if one else mode), one, 0
+
+
+def date_changes_nothing(d):
+    """gxm.c shadow_changes_nothing: every fragment of the shadow fails, and leaves the frame as it was: KEEP, or RGB_ONLY blended by an alpha of 0."""
+    mode, one, _ = alpha_test_main(d.test1, 0, d.alpha_min, d.alpha_max)
+    if one == 3:
+        return d.test1 >> 12 & 3 == 3 and d.recorded_blend == 1 and d.alpha_max == 0.0
+    least = (d.test1 >> 4 & 0xFF) + (d.test1 >> 1 & 7 != 5)
+    level = 2.0 if least > 128 else 1.0 if least == 128 else least * 2 / 255.0
+    return mode == 2 and d.alpha_max <= level - 1.5 * (2.0 / 255.0 / 16.0)
 
 
 def alpha_test_c0f(test1, date):
@@ -882,7 +893,7 @@ class Capture:
         d = Draw(MESH, target)
         self._state(d, s, slot_of, assets, vmin)
         d.alpha_max = f32(f32(most / 255.0) * f32(material_alpha))
-        if d.mask_all and not d.date and s.test1 >> 12 & 3 == 3 and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 3:
+        if d.mask_all and s.test1 >> 12 & 3 == 3 and alpha_test_main(s.test1, not d.date and d.depthWrite, d.alpha_min, d.alpha_max)[1] == 3:
             d.mask_all = False  # gxm.c alpha_test: every fragment fails with RGB_ONLY
             d.rgb_alone = True
         if not d.date and alpha_test_main(s.test1, d.depthWrite, d.alpha_min, d.alpha_max)[1] == 4:
@@ -940,6 +951,8 @@ class Capture:
                          uv_moves == (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
         d.triangles = triangles_from(4, idx, projected, self.targets.get(target, (WIDTH, HEIGHT)), d.cull)
         d.label = f"mesh geo {geometry} mat {material_index} tex {d.texture if d.textured else '-'} alpha {s.alpha1 & 0xff:02x} test {s.test1:05x}"
+        if d.date and date_changes_nothing(d):
+            d.changes_nothing, d.seen, d.seen_indices, d.seen_dropped = True, [], 0, len(d.triangles)
         if solid and others:
             d.mixed = (solid, others)
             d.parts = self._split_solid(d, material_alpha, others_most, projected)
@@ -991,7 +1004,8 @@ def extra_pass(base, what):
     p.fix, p.test1, p.date, p.extra = 1.0, 0, False, what
     p.alpha_min = 1.0
     p.base = base
-    p.fog_added = False
+    p.fog_added = p.changes_nothing = False
+    p.seen = None
     if base.mask_none:
         p.mask_all, p.mask_none = True, False
     if base.rgb_alone:
@@ -2341,7 +2355,9 @@ def alpha_reads(cap):
             d.alpha_rewritten = empty
         stamp = n + 1 < len(cap.draws) and cap.draws[n + 1].after_stamp
         d.seen = d.ray_cut = d.quad_cut = None
-        if empty:
+        if d.changes_nothing:
+            d.seen, d.seen_indices, d.seen_dropped = [], 0, len(d.triangles)
+        elif empty:
             drop_unseen(d)
             if d.kind == MESH and d.seen is None:
                 cut_rays(cap, d)
@@ -3496,7 +3512,7 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
             depth_write = 0 if nodw else d.depthWrite
             program = "uber"
         else:
-            mode, _, nodw = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max) if not d.date and d.extra is None else (0, 0, 0)
+            mode, _, nodw = alpha_test_main(d.test1, not d.date and d.depthWrite, d.alpha_min, d.alpha_max) if d.extra is None else (0, 0, 0)
             depth_write = 0 if nodw else d.depthWrite
             program, features = "none" if d.mask_none else "fp", (d.textured, mode != 0, d.fog and not d.mask_alpha, d.fix != 1.0 and not d.mask_alpha)
         if not d.date:
@@ -3658,7 +3674,7 @@ def main_blend(d):
     Cd with every fragment's As 1 and no test. An RpMatFX pass keeps its own blend."""
     if d.extra is not None or d.kind == CLEAR:
         return d.recorded_blend
-    mode = 0 if d.date else alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0]
+    mode = alpha_test_main(d.test1, not d.date and d.depthWrite, d.alpha_min, d.alpha_max)[0]
     if d.mask_alpha or d.mask_none or (d.recorded_blend == 1 and d.alpha_min >= 1.0 and mode == 0):
         return 0
     return d.recorded_blend
@@ -4200,9 +4216,10 @@ def apply_alpha_counts(cap):
     """Single-pass counts at main, as gxm.c say_alpha_tests prints them (for checking against a replay log)."""
     twice = discard = cannot_fail = cannot_matter = cannot_pass = 0
     for d in cap.draws:
-        if d.kind == CLEAR or d.date or d.extra:
+        if d.kind == CLEAR or d.extra:
             continue
-        mode, one, _ = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
+        mode, one, _ = alpha_test_main(d.test1, not d.date and d.depthWrite, d.alpha_min, d.alpha_max)
+        mode = 2 if d.date and mode == 1 else mode  # gxm.c alpha_test: a DATE draw's passing half alone
         twice += mode == 1
         discard += mode == 2
         cannot_fail += one == 1

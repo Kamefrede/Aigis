@@ -18,6 +18,10 @@ variants=(
   "depth alone drawn with its colour@if (test.onePass == ONE_PASS_DEPTH_ONLY) d->mask = SCE_GXM_COLOR_MASK_NONE;@"
   "depth alone shaded@        if (d->onePass == ONE_PASS_DEPTH_ONLY) {@        if (0) {"
   "a map lost after depth alone@if (base->onePass == ONE_PASS_DEPTH_ONLY) p->mask@if (0) p->mask"
+  "a shadow drawn with no alpha test@d->testMode = d->date && test.mode == ALPHA_TEST_TWO_PASS ? ALPHA_TEST_DISCARD : test.mode;@d->testMode = d->date ? ALPHA_TEST_OFF : test.mode;"
+  "a shadow that writes no alpha closing its pixel@(d->mask & SCE_GXM_COLOR_MASK_A) != 0 ? SCE_GXM_STENCIL_OP_ZERO@1 ? SCE_GXM_STENCIL_OP_ZERO"
+  "a faint shadow left out@d->blend == 1 && alphaMax == 0.0f;@d->blend == 1;"
+  "a shadow that fails in part left out@!d->failRgbOnly && alphaMax <=@alphaMax > 0.0f || alphaMax <="
   "a black pass read by the frame's alpha@if (envAddsByFrame && black) {@if (0) {"
 )
 check() {

@@ -1,6 +1,7 @@
 /* gxm.c's mesh draws that read or keep the frame's alpha (gxm_meshalpha_broken.sh builds and runs it), through the live path: a flat quad over the
  * whole screen, with what sceGxmDraw is asked for run on one pixel and compared with the GS's.
  * An alpha test that fails whole with ZB_ONLY draws depth and neither colour nor alpha.
+ * A run of shadows (DATE) tests each fragment's alpha: one that fails leaves its pixel open to the next.
  * An environment pass with ALPHA 0x58 (Cs * Ad + Cd) adds its map by the alpha its base left, and a mask drawn before it is kept where it reads. */
 #include <math.h>
 #include <stdio.h>
@@ -16,13 +17,15 @@ uint32_t p4pc_flip_count(void) { return 0; }
 uint64_t p4_os_now_ns(void) { return 0; }
 
 #define CHECK(ok, ...) do { if (!(ok)) { printf(__VA_ARGS__); putchar('\n'); exit(1); } } while (0)
-enum { STREAM = 65536, QUAD = 1, TEXTURES = 2 }; /* assets: the presented frame, the quad, then a texture for each alpha */
+enum { STREAM = 65536, QUAD = 1, TEXTURES = 2 }; /* assets: the presented frame, the quad, then kTexels */
+static const uint8_t kTexels[][2] = {{128, 128}, {0, 128}, {128, 4}, {12, 40}, {4, 6}}; /* each texture's alphas, left and right (GS, 0x80 is 1) */
+enum { TEXTURE_COUNT = sizeof kTexels / sizeof *kTexels };
 static uint8_t sStream[STREAM] __attribute__((aligned(16)));
 static size_t sStreamSize;
 
-/* The pixel: its colour (red), alpha and stencil, and the texel alpha of each texture there. */
+/* The pixel: its colour (red), alpha and stencil, and the half of each texture it samples. */
 static struct { float colour, alpha; unsigned stencil, depths; } sPixel;
-static float sTexelAlpha;
+static int sHalf;
 
 static float stored(float x) { return floorf(gxm_minf(gxm_maxf(x, 0.0f), 1.0f) * 255.0f + 0.5f) / 255.0f; }
 
@@ -44,7 +47,7 @@ static void stencil_op(uint32_t stencil, unsigned ref)
 static void mesh_fragment(const Draw *d, int half, uint32_t stencil, unsigned ref)
 {
     if (!stencil_passes(stencil, ref)) return;
-    const float cs = d->u[36], as = (d->u[59] > 0.0f ? 1.0f : sTexelAlpha) * d->u[39], ad = sPixel.alpha;
+    const float cs = d->u[36], as = (d->u[59] > 0.0f ? 1.0f : (float)kTexels[d->cutTexture - TEXTURES][sHalf] * 2.0f / 255.0f) * d->u[39], ad = sPixel.alpha;
     const unsigned test = d->variant[half] >> FP_TEST_SHIFT;
     if (test == TEST_KEEP_PASSING && as < d->alphaThreshold) return;
     if (test == TEST_KEEP_FAILING && as > nextafterf(d->alphaThreshold, -INFINITY)) return;
@@ -69,8 +72,9 @@ static int seen_draw(SceGxmContext *c, SceGxmPrimitiveType primitive, SceGxmInde
     /* Draws alike in all of these ask for the same pixels, so the first will do. */
     for (unsigned i = 0; i < sDrawCount; i++) {
         const Draw *d = &sDraws[i];
-        if (d->kind != MESH || s->stream[0] != d->vertices || memcmp(sState.have.u, d->u, sizeof d->u) != 0) continue;
+        if (d->kind != MESH || wholly_unseen(d) || s->stream[0] != d->vertices || memcmp(sState.have.u, d->u, sizeof d->u) != 0) continue;
         if (memcmp(&sState.texture[sTexUnit], &d->texture, sizeof d->texture) != 0 || (s->fp != d->fp[0] && s->fp != d->fp[1])) continue;
+        if (d->date && d->testMode != ALPHA_TEST_OFF && s->fragment[4] != d->alphaThreshold) continue;
         mesh_fragment(d, s->fp != d->fp[0], s->stencil, ref);
         return 0;
     }
@@ -113,8 +117,7 @@ static void begin(int first)
         for (int k = 0; k < 4; k++) f[k * 3] = k & 1 ? 11.0f : -11.0f, f[k * 3 + 1] = k & 2 ? 11.0f : -11.0f, f[k * 3 + 2] = 10.0f;
         for (int k = 0; k < 4; k++) f[12 + k * 2] = (float)(k & 1), f[13 + k * 2] = (float)(k >> 1);
         memcpy(f + 20, (const uint16_t[8]){0, 1, 2, 0, 2, 1, 3, 0}, 16);
-        texture(128, 128);
-        texture(0, 128);
+        for (int k = 0; k < TEXTURE_COUNT; k++) texture(kTexels[k][0], kTexels[k][1]);
     }
     *(P4PktTarget *)chunk(P4PKT_TARGET_BEGIN, sizeof(P4PktTarget)) = (P4PktTarget){P4PKT_NONE, 0};
     P4PktCamera *c = chunk(P4PKT_CAMERA, sizeof *c);
@@ -170,7 +173,7 @@ static void environment(uint32_t envAlpha, uint32_t alpha)
     begin(0);
     mask();
     mesh(alpha << 24 | 0x808080u, 0x1003u, 1, 0, envAlpha);
-    sTexelAlpha = 1.0f;
+    sHalf = 0;
     end(0.25f, 1.0f);
     const float a = (float)alpha / 255.0f, base = stored(128.0f / 255.0f * a + 0.25f * (1.0f - a));
     const float map = 128.0f * 255.0f * 0.00197001174f * 0.5f / 128.0f, want = stored(base + map * (envAlpha == 0x58u ? a : 1.0f));
@@ -189,7 +192,7 @@ static void black(uint32_t cutout)
     begin(0);
     mesh(0x50000000u, 0xc01bu, 0, cutout, 0x58u);
     mesh(0x50000000u, 0xc01bu, 0, 0, 0);
-    sTexelAlpha = cutout ? 0.0f : 1.0f;
+    sHalf = 0;
     end(0.5f, 1.0f);
     const Draw *pass = drawn(MESH, 0, SCE_GXM_COLOR_MASK_A);
     CHECK((pass != NULL) == (cutout != 0), "cutout %u: %s pass", (unsigned)cutout, pass ? "a black" : "no black");
@@ -201,13 +204,49 @@ static void depth_alone(uint32_t envAlpha)
 {
     begin(0);
     mesh(0xff808080u, 0x2001u, 1, 1, envAlpha);
-    sTexelAlpha = 1.0f;
+    sHalf = 1;
     end(0.25f, 0.5f);
     CHECK(drawn(MESH, 0, SCE_GXM_COLOR_MASK_NONE) != NULL, "a mesh of depth alone that writes more");
     const float map = envAlpha == 0 ? 0.0f : 128.0f * 255.0f * 0.00197001174f * 0.5f / 128.0f;
     CHECK(sPixel.depths == 1, "a mesh of depth alone: %u writes of it with no fragment program", sPixel.depths);
     CHECK(fabsf(sPixel.colour - stored(0.25f + map)) < 1.5f / 255.0f, "a mesh of depth alone: colour %.1f", sPixel.colour * 255.0f);
     CHECK(envAlpha != 0 || sPixel.alpha == 0.5f, "a mesh of depth alone: alpha %.1f", sPixel.alpha * 255.0f);
+}
+
+/* A run of shadows of random colour, texture and test over a pixel of alpha `alpha`, by the GS: a pixel whose alpha has bit 7 takes a fragment;
+ * one that passes blends and writes its alpha (below 0x80); one that fails does the same with FB_ONLY, blends and leaves the alpha with RGB_ONLY,
+ * and does nothing with KEEP. The renderer draws no failing fragment of an RGB_ONLY shadow whose material alone would pass, and
+ * leaves out a last shadow of alpha 0, whose alpha nothing reads. */
+static void shadows(unsigned *lost)
+{
+    /* alphatest.h puts its threshold 1/16 of a step below the whole value, and so does the rule here. */
+    static const uint32_t tests[] = {0xf08bu, 0xf08bu, 0xc01bu, 0xc80bu, 0xd7fbu, 0xc000u, 0xf07du}; /* GEQUAL but for none and GREATER 7 */
+    static const uint32_t alphas[] = {0, 5, 12, 40, 80, 192};
+    const float alpha = rand() % 5 == 0 ? 0.25f : 1.0f;
+    float colour = 200.0f / 255.0f, left = alpha;
+    char said[256] = "";
+    sHalf = rand() & 1;
+    begin(0);
+    for (int n = 1 + rand() % 6; n > 0; n--) {
+        const uint32_t test1 = tests[rand() % 7], a = alphas[rand() % 6], red = rand() & 255, k = rand() % TEXTURE_COUNT;
+        mesh(a << 24 | red, test1, 0, k, 0);
+        snprintf(said + strlen(said), sizeof said - strlen(said), " %x:%u*%u", (unsigned)test1, (unsigned)a, kTexels[k][sHalf]);
+        if (left < 1.0f) continue;
+        const float here = (float)(kTexels[k][sHalf] * a) / 255.0f, most = (float)(128u * a) / 255.0f, as = here * 2.0f / 255.0f;
+        const float least = (float)(test1 >> 4 & 255u) + (float)((test1 >> 1 & 7u) == 6u);
+        const int passes = (test1 & 1u) == 0 || here >= least - 1.0f / 16.0f, afail = test1 >> 12 & 3u;
+        if (!passes && afail == 0) continue;
+        if (!passes && afail == 3 && most >= least) {
+            CHECK(as <= 14.01f / 255.0f, "a shadow of alpha %.1f is lost", as * 127.5f);
+            ++*lost;
+            continue;
+        }
+        colour = stored((float)red / 255.0f * as + colour * (1.0f - as));
+        if (passes || afail != 3) left = stored(as);
+    }
+    end(200.0f / 255.0f, alpha);
+    CHECK(fabsf(sPixel.colour - colour) < 0.5f / 255.0f && (left == 0.0f || fabsf(sPixel.alpha - left) < 0.5f / 255.0f), "shadows%s: colour %.0f alpha %.0f, the GS %.0f %.0f", said,
+          sPixel.colour * 255.0f, sPixel.alpha * 255.0f, colour * 255.0f, left * 255.0f);
 }
 
 int main(void)
@@ -223,6 +262,9 @@ int main(void)
     depth_alone(0x68u);
     black(0);
     black(1);
+    unsigned lost = 0;
+    for (int k = 0; k < 4000; k++) shadows(&lost);
+    CHECK(lost > 100, "%u fragments that fail in part", lost);
     puts("gxm mesh alpha: ok");
     return 0;
 }
