@@ -1,0 +1,17 @@
+# Pictures of Shuffle Time, for the comparison with the original (tools/p3vita/pcsx2): the cards face up, the shuffle, the choice, the card turned over and the reward. Two fights:
+# the first takes the first card, the second the one beside it.
+# The card's first save is the Tartarus Entrance (4/30). Every Shadow must be encounter 1, one foe: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=60 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=3000
+hold up 6
+include lib/pictures_shuffle.route TAG=a PICK=0
+include lib/pictures_shuffle.route TAG=b PICK=1
+exit 0
+label fail
+exit 6

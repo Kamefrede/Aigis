@@ -1,0 +1,164 @@
+# One fight and its Shuffle Time, with pictures $TAG-*: the card $PICK places to the right of the first is taken. The hero must land the last hit, so that the game always offers the
+# cards (btlTargetRollShuffleTime): the foe stands alone (encounter 1) and has 1 HP. tw="shuffle root:8:N" is the state of the card screen (br_cardIds.h). `rngload` narrows
+# the chance, but the cards still differ from run to run. The series are neighbouring pictures: the ground moves and its particles are random.
+zero 1
+label look
+goto fight if enemy
+goto fail if ctr1>=6
+inc 1
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000
+hold up 6
+goto look
+label fight
+teleport enemy off=0,120 nudge=up post=3 press=cross
+talk idle=60 until battle timeout=300 else=look
+label turn
+talk idle=60 nomenu until battle=command or nobattle or task="shuffle root" timeout=3000
+goto cards if task="shuffle root"
+goto again if nobattle
+partyhp 300
+foehp 1
+include bt_attack.route
+include bt_first.route
+rng rp 2265b1f5 91b7584a d8f16adf cd613e30 c386bbc4 1027c4d1 414c343c 1e2feb89 7ed4d57b c2ce6f44 7311d8a3 78e51061 a6cecc1b 612e7696 c9e9c616 35bf992d 18072e8c 7ce42c82 0741c7a8 e4b06ce6 d5f4b3b2 63ca828d 6ec9d286 9b810e76 c324c985 c4647159 008a05a6 b2221a58 7204e52d 442e3d43 b8b6d8fe
+rng rpj 3
+rng rpk 0
+rngload
+goto turn
+label cards
+rng rp f4bea973 dcf4bb99 f2a4d27b d95bafc8 0e7a269f 177219d3 15ba2bdd 5c6e4337 d5e34124 2b491044 bc688778 cf1822ff ab73738f da94e3e8 4ee207f8 4067c358 9b1f282e 3653f8dd 9b575bd1 0925e474 94c9c950 ae662675 288bc781 ffed9235 6e405d93 a372db8f 64be8049 cdbd47d3 b91751da dc38f519 feac7eb7
+rng rpj 3
+rng rpk 0
+rngload
+wait tw="shuffle root:8:2" timeout=1500
+sleep 6
+shot $TAG-deal0
+sleep 8
+shot $TAG-deal1
+sleep 8
+shot $TAG-deal2
+sleep 8
+shot $TAG-deal3
+sleep 8
+wait tw="shuffle root:8:3" timeout=1500 stable=1
+sleep 30
+shot $TAG-up0
+sleep 18
+shot $TAG-up1
+sleep 18
+shot $TAG-up2
+sleep 18
+shot $TAG-up3
+sleep 18
+shot $TAG-up4
+sleep 18
+shot $TAG-up5
+sleep 18
+shot $TAG-up6
+sleep 18
+shot $TAG-up7
+sleep 18
+shot $TAG-up8
+sleep 18
+shot $TAG-up9
+sleep 18
+rng rp 3ceb3ffd 97b75092 8b529b4a 21636369 5eb561a4 ea7b5bf5 9a9a80fd 795b929e a02f34a6 94b2b8fd 10c67fd9 9b08923d 035efa25 e8a8529f d6645fa9 781f9c58 42650644 8d0038ec 3bfd1d33 31162427 fee29476 b7970386 78633074 8a7d43b5 d6225675 8cb4a0d7 79f248b0 65aa9c82 a399f82a dc6bf1e1 268ecc45
+rng rpj 3
+rng rpk 0
+rngload
+press cross
+wait tw="shuffle root:8:8" timeout=600 stable=1
+shot $TAG-move0
+sleep 5
+shot $TAG-move1
+sleep 5
+shot $TAG-move2
+sleep 5
+shot $TAG-move3
+sleep 5
+shot $TAG-move4
+sleep 5
+shot $TAG-move5
+sleep 5
+shot $TAG-move6
+sleep 5
+shot $TAG-move7
+sleep 5
+wait tw="shuffle root:8:11" timeout=3000 stable=1
+sleep 12
+shot $TAG-choice0
+sleep 8
+shot $TAG-choice1
+sleep 8
+shot $TAG-choice2
+sleep 8
+shot $TAG-choice3
+sleep 8
+shot $TAG-choice4
+sleep 8
+shot $TAG-choice5
+sleep 8
+include w3_pick_$PICK.route
+shot $TAG-picked
+sleep 2
+rng rp 3c6da5d7 4da4f9fc 1a6916c7 b8a1abcd 656412a9 7a97c643 27ac435a 1710cf53 11072231 0512bd13 66ceab36 8ca59966 eaff1a09 4a14876a ccea71ff fd724452 c3e1b258 0f1099c6 38d048ec 8534f457 8963dc6e 5c3902b3 46d4ac7a c79d6793 2c33be0a d3addccb 1b2ed40e 43000de0 36e2f24b f165c8ce ed6f0b09
+rng rpj 3
+rng rpk 0
+rngload
+press cross
+wait tw="shuffle root:8:17" timeout=300 stable=1
+sleep 2
+shot $TAG-turn0
+sleep 5
+shot $TAG-turn1
+sleep 5
+shot $TAG-turn2
+sleep 5
+shot $TAG-turn3
+sleep 5
+sleep 30
+shot $TAG-chosen0
+sleep 12
+shot $TAG-chosen1
+sleep 12
+shot $TAG-chosen2
+sleep 12
+shot $TAG-chosen3
+sleep 12
+shot $TAG-chosen4
+sleep 12
+shot $TAG-chosen5
+sleep 12
+talk idle=60 until tw="shuffle root:8:22" or notask="shuffle root" timeout=900
+sleep 4
+shot $TAG-reward0
+sleep 8
+shot $TAG-reward1
+sleep 8
+shot $TAG-reward2
+sleep 8
+shot $TAG-reward3
+sleep 8
+shot $TAG-reward4
+sleep 8
+shot $TAG-reward5
+sleep 8
+shot $TAG-reward6
+sleep 8
+shot $TAG-reward7
+sleep 8
+talk idle=60 until notask="shuffle root" timeout=3000
+sleep 30
+shot $TAG-result
+sleep 2
+talk idle=60 until control timeout=3000
+hold up 6
+goto end
+label again                                             # an ally landed the last hit: the next Shadow
+talk idle=60 until control timeout=3000
+hold up 6
+goto look
+label fail
+goto ^fail
+label end
