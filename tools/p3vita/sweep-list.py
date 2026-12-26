@@ -5,9 +5,9 @@
 
 One unit a line, tab separated, after a header line. Totals go to stderr. The list is game data: keep it out of git.
 
-    kind     event, area, encounter, skill, persona, movie or command (all without --kind)
+    kind     event, area, encounter, skill, persona, movie, command or picture (all without --kind)
     id       unique within the kind
-    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number. movie: number for command 426. command: number, or the script
+    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number. movie: number for command 426. command: number, or the script. picture: what its reader asks for
     differs  what tells the unit from its neighbours: dates month/day, times of day tN, the light file
     group    units with one group key share files or code: a sweep takes one of each group first
     note     who starts it, what it holds, `unreferenced: reason` when nothing on the disc or in the known code does
@@ -25,6 +25,9 @@ persona    Every persona with an entry in PERSONA.TBL or PERSONA_F.TBL, and thos
 movie      Every .SFD file. The length comes from the time stamps in the film. One group shares size, pixel format, frame rate and the way it is drawn.
 command    Every script command used on the disc, the rarest first, then one unit for each different script with choice texts. A command's calls are counted
            once per different script, the copies in the packs apart. One group shares the function in the executable; all choice texts are one group.
+picture    One unit a file: persona pictures and cards, suit cards, link pictures, portraits, cut-ins, people and weapons in hand. One group shares the
+           format and the reader in the code. `starter not found` marks a file that the code can read but that no script, text or room table asks for:
+           how events choose their people, and what the menus' own tables hold, was not read.
            The note names who uses it, and the fights to see it in when only enemies, items or the party do.
 """
 import argparse
@@ -42,7 +45,7 @@ import flw_dis  # noqa: E402
 
 COLUMNS = ("kind", "id", "reach", "differs", "group", "note")
 
-CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE = 33, 467, 118, 401, 148, 426
+CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE, CMD_CUTIN = 33, 467, 118, 401, 148, 426, 182
 CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK = 113, 116, 323, 375, 380, 385
 AI_COMMANDS = (CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK)
 
@@ -237,9 +240,19 @@ def procedure_names(data, index):
     return [flw_dis.cstr(data[o + 32 * j:o + 32 * j + 24]) for j in range(count)]
 
 
+def portraits(data):
+    """{(character, group, variant)} that the texts in data ask for: codes 1f and 22 of frFontIds.h, numbers of two bytes, each one more than its value"""
+    def value(low, high):
+        return low - 1 & 0xff | (0 if high == 0xff else high - 1) << 8
+    return {tuple(value(*pair) for pair in struct.iter_unpack("BB", code)) for code in PORTRAIT_CODE.findall(data)}
+
+
 def choice_texts(data, index):
     sections = flw_dis.load(data, index)
     return sum(kind == "sel" for _, kind, _ in flw_dis.messages(data, sections)) if sections.get(3, (0,))[0] else 0
+
+
+PORTRAIT_CODE = re.compile(b"(?:\xf5\x1f|\xf4[\x20\x22])([^\0]{6})", re.S)
 
 
 class Script:
@@ -249,6 +262,7 @@ class Script:
         self.procedures = procedures
         self.choices = choices
         self.copies = 0
+        self.portraits = set()
         self.answer = False
         self.journey = False
 
@@ -267,6 +281,7 @@ def read_scripts(game):
             if key not in found:
                 found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index), choice_texts(data, index))
             found[key].copies += 1
+            found[key].portraits |= portraits(data)
             found[key].answer |= answer is not False
             found[key].journey |= answer is not True
             at += 4
@@ -1007,7 +1022,229 @@ def list_commands(game):
         len(uses), len(game.commands), sum(u[1] <= 2 for u in uses.values()), sum(s.choices for s in texts), len(texts), sum(s.choices * s.copies for s in texts)), file=sys.stderr)
 
 
-KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies, "command": list_commands}
+# ---- pictures
+
+EVENT_PORTRAIT, EVENT_CUTIN = 35, 36        # the event records that ask for them
+SEASONAL_GROUPS = 3                         # h_chrdsp.c: portraits of a lower group have an A (June to September) and a B file
+ANSWER_PORTRAITS = {9: 29}                  # h_chrdsp.c: another character's files in the Answer
+CODE_CUTINS = {(4, 4, 2, 0): "battle tutorial"}      # bp_tut.c
+NPC_REMAPS, NPC_SEASONAL, NPC_MEMBERS = (0x69aee0, 4), (0x69af00, 190), (0x69b0d0, 11)      # mdlFile.c: rows of flag, from, to; numbers; numbers
+CODE_NPCS = {1201, 1202, 1203, 1204, 1205, 1206, 46, 0x91, 0x3e6}       # mdlFileResolveNpcModelPath: the hero by weapon, the Answer's
+NPC_ROW = 5                                 # the type of a room file's row that places a person
+WEAPON_HANDS = {"": "one hand", "_H": "the hero's one hand", "_R": "right hand", "_L": "left hand", "_R_H": "the hero's right fist", "_L_H": "the hero's left fist",
+             "_F": "Metis's hand"}
+HERO_WEAPONS = 1                            # the owner bit of the hero in a weapon's row
+TMX_BITS = {0x00: "32 bits", 0x01: "24 bits", 0x02: "16 bits", 0x13: "256 colours", 0x14: "16 colours"}
+
+
+def tmx_format(data):
+    if data[8:12] != b"TMX0":
+        raise ValueError("not a TMX")
+    width, height, bits = struct.unpack_from("<HHB", data, 0x12)
+    return "TMX %dx%d %s" % (width, height, TMX_BITS.get(bits, "format %02x" % bits))
+
+
+def pack_shapes(data):
+    """(cut-in shapes, picture formats) of a pack, and of the packs in it"""
+    shapes, formats = 0, set()
+    for name, part in pack_entries(data).items():
+        if name.endswith(".CPK"):
+            more, inner = pack_shapes(part)
+            shapes, formats = shapes + more, formats | inner
+        elif name.endswith(".CIN"):
+            shapes += 1
+        elif name.endswith(".TMX"):
+            formats.add(tmx_format(part))
+    return shapes, formats
+
+
+def people(room_file):
+    """The people a room's .FBN places: rows of 112 bytes from 0x18, type and model number at +4."""
+    count = struct.unpack_from("<I", room_file, 8)[0]
+    placed = (struct.unpack_from("<HH", room_file, 0x1c + 112 * n) for n in range(count) if 0x20 + 112 * n <= len(room_file))
+    return {number for kind, number in placed if kind == NPC_ROW}
+
+
+def portrait_files(key, answer=True):
+    """The stems of the files that a portrait's number leads to."""
+    character, group, variant = key
+    for who in (character, *([ANSWER_PORTRAITS[character]] if answer and character in ANSWER_PORTRAITS else [])):
+        for season in ("A", "B") if group < SEASONAL_GROUPS else ("",):
+            yield "I_B_%02d%X%d%s" % (who, group, variant, season)
+
+
+def persona_pictures(game):
+    owners = persona_owners_of(game)
+    for folder, prefix, what, reader in (("CAMP/PERSONA/", "PST_", "persona picture", "h_camp.c, _h_camp_persona.c"), ("CARD/PERSONA/", "I_PRC", "persona card", "gc_res.c")):
+        for path in sorted(p for p in game.data_files if p.startswith(folder) and p.endswith(".TMX")):
+            number = path.rsplit("/", 1)[1][len(prefix):-4]
+            known = owners.get(int(number, 16)) if re.fullmatch("[0-9A-F]{3}", number) else None
+            note = "persona " + number.lower() if known else "unreferenced: no persona that can be summoned has this number"
+            yield path, "persona 0x" + number.lower(), what, tmx_format(game.piece(path, 0, 64)), reader, note
+    literal = game.elf.upper()
+    for folder, what, reader in (("CARD/SARCANA/", "suit card", "gc_res.c"), ("CAMP/COMMU/TIM2_LAEGE/", "link card", "_h_camp_comu.c"),
+                                 ("CAMP/COMMU/TIM2_BUSTUP/", "link portrait", "_h_camp_comu.c")):
+        for path in sorted(p for p in game.data_files if p.startswith(folder) and p.endswith(".TMX")):
+            name = path.rsplit("/", 1)[1][:-4]
+            named = folder == "CAMP/COMMU/TIM2_LAEGE/"
+            note = "the code names the file" if path.encode() in literal else "unreferenced: the executable does not name it" if named else "starter not found: the reader's own table was not read"
+            yield path, name.lower(), what, tmx_format(game.piece(path, 0, 64)), reader, note
+
+
+def portrait_pictures(game):
+    asked = collections.defaultdict(list)
+    for script in game.scripts:
+        for key in script.portraits:
+            asked[key].append("script " + script.name)
+    for path in game.data_files:
+        event = path.startswith("EVENT/E") and path.endswith(".PM1")
+        if event or path.endswith(".BMD") or path.startswith(("FACILITY/", "CAMP/")) and path.endswith(".PAK"):
+            for key in portraits(game.data.read(path)):
+                asked[key].append(("event " if event else "text ") + path.rsplit("/", 1)[1][:-4])
+    for event, data in game.event_files().items():
+        for payload in event_records(data, EVENT_PORTRAIT):
+            if payload[0] == 0:
+                asked[struct.unpack_from("<3h", payload, 8)].append("event E%03d_%03d" % event)
+    sources = collections.defaultdict(list)
+    for key, where in asked.items():
+        for stem in portrait_files(key):
+            sources[stem] += where
+    names = game.elf.upper()
+    for path in sorted(p for p in game.data_files if p.startswith("BUSTUP/") and p.endswith(".BIN")):
+        stem = path[7:-4]
+        parts = re.fullmatch("I_B_(..)(.)(.)([AB]?)", stem)
+        if not parts:
+            yield path, "-", "portrait", "", "h_chrdsp.c", "shown for a portrait without a file" if stem == "BUST_DUMMY" else "unreferenced: no reader makes this name"
+            continue
+        if ("I_BUST_%s_%s%s%s.TMX" % parts.groups()).encode() not in names:
+            note = "unreferenced: the code's name table lacks it, so the empty portrait shows"
+        elif sources[stem]:
+            note = callers(sources[stem])
+        else:
+            note = "starter not found: no script, event text or event record asks for it"
+        reach = "character %s, group %s, variant %s" % parts.groups()[:3] + {"A": ", June to September", "B": ", other months"}.get(parts[4], "")
+        yield path, reach, "portrait", "", "h_chrdsp.c", note
+    files = {p[7:-4] for p in game.data_files if p.startswith("BUSTUP/")}
+    missing = [key for key in asked if not any(stem in files for stem in portrait_files(key))]
+    print("picture: %d portraits are asked for, %d of them have no file: %s" % (len(asked), len(missing), shorten("%d,%d,%d" % k for k in missing)), file=sys.stderr)
+
+
+def cutin_pictures(game):
+    asked, sequences = collections.defaultdict(list), 0
+    for key, source in CODE_CUTINS.items():
+        asked[key].append(source)
+    for _, call, source in game.calls(CMD_CUTIN):
+        asked[call.args[3:7]].append("script " + source)
+    for event, data in game.event_files().items():
+        for payload in event_records(data, EVENT_CUTIN):
+            if payload[0] == 0 and payload[0x10] == 0:
+                asked[struct.unpack_from("<4h", payload, 4)].append("event E%03d_%03d" % event)
+            sequences += payload[0] == 0 and payload[0x10] == 1
+    sources = {"C%02d_%d%X%02d" % key: where for key, where in asked.items() if None not in key}
+    names = game.elf.upper()
+    for path in sorted(p for p in game.data_files if p.startswith("CUTIN/SHAPE/") and p.endswith(".CPK")):
+        stem = path[12:-4]
+        if (stem + ".CPK").encode() not in names:
+            note = "unreferenced: the code's name table lacks it, so C01_1100 shows"
+        else:
+            note = callers(sources[stem]) if stem in sources else "starter not found: no event record or script command asks for it"
+        yield path, stem.lower(), "cut-in", game.data.read(path), "h_cutin.c field", note
+    for path in sorted(p for p in game.btl_files if re.fullmatch(r"BATTLE/CUTIN/[^/]*\.(CPK|BIN)", p)):
+        stem = path.rsplit("/", 1)[1][:-4]
+        member = re.fullmatch("(AGS_)?PER_EFC0_(..)_00", stem)
+        if path.encode() in names:
+            note = "the code names the file"
+        elif member:
+            note = "summon by member %d%s" % (int(member[2], 16), " in the Answer" if member[1] else "")
+            if int(member[2], 16) not in MEMBERS:
+                note = "starter not found: no member has this number"
+        elif stem.startswith("PER_MIX"):
+            note = "fusion spell plate %s" % stem[7:]
+        elif path.endswith(".CPK"):
+            note = "starter not found: battle code makes the name from four numbers that were not read"
+        else:
+            note = "unreferenced: no name in the code leads to it"
+        yield path, stem.lower(), "battle cut-in", game.btl.read(path), "h_cutin.c, h_perefect2.c, h_permixefc.c battle", note
+    print("picture: %d event cut-ins take their number from a sequence, not resolved" % sequences, file=sys.stderr)
+
+
+def people_pictures(game):
+    placed = collections.defaultdict(set)
+    for (major, minor), room in game.rooms.items():
+        for name, data in room.items():
+            if name.endswith(".FBN"):
+                for number in people(data):
+                    placed[number].add("room %d,%d" % (major, minor))
+    for flag, old, new in rows(game.code(NPC_REMAPS[0], 6 * NPC_REMAPS[1]), "<HHH"):
+        if placed[old]:
+            placed[new].add("%05d after a story flag" % old)
+    for number in {*CODE_NPCS, *(n for n, in rows(game.code(NPC_MEMBERS[0], 2 * NPC_MEMBERS[1]), "<H") if n)}:
+        placed[number].add("a party member's place")
+    seasonal = {n for n, in rows(game.code(NPC_SEASONAL[0], 2 * NPC_SEASONAL[1]), "<H")}
+    files = set()
+    for path in sorted(p for p in game.btl_files if p.startswith("MODEL/NPC/")):
+        name = path.rsplit("/", 1)[1]
+        parts = re.fullmatch(r"N(\d{5})([AB]?)\.RMD", name)
+        if not parts:
+            note = "the empty place of a party member" if name == "KARA.RMD" else "unreferenced: no reader makes this name"
+            yield path, "-", "person", "RMD", "mdlFile.c", note
+            continue
+        number, season = int(parts[1]), parts[2]
+        files.add(number)
+        if bool(season) != (number in seasonal):
+            note = "unreferenced: the reader takes " + ("the A or B file" if number in seasonal else "the file without a letter")
+        else:
+            note = callers(placed[number]) if placed[number] else "starter not found: no room file places this person"
+        reach = "person %d" % number + {"A": ", 1 June to 30 September", "B": ", other days"}.get(season, "")
+        yield path, reach, "person", "RMD", "mdlFile.c" + (" by season" if season else ""), note
+    missing = [n for n in placed if placed[n] and n not in files and n < 60000]
+    print("picture: %d people placed without a file: %s" % (len(missing), spans(missing)), file=sys.stderr)
+
+
+def weapon_pictures(game):
+    owners = collections.defaultdict(int)
+    for end in ("", "AEGIS_"):
+        table = game.data.read("EVENT/%sITEMTBL.BIN" % end)
+        for number, (owner,) in enumerate(rows(table[16:16 + 40 * struct.unpack_from("<I", table)[0]], "<4xI32x")):
+            owners[number] |= owner
+    paths = sorted(p for p in game.btl_files if p.startswith("MODEL/WEAPON/WP") and p.endswith(".RMD"))
+    pairs = {p[15:18] for p in paths if p[18:-4] == "_L"}
+    for path in paths:
+        number, kind = path[15:18], path[18:-4]
+        owner = owners.get(int(number, 16), 0)
+        if not owner:
+            note = "unreferenced: no weapon row has this number"
+        elif kind in ("_H", "_R_H", "_L_H") and not owner & HERO_WEAPONS:
+            note = "unreferenced: only the hero's reader takes it, and the weapon is not the hero's"
+        elif kind in ("", "_H") and number in pairs:
+            note = "unreferenced: a weapon of two hands is read as its R and L files"
+        else:
+            note = "weapon 0x%s, owner bits %x" % (number.lower(), owner)
+        yield path, "weapon 0x" + number.lower(), "weapon", "RMD", "mdlFile.c, " + WEAPON_HANDS[kind], note
+
+
+def list_pictures(game):
+    totals, shapes = collections.Counter(), 0
+    for source in (persona_pictures, portrait_pictures, cutin_pictures, people_pictures, weapon_pictures):
+        for path, reach, what, look, reader, note in source(game):
+            if what == "portrait":
+                look = " + ".join(sorted(pack_shapes(game.data.read(path))[1]))
+            elif isinstance(look, bytes):
+                count, formats = pack_shapes(look)
+                shapes += count
+                note = "%d shapes; " % count + note
+                look = " + ".join(sorted(formats)) or "no picture"
+            totals[what] += 1
+            totals[what, "unreferenced" if "unreferenced:" in note else "starter not found" if "starter not found:" in note else "used"] += 1
+            yield "picture", path.rsplit(".", 1)[0].lower(), reach, what, "%s, %s" % (look, reader), note
+    for what in [k for k in totals if isinstance(k, str)]:
+        print("picture: %d %s files, %d with a starter, %d starter not found, %d unreferenced" % (
+            totals[what], what, totals[what, "used"], totals[what, "starter not found"], totals[what, "unreferenced"]), file=sys.stderr)
+    print("picture: %d cut-in shapes" % shapes, file=sys.stderr)
+
+
+KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies, "command": list_commands,
+         "picture": list_pictures}
 
 
 def main():
