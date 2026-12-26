@@ -1,0 +1,15 @@
+# Pictures of a Social Link rank-up, a phone call and an exam, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the 1F Lounge on the evening of 9/11 with the Justice link at rank 9, its second the lounge on the evening of 10/12.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=1
+include lib/pictures_event_rankup.route
+include lib/pictures_event_phone.route
+include lib/w4_system_title.route
+include lib/pictures_slot.route N=2
+include lib/pictures_event_exam.route
+exit 0
+label nonpc
+exit 3
+label notitle
+exit 3

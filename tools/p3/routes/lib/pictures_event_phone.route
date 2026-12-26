@@ -1,0 +1,25 @@
+# From the 1F Lounge on the evening of 9/12 to the free morning of 9/13: a friend calls late at night. The hero holds the phone, the caller's portrait comes, and the second choice turns the invitation down.
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f007_001 timeout=3000
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=phone-1
+press cross
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=phone-2
+press cross
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=phone-3
+talk idle=60 until choice_ready timeout=3000
+sleep 30
+include shot3.route NAME=phone-choice
+include choice_to.route N=1
+press cross
+talk idle=60 until field=f007_001 control timeout=6000
+sleep 30

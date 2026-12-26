@@ -1,0 +1,18 @@
+# From the 1F Lounge on the evening of 10/12 to the second day of the exams: the class at its desks, a question and its answers.
+wait field=f007_002 control timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f006_003 timeout=6000
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=exam-day1
+talk idle=60 until date=10/14 timeout=6000
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=exam-question
+talk idle=60 until choice_ready timeout=3000
+sleep 30
+include shot3.route NAME=exam-answers

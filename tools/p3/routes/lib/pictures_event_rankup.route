@@ -1,0 +1,30 @@
+# From the 1F Lounge on the evening of 9/11 to the evening of 9/12: the Justice link rises to rank 10. The white flash, then the card.
+# The task CardEff is the card: its start is the same frame on both sides. ^nonpc: the student was not in the hallway.
+wait field=f007_002 control timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f006_003 control timeout=12000
+include pictures_door.route
+include w3_npc.route X=-308 Z=-262
+measure                                                  # the card's glow may use the frames before it
+talk idle=60 until task=CardEff timeout=8000
+include pictures_series.route NAME=rank-flash EVERY=6
+include pictures_page.route                              # two pages stand before the card
+include pictures_page.route
+sleep 20
+include pictures_series.route NAME=rank-card EVERY=6
+talk idle=60 until notask=CardEff timeout=1200 else=late
+label late
+wait msg_ready timeout=3000
+sleep 4
+shot rank-text
+sleep 2
+talk idle=60 until field=f007_002 control timeout=12000
+sleep 30
+goto end
+label nonpc
+goto ^nonpc
+label end
