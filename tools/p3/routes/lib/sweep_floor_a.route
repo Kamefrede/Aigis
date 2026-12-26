@@ -1,0 +1,19 @@
+# lib/sweep_floor_a.route X= Z= : The Answer, the lounge (save gf-18286-SaveG0-3-31), the Abyss, the door at $X, $Z and the first floor behind it, with control. `goto ^nofloor` when it is not reached.
+# The party stands around the hero: a Cross that meets a member shows his page, not the door. The place he comes to tells which it was, as the original has no log lines.
+include load_slot1_answer.route
+wait control timeout=3000 else=^nofloor
+hold up 12
+sleep 60
+teleport hit 3407 nudge=up post=3
+wait field=f039_003 control timeout=3000 else=^nofloor
+hold up 12
+sleep 60
+include sweep_door.route X=$X Z=$Z FACE=up
+include sweep_door.route X=$X Z=$Z FACE=left
+include sweep_door.route X=$X Z=$Z FACE=down
+include sweep_door.route X=$X Z=$Z FACE=right
+label nofloor
+goto ^nofloor
+label in
+sleep 60
+talk idle=60 until control stable=10 timeout=3000 else=nofloor

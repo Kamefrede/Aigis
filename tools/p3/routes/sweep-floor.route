@@ -1,0 +1,14 @@
+# The way to one floor for tools/p3vita/sweep-fights.py, which keeps a savestate of its end for all fights of that floor. Its picture is `floor`. BOOK=j UPS= (lib/sweep_floor_j.route), BOOK=a X= Z= (lib/sweep_floor_a.route).
+default UPS 1
+default X 0
+default Z 0
+default CLIMB 0
+include lib/sweep_floor_$BOOK.route
+include lib/sweep_climb.route CLIMB=$CLIMB
+hold up 6
+sleep 60
+shot floor
+sleep 9
+exit 0
+label nofloor
+exit 3

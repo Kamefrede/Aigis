@@ -1,0 +1,14 @@
+# One fight of the picture sweep (tools/p3vita/sweep-fights.py), on the port from the load of the save, on the original from the savestate of sweep-floor.route (FROM=state).
+# Parameters: FROM=j UPS= , FROM=a X= Z= , FROM=state. OPEN: flips between two pictures of the start of the fight. lib/sweep_fight.route has the pictures and the exit codes. 3: the floor was not reached.
+default UPS 1
+default X 0
+default Z 0
+default CLIMB 0
+default OPEN 12
+include lib/sweep_floor_$FROM.route
+include lib/sweep_climb.route CLIMB=$CLIMB
+hold up 6
+sleep 60
+include lib/sweep_fight.route
+label nofloor
+exit 3
