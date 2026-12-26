@@ -102,8 +102,8 @@ def scene(data):
     info_size, _, info = sections[0]
     if info_size < SCENE_INFO_SIZE:
         return None
-    frames, _, major, minor = struct.unpack_from("<4I", data, info + 8)
-    return Scene(frames, major, minor, data[info + 0x1a], struct.unpack_from("<h", data, info + 0x1c)[0])
+    end, count, _, major, minor = struct.unpack_from("<5I", data, info + 4)     # the scene stops at `end`, often long before the last frame of the file
+    return Scene(end or count, major, minor, data[info + 0x1a], struct.unpack_from("<h", data, info + 0x1c)[0])
 
 
 # ---- scripts

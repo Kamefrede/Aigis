@@ -55,7 +55,7 @@ def test_formats():
     check(sl.tbl_banks(struct.pack("<I", 14) + b"a" * 14 + b"\0" * 14 + struct.pack("<I", 2) + b"bb"), [b"a" * 14, b"bb"], "table banks")
     hit = lambda script, major, minor: b"\xff" * 16 + struct.pack("<HHHH", script, major, minor, 1) + b"\0" * 20
     check(sl.doors(hit(0xffff, 0, 0) + hit(0xffff, 34, 2) + hit(5, 2, 0)), [(34, 2)], "doors of a hit table")
-    check(sl.scene(pm2(0x24, 204)), sl.Scene(91, 6, 4, 120, 204), "event scene info")
+    check(sl.scene(pm2(0x24, 204)), sl.Scene(90, 6, 4, 120, 204), "event scene info: the length is where the scene stops")
     check(sl.scene(pm2(0x10, 0)), None, "an older event file names no room")
 
 
