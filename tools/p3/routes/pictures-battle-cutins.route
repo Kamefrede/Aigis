@@ -1,0 +1,116 @@
+# Pictures of the cut-ins of a fight, for the comparison with the original (tools/p3vita/pcsx2): two fusion spells' plates, the persona cut-in, and the All-Out
+# Attack's prompt and plates.
+# The card's first save is the Tartarus Entrance of 1/31 with Yukari, Aigis and Mitsuru in the party. The hero's persona has Vicious Strike (0x88), Jack Brothers (0x110) and Ardhanari (0x111).
+# Every Shadow must be encounter 0x22e, three foes weak to every weapon: P4PC_TEST_ENCOUNTER=0x22e for the port, --encounter 0x22e for play.py.
+# A persona cut-in comes with one in five casts that knock a foe down, or with a member's first cast in a save (flags 4951 to 4958), so the hero casts until it was there. An All-Out Attack is
+# declined until then. The first word of a cut-in's work is its state: 5 plays it.
+include lib/encounter_to_thebel.route
+hold up 6
+zero 0                                                   # fusion spells cast
+zero 1                                                   # the persona cut-in was there
+zero 2                                                   # 1: the prompt was there, 2: the attack too
+zero 3                                                   # turns
+zero 4                                                   # stairs taken
+zero 5                                                   # swings at the Shadow of this floor
+label find
+goto stairs if ctr5>=4                                   # it stands out of reach
+goto touch if enemy
+label stairs
+zero 5
+goto nofight if ctr4>=12
+inc 4
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000 else=nofight
+hold up 6
+goto find
+label touch
+inc 5
+teleport enemy off=0,120 nudge=up post=3 press=cross
+wait battle timeout=90 else=contact
+goto fight
+label contact                                            # the swing missed: walk into it
+goto find if !enemy
+teleport enemy nudge=up post=6
+wait battle timeout=60 else=find
+label fight
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or tw="H_PerEfect1Draw:0:5" or tw="H_PerEfect0Draw:0:5" or nobattle timeout=6000 else=stuck
+goto persona if tw="H_PerEfect0Draw:0:5" !ctr1>=1
+goto prompt if tw="H_PerEfect1Draw:0:5" !ctr2>=1
+goto answer if battle=allout
+goto again if nobattle
+goto turn if !battle=command
+goto stuck if ctr3>=40
+wait wheel_ready stable=3 timeout=1500 else=turn
+partyhp 999
+foehp 30000
+inc 3
+nav down until wheel=1 timeout=900 else=back
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300 else=back
+goto fusion if !ctr0>=2
+nav down until skill=136 timeout=300 else=back
+goto chosen
+label fusion
+goto second if ctr0>=1
+nav down until skill=272 timeout=300 else=back
+goto cast
+label second
+nav down until skill=273 timeout=300 else=back
+label cast
+inc 0
+press cross
+wait battle=target timeout=400 else=back
+wait ui_ready stable=3 timeout=300 else=back
+press cross
+wait tw="H_PerEfcMixraidDraw:0:5" timeout=1500 stable=1 else=turn
+goto fusion2 if ctr0>=2
+include lib/pictures_series.route NAME=fusion-a EVERY=7
+goto turn
+label fusion2
+include lib/pictures_series.route NAME=fusion-b EVERY=7
+goto turn
+label chosen
+press cross
+wait battle=target timeout=400 else=back
+wait ui_ready stable=3 timeout=300 else=back
+press cross
+goto turn
+label persona
+inc 1
+include lib/pictures_series.route NAME=persona EVERY=5
+goto turn
+label prompt
+inc 2
+include lib/pictures_series.route NAME=prompt EVERY=5
+goto turn
+label answer
+sleep 20
+goto accept if ctr1>=1
+goto accept if ctr3>=25
+press circle
+sleep 20
+goto turn
+label accept
+foehp 30000
+press cross
+wait tw="H_PerEfect2Draw:0:5" timeout=600 stable=1 else=turn
+inc 2
+include lib/pictures_series.route NAME=allout EVERY=8
+include lib/pictures_series.route NAME=attack EVERY=20
+log cut-ins done
+exit 0
+label back
+include lib/bt_backout.route
+goto turn
+label again
+zero 5
+talk idle=60 until control timeout=3000 else=stuck
+hold up 6
+goto find
+label nofight
+log cut-ins no-fight
+exit 3
+label stuck
+log cut-ins stuck
+exit 4
