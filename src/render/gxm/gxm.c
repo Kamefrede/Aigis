@@ -708,8 +708,7 @@ static const char *fused_source(unsigned mode, unsigned v)
  * dual pass, over the same triangles and vertex colour V, leaves (Cs - Cb) * As + Cb with Cs = Td * V and As = Td.a * V.a, and As in the
  * alpha: lerp(Tb, Td, As) * V. Fog moves both colours toward one fog colour by one factor, so it can follow. The one draw rounds to a byte
  * once where the two do twice: a pixel may differ by one level. A dual pass that adds leaves lerp(F, Tb * V, f) + lerp(F, Td * V, f) * As,
- * for fog colour F and factor f, which is lerp(F + F * As, (Tb + Td * As) * V, f). Each has a program with fog and one without. Every such
- * mesh of the captures is lit or has a scaled prelit colour, so those are the vertex programs built (MV_DUAL). They run in halves, the
+ * for fog colour F and factor f, which is lerp(F + F * As, (Tb + Td * As) * V, f). Each has a program with fog and one without. They run in halves, the
  * fog factor too: 4 instructions for 6 blended over and 3 for 5 added, with fog 7 for 9 and 6 for 7. */
 enum { DUAL_NONE, DUAL_OVER, DUAL_ADD, DUAL_KINDS };
 #define DUAL_SOURCE(fogInput, fogUniform, colour)                                                                                          \
@@ -734,8 +733,6 @@ static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it 
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
  * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
  * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on,
- * and (w) the prelit scale: an unlit prelit colour drawn textured is a GS vertex colour, 0x80 is 1.0, so its byte b becomes
- * (b * 255 + 64) / 128, clamped, as p4gl_atomic.c uPrelitScale does; an untextured draw shows the byte as it is (the Shuffle Time pool),
  * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
  * the UV set (z: 1 the second) and the environment-map pass (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
@@ -790,7 +787,6 @@ static const char *mesh_source(unsigned v)
              "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
              "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
              "    float4 c = prelit;\n"
-             "    if (u[10].w > 0.5f) c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n"
              "    if (u[4].w > 0.5f) c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n"
              "    oCol = c * u[9];\n"
              "    float2 t = %s;\n"
@@ -808,14 +804,13 @@ static const char *mesh_source(unsigned v)
  * for the draws it serves. A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
  * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
  * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
- * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). Lighting replaces the colour the prelit scale
- * makes, so no program has both. A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, one colour
+ * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, one colour
  * and the fog. Another order of the compiler's own moved one date94-1583 pixel by 1. Every program writes the generic program's outputs, so the fragment programs, patched against the
  * generic program, serve them all. A rigid program with MV_DUAL also writes the second UV set, moved by the dual texture's transform
  * (u[11] and u[12].xy, which only the environment pass reads otherwise), for kDualSource. A rigid program with MV_FOG_ADDED writes its colour
  * times the fog factor, and in the factor's place the fog colour (u[5].w, u[6].w and u[7].w) times what the factor leaves of 1. Its outputs
  * are not the generic program's, so its fragment programs are patched against it (added_fog_program). */
-enum { MV_SKINNED = 1, MV_LIT = 2, MV_PRELIT_SCALE = 4, MV_FOG = 8, MV_UV2 = 16, MV_WEIGHTS_SHIFT = 5, MV_DUAL = 128, MV_FOG_ADDED = 256, MV_ENV = 512, MESH_PROGRAMS = 1024 };
+enum { MV_SKINNED = 1, MV_LIT = 2, MV_FOG = 4, MV_UV2 = 8, MV_WEIGHTS_SHIFT = 4, MV_DUAL = 64, MV_FOG_ADDED = 128, MV_ENV = 256, MESH_PROGRAMS = 512 };
 /* A skinned program's weight slots, 1 to 4, held as the slots - 1 in the two bits from MV_WEIGHTS_SHIFT. */
 static unsigned mesh_weights(unsigned s)
 {
@@ -853,11 +848,10 @@ static const char *mesh_program_source(unsigned s)
     char outputs[512];
     snprintf(outputs, sizeof outputs,
              "    float4 c = prelit;\n"
-             "%s%s"
+             "%s"
              "    oCol = c * u[9];\n"
              "    float2 t = %s;\n"
              "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n",
-             s & MV_PRELIT_SCALE ? "    c.rgb = min(floor((floor(prelit.rgb * 255.0f + 0.5f) * 255.0f + 64.0f) * (1.0f / 128.0f)), 255.0f) * (1.0f / 255.0f);\n" : "",
              s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv");
     snprintf(sMeshProgramText, sizeof sMeshProgramText,
              "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
@@ -2610,14 +2604,12 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->u[40] = cam->fogPlane;
     d->u[41] = cam->farPlane;
     d->u[42] = d->fog ? 1.0f : 0.0f;
-    const int prelitUnlit = h->prelitBytes != 0 && !lit;
-    d->u[43] = prelitUnlit && m->state.texture != P4PKT_NONE ? 1.0f : 0.0f;
     for (int c = 0; c < 3; c++) {
         d->u[44 + c] = cam->frameLtm[c];
         d->u[48 + c] = cam->frameLtm[4 + c];
     }
     d->fogAdded = 0;
-    if (d->fog && h->boneCount == 0 && (d->u[19] > 0.5f || d->u[43] > 0.5f) && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
+    if (d->fog && h->boneCount == 0 && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
         const GxmFogBend *known = fog_bend(d, g, &sMeshBuckets[slot][m->materialIndex]);
         const float bend = known == NULL ? INFINITY : gxm_fog_bend_levels(known, bones, clip, cam->fogPlane, cam->farPlane, d->u[19] > 0.5f ? &d->u[16] : NULL, &d->u[36]);
         for (int c = 0; c < 3; c++) d->u[23 + c * 4] = d->fogColour[c];
@@ -2664,10 +2656,9 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         const uint32_t sampler = sDualSampler ? mat->dualSampler : 2u | 1u << 8 | 1u << 12;
         const SceGxmTexture texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
         /* One draw: both passes shade the base's nearest fragment alone, with the same vertex colour. */
-        const int programBuilt = d->weights == 0 && (d->u[19] > 0.5f || d->u[43] > 0.5f);
         const int joins = split ? order_free(d) && d->testMode == ALPHA_TEST_OFF : passesOrderFree;
         const Draw *second = &base; /* what the dual pass draws again: of a split bucket whose solid triangles hold it, the others */
-        if (joins && programBuilt && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
+        if (joins && d->weights == 0 && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
             d->dual = over ? DUAL_OVER : DUAL_ADD;
             d->dualTexture = texture;
             memcpy(&d->u[44], mat->dualUv, 6 * sizeof(float));
@@ -2679,7 +2670,6 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->blend = over ? 1 : 2;
         p->depthWrite = 0;
         uv_transform(p, mat->dualUv);
-        p->u[43] = prelitUnlit ? 1.0f : 0.0f;
         p->u[58] = 1.0f;
         if (second == &base && !p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
     }
@@ -3482,7 +3472,7 @@ static BentMesh bent_corners(const Draw *d)
         d->mask == SCE_GXM_COLOR_MASK_A || d->heapIndices || triangles > GXM_GOURAUD_TRIANGLES)
         return made;
     /* A channel's own factor: a faint mesh's alpha parts by little, however far its bytes do. */
-    const int lit = u[19] > 0.5f, doubled = u[43] > 0.5f;
+    const int lit = u[19] > 0.5f;
     const uint8_t *recorded = sMeshBuckets[d->geometry][d->bucket].colourRange;
     float bright[2] = {0.0f, 0.0f}; /* the most of each light a vertex takes: its direction's length */
     for (int l = 0; l < 2 && lit; l++) bright[l] = sqrtf(u[20 + l * 8] * u[20 + l * 8] + u[21 + l * 8] * u[21 + l * 8] + u[22 + l * 8] * u[22 + l * 8]);
@@ -3491,10 +3481,7 @@ static BentMesh bent_corners(const Draw *d)
     for (int c = 0; c < 4; c++) {
         const float factor = u[36 + c];
         reach.scale[c] = factor;
-        reach.step[c] = 0.0f;
-        if (c < 3 && doubled) /* MV_PRELIT_SCALE takes a byte's step to 1.99 times it and a level of rounding */
-            reach.scale[c] = 2.0f * factor, reach.step[c] = factor / 255.0f;
-        if (c < 3 && lit) reach.step[c] += factor * (fabsf(u[24 + c]) * bright[0] + fabsf(u[32 + c]) * bright[1]);
+        reach.step[c] = c < 3 && lit ? factor * (fabsf(u[24 + c]) * bright[0] + fabsf(u[32 + c]) * bright[1]) : 0.0f;
         const float widest = (float)recorded[c] * reach.scale[c] / 255.0f + reach.step[c];
         range = gxm_maxf(range, lit ? widest : gxm_minf(widest, factor));
     }
@@ -3630,7 +3617,6 @@ static void cut_rays(Draw *d, int bent)
         }
         if (!(ahead[0] > 0.0f && ahead[1] > 0.0f && ahead[2] > 0.0f && ahead[1] + ahead[2] > ahead[0])) return;
     }
-    const int scaled = d->u[43] > 0.5f; /* MV_PRELIT_SCALE */
     if (bent) vertexCount = indexCount / 3u * GXM_GOURAUD_RAY_CORNERS;
     ImVertex *vertex = frame_alloc(vertexCount * sizeof *vertex), *const first = vertex;
     uint16_t *order = bent ? NULL : frame_alloc(indexCount * sizeof *order);
@@ -3652,11 +3638,8 @@ static void cut_rays(Draw *d, int bent)
             place[2][row] = c[0] * (along[0] - p[0]) + c[1] * (along[1] - p[1]) + c[2] * (along[2] - p[2]);
         }
         for (int c = 0; c < 4; c++) {
-            const int prelitScale = scaled && c < 3;
-            const float from = prelitScale ? gxm_minf((float)((near[c] * 255 + 64) >> 7), 255.0f) : (float)near[c];
-            const float to = prelitScale ? gxm_minf((float)((far[c] * 255 + 64) >> 7), 255.0f) : (float)far[c];
-            shade[0][c] = from * (1.0f / 255.0f) * d->u[36 + c];
-            shade[1][c] = (to - from) * (1.0f / 255.0f) * d->u[36 + c];
+            shade[0][c] = (float)near[c] * (1.0f / 255.0f) * d->u[36 + c];
+            shade[1][c] = (float)(far[c] - near[c]) * (1.0f / 255.0f) * d->u[36 + c];
         }
         if (bent) {
             const float w[4] = {place[0][3], place[0][3] + place[1][3], place[0][3] + place[2][3], place[0][3] + place[1][3] + place[2][3]};
@@ -5113,7 +5096,7 @@ static SceGxmFragmentProgram *sSeedFp, *sDateFp;
 static SceGxmFragmentProgram *sHazeFp, *sHazeAddFp, *sHazeCompositeFp;
 /* The same for a segment of layers blended Cd - Cs * As: their sum on the target, and the sum taken off the frame. */
 static SceGxmFragmentProgram *sHazeSumFp, *sHazeSubtractFp;
-/* mesh_program_source's programs by switches; vp NULL for a set no draw takes (lit and prelit-scaled) */
+/* mesh_program_source's programs by switches; vp NULL for a set no draw takes */
 static struct {
     Program program;
     SceGxmVertexProgram *vp;
@@ -5347,14 +5330,13 @@ static SceGxmVertexProgram *im_vertex_program(const Program *p)
 static void build_mesh_programs(void)
 {
     for (unsigned s = 0; s < MESH_PROGRAMS; s++) {
-        if ((s & MV_LIT) && (s & MV_PRELIT_SCALE)) continue;
         if (!(s & MV_SKINNED) && mesh_weights(s) != 1u) continue;
-        if ((s & MV_DUAL) && ((s & (MV_SKINNED | MV_UV2)) || !(s & (MV_LIT | MV_PRELIT_SCALE)))) continue;
-        if ((s & MV_FOG_ADDED) && ((s & (MV_SKINNED | MV_UV2 | MV_DUAL)) || !(s & MV_FOG) || !(s & (MV_LIT | MV_PRELIT_SCALE)))) continue;
-        if ((s & MV_ENV) && (s & (MV_LIT | MV_PRELIT_SCALE | MV_UV2 | MV_DUAL | MV_FOG_ADDED))) continue;
+        if ((s & MV_DUAL) && (s & (MV_SKINNED | MV_UV2))) continue;
+        if ((s & MV_FOG_ADDED) && ((s & (MV_SKINNED | MV_UV2 | MV_DUAL)) || !(s & MV_FOG))) continue;
+        if ((s & MV_ENV) && (s & (MV_LIT | MV_UV2 | MV_DUAL | MV_FOG_ADDED))) continue;
         char name[64], weights[2] = {0};
         if ((s & MV_SKINNED) && mesh_weights(s) < 4u) weights[0] = (char)('0' + mesh_weights(s));
-        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "", s & MV_PRELIT_SCALE ? "-prelit-scale" : "",
+        snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "",
                  s & MV_FOG_ADDED ? "-fog-added" : s & MV_FOG ? "-fog" : "", s & MV_UV2 ? "-uv2" : "", s & MV_DUAL ? "-dual" : "", s & MV_ENV ? "-env" : "");
         if (!program(name, mesh_program_source(s), 0, &sMeshPrograms[s].program)) fail("mesh program", (int)s);
         sMeshPrograms[s].vp = mesh_vertex_program(&sMeshPrograms[s].program);
@@ -5436,11 +5418,11 @@ static void assign_mesh_program(Draw *d)
     }
     const int alphaAlone = d->mask == SCE_GXM_COLOR_MASK_A;
     const int black = d->u[36] == 0.0f && d->u[37] == 0.0f && d->u[38] == 0.0f;
-    const int coloured = d->dual || (!alphaAlone && !black); /* the dual programs all light or scale */
+    const int coloured = !alphaAlone && !black;
     const unsigned lit = coloured && d->u[19] > 0.5f ? MV_LIT : 0u;
     const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
     const unsigned fog = !alphaAlone && d->u[42] > 0.5f ? MV_FOG : 0u;
-    const unsigned s = d->u[59] > 0.0f ? skin | fog | MV_ENV : skin | lit | fog | (coloured && !lit && d->u[43] > 0.5f ? MV_PRELIT_SCALE : 0u) |
+    const unsigned s = d->u[59] > 0.0f ? skin | fog | MV_ENV : skin | lit | fog |
                        (d->u[58] > 0.5f ? MV_UV2 : 0u) | (d->dual ? MV_DUAL : 0u) | (fog_added(d) ? MV_FOG_ADDED : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;

@@ -71,7 +71,7 @@ static float vertex(const View *v, const float *p, const float *n, const uint8_t
             }
             colour[c] = fminf(sum, 1.0f) * v->material[c];
         } else {
-            colour[c] = fminf(floorf((prelit[c] * 255.0f + 64.0f) / 128.0f), 255.0f) / 255.0f * v->material[c];
+            colour[c] = prelit[c] / 255.0f * v->material[c];
         }
     }
     return fminf(fmaxf((v->end - w) / fmaxf(v->end - v->start, 1e-3f), 0.0f), 1.0f);

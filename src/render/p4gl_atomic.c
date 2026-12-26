@@ -99,7 +99,7 @@ typedef struct P4GpuSkin {
  * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns, 10 model uv xyz + lit mode,
  * 11 ambient + textured, 12 light 0 direction + border mode, 13 light 1 direction + lit, 14 light 0 colour + date, 15 light 1 colour + alpha function, 16 material colour,
  * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX) + 22.w the GL blend is on (the pass then writes the colour the blend
- * reads, not the frame buffer's), 23.x env map, 23.y env colour, 23.z prelit scale, 23.w skin bone count. */
+ * reads, not the frame buffer's), 23.x env map, 23.yzw env colour, 23.w skin bone count. */
 #define P4_ATOMIC_PACKED_COUNT 24
 #define P4_ATOMIC_STR_(x) #x
 #define P4_ATOMIC_STR(x) P4_ATOMIC_STR_(x)
@@ -134,8 +134,7 @@ typedef struct P4GpuSkin {
     "#define uUvM mat3(uD[20].xyz, uD[21].xyz, uD[22].xyz)\n" \
     "#define uBlended int(uD[22].w)\n" \
     "#define uEnvMap int(uD[23].x)\n" \
-    "#define uEnvColor uD[23].yzw\n" \
-    "#define uPrelitScale int(uD[23].z)\n"
+    "#define uEnvColor uD[23].yzw\n"
 
 /* GPU skinning (skin_gpu_prepare): programs for a skinned draw get these pieces before the vertex body (the attributes, the bone palette block and the blend), the others
  * get none and the body's P4_SKIN_APPLY is empty. The blend is the expression of p4gl_skin_verts_scalar (p4gl_skin.h) term for term. aBone holds the four bone indices
@@ -197,12 +196,6 @@ static const char kAtomicVertexSource[] =
     "    /* The RpMatFX environment-map pass looks its texture up by the camera-space normal. */\n"
     "    if (uEnvMap != 0) vUv = vec2(0.5 + 0.5 * vNrm.x, 0.5 - 0.5 * vNrm.y);\n"
     "    vCol = aCol;\n"
-    "    if (uPrelitScale != 0) {\n"
-    "        /* An unlit prelit geometry drawn TEXTURED: its bytes are GS vertex colours (0x80 is 1.0 of the texel they multiply), the shader wants c / 255, so the byte\n"
-    "         * becomes (b * 255 + 64) / 128, clamped at 255. An untextured draw shows its colour as it is: no scale. */\n"
-    "        vec3 b = floor(aCol.rgb * 255.0 + 0.5);\n"
-    "        vCol.rgb = min(floor((b * 255.0 + 64.0) / 128.0), vec3(255.0)) / 255.0;\n"
-    "    }\n"
     "    if (uLitMode != 0) {\n"
     "        /* RenderWare lighting of a lit geometry: the prelit colour plus the ambient light and the directional\n"
     "         * lights (surfaces facing against the light's at vector), each scaled by the material's ambient or\n"
@@ -622,17 +615,11 @@ void p4gl_atomic_context_lost(void)
  * indices fall outside numVertices are dropped. A triangle whose matIndex is outside the
  * material list goes into the trailing bucket, drawn untextured and white. */
 
-/* A prelit colour is a GS vertex colour: a textured GS draw computes texel * colour / 128, so the byte 0x80 is 1.0 and 0xFF is
- * 2.0 (the GS dump of the Dojima room: its vertex colours peak at 0x80 after the game's lighting). The shader's vertex colours
- * are c / 255, so the colour channels of an unlit prelit geometry that is drawn TEXTURED are scaled by 255 / 128 and clamped; the
- * vertex shader does it per draw (uPrelitScale), the vertex buffer keeps the bytes as the game wrote them; alpha is kept. An
- * UNTEXTURED GS draw shows its vertex colour as it is (0xFF is 1.0): the Shuffle Time spotlight pool (two untextured additive
- * prelit atomics, vertex colours up to 0xFA in the GS dump) came out white and ~18 levels too bright when its bytes were scaled
- * too. Geometry without prelit colours keeps the white default (the protagonist is unlit and drew washed out when every textured
- * colour was scaled). The unscaled field came out 1.3 to 1.9 times darker than the PCSX2 frame, scaled 1.0 to 1.2. */
+/* A prelit colour reaches the GS as colour * material * 128.1 / 255 where it is drawn textured, and the GS computes texel * colour / 128: the
+ * texel times the byte over 255, with 0xFF as 1.0. An untextured GS draw shows its vertex colour as it is, 0xFF as 1.0 too. */
 
 /* A geometry that RenderWare lights (rpGEOMETRYLIGHT with normals): its vertex colours are the prelit colours (black without)
- * and the shader adds the lights; its prelit colours are not scaled (the lighting brings the 255/128 of the GS). */
+ * and the shader adds the lights. */
 static int geometry_lit(const P4GeomView *v)
 {
     return (v->flags & 0x20) != 0 && (v->flags & 0x10) != 0 && v->normals != NULL;
@@ -1907,8 +1894,6 @@ static int model_portrait_uv(P4AtomicCacheEntry *e, const float xy[8],
     return 1;
 }
 
-static int sPrelitUnlit; /* the geometry being drawn has prelit colours and is not RenderWare-lit: a TEXTURED draw of it scales them (uPrelitScale) */
-
 static void bind_material(const void *mat);
 
 /* RwBlendFunction (rwplcore.h) to a GL factor. */
@@ -1956,7 +1941,6 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
     sD[12][3] = (float)p4gl_texture_border_mode();
     sD[11][3] = 1.0f;
     sD[22][3] = 1.0f; /* the pass is blended (the saved column 22 brings the base pass's flag back) */
-    sD[23][2] = (float)sPrelitUnlit;
     sD[15][3] = 0.0f; /* no alpha test */
     sD[14][3] = 0.0f; /* no DATE */
     sD[19][3] = 1.0f; /* the second UV set */
@@ -1999,7 +1983,6 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     }
     memcpy(savedFog, sD[17], sizeof savedFog);
     sD[11][3] = 1.0f;
-    sD[23][2] = (float)sPrelitUnlit;
     sD[12][3] = (float)p4gl_texture_border_mode();
     sD[14][3] = 0.0f; /* no DATE */
     sD[15][3] = 0.0f; /* no alpha test */
@@ -2132,7 +2115,6 @@ static void bind_material(const void *mat)
     }
     memcpy(sD[16], color, sizeof color);
     sD[11][3] = (float)textured;
-    sD[23][2] = (float)(sPrelitUnlit && textured);
     sD[12][3] = (float)(textured ? p4gl_texture_border_mode() : 0);
     {
         /* RpMaterial.surfaceProps (ambient, specular, diffuse) at +12 scale the ambient and the directional lights. */
@@ -2362,7 +2344,6 @@ int p4gl_atomic_draw(void *atomic)
         p4pkt_lights(&lights);
     }
     sD[10][3] = (float)geometry_lit(&gv);
-    sPrelitUnlit = gv.prelit != NULL && !geometry_lit(&gv);
     memcpy(sD[12], p4rw_lights.at[0], sizeof p4rw_lights.at[0]);
     memcpy(sD[13], p4rw_lights.at[1], sizeof p4rw_lights.at[1]);
 

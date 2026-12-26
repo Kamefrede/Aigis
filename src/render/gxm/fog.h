@@ -61,8 +61,7 @@ static inline void gxm_fog_bend_more(GxmFogBend *b, const uint16_t *indices, uin
 
 /* The most levels a pixel of a rigid mesh moves, placed by rows and seen through clip, fogged from clip w start to end, its vertex colour
  * times material. light, when lit: the mesh uniforms u[4] to u[8], the ambient light, then each directional light's direction and colour,
- * none negative; the vertex colour is min(prelit + light, 1). NULL: the prelit colour, doubled at most (MV_PRELIT_SCALE rounds
- * 255 / 128 of a byte to a byte, which moves two bytes apart by at most twice their difference). INFINITY where no bound is known. */
+ * none negative; the vertex colour is min(prelit + light, 1). NULL: the prelit colour. INFINITY where no bound is known. */
 static inline float gxm_fog_bend_levels(const GxmFogBend *b, const float rows[12], const float clip[16], float start, float end,
                                         const float *light, const float material[3])
 {
@@ -92,9 +91,8 @@ static inline float gxm_fog_bend_levels(const GxmFogBend *b, const float rows[12
     }
     float most = 0.0f;
     for (int c = 0; c < 3; c++) {
-        float change = 2.0f * prelit;
+        float change = prelit;
         if (light != NULL) {
-            change = prelit;
             for (int l = 0; l < 2; l++)
                 if (light[8 + l * 8 + c] > 0.0f) change += light[8 + l * 8 + c] * facing[l];
             change = gxm_minf(change, reach * gxm_maxf(1.0f - (b->least[c] + light[c]), 0.0f)); /* what the light can still add */

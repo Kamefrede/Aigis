@@ -285,7 +285,7 @@ static void corners(void)
         for (int i = 0; i < 12; i++) bones[i] = random_in(-1, 1);
         for (int i = 0; i < 60; i++) u[i] = random_in(-1, 1);
         for (int i = 0; i < 16; i++) m.clip[i / 4][i % 4] = random_in(-2, 2);
-        u[19] = n & 1 ? 1.0f : 0.0f, u[43] = n & 2 ? 1.0f : 0.0f;
+        u[19] = n & 1 ? 1.0f : 0.0f;
         if (n & 4) m.prelit = NULL;
         if (n & 8) memset(u + 24, 0, 3 * sizeof *u), memset(u + 32, 0, 3 * sizeof *u);
         GxmImVertex got;
@@ -298,7 +298,6 @@ static void corners(void)
         int same = 1;
         for (int c = 0; c < 4; c++) {
             float colour = m.prelit == NULL ? m.plain[c] : (float)prelit[c] / 255.0f;
-            if (m.prelit != NULL && c < 3 && (n & 2)) colour = gxm_minf((float)((prelit[c] * 255 + 64) >> 7), 255.0f) / 255.0f;
             if (c < 3 && (n & 1)) colour = gxm_minf(colour + u[16 + c] + u[24 + c] * facing[0] + u[32 + c] * facing[1], 1.0f);
             same &= got.col[c] == colour * u[36 + c] && got.pos[c] == m.clip[c][0] * at[0] + m.clip[c][1] * at[1] + m.clip[c][2] * at[2] + m.clip[c][3];
         }

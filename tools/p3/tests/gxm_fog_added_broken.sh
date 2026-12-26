@@ -14,7 +14,6 @@ variants=(
   "no colour taken as white@prelit != NULL ? 1.0f : 0.0f@1.0f"
   "the depth of one row@clip[12] * rows[a] + clip[13] * rows[4 + a] + clip[14] * rows[8 + a]@clip[12] * rows[a]"
   "depths that cancel between axes@through[a] = fabsf(@through[a] = ("
-  "the prelit scale left out@float change = 2.0f * prelit;@float change = prelit;"
   "one light@for (int l = 0; l < 2; l++)
                 if@for (int l = 0; l < 1; l++)
                 if"
@@ -25,7 +24,7 @@ variants=(
   "the ambient light twice@b->least[c] + light[c]@b->least[c] + 2.0f * light[c]"
   "no fog depth taken as fog@if (!(end - start > 1e-3f)) return INFINITY;@if (!(end - start > 1e-3f)) return 0.0f;"
   "an eighth for a quarter@255.0f / 4.0f@255.0f / 8.0f"
-  "the lit colour's own range left out@change = prelit;@change = 0.0f;"
+  "the lit colour's own range left out@float change = prelit;@float change = 0.0f;"
 )
 check() {
     local dir="$work/$1" name from to

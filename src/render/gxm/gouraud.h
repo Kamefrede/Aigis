@@ -159,8 +159,7 @@ static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *w
     const float32x4_t clipX = {m->clip[0][0], m->clip[1][0], m->clip[2][0], m->clip[3][0]}, clipY = {m->clip[0][1], m->clip[1][1], m->clip[2][1], m->clip[3][1]},
                       clipZ = {m->clip[0][2], m->clip[1][2], m->clip[2][2], m->clip[3][2]}, clipAt = {m->clip[0][3], m->clip[1][3], m->clip[2][3], m->clip[3][3]};
     const float32x4_t material = vld1q_f32(u + 36), one = vdupq_n_f32(1.0f), plain = vld1q_f32(m->plain);
-    const int doubled = u[43] > 0.5f, lit = u[19] > 0.5f; /* MV_PRELIT_SCALE */
-    const uint8x8_t alpha = vreinterpret_u8_u32(vdup_n_u32(0xff000000u)), most = vdup_n_u8(255);
+    const int lit = u[19] > 0.5f;
     const float32x4_t ambient = vsetq_lane_f32(0.0f, vld1q_f32(u + 16), 3), light0 = vsetq_lane_f32(0.0f, vld1q_f32(u + 24), 3),
                       light1 = vsetq_lane_f32(0.0f, vld1q_f32(u + 32), 3);
     const float32x4_t world0 = {b[0], b[4], b[8], 0.0f}, world1 = {b[1], b[5], b[9], 0.0f}, world2 = {b[2], b[6], b[10], 0.0f};
@@ -177,11 +176,7 @@ static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *w
         const float32x2_t zw = vget_high_f32(place);
         front = vmin_f32(front, vpadd_f32(zw, zw));
         float32x4_t colour = plain;
-        if (m->prelit != NULL) {
-            uint8x8_t bytes = vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)(m->prelit + v * 4u)));
-            if (doubled) bytes = vorr_u8(vand_u8(bytes, alpha), vbic_u8(vqrshrn_n_u16(vmull_u8(bytes, most), 7), alpha));
-            colour = gxm_gouraud_bytes(bytes);
-        }
+        if (m->prelit != NULL) colour = gxm_gouraud_bytes(vreinterpret_u8_u32(vld1_dup_u32((const uint32_t *)(const void *)(m->prelit + v * 4u))));
         if (lit) {
             colour = vaddq_f32(colour, ambient);
             if (shines) {

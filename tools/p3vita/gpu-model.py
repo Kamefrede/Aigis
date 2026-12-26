@@ -169,13 +169,13 @@ VERTEX_CACHE = 16
 # every mesh pass ran it; at main every pass runs gxm.c mesh_program_source's program for its switches (the second UV set costs nothing). A skinned program sums its bucket's weight slots, 1 to 4, kept as the slots - 1 from
 # MV_WEIGHTS_SHIFT (GxmBucketBones.weights).
 GENERIC_INSTRUCTIONS = {"c0f545a": 94, "main": 111}
-MV_SKINNED, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_UV2, MV_WEIGHTS_SHIFT = 1, 2, 4, 8, 16, 5
-MESH_INSTRUCTIONS = {0: 11, MV_LIT: 25, MV_PRELIT_SCALE: 20, MV_FOG: 16, MV_LIT | MV_FOG: 30, MV_PRELIT_SCALE | MV_FOG: 25}
-# per weight slots: unlit, lit, prelit scale, fog, lit and fog, prelit scale and fog
+MV_SKINNED, MV_LIT, MV_FOG, MV_UV2, MV_WEIGHTS_SHIFT = 1, 2, 4, 8, 4
+MESH_INSTRUCTIONS = {0: 11, MV_LIT: 25, MV_FOG: 16, MV_LIT | MV_FOG: 30}
+# per weight slots: unlit, lit, fog, lit and fog
 MESH_INSTRUCTIONS.update({MV_SKINNED | (slots - 1) << MV_WEIGHTS_SHIFT | switches: count
-                          for slots, counts in {1: (18, 34, 29, 23, 39, 34), 2: (26, 45, 37, 31, 48, 42), 3: (34, 59, 45, 39, 62, 50),
-                                                4: (41, 68, 52, 46, 71, 57)}.items()
-                          for switches, count in zip((0, MV_LIT, MV_PRELIT_SCALE, MV_FOG, MV_LIT | MV_FOG, MV_PRELIT_SCALE | MV_FOG), counts)})
+                          for slots, counts in {1: (18, 34, 23, 39), 2: (26, 45, 31, 48), 3: (34, 59, 39, 62),
+                                                4: (41, 68, 46, 71)}.items()
+                          for switches, count in zip((0, MV_LIT, MV_FOG, MV_LIT | MV_FOG), counts)})
 
 
 # gxm.c MV_DUAL's second UV transform, over the program's without it (UNVERIFIED)
@@ -183,12 +183,12 @@ DUAL_VERTEX_INSTRUCTIONS = 4
 # gxm.c kDualSource over the base's variant and the second texture read, all in floats: blended over, 6 instructions for 3 and 9 for 6 with
 # fog; added, 5 for 3 and 7 for 6 (the GXPs). By (kind, fog).
 DUAL_INSTRUCTIONS = {(1, False): 3, (1, True): 3, (2, False): 2, (2, True): 1}
-# gxm.c MV_FOG_ADDED over the program with MV_FOG, lit and with the prelit scale (the GXPs' primary instructions: 35 for 30, 29 for 25)
-MV_FOG_ADDED = 256
+# gxm.c MV_FOG_ADDED over the program with MV_FOG, lit (the GXPs' primary instructions: 35 for 30) and unlit (UNVERIFIED)
+MV_FOG_ADDED = 128
 # gxm.c MV_ENV, by weight slots (0: rigid), without and with fog (the GXPs' primary instructions)
-MV_ENV = 512
+MV_ENV = 256
 ENV_INSTRUCTIONS = {0: (14, 19), 1: (24, 29), 2: (34, 39), 3: (46, 51), 4: (55, 60)}
-FOG_ADDED_VERTEX_INSTRUCTIONS = {MV_LIT: 5, MV_PRELIT_SCALE: 4}
+FOG_ADDED_VERTEX_INSTRUCTIONS = {MV_LIT: 5, 0: 4}
 # gxm.c FP_FOG_ADDED, the instructions it saves of the variant with FP_FOG in floats: 2 for 6, and with an alpha test 7 for 10 (the GXPs). The
 # second colour costs nothing here: the program without a test interpolates into 6 registers and the one with it into 10, where the fog per
 # pixel takes 9 (UNVERIFIED).
@@ -205,9 +205,9 @@ def program_instructions(d, as_of):
         return ENV_INSTRUCTIONS[slots][bool(d.mesh_switches & MV_FOG) and not d.mask_alpha]
     switches = d.mesh_switches & ~(MV_UV2 | (MV_FOG_ADDED if d.dual else 0))
     if d.mask_alpha:  # gxm.c assign_mesh_program: no colour where none is written, nor lighting under a black material
-        switches &= ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG | MV_FOG_ADDED)
+        switches &= ~(MV_LIT | MV_FOG | MV_FOG_ADDED)
     elif d.black and not d.dual:
-        switches &= ~(MV_LIT | MV_PRELIT_SCALE)
+        switches &= ~MV_LIT
     if switches & MV_FOG_ADDED:
         switches &= ~MV_FOG_ADDED
         return MESH_INSTRUCTIONS[switches] + FOG_ADDED_VERTEX_INSTRUCTIONS[switches & ~MV_FOG]
@@ -395,12 +395,11 @@ def fog_bend_levels(bend, rows, clip, start, end, light, material):
     extent, colour, normal, least = bend
     through = [abs(sum(clip[3][r] * rows[r][a] for r in range(3))) / (end - start) for a in range(3)]
     reach, prelit = sum(t * e for t, e in zip(through, extent)), sum(t * c for t, c in zip(through, colour))
-    changes = [2.0 * prelit] * 3
+    changes = [prelit] * 3
     if light is not None:
         along = [[sum(rows[r][i] * rows[r][j] for r in range(3)) for j in range(3)] for i in range(3)]
         size2 = along[0][0]
         turned = size2 > 0.0 and all(abs(along[i][j] - (size2 if i == j else 0.0)) <= 1e-3 * size2 for i in range(3) for j in range(3))
-        changes = [prelit] * 3
         for at, shine in light[1]:
             facing = 0.0
             for i in range(3):
@@ -902,10 +901,8 @@ class Capture:
         d.black = s.materialColour & 0xffffff == 0
         d.one_black = least == 255 and s.materialColour & 0xffffff == 0
         d.skinned = g.boneCount > 0 and bone_count > 0
-        prelit_unlit = g.prelitBytes != 0 and not g.lit
         skin = 0 if g.boneCount == 0 else MV_SKINNED | (bone_bounds(g, material_index)[3] - 1) << MV_WEIGHTS_SHIFT
-        d.mesh_switches = (skin | (MV_LIT if g.lit and self.lights else 0) | (MV_FOG if s.fog else 0) |
-                           (MV_PRELIT_SCALE if prelit_unlit and s.texture != NONE else 0))
+        d.mesh_switches = (skin | (MV_LIT if g.lit and self.lights else 0) | (MV_FOG if s.fog else 0))
         key =(geometry, data[at + 92:at + 156], data[nodes_at:nodes_at + 64 * bone_count], tuple(map(tuple, clip)), self.targets.get(target))
         cached = palette_cache.get(key)
         if cached is None:
@@ -922,7 +919,7 @@ class Capture:
             if cam["far"] - cam["fogPlane"] > 1e-3 and farthest <= cam["fogPlane"]:
                 d.fog = False
                 d.mesh_switches &= ~MV_FOG
-        if d.fog and g.boneCount == 0 and d.mesh_switches & (MV_LIT | MV_PRELIT_SCALE) and not d.date and d.fix == 1.0 and not d.black and \
+        if d.fog and g.boneCount == 0 and not d.date and d.fix == 1.0 and not d.black and \
                 d.textured and not d.mask_alpha:
             ambient, _, diffuse = struct.unpack_from("<3f", data, material + 8) if material is not None else (1.0, 1.0, 1.0)
             light = ([a * ambient for a in self.lights[0]], [(at, [c * diffuse for c in shine]) for at, shine in self.lights[1]]) \
@@ -970,7 +967,7 @@ class Capture:
             p.recorded_blend = p.blend
             p.depthWrite = 0
             _, p.textured, p.texture = self._sampled(dual_tex, slot_of, assets)
-            p.mesh_switches = base.mesh_switches & ~(MV_PRELIT_SCALE | MV_FOG_ADDED) | MV_UV2 | (MV_PRELIT_SCALE if prelit_unlit else 0)
+            p.mesh_switches = base.mesh_switches & ~MV_FOG_ADDED | MV_UV2
             if base.parts and dual_joins(base.parts[0], p):
                 # gxm.c add_mesh: the solid triangles' own draw holds the pass, which then draws the others alone
                 rest = with_triangles(p, base.parts[1].triangles)
@@ -981,7 +978,7 @@ class Capture:
             p = extra_pass(base, "env")
             p.blend = 3 if env_alpha & 0xFF == 0x68 else 7
             p.recorded_blend = p.blend
-            p.mesh_switches = base.mesh_switches & ~(MV_LIT | MV_PRELIT_SCALE | MV_FOG_ADDED) | MV_ENV
+            p.mesh_switches = base.mesh_switches & ~(MV_LIT | MV_FOG_ADDED) | MV_ENV
             p.extra_alpha, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
             if p.blend == 7 and base.black:
                 p.blend = p.recorded_blend = 0
@@ -2101,7 +2098,7 @@ def cut_rays(cap, d):
     priced as the mesh program's, the dearer of the two."""
     g, pos, r, material = d.ray_source or (None,) * 4
     if d.blend not in (1, 2, 4) or d.depthWrite or d.date or d.fog or d.cull or d.extra or not isinstance(r, Raster) or d.texture_opaque or \
-            d.mesh_switches & ~MV_PRELIT_SCALE or not 2 <= len(d.tris) <= 128 or len(d.tris) % 2 or not g.prelitBytes or \
+            d.mesh_switches or not 2 <= len(d.tris) <= 128 or len(d.tris) % 2 or not g.prelitBytes or \
             alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)[0] or alpha_bands(cap.data, r) is None or \
             material is not None and struct.unpack_from("<6f", cap.data, material + 24) != (1, 0, 0, 1, 0, 0) or \
             any(o.kind == MESH and o.ray_source and o.ray_source[0] is g and o.depthWrite for o in cap.draws):
@@ -2502,10 +2499,9 @@ def order_free(d):
 
 
 def dual_joins(base, p):
-    """gxm.c add_mesh: the dual pass blended (SRCALPHA over INVSRCALPHA or ONE) on a rigid, opaque, untested base is drawn by the base's program, where
-    it is lit or has a scaled prelit colour."""
+    """gxm.c add_mesh: the dual pass blended (SRCALPHA over INVSRCALPHA or ONE) on a rigid, opaque, untested base is drawn by the base's program."""
     return (p.extra == "dual" and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
-            bool(base.mesh_switches & (MV_LIT | MV_PRELIT_SCALE)) and order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
+            order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
 
 
 def adds_in_any_order(d):
