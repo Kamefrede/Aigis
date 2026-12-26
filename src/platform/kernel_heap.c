@@ -211,6 +211,7 @@ static void pa_free(void *p) {
         fprintf(stderr, "p4pc: port arena: bad free of %08x (magic %08x used %u)\n", (unsigned)P4_H2G(p), (unsigned)h->magic, (unsigned)h->used);
         return;
     }
+    heap_observe(p, pa_payload(p));
     pa_live -= h->size;
     h->used = 0;
     next = at + h->size;
@@ -621,7 +622,10 @@ uint8_t *func_005209c0(void *reent, int32_t n) {
 /* _free_r(reent, p). */
 void func_0051fbb0(void *reent, uint8_t *p) {
     if (dbg_on() || pa_owns(p)) p4_free(p);
-    else p4pc_ee_heap_free(P4_H2G(reent), P4_H2G(p));
+    else {
+        forget_content_allocation(p);
+        p4pc_ee_heap_free(P4_H2G(reent), P4_H2G(p));
+    }
 }
 
 #ifdef P3_HEAP_FILL

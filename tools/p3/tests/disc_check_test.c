@@ -323,6 +323,13 @@ int main(int argc, char **argv)
     CHECK(make_image(IMG, s, (unsigned long long)P4_GAME_DISC_BYTES) == (unsigned long long)P4_GAME_DISC_BYTES);
     expect("the retail size, exactly", IMG, P4_DISC_OK, "", "");
     CHECK(run_check(IMG, &r) == 0 && r.warning[0] == '\0');
+    /* a whole image of another size (a translated disc, Raikaru/Orpheus#7) has no note */
+    CHECK(make_image(IMG, s, (unsigned long long)P4_GAME_DISC_BYTES + 2048u) == (unsigned long long)P4_GAME_DISC_BYTES + 2048u);
+    expect("a sector longer than the retail disc", IMG, P4_DISC_OK, "", "");
+    CHECK(run_check(IMG, &r) == 0 && r.warning[0] == '\0');
+    /* cut short by so little that both sizes read the same in GB: said to the byte */
+    CHECK(make_image(IMG, s, (unsigned long long)P4_GAME_DISC_BYTES - 2048u) == (unsigned long long)P4_GAME_DISC_BYTES - 2048u);
+    expect("a sector shorter than its volume", IMG, P4_DISC_OK, "", "This disc image looks cut short (4,594,300,928 bytes of 4,594,302,976 bytes).");
     CHECK(make_image(IMG, s, 3142743584ULL) == 3142743584ULL);
     expect("the reporter's file: 3,142,743,584 bytes", IMG, P4_DISC_INCOMPLETE, "This file is incomplete: 3.1 GB of 4.6 GB. Copy it again.", NULL);
     CHECK(make_image(IMG, s, 3142742016ULL) == 3142742016ULL);

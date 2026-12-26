@@ -30,6 +30,7 @@
 #include "p4viewcut.h"
 #include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
+#include "p4pc/platform.h"
 
 #define P4_CAMERA_FAR 132          /* RwCamera.farPlane */
 #define P4_CAMERA_FOGPLANE 136     /* RwCamera.fogPlane */
@@ -47,6 +48,7 @@ _Static_assert(sizeof(P4AtomicVertex) == 44, "P4AtomicVertex layout");
 
 typedef struct P4AtomicCacheEntry {
     int valid;
+    int dead;       /* the heap freed the block of the vertices or of the triangles (cache_block_freed): never matched again, evicted in turn */
     uint32_t locked;
     const void *verts;
     const void *normals;
@@ -527,6 +529,35 @@ static uint32_t cache_hash(const void *verts, const void *triangles, int32_t num
     return (uint32_t)(h >> 40) & (P4_ATOMIC_HASH_SIZE - 1u);
 }
 
+/* An entry lives as long as its arrays. Retail's instance data belongs to its geometry or sector and is freed with it (RpGeometryDestroy, the world's destroy); these
+ * buffers are found by address, so without this the next geometry the allocator put at a dead one's addresses, with the same counts and the same lockedSinceLastInst
+ * (0 on a new geometry), was drawn with the dead one's vertices: the camp menu's backdrop rectangles after a quick page change (Orpheus#4).
+ * The heap tells every freed block; sCachePages (entries with an array in a 4 KB page, pages hashed) sends nearly every free away without a walk. The walk only
+ * sets `dead`: a free may come from another thread than the one that owns the GL objects. */
+#define P4_ATOMIC_PAGES 8192u
+static uint16_t sCachePages[P4_ATOMIC_PAGES];
+#define P4_ATOMIC_PAGE(p) (((uintptr_t)(p) >> 12) & (P4_ATOMIC_PAGES - 1u))
+
+static void cache_block_freed(const void *block, size_t size)
+{
+    const uintptr_t lo = (uintptr_t)block, last = (lo + size - 1u) >> 12;
+    uintptr_t page = lo >> 12;
+    int i;
+
+    while (sCachePages[page & (P4_ATOMIC_PAGES - 1u)] == 0) {
+        if (page++ == last) {
+            return;
+        }
+    }
+    for (i = 0; i < P4_ATOMIC_CACHE_SIZE; i++) {
+        P4AtomicCacheEntry *e = &sCache[i];
+
+        if (e->valid && ((uintptr_t)e->verts - lo < size || (uintptr_t)e->triangles - lo < size)) {
+            e->dead = 1;
+        }
+    }
+}
+
 static inline __attribute__((always_inline)) void cache_unlink(const P4AtomicCacheEntry *e)
 {
     uint16_t *link = &sCacheHash[cache_hash(e->verts, e->triangles, e->numVertices)];
@@ -548,6 +579,8 @@ static inline __attribute__((always_inline)) void cache_free_entry(P4AtomicCache
         GLuint buffers[2];
 
         cache_unlink(e);
+        sCachePages[P4_ATOMIC_PAGE(e->verts)]--;
+        sCachePages[P4_ATOMIC_PAGE(e->triangles)]--;
 
         if (e->vao != 0 && sVaoPoolCount < P4_ATOMIC_CACHE_SIZE) {
             sVaoPool[sVaoPoolCount++] = e->vao;
@@ -592,6 +625,7 @@ void p4gl_atomic_context_lost(void)
     }
     sCacheNext = 0;
     memset(sCacheHash, 0, sizeof sCacheHash);
+    memset(sCachePages, 0, sizeof sCachePages);
     sVaoPoolCount = 0;
     sGVaoPoolCount = 0;
     for (int i = 0; i < P4_PALETTE_SLOTS; i++) {
@@ -815,6 +849,7 @@ static int build_entry(P4AtomicCacheEntry *e, const P4GeomView *g)
     e->uv2 = g->uv2;
     e->triangles = g->triangles;
     e->locked = g->locked;
+    e->dead = 0;
     e->modelEdgeCount = 0;
     e->valid = 1;
 
@@ -1161,7 +1196,7 @@ static P4AtomicCacheEntry *cache_lookup_or_build(const P4GeomView *g)
 
     for (i = sCacheHash[bucket]; i != 0; i = e->hashNext) {
         e = &sCache[i - 1];
-        if (e->valid && e->verts == g->verts && e->normals == g->normals && e->prelit == g->prelit &&
+        if (e->valid && !e->dead && e->verts == g->verts && e->normals == g->normals && e->prelit == g->prelit &&
             e->uv == g->uv && e->uv2 == g->uv2 && e->triangles == g->triangles && e->numVertices == g->numVertices &&
             e->numTriangles == g->numTriangles && e->numMaterials == g->numMaterials &&
             e->locked == g->locked) {
@@ -1179,6 +1214,9 @@ static P4AtomicCacheEntry *cache_lookup_or_build(const P4GeomView *g)
     }
     e->hashNext = sCacheHash[bucket];
     sCacheHash[bucket] = (uint16_t)(slot + 1u);
+    p4pc_heap_observer_add(cache_block_freed);
+    sCachePages[P4_ATOMIC_PAGE(e->verts)]++;
+    sCachePages[P4_ATOMIC_PAGE(e->triangles)]++;
     if (g->lockedAddr != NULL) {
         /* RenderWare clears lockedSinceLastInst when it instances the geometry, which the retail pipe does on every draw; here the cache entry is the instance.
          * Cleared, the next RpGeometryLock of an effect that rewrites its vertices every frame (the strike star and rays, 30 + 30 + 2 atomics of line vertices)

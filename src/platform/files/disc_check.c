@@ -150,6 +150,32 @@ static int fail(P4DiscReport *r, P4DiscStatus status, const unsigned char *head)
     return -1;
 }
 
+/* "4,594,302,976 bytes" */
+static void exact_size(long long bytes, char *out, size_t cap)
+{
+    char digits[24];
+    const int n = snprintf(digits, sizeof digits, "%lld", bytes);
+    size_t at = 0;
+
+    for (int i = 0; i < n && at + 9 < cap; i++) {
+        if (i != 0 && (n - i) % 3 == 0) out[at++] = ',';
+        out[at++] = digits[i];
+    }
+    snprintf(out + at, cap - at, " bytes");
+}
+
+/* An image's size and the size it is compared with: as a player reads them, or to the byte when the two would read the same
+ * ("4.6 GB of 4.6 GB" says nothing). */
+static void two_sizes(long long a, long long b, char *as, char *bs, size_t cap)
+{
+    p4_disc_format_size(a, as, cap);
+    p4_disc_format_size(b, bs, cap);
+    if (strcmp(as, bs) == 0) {
+        exact_size(a, as, cap);
+        exact_size(b, bs, cap);
+    }
+}
+
 /* The note for an image that passes but ends before its own volume descriptor says. An image of another size than the retail disc's that is as long as
  * its descriptor says is whole: a rebuilt image, such as a community patch's. */
 static void note_cut_short(P4DiscReport *r)
@@ -159,8 +185,7 @@ static void note_cut_short(P4DiscReport *r)
     if (r->volume_bytes <= r->file_size) {
         return;
     }
-    p4_disc_format_size(r->file_size, have, sizeof have);
-    p4_disc_format_size(r->volume_bytes, whole, sizeof whole);
+    two_sizes(r->file_size, r->volume_bytes, have, whole, sizeof have);
     snprintf(r->warning, sizeof r->warning, "This disc image looks cut short (%s of %s). Orpheus will try to start it, but if the game stops partway, copy the file again.", have, whole);
 }
 

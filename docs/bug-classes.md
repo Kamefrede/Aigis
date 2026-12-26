@@ -148,6 +148,13 @@ rewriter. The translator (`tools/p3/mips2c_ee.py`) makes C from the original's i
 - Fix: the size from the original's stack frame.
 - Check: `tools/p3/audit_smallbuf.py` for strings. For others, change the layout with `-DP3_DECOMP_EXTRA_FLAGS` and compare two runs.
 
+### 35. A cache of the port that outlives the game's block
+
+- Shows as: a shape drawn with the outline of another, after a page or a scene changed quickly.
+- Cause: the port keeps a copy by game address. The game frees the block, and the next object gets the same address and the same counts.
+- Fix: drop the copy when the heap reports the block, through `p4pc_heap_observer_add` in `src/platform/kernel_heap.c`.
+- Check: `tools/p3/tests/heap_observer_test.c` tests that each way to free a block is reported.
+
 ## Game addresses and host pointers
 
 These show on every build whose pointers are not game addresses. The Vita is one.

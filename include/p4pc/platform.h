@@ -90,8 +90,10 @@ void *p4pc_heap_malloc(size_t n);
 void p4pc_heap_free(void *p);
 /* Optional native metadata invalidation before a live allocation is released or
  * resized. No observer means no size inspection or metadata work. Two observers at
- * most (the content dump, the packet front half); a third is refused. The callback
- * must not mutate guest bytes. */
+ * most (the content dump, and the renderer's geometry cache: the packet front half
+ * or the GL one, never both in a build); a third is refused. Called with the whole
+ * extent of the block, on whichever thread frees it. The callback must not mutate
+ * guest bytes, allocate, free or call the driver. */
 typedef void (*P4HeapObserver)(const void *pointer, size_t size);
 int p4pc_heap_observer_add(P4HeapObserver observer);
 int p4pc_heap_observer_remove(P4HeapObserver observer);
