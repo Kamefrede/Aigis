@@ -124,8 +124,23 @@ def test_personas():
     check(sl.persona_owners(flags, [2, 3, 5, 0]), {1: 1, 0xc0: 2, 0xc1: 3}, "persona owners, without empty rows and rows of nobody")
 
 
+def test_movies():
+    header = b"\0\0\1\xb3" + bytes((0x28, 0x01, 0x70, 0x24)) + b"\0" * 8
+    check(sl.film_format(b"pad" + header), sl.Film(640, 368, 30000 / 1001, 1, "4:2:0"), "an MPEG-1 film")
+    check(sl.film_format(header + b"\0\0\1\xb5" + bytes((0x14, 0x84))), sl.Film(640, 368, 30000 / 1001, 2, "4:2:2"), "an MPEG-2 film")
+    picture = lambda number: b"\0\0\1\0" + struct.pack(">H", number << 6) + b"slice"
+    packet = lambda code, head, body: b"\0\0\1" + bytes((code,)) + struct.pack(">H", len(head + body)) + head + body
+    stamp = lambda ticks: b"\xff\xff\x60\x2e" + struct.pack(">BHH", 0x21 | ticks >> 30 << 1, (ticks >> 15 & 0x7fff) << 1 | 1, (ticks & 0x7fff) << 1 | 1)
+    film = b"\1cut" + b"\0\0\1\xba" + b"p" * 8 + packet(0xe0, stamp(90000), b"\0\0\1\xb8" + picture(2) + picture(0)) + packet(0xc0, b"", stamp(9) + picture(900))
+    film += packet(0xe0, b"\xff\x0f", picture(1) + b"\0\0\1\xb8" + picture(0)) + packet(0xe0, stamp(270000), picture(1)) + b"\0\0\1\xb9"
+    check([round(t, 3) for t in sl.picture_times(film, 10)], [1.0, 0.8, 0.9, 1.1, 3.0], "picture times: stamped, counted on, and none from the sound")
+    record = lambda kind, value, size: struct.pack("<H", kind).ljust(0x14 if size == 60 else 8, b"\0") + struct.pack("<h", value).ljust(size - (0x14 if size == 60 else 8), b"\0")
+    event = lambda size: b"\0" * 0x10 + struct.pack("<I12x", 1) + struct.pack("<4i", 4, size, 2, 0x30) + record(29, 7, size) + record(3, 9, size)
+    check([[struct.unpack_from("<h", p)[0] for p in sl.event_records(event(size), 29)] for size in (60, 44)], [[7], [7]], "event records in both layouts")
+
+
 def main():
-    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills, test_personas):
+    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills, test_personas, test_movies):
         test()
     print("sweep_list_test: " + ("FAILED (%d)" % len(FAILS) if FAILS else "ok"))
     return 1 if FAILS else 0

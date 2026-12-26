@@ -5,9 +5,9 @@
 
 One unit a line, tab separated, after a header line. Totals go to stderr. The list is game data: keep it out of git.
 
-    kind     event, area, encounter, skill or persona (all without --kind)
+    kind     event, area, encounter, skill, persona or movie (all without --kind)
     id       unique within the kind
-    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number
+    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number. movie: number for command 426
     differs  what tells the unit from its neighbours: dates month/day, times of day tN, the light file
     group    units with one group key share files or code: a sweep takes one of each group first
     note     who starts it, what it holds, `unreferenced: reason` when nothing on the disc or in the known code does
@@ -22,12 +22,14 @@ encounter  Every number a script, a floor or a room can start, in the Journey (j
 skill      Every number with an effect file of its own, or with a user. One group shares the same .BED: nearly every .SE differs, so it does not count.
 persona    Every persona with an entry in PERSONA.TBL or PERSONA_F.TBL, and those the boss code summons. One group shares the model's bytes and the
            summoner's cut-in. The light of the summon itself is the same for all of them. Personas that events show are not known.
+movie      Every .SFD file. The length comes from the time stamps in the film. One group shares size, pixel format, frame rate and the way it is drawn.
            The note names who uses it, and the fights to see it in when only enemies, items or the party do.
 """
 import argparse
 import collections
 import hashlib
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -38,10 +40,10 @@ import flw_dis  # noqa: E402
 
 COLUMNS = ("kind", "id", "reach", "differs", "group", "note")
 
-CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE = 33, 467, 118, 401, 148
+CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE = 33, 467, 118, 401, 148, 426
 CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK = 113, 116, 323, 375, 380, 385
 AI_COMMANDS = (CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK)
-WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, *AI_COMMANDS)
+WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE, *AI_COMMANDS)
 
 # comuTimerSequence.c, comuFunction.c, datCalendar.c: events started with numbers written in the code
 CODE_EVENTS = {(0x8c, 4): "", (0x8d, 1): "4/21", (0x6f, 2): "4/27", (0x320, 1): "", (0x321, 1): "", (0x322, 1): "", (0x323, 1): "",
@@ -106,6 +108,76 @@ def scene(data):
         return None
     end, count, _, major, minor = struct.unpack_from("<5I", data, info + 4)     # the scene stops at `end`, often long before the last frame of the file
     return Scene(end or count, major, minor, data[info + 0x1a], struct.unpack_from("<h", data, info + 0x1c)[0])
+
+
+def event_records(data, kind):
+    """The payloads of an event's records of one kind (mt_evtIds.h EVT_NODE_KIND_*): section 4, 60 bytes a record in the newer layout, 44 in the older."""
+    count = struct.unpack_from("<I", data, 0x10)[0]
+    for code, size, n, off in struct.iter_unpack("<4i", data[0x20:0x20 + 16 * count]):
+        if code == 4:
+            for o in range(off, off + size * n, size):
+                if struct.unpack_from("<H", data, o)[0] == kind:
+                    yield data[o + (0x14 if size >= 60 else 8):o + size]
+
+
+FRAME_RATES = {1: 24000 / 1001, 2: 24, 3: 25, 4: 30000 / 1001, 5: 30}
+Film = collections.namedtuple("Film", "width height rate mpeg chroma")
+
+
+def film_format(head):
+    """Size, frame rate and pixel format from the first sequence header of an MPEG program stream; an MPEG-2 extension names the chroma, MPEG-1 has only 4:2:0."""
+    o = head.index(b"\0\0\1\xb3") + 4
+    size = int.from_bytes(head[o:o + 3], "big")
+    extension = head.find(b"\0\0\1\xb5", o, o + 160)
+    chroma = {1: "4:2:0", 2: "4:2:2", 3: "4:4:4"}[head[extension + 5] >> 1 & 3] if extension >= 0 else "4:2:0"
+    return Film(size >> 12, size & 0xfff, FRAME_RATES[head[o + 3] & 15], 2 if extension >= 0 else 1, chroma)
+
+
+def video_packets(data):
+    """(time stamp in seconds or None, payload) of the video packets of an MPEG-1 program stream that may start or end anywhere"""
+    o = data.find(b"\0\0\1\xba")
+    while 0 <= o and o + 6 <= len(data):
+        if data[o:o + 3] != b"\0\0\1":
+            o = data.find(b"\0\0\1\xba", o + 1)
+        elif data[o + 3] == 0xba:
+            o += 12
+        elif data[o + 3] == 0xb9:
+            o += 4
+        else:
+            end = o + 6 + struct.unpack_from(">H", data, o + 4)[0]
+            if data[o + 3] == 0xe0:
+                head = re.match(b"\xff*(?:[\x40-\x7f].)?(?:([\x20-\x2f]....)|([\x30-\x3f]....).{5}|\x0f)", data[o + 6:end], re.S)
+                stamp = None
+                if head and (head[1] or head[2]):
+                    high, mid, low = struct.unpack(">BHH", head[1] or head[2])
+                    stamp = ((high >> 1 & 7) << 30 | mid >> 1 << 15 | low >> 1) / 90000
+                yield stamp, data[o + 6 + (head.end() if head else 0):end]
+            o = end
+
+
+def picture_times(data, rate):
+    """When each picture of a piece of a film is shown, from its first time stamp on. A stamp belongs to the first picture that starts in its packet,
+    the others follow from their number in the group of pictures."""
+    stamps, video = [], b""
+    for stamp, payload in video_packets(data):
+        if stamp is not None:
+            stamps.append((len(video), stamp))
+        video += payload
+    out, start, length = [], None, 0
+    for code in re.finditer(b"\0\0\1(?:\xb8|\0(..))", video, re.S):
+        if code[1] is None:
+            start, length = None if start is None else start + length / rate, 0
+            continue
+        number = struct.unpack(">H", code[1])[0] >> 6
+        stamp = None
+        while stamps and stamps[0][0] <= code.start():
+            stamp = stamps.pop(0)[1]
+        if stamp is not None:
+            start = stamp - number / rate
+        length = max(length, number + 1)
+        if start is not None:
+            out.append(start + number / rate)
+    return out
 
 
 # ---- scripts
@@ -216,7 +288,8 @@ class Game:
         self.data_files, self.btl_files = {}, {}
         disc._walk(self.data, *self.data.root, "", self.data_files)
         disc._walk(self.btl, *self.btl.root, "", self.btl_files)
-        self.commands = flw_dis.cmd_table(image.iso.read(disc.ELF))
+        self.elf = image.iso.read(disc.ELF)
+        self.commands = flw_dis.cmd_table(self.elf)
         self.comu = pack_entries(self.data.read("EVENT/COMUPACK.PAK"))
         self.rooms = collections.defaultdict(dict)      # (major, minor): {light, people or door file: bytes}
         self.events = {}
@@ -226,6 +299,15 @@ class Game:
                              in rows(self.data.read("EVENT/AEGIS_SEQ.BIN"), "<H5B33x") if mode == 0xff]
         self.scripts = read_scripts(self)
         self.listed = {}
+
+    def code(self, address, size):
+        return self.elf[address - 0x100000 + 0x80:address - 0x100000 + 0x80 + size]
+
+    def piece(self, path, start, size):
+        """size bytes of a file of DATA.CVM, from the end when start is negative"""
+        offset, length = self.data.find(path)
+        self.data.fh.seek(offset + (max(0, length + start) if start < 0 else start))
+        return self.data.fh.read(min(size, length))
 
     def units(self, kind):
         """The lines of one kind, made once: a kind may read another one's."""
@@ -837,7 +919,52 @@ def list_personas(game):
                "model of 0x%03x, summon by %s" % (first[models[n]], by), "; ".join(note))
 
 
-KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas}
+# ---- movies
+
+MOVIE_TABLE, MOVIE_ROWS = 0x5d4b70, 44      # h_sfdply.c gSfdMovieTable: how it is drawn, address of the path, 32 bytes
+EVENT_MOVIE = 29                            # the event record that plays one
+CODE_MOVIES = {0x01: "the title", 0x23: "the title", 0x20: "the Journey's staff roll", 0x21: "the Journey's staff roll", 0x2a: "the Answer's staff roll"}     # op_root.c, ed_sr.c
+FILM_PIECE = 1 << 18
+
+
+def list_movies(game):
+    table = {}
+    for number, (drawn, path) in enumerate(rows(game.code(MOVIE_TABLE, 40 * MOVIE_ROWS), "<II32x")):
+        table[flw_dis.cstr(game.code(path, 64)).replace("\\", "/").upper()] = number, drawn
+    starts = collections.defaultdict(list)
+    for number, source in CODE_MOVIES.items():
+        starts[number].append(source)
+    for _, call, source in game.calls(CMD_MOVIE):
+        if call.args[0] is None:
+            print("movie: %s plays a computed number" % source, file=sys.stderr)
+        else:
+            starts[call.args[0]].append("script " + source)
+    for key, data in game.event_files().items():
+        for payload in event_records(data, EVENT_MOVIE):
+            starts[struct.unpack_from("<h", payload)[0]].append("event E%03d_%03d" % key)
+
+    files = sorted(p for p in game.data_files if p.endswith(".SFD"))
+    for path in files:
+        head = game.piece(path, 0, FILM_PIECE)
+        film = film_format(head)
+        times = picture_times(head, film.rate) + picture_times(game.piece(path, -FILM_PIECE, FILM_PIECE), film.rate)
+        seconds = max(times) - min(times) + 1 / film.rate
+        number, drawn = table.get(path, (None, None))
+        note = "%s; %d bytes; %d frames; " % (path, game.data_files[path], round(seconds * film.rate))
+        if number is None:
+            note += "unreferenced: the movie table does not name this file"
+        elif starts[number]:
+            note += callers(starts[number])
+        else:
+            note += "unreferenced: no script, event or known code plays this number"
+        look = "%dx%d MPEG-%d %s, %.2f frames a second" % (film.width, film.height, film.mpeg, film.chroma, film.rate)
+        yield ("movie", path[:-4].split("/", 1)[1].lower() if path.startswith("SFD/") else path[:-4].lower(), "-" if number is None else "%d" % number,
+               "%d:%04.1f" % divmod(seconds, 60), look + (", drawn as %d" % drawn if drawn is not None else ", not drawn"), note)
+    missing = ["%d by %s" % (number, shorten(starts[number]) if starts[number] else "nobody") for path, (number, _) in table.items() if path not in game.data_files]
+    print("movie: %d numbers have no file: %s" % (len(missing), "; ".join(missing)), file=sys.stderr)
+
+
+KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies}
 
 
 def main():
