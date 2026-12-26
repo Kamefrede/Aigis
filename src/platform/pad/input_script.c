@@ -20,6 +20,7 @@
   *   teleport enemy [N] [maxgroup=G] [mingroup=G] [nudge=BTN] [post=N]   onto the nearest living enemy (with at most / at least G in its encounter group) of the field (gFldUnitsEc) or onto enemy N: contact starts the fight (P4PC_INPUT_STATE_LOG=3 lists them)
  *   teleport hit ID [off=X,Z] [nudge=BTN] [post=N] [press=BTN]   onto the middle (off: this far from it) of the scene's hit box ID (hex; a Tartarus floor: 3400 the stairs up, 3401 the Access Point when the floor has one)
  *   assert COND...                            fail now unless the COND holds
+ *   rngkeep SEED                              DEV ONLY: at each flip the generators start again from a state that the turn and the units' actions decide (0: no more), see keepRng
  *   rngarm                                    DEV ONLY: the route's `rng` lines load immediately before the next datCalcRand call (a battle's set-up rolls), from inside the game
  *   rnglog 0|1                                DEV ONLY: the RpRandom / effMiscRand draw log on / off (`RngDraw n value flip=f`, `EffRng n value flip=f`; P4PC_LOG_RNG=1 from the start)
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
@@ -137,7 +138,7 @@ static int rd8s(uint32_t a)
 /* ---- the script ---- */
 enum { C_FIELD = 1, C_CONTROL, C_NOCONTROL, C_MSG, C_NOMSG, C_CHOICE, C_NOCHOICE, C_CCURSOR, C_LOG, C_TASK, C_NOTASK, C_TOWNMAP, C_CURSOR, C_SLOT,
        C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_ENEMYBIG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
-       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME };
+       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME, C_ACTING, C_BTLCAM, C_CUT };
 
 typedef struct {
     int kind;
@@ -149,7 +150,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -178,6 +179,7 @@ typedef struct {
     /* run state */
     int begun;
     unsigned t0, stable_count, last_press;
+    int camera;            /* the battle camera's state when the step began: the `cut` condition */
     uint64_t ms0;          /* SDL_GetTicks() when the step began: the `ms=N` condition */
     SceneRequest scene;
     int navsig, navready;   /* nav: the menu's signature at the last press, flips the UI has been ready */
@@ -187,6 +189,7 @@ typedef struct {
 static Step *sSteps;
 static int sNSteps, sPc;
 static uint64_t sStepMs;   /* milliseconds since the running step began (`ms=N`) */
+static int sStepCamera;    /* the running step's `camera` */
 static int sMode = -1;        /* -1 unknown, 0 off, 1 on */
 static int sMacro;            /* the running script is a macro of the port (p4pc_input_macro), started over whatever script there was */
 static struct { Step *steps; int nsteps, pc, done, mode; unsigned start; } sSaved;   /* the script a macro interrupted */
@@ -377,7 +380,7 @@ static void rngParseLine(RngSnap *s, char *line, const char *where)
     }
 }
 
-static void rngApply(const RngSnap *s, const char *what, unsigned flip)
+static void rngStore(const RngSnap *s)
 {
     int i;
 
@@ -419,6 +422,11 @@ static void rngApply(const RngSnap *s, const char *what, unsigned flip)
         sInject.on = 1;
         sInject.mismatch = 0;
     }
+}
+
+static void rngApply(const RngSnap *s, const char *what, unsigned flip)
+{
+    rngStore(s);
     fprintf(stderr, "[input_script] rngload %s: flip=%u rp=%d(j=%d k=%d) mt=%d eff=%d prev=%d rolls=%d (retail frame %u)\n", what, flip, s->have_rp, s->rpj, s->rpk, s->have_mt, s->have_eff, s->have_prev, s->nrolls, s->frame);
 }
 
@@ -448,6 +456,130 @@ static void rngLoadFile(const char *path, unsigned flip)
     }
     fclose(f);
     rngApply(&s, path, flip);
+}
+
+/* ---- the actions of a fight ---- */
+#define BTL_CAMERA_STATE 0xf0u
+#define BTL_ACTIONS_TAIL 0x14cu
+#define BTL_TURN 0x24cu
+#define ACTION_STATE 0x0cu
+#define ACTION_IDLE_WEAPON 0x24u   /* s32, counts down to an idle animation */
+#define ACTION_UNIT 0x30u
+#define ACTION_IDLE_MOVE 0x36u     /* u16, counts down to a side step */
+#define ACTION_PREV 0x4a8u
+#define MAX_ACTIONS 48
+#define IDLE_NEVER 300u
+
+enum { WHO_HERO = 1, WHO_ALLY = 2, WHO_FOE = 4 };
+static const struct { const char *name; int mask; } kWho[] = {
+    { "hero", WHO_HERO }, { "ally", WHO_ALLY }, { "foe", WHO_FOE }, { "other", WHO_ALLY | WHO_FOE }, { "any", WHO_HERO | WHO_ALLY | WHO_FOE },
+};
+
+static int parseActing(Cond *c, const char *v)
+{
+    const char *colon = strchr(v, ':');
+    size_t i;
+
+    for (i = 0; colon != NULL && i < sizeof kWho / sizeof kWho[0]; i++) {
+        if (strlen(kWho[i].name) == (size_t)(colon - v) && strncmp(kWho[i].name, v, (size_t)(colon - v)) == 0) {
+            c->kind = C_ACTING;
+            c->a = kWho[i].mask;
+            c->b = atoi(colon + 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int fightCamera(void)
+{
+    const uint32_t battle = rd32(A_BTL);
+
+    return battle != 0 ? rd16s(battle + BTL_CAMERA_STATE) : -1;
+}
+
+static int listActions(uint32_t *actions)
+{
+    const uint32_t battle = rd32(A_BTL);
+    uint32_t action = battle != 0 ? rd32(battle + BTL_ACTIONS_TAIL) : 0;
+    int n = 0;
+
+    for (; action != 0 && n < MAX_ACTIONS; action = rd32(action + ACTION_PREV)) {
+        actions[n++] = action;
+    }
+    return n;
+}
+
+static int whoActs(uint32_t action)
+{
+    const uint32_t unit = rd32(action + ACTION_UNIT);
+
+    if (unit == 0) {
+        return 0;
+    }
+    return rd8s(unit + 0xa2u) == 1 ? WHO_FOE : rd16s(unit + 0xa4u) == 1 ? WHO_HERO : WHO_ALLY;
+}
+
+static int isActing(unsigned who, int state)
+{
+    uint32_t actions[MAX_ACTIONS];
+    const int n = listActions(actions);
+    int i;
+
+    for (i = 0; i < n; i++) {
+        if (rd16s(actions[i] + ACTION_STATE) == state && ((unsigned)whoActs(actions[i]) & who) != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `rngkeep SEED`: at each flip the generators start again from a state that depends only on the turn and on what each unit is doing, never on a count of frames.
+ * All rolls of a fight, half of its camera's choices and every particle share effMiscRand, and RpRandom moves on once a frame: a load that takes longer on
+ * one machine would change every later roll. The idle movements of a fight count frames too, so they are held back. */
+static uint32_t sRngKept;
+
+static uint32_t mixWord(uint32_t hash, uint32_t word)
+{
+    hash = (hash ^ word) * 0x9e3779b1u;
+    return hash ^ (hash >> 15);
+}
+
+static uint32_t fightKey(void)
+{
+    uint32_t actions[MAX_ACTIONS], key = mixWord(sRngKept, rd32(A_BTL) != 0 ? rd32(rd32(A_BTL) + BTL_TURN) + 1u : 0);
+    const int n = listActions(actions);
+    int i;
+
+    for (i = 0; i < n; i++) {
+        key = mixWord(key, (uint32_t)rd16s(actions[i] + ACTION_STATE));
+    }
+    return key;
+}
+
+static void keepRng(void)
+{
+    const uint32_t never = IDLE_NEVER;
+    uint32_t actions[MAX_ACTIONS], word = fightKey();
+    const int n = listActions(actions);
+    RngSnap snap;
+    int i;
+
+    memset(&snap, 0, sizeof snap);
+    for (i = 0; i < RP_WORDS; i++) {
+        snap.rp[i] = word = mixWord(word, (uint32_t)i);
+    }
+    for (i = 0; i < 4; i++) {
+        snap.eff[i] = word = mixWord(word, (uint32_t)i);
+    }
+    snap.rpj = 3;
+    snap.prev = 1000;   /* no percent roll is near it */
+    snap.have_rp = snap.have_eff = snap.have_prev = 1;
+    rngStore(&snap);
+    for (i = 0; i < n; i++) {
+        wr32(actions[i] + ACTION_IDLE_WEAPON, never);
+        memcpy(P4_G2H(actions[i] + ACTION_IDLE_MOVE), &never, 2);
+    }
 }
 
 /* decimal numbers by hand: strtod / sscanf round by the thread's float mode (the EE mode is round-toward-zero on Windows) */
@@ -722,6 +854,12 @@ static int parseCond1(const char *tok, Cond *c, int line)
         }
     } else if (IS("ui_ready")) {   /* the battle UI takes a press now: the wheel (no tear-down of a list pending), a list, the target cursor */
         c->kind = C_UIREADY; c->a = 1;
+    } else if (IS("acting") && v != NULL && parseActing(c, v)) {
+        ;
+    } else if (IS("btlcam") && v != NULL) {   /* the battle camera's state (BtlCameraState) */
+        c->kind = C_BTLCAM; c->a = atoi(v);
+    } else if (IS("cut")) {   /* the battle camera has taken another state since the step began */
+        c->kind = C_CUT;
     } else if (IS("wheel_ready")) {
         c->kind = C_UIREADY; c->a = 0;
     } else if (IS("wheel") && v != NULL) {   /* the command wheel's cursor (wheelIndex): 0 Attack, 1 Skill, 2 Item, 3 Tactics, 4 Persona, 5 Escape, 6 Wait */
@@ -1237,6 +1375,9 @@ static void parseScript(const char *text)
             strcpy(sRngLines[sNRngLines], buf);
             st->kind = S_RNG;
             st->n1 = sNRngLines++;
+        } else if (strcmp(tok[0], "rngkeep") == 0) {
+            st->kind = S_RNGKEEP;
+            st->n1 = nt > 1 ? atoi(tok[1]) : 0;
         } else if (strcmp(tok[0], "rngarm") == 0) {
             /* rngarm: DEV ONLY: like `rngload` with the route's `rng` lines, but the snapshot goes in immediately BEFORE the next datCalcRand call (the battle's own rolls: the set-up rolls
              * of the actions, the initiative, the ambush), from inside the game (config/mirror_fixes_late.txt, p4pc_dcr_pre): the opening of a fight is then drawn from retail's state */
@@ -2240,6 +2381,9 @@ static int condTrue1(const Cond *c, const State *s)
     }
     case C_FLV: return (int)((rd32(A_HEROUNIT + 4u) >> 16) & 0xffu) < c->a;
     case C_FLOOR: return (int)K_FldDungeon_GetCurrentFloor() == c->a;
+    case C_ACTING: return isActing((unsigned)c->a, c->b);
+    case C_BTLCAM: return fightCamera() == c->a;
+    case C_CUT: return fightCamera() != sStepCamera;
     case C_BALLOUT: return s->in_battle && (s->bact_states & (1u << 28)) != 0;
     case C_DATE: return (int)datGetDaysSinceApr5() == c->a;
     case C_TIME: return (int)datGetTime() == c->a;
@@ -2454,6 +2598,34 @@ void p4pc_input_script_hero(unsigned id, float *pos)
 }
 
 /* ---- the probe: the state whenever it changes ---- */
+static void fightLog(unsigned flip)
+{
+    static uint32_t last;
+    uint32_t actions[MAX_ACTIONS], sum;
+    const int n = listActions(actions), camera = fightCamera();
+    int i;
+
+    sum = mixWord(fightKey(), (uint32_t)camera);
+    for (i = 0; i < n; i++) {
+        sum = mixWord(mixWord(sum, rd32(actions[i] + 0xccu)), rd32(actions[i] + 0xe0u));
+    }
+    if (n == 0 || sum == last) {
+        return;
+    }
+    last = sum;
+    fprintf(stderr, "[fight flip=%u turn=%u camera=%d", flip, rd32(rd32(A_BTL) + BTL_TURN), camera);
+    for (i = 0; i < n; i++) {
+        const uint32_t unit = rd32(actions[i] + ACTION_UNIT), target = rd32(actions[i] + 0x38u), other = target != 0 ? rd32(target + ACTION_UNIT) : 0;
+
+        fprintf(stderr, " %d:%d", unit != 0 ? rd16s(unit + 0xa4u) : -1, rd16s(actions[i] + ACTION_STATE));
+        if (rd16s(actions[i] + ACTION_STATE) > 1) {
+            fprintf(stderr, "(command %d/%d at %d: hit %d/%d, hp %d)", rd16s(actions[i] + 0x6cu), rd16s(actions[i] + 0x6eu), other != 0 ? rd16s(other + 0xa4u) : -1,
+                    rd16s(actions[i] + 0xccu), rd16s(actions[i] + 0xceu), (int)rd32(actions[i] + 0xe0u));
+        }
+    }
+    fprintf(stderr, "]\n");
+}
+
 static void stateLog(const State *s)
 {
     static int have;
@@ -2471,6 +2643,7 @@ static void stateLog(const State *s)
             changed = 1;
         }
     }
+    fightLog(s->flip);
     if (changed) {
         fprintf(stderr, "[state ");
         describeState(stderr, s);
@@ -2769,6 +2942,9 @@ static void run(const State *s)
     int guard;
     unsigned flip = s->flip;
 
+    if (sRngKept != 0) {
+        keepRng();
+    }
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = 0;
     } else if (sFoeHpKept != 0) {
@@ -2782,6 +2958,7 @@ static void run(const State *s)
             st->begun = 1;
             st->t0 = flip;
             st->ms0 = SDL_GetTicks();
+            st->camera = fightCamera();
             st->stable_count = 0;
             if (st->kind == S_NAV) {
                 st->last_press = 0;
@@ -2790,6 +2967,7 @@ static void run(const State *s)
             }
         }
         sStepMs = SDL_GetTicks() - st->ms0;
+        sStepCamera = st->camera;
         switch (st->kind) {
         case S_WAIT:
         case S_ASSERT: {
@@ -3103,6 +3281,11 @@ static void run(const State *s)
             sPc++;
             continue;
         }
+        case S_RNGKEEP:
+            sRngKept = (uint32_t)st->n1;
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
         case S_RNGARM:
             sRngArmed = sRngPending;
             sRngIsArmed = 1;

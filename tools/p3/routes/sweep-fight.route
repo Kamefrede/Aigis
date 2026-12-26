@@ -1,7 +1,8 @@
 # One fight of the picture sweep (tools/p3vita/sweep-fights.py), on the port from the load of the save, on the original from the savestate of sweep-start.route (FROM=state).
-# Parameters: FROM=j, a or state. STEP and AT: the step that enters the place of the fight, `floor` 3 or `area` f034_001. OPEN: flips between two pictures of the start of the fight.
+# Parameters: FROM=j, a or state. STEP and AT: the step that enters the place of the fight, `floor` 3 or `area` f034_001. OPEN: flips between two pictures of the first unit's camera. SEED: other turns.
 # lib/sweep_fight.route has the pictures and the exit codes. 3: the place was not reached.
 default OPEN 12
+default SEED 1
 include lib/sweep_start_$FROM.route
 include lib/sweep_fight.route
 label nofloor

@@ -1,12 +1,12 @@
 # lib/sweep_fight.route (sweep-fight.route): from control anywhere to the pictures of one fight. Every Shadow made after this point is the fight of the run (P4PC_TEST_ENCOUNTER, play.py --encounter), so the
-# place is entered now, and entered again when no Shadow could be touched. The random numbers are loaded at each stage, so that a stage that ran a few frames longer on one side does not change the next one.
-# Pictures: open-N (the camera over the enemies), wheel-N, hit-N (the hero strikes), foe-N (the 200 frames after it, in which the others act), fall-N (the hero strikes and every foe has 1 HP).
-# Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 14 the fight ended too early.
+# place is entered now, and entered again when no Shadow could be touched. `rngkeep` gives both sides the same turns, however long a load takes. A picture is so many flips after a state of the fight.
+# Pictures: open-N (the camera over the enemies, then on the first unit), wheel-N, hit-N (the hero strikes), foe-N (an enemy acts: its start, then the camera's next cut), fall-N (the hero strikes and every foe
+# has 1 HP). Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 13 no one else acted, 14 the fight ended too early.
+rngkeep $SEED
 zero 0
 label enter
 goto nofight if ctr0>=5
 inc 0
-include sweep_rng.route
 $STEP $AT timeout=2500 else=^nofloor
 wait control timeout=2500 else=^nofloor
 hold up 6
@@ -19,11 +19,15 @@ include sweep_touch.route OFF=0,-100
 goto enter
 label fight
 foehp 30000 keep                                         # the allies would end it
-include sweep_rng.route
-sleep 60                                                 # the fade from the floor
-include sweep_series.route NAME=open EVERY=$OPEN
-zero 2                                                   # turns
-zero 3                                                   # 1: hit, 2: foe
+wait btlcam=2 stable=1 timeout=600 else=nowheel
+sleep 20                                                 # the fade from the floor
+include sweep_series.route NAME=open EVERY=6
+wait !btlcam=2 stable=1 timeout=600 else=nowheel
+sleep 4
+include sweep_series.route NAME=open FROM=5 EVERY=$OPEN
+zero 2                                                   # tries of the hero's blow
+zero 3                                                   # 1: he strikes to end the fight
+zero 4                                                   # turns he let pass
 label turn
 talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=3000 else=nowheel
 goto over if nobattle
@@ -32,7 +36,7 @@ wait wheel_ready stable=3 timeout=600 else=nowheel
 goto nohit if ctr2>=8
 inc 2
 partyhp 999
-include sweep_rng.route
+goto last if ctr3>=1
 goto aim if ctr2>=2
 sleep 20
 shot wheel-0
@@ -42,24 +46,46 @@ sleep 10
 shot wheel-2
 sleep 6
 label aim
-goto last if ctr3>=2
 include bt_attack.route
 include bt_first.route
+wait acting=hero:15 stable=1 timeout=600 else=turn
 include sweep_series.route NAME=hit EVERY=8
-include sweep_series.route NAME=foe EVERY=20
-inc 3
+include sweep_series.route NAME=hit FROM=5 EVERY=8
+label others
+talk idle=60 nomenu until acting=foe:30 or battle=command or battle=allout or nobattle stable=1 timeout=3000 else=nowheel
+goto foe if acting=foe:30
+goto over if nobattle
+goto refuse if battle=allout
+wait wheel_ready stable=3 timeout=600 else=nowheel
+goto someone if ctr4>=3
+inc 4
+partyhp 999
+include sweep_wait.route
+goto others
+label someone
+include sweep_wait.route
+wait acting=other:30 stable=1 timeout=1500 else=noone
+label foe
+sleep 4
+include sweep_series.route NAME=foe EVERY=8
+wait cut stable=1 timeout=150 else=cut
+label cut
+sleep 4
+include sweep_series.route NAME=foe FROM=5 EVERY=12
 inc 3
 goto turn
 label refuse
 press circle
 sleep 20
-goto turn
+goto turn if ctr3>=1
+goto others
 label last
 foehp 1
 include bt_attack.route
 include bt_first.route
-include sweep_rng.route
-include sweep_series.route NAME=fall EVERY=12
+wait acting=hero:15 stable=1 timeout=600 else=turn
+include sweep_series.route NAME=fall EVERY=8
+include sweep_series.route NAME=fall FROM=5 EVERY=12
 exit 0
 label fail
 goto over if nobattle
@@ -73,5 +99,7 @@ label nowheel
 exit 11
 label nohit
 exit 12
+label noone
+exit 13
 label over
 exit 14

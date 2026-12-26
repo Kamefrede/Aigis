@@ -1,0 +1,4 @@
+# lib/sweep_wait.route (sweep_fight.route): the hero's turn passes without a blow, by the wheel's Wait.
+nav up until wheel=6 timeout=900 else=^nohit
+press cross
+wait !battle=command stable=2 timeout=900 else=^nohit
