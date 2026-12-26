@@ -442,7 +442,6 @@ static void vol_update(P4SeVoice *v) /* 0x4c80 */
 int p4se_start(P4SeVoice *v, const uint8_t *tone, int note, int vel, int pan_arg, uint32_t rate)
 {
     int32_t s3;
-    int i;
 
     sine_init();
     memset(v, 0, sizeof *v);
@@ -452,14 +451,12 @@ int p4se_start(P4SeVoice *v, const uint8_t *tone, int note, int vel, int pan_arg
     v->pan_arg = (uint8_t)pan_arg;
     v->last_pitch = 0x7fffffff;
     v->ratio = (uint32_t)((((uint64_t)(rate << 16) * 0x057619f1u) >> 32) >> 10);
-    /* tone fields the model does not cover (all zero or default on the disc's banks) */
-    if (tone[2] != 0) {
+    /* The velocity's part in the voice, which the model leaves out: 2 is the curve of the volume (0x9884), 0x2a and 0x2b
+     * are the depths at which the velocity moves the ranges of unit A and unit B (0x4e94, their product with a curve).
+     * All three are 0 in every tone of the disc. The curves' centres 0x2c and 0x2d (60 on the disc) and numbers 0x2e
+     * and 0x2f count only under a depth. */
+    if (tone[2] != 0 || tone[0x2a] != 0 || tone[0x2b] != 0) {
         v->unsupported = 1;
-    }
-    for (i = 0x2a; i < 0x30; i++) {
-        if (tone[i] != 0) {
-            v->unsupported = 1;
-        }
     }
     if (tone[0x14] || tone[0x15] || tone[0x16] || tone[0x17]) {
         v->unsupported |= 2; /* random start phase is modelled, but not exercised by the disc */
