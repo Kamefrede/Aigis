@@ -8,14 +8,6 @@ talk idle=60 until field=f007_001 timeout=3000
 wait msg_ready timeout=3000
 sleep 4
 include shot3.route NAME=phone-1
-press cross
-wait msg_ready timeout=3000
-sleep 4
-include shot3.route NAME=phone-2
-press cross
-wait msg_ready timeout=3000
-sleep 4
-include shot3.route NAME=phone-3
 talk idle=60 until choice_ready timeout=3000
 sleep 30
 include shot3.route NAME=phone-choice
