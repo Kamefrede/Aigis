@@ -105,8 +105,22 @@ def test_encounters():
     check(sl.spans([3, 1, 2, 7]), "1-3 7", "spans")
 
 
+def test_skills():
+    entry = struct.pack("<BBH", 0, 1, 5) + struct.pack("<BBH", 9, 4, 7) + struct.pack("<BBH", 12, 1, 6)
+    check(sl.learned((b"\0" * 6 + entry).ljust(70, b"\0") * 2, 2, 70, 6), [(0, 5), (0, 6), (1, 5), (1, 6)], "learned skills, without the heart item")
+    check(sl.learned((b"\0" * 4 + entry).ljust(622, b"\0"), 1, 622, 4), [(0, 5), (0, 6)], "party skills")
+    items = b"".join(struct.pack("<I12x", n) + b"\0" * (n * size) for n, size in ((1, 0x28), (0, 16), (2, 32), (0, 32), (1, 36), (0, 28)))
+    items += struct.pack("<I12x", 3) + b"".join(struct.pack("<4xII16x", *row) for row in ((0, 400), (3, 401), (1, 0)))
+    check(sl.item_skills(items), [(4000, 400)], "items that act")
+    act = lambda command, *args: sl.ai_action(sl.Call(command, args, 0, False))
+    check([act(113, 0x2c), act(113, 0x8000), act(113, -1), act(113, 0x1113), act(113, None)],
+          [(0x2c, None, []), (None, None, []), (None, None, []), (None, None, [0x113]), (None, None, [])], "AI action words")
+    check([act(323, 0x160, 275, 276, 0), act(375, 0xd0, 3), act(385, 0x130), act(116, 9)],
+          [(0x160, None, [275, 276]), (3, 0xd0, []), (0x130, None, []), (None, None, [9])], "AI commands")
+
+
 def main():
-    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters):
+    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills):
         test()
     print("sweep_list_test: " + ("FAILED (%d)" % len(FAILS) if FAILS else "ok"))
     return 1 if FAILS else 0

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """List what a comparison of the port with the PS2 original has to cover, read from the retail Persona 3 FES (USA) disc.
 
-    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py [--kind event|area|encounter]... > units.tsv
+    P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-list.py [--kind event|area|encounter|skill]... > units.tsv
 
 One unit a line, tab separated, after a header line. Totals go to stderr. The list is game data: keep it out of git.
 
-    kind     event, area or encounter (all without --kind)
+    kind     event, area, encounter or skill (all without --kind)
     id       unique within the kind
-    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number
+    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS
     differs  what tells the unit from its neighbours: dates month/day, times of day tN, the light file
     group    units with one group key share files or code: a sweep takes one of each group first
     note     who starts it, what it holds, `unreferenced: reason` when nothing on the disc or in the known code does
@@ -19,6 +19,8 @@ area       Every room a script, a door, a dungeon floor or the code enters, once
            lets the player in is not resolved. People and models that a script or a flag swaps are not lights: the note counts their variants.
 encounter  Every number a script, a floor or a room can start, in the Journey (j) and the Answer (a). `cover=ARENA` marks a small set that
            shows every enemy model and every arena. Enemies that join during a fight are in no table and not listed.
+skill      Every number with an effect file of its own, or with a user. One group shares the same .BED: nearly every .SE differs, so it does not count.
+           The note names who uses it, and the fights to see it in when only enemies, items or the party do.
 """
 import argparse
 import collections
@@ -35,7 +37,9 @@ import flw_dis  # noqa: E402
 COLUMNS = ("kind", "id", "reach", "differs", "group", "note")
 
 CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE = 33, 467, 118, 401, 148
-WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE)
+CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK = 113, 116, 323, 375, 380, 385
+AI_COMMANDS = (CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK)
+WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, *AI_COMMANDS)
 
 # comuTimerSequence.c, comuFunction.c, datCalendar.c: events started with numbers written in the code
 CODE_EVENTS = {(0x8c, 4): "", (0x8d, 1): "4/21", (0x6f, 2): "4/27", (0x320, 1): "", (0x321, 1): "", (0x322, 1): "", (0x323, 1): "",
@@ -154,10 +158,16 @@ def script_calls(data, index, commands, wanted=WANTED):
     return calls
 
 
+def procedure_names(data, index):
+    count, o = flw_dis.load(data, index)[0]
+    return [flw_dis.cstr(data[o + 32 * j:o + 32 * j + 24]) for j in range(count)]
+
+
 class Script:
-    def __init__(self, name, calls):
+    def __init__(self, name, calls, procedures):
         self.name = name
         self.calls = calls
+        self.procedures = procedures
         self.answer = False
         self.journey = False
 
@@ -174,7 +184,7 @@ def read_scripts(game):
             size = struct.unpack_from("<I", data, at - 4)[0]
             key = hashlib.sha1(data[at - 8:at - 8 + size]).digest()
             if key not in found:
-                found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands))
+                found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index))
             found[key].answer |= answer is not False
             found[key].journey |= answer is not True
             at += 4
@@ -213,6 +223,13 @@ class Game:
         self.answer_dates = [(procedure, "Answer %d/%d t%d" % (month, day, time)) for procedure, _, mode, month, day, time
                              in rows(self.data.read("EVENT/AEGIS_SEQ.BIN"), "<H5B33x") if mode == 0xff]
         self.scripts = read_scripts(self)
+        self.listed = {}
+
+    def units(self, kind):
+        """The lines of one kind, made once: a kind may read another one's."""
+        if kind not in self.listed:
+            self.listed[kind] = list(KINDS[kind](self))
+        return self.listed[kind]
 
     def packs(self):
         """(file name, entries) of FIELD/PACK. A room's lights come from its PAC, or from its FPC when the PAC has none of that name."""
@@ -254,6 +271,10 @@ def shorten(names, most=4):
 
 def callers(names):
     return ("only debug scripts start it: " if all(n.endswith(DEBUG) for n in names) else "from ") + shorten(names)
+
+
+def digest(data):
+    return hashlib.sha1(data).hexdigest()[:10]
 
 
 def spans(numbers):
@@ -594,7 +615,166 @@ def list_encounters(game):
                "%s@%s" % ("+".join("%d" % e for e in sorted(set(enemies))), arena_text.replace(" ", "+")), "; ".join(notes))
 
 
-KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters}
+# ---- skills
+
+ACTIVE_SKILLS = 0x1d0       # skillIds.h SKILL_ACTIVE_COUNT: higher numbers are passive and have no row and no sound file
+PLAIN_HIT = 0               # the .BED that unused rows repeat
+LEARN_SKILL = 1             # datPersonaTypes.h DatPersonaLearnType
+PARTY_PERSONAS = 0xc0       # the persona of the first party row
+MEMBERS = {1: "hero", 2: "Yukari", 3: "Aigis", 4: "Mitsuru", 5: "Junpei", 6: "Fuuka", 7: "Akihiko", 8: "Ken", 9: "Shinjiro or Metis", 10: "Koromaru"}
+BOOKS = (("j", ""), ("a", "_F"))        # the suffix of the Answer's tables
+
+# datCalc.c datCalcGetAttackSkillId, btlAction.c, btlTarget.c, btlVoice.c, btlAIScript.c: numbers written in the code
+CODE_SKILLS = {0x00: "weapon attack", **{n: "weapon attack" for n in range(0x15a, 0x160)}, **{n: "all-out attack" for n in (0x140, 0x141, 0x142, 0x14c, 0x14d, 0x14e)},
+               **{n: "Fuuka's random support" for n in range(0x147, 0x14c)}, **{n: "random result of 0x115" for n in range(0x100, 0x108)}, 0x122: "random result of a fusion spell",
+               0x61: "boss scene", 0x62: "boss scene", 0x6c: "boss scene", 0x126: "boss action", 0x16b: "boss action", 0x155: "enemy calls an enemy"}
+
+
+def learned(rows_of, count, size, at):
+    """[(row, skill)] of a learn table: entries of level u8, type u8, skill u16"""
+    return [(row, skill) for row in range(count) for _, kind, skill in struct.iter_unpack("<BBH", rows_of[row * size + at:row * size + at + 4 * (32 if size > 70 else 16)])
+            if kind == LEARN_SKILL]
+
+
+def item_skills(table):
+    """[(item number, skill)] of ITEMTBL.BIN: sections of a count, 12 bytes and the rows; the seventh holds the items that act."""
+    o = 0
+    for size in (0x28, 16, 32, 32, 36, 28):
+        o += 16 + size * struct.unpack_from("<I", table, o)[0]
+    count = struct.unpack_from("<I", table, o)[0]
+    return [(4000 + i, skill) for i, (use, skill) in enumerate(rows(table[o + 16:o + 16 + 28 * count], "<4xII16x")) if use != 3 and skill]
+
+
+def ai_action(call):
+    """(skill or None, persona or None, enemies called) of an AI script's call (btlAIScript.c btlAICommandSetCommandFromWord)"""
+    args = call.args
+    if call.command in (CMD_AI_ATTACK, CMD_AI_BOSS):
+        return args[0], None, []
+    if call.command == CMD_AI_SUMMON:
+        return None, None, [args[0]]
+    if call.command == CMD_AI_SUMMON_SKILL:
+        return args[0], None, [e for e in args[1:] if e]
+    persona, word = (args[0], args[1]) if call.command == CMD_AI_PERSONA else (None, args[0])
+    if word is None or word <= 0 or word & 0xf000 not in (0, 0x1000):
+        return None, persona, []
+    return (None, persona, [word & 0xfff]) if word & 0x1000 else (word, persona, [])
+
+
+def enemy_fights(game):
+    """{(story, enemy): [encounter]} of the encounters that can start"""
+    out = collections.defaultdict(list)
+    tables = {book: rows(tbl_banks(game.btl.read("BATTLE/ENCOUNT%s.TBL" % end))[0], "<8x5H10x") for book, end in BOOKS}
+    for _, unit, number, *_ in game.units("encounter"):
+        for enemy in set(tables[unit[0]][int(number)]) - {0}:
+            out[unit[0], enemy].append(unit)
+    return out
+
+
+def ai_users(game):
+    """{(story, AI procedure): [enemy]}: the rows of 164 bytes, one an enemy, that name the procedure at +2"""
+    out = collections.defaultdict(list)
+    for book, end in BOOKS:
+        for enemy, (procedure,) in enumerate(rows(tbl_banks(game.btl.read("BATTLE/AICALC%s.TBL" % end))[15], "<2xH160x")):
+            if procedure:
+                out[book, procedure].append(enemy)
+    return out
+
+
+def ai_calls(game):
+    """(story, call, who acts, the enemies that act) of the enemies' AI scripts"""
+    users = ai_users(game)
+    for script, call, _ in game.calls(*AI_COMMANDS):
+        if not script.name.startswith("AICALC"):
+            continue
+        name = script.procedures[call.procedure]
+        for book in "j" * script.journey + "a" * script.answer:
+            enemies = users[book, call.procedure]
+            fight = "%s%d" % (book, int(name[9:12], 16)) if name.startswith("AI_EVENT_") else ""
+            who = "AI of enemy " + spans(enemies) if enemies else "AI in fight " + fight if fight else "AI procedure " + name
+            yield book, call, who, enemies
+
+
+def skill_users(game):
+    """{skill: {"hero", "party" or "enemy" or "other": {text}}} and {skill: {fight}}"""
+    users, fights = collections.defaultdict(lambda: collections.defaultdict(set)), collections.defaultdict(set)
+    found_in = enemy_fights(game)
+    names = {"j": "Journey", "a": "Answer"}
+    for book, end in BOOKS:
+        _, learn, party, *_ = tbl_banks(game.btl.read("BATTLE/PERSONA%s.TBL" % end))
+        for persona, skill in learned(learn, 256, 70, 6):
+            users[skill]["hero"].add(persona)
+        for row, skill in learned(party, 32, 622, 4):
+            users[skill]["party"].add(MEMBERS[struct.unpack_from("<H", party, 622 * row)[0]])
+        for enemy, row in enumerate(rows(tbl_banks(game.btl.read("BATTLE/UNIT%s.TBL" % end))[0], "<14x8H30xH")):
+            for skill in set(row[:8]) - {0} | {row[8]}:
+                if found_in[book, enemy] or skill != PLAIN_HIT:
+                    users[skill]["enemy"].add(enemy)
+                    fights[skill] |= set(found_in[book, enemy])
+        for result, *_ in rows(tbl_banks(game.btl.read("BATTLE/SKILL%s.TBL" % end))[2], "<HHH"):
+            if result:
+                users[result]["fusion"].add(names[book])
+        for item, skill in item_skills(game.data.read("EVENT/%sITEMTBL.BIN" % ("AEGIS_" if end else ""))):
+            users[skill]["item"].add(item)
+    for book, call, who, enemies in ai_calls(game):
+        skill = ai_action(call)[0]
+        if skill:
+            users[skill]["ai"].add(who)
+            for enemy in enemies:
+                fights[skill] |= set(found_in[book, enemy])
+            if who.startswith("AI in fight "):
+                fights[skill].add(who[12:])
+    return users, fights
+
+
+def by_story(units):
+    return sorted(units, key=lambda u: (u[0] == "a", int(u[1:])))
+
+
+def users_text(users):
+    out = []
+    if "hero" in users:
+        out.append("hero with persona " + shorten(["%03x" % p for p in users["hero"]]))
+    if "party" in users:
+        out.append("party " + ", ".join(sorted(users["party"])))
+    if "enemy" in users:
+        out.append("enemy " + shorten(["%d" % e for e in sorted(users["enemy"])]))
+    if "ai" in users:
+        out.append(shorten(users["ai"], 3))
+    if "fusion" in users:
+        out.append("fusion spell of the hero")
+    if "item" in users:
+        out.append("item " + shorten(["%d" % i for i in users["item"]]))
+    return out
+
+
+def list_skills(game):
+    users, fights = skill_users(game)
+    attributes = [use for _, use in rows(tbl_banks(game.btl.read("BATTLE/SKILL.TBL"))[0], "<bb")]
+    names = [flw_dis.cstr(n) for n, in rows(tbl_banks(game.btl.read("BATTLE/MSG.TBL"))[1], "<19s")]
+    effects = {n: digest(game.btl.read("SKILL/%03X.BED" % n)) for n in range(512)}
+    first = {}
+    for n in range(512):
+        first.setdefault(effects[n], n)
+    empty = []
+    for n in range(512):
+        who = users_text(users[n]) + ([CODE_SKILLS[n]] if n in CODE_SKILLS else [])
+        if effects[n] == effects[PLAIN_HIT] and (n >= ACTIVE_SKILLS or not who):
+            empty.append(n)
+            continue
+        files = ["SKILL/%03X.%s" % (n, end) for end in ("BED", "SE") if "SKILL/%03X.%s" % (n, end) in game.btl_files]
+        note = [" ".join(files) + (", same effect as 0x%03x" % first[effects[n]] if first[effects[n]] != n else "")]
+        note.append("; ".join(who) if who else "unreferenced: no persona, enemy, item, fusion, AI script or listed code uses it; other boss code was not searched" + (", its row is marked unused" if attributes[n] == -1 else ""))
+        only_others = who and not {"hero", "fusion"} & set(users[n])
+        if only_others and fights[n]:
+            note.append("fights " + ", ".join(by_story(fights[n])[:4]) + (" +%d more" % (len(fights[n]) - 4) if len(fights[n]) > 4 else ""))
+        elif only_others and {"enemy", "ai"} & set(users[n]):
+            note.append("no fight found: its enemies are in no encounter that can start, or join later")
+        note.append("the port's hook plays it on the hero" if n < ACTIVE_SKILLS else "past the hook's last number")
+        yield "skill", "s%03x" % n, "0x%x" % n, names[n] or "no name", "effect of 0x%03x" % first[effects[n]], "; ".join(note)
+    print("skill: %d numbers only repeat the plain hit and nothing uses them, left out: %s" % (len(empty), spans(empty)), file=sys.stderr)
+
+
+KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills}
 
 
 def main():
@@ -609,7 +789,7 @@ def main():
         raise SystemExit("sweep-list: %s" % e)
     print("\t".join(COLUMNS))
     for kind in a.kind or KINDS:
-        units = list(KINDS[kind](game))
+        units = game.units(kind)
         for unit in units:
             print("\t".join(unit))
         print("%s: %d units, %d groups, %d unreferenced" % (kind, len(units), len({u[4] for u in units}), sum("unreferenced:" in u[5] for u in units)), file=sys.stderr)
