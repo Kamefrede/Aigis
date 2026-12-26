@@ -71,7 +71,10 @@ static const unsigned short kSkillsLeftOut[][2] = {
     {0x17b, 0x18a}, {0x18c, 0x1cf},
 };
 
-static unsigned short sSkills[P3_ACTIVE_SKILLS];
+#define P3_PERSONAS 256       /* rows of the retail PERSONA.TBL */
+#define PERSONA_CAST 0x10000u /* on a persona's number; tools/p3vita/pcsx2/cast_stub.s has the same */
+
+static unsigned sSkills[P3_ACTIVE_SKILLS];
 static int sSkillCount = -1;
 static int sSkillAt;
 static unsigned int sSkillFlip;
@@ -95,12 +98,24 @@ static int parseSkills(const char *v)
 
     for (;;) {
         char *end;
-        const long first = strtol(v, &end, 0);
+        const int persona = *v == 'p';
+        const long first = strtol(v + persona, &end, 0);
         long last = first, id;
         int range;
 
-        if (end == v) {
+        if (end == v + persona) {
             return -1;
+        }
+        if (persona) {
+            if (first <= 0 || first >= P3_PERSONAS || (*end != 0 && *end != ',') || count == P3_ACTIVE_SKILLS) {
+                return -1;
+            }
+            sSkills[count++] = PERSONA_CAST | (unsigned)first;
+            if (*end == 0) {
+                return count;
+            }
+            v = end + 1;
+            continue;
         }
         range = *end == '-';
         if (range) {
@@ -120,7 +135,7 @@ static int parseSkills(const char *v)
             if (count == P3_ACTIVE_SKILLS) {
                 return -1;
             }
-            sSkills[count++] = (unsigned short)id;
+            sSkills[count++] = (unsigned)id;
         }
         if (*end == 0) {
             return count;
@@ -129,7 +144,8 @@ static int parseSkills(const char *v)
     }
 }
 
-/* P4PC_TEST_SKILLS=<first>-<last>[,<id>...] (docs/platform/testing.md): the hero's actions become these skills, one each. Only a scripted run
+/* P4PC_TEST_SKILLS=<first>-<last>[,<id>...] (docs/platform/testing.md): the hero's actions become these skills, one each, and p<id> changes his
+ * persona and leaves him the turn. Only a scripted run
  * reads it. The battle code calls these functions as an action starts or resolves, and once a flip while the hero acts. */
 int p4pc_test_skills_on(void)
 {
@@ -139,7 +155,7 @@ int p4pc_test_skills_on(void)
 
         sSkillCount = count > 0 ? count : 0;
         if (count < 0) {
-            fprintf(stderr, "p4pc: P4PC_TEST_SKILLS=%s: not a list of skill numbers below 0x%x, ignored\n", v, P3_ACTIVE_SKILLS);
+            fprintf(stderr, "p4pc: P4PC_TEST_SKILLS=%s: not a list of skill numbers below 0x%x and personas, ignored\n", v, P3_ACTIVE_SKILLS);
         } else if (count > 0) {
             fprintf(stderr, "p4pc: P4PC_TEST_SKILLS: %d skills\n", count);
         }
@@ -147,7 +163,7 @@ int p4pc_test_skills_on(void)
     return sSkillCount > 0;
 }
 
-/* The skill of the hero's action that starts now, or -1: his own choice. */
+/* The skill of the hero's action that starts now, PERSONA_CAST and a persona, or -1: his own choice. */
 int p4pc_test_skill_next(void)
 {
     if (!p4pc_test_skills_on()) {
@@ -160,7 +176,7 @@ int p4pc_test_skill_next(void)
     }
     sSkillFlip = p4pc_flip_count();
     fprintf(stderr, "p3 test: skill 0x%x at flip %u\n", sSkills[sSkillAt], sSkillFlip);
-    return sSkills[sSkillAt++];
+    return (int)sSkills[sSkillAt++];
 }
 
 /* True once when the hero's skill has run for P3_SKILL_HUNG_FLIPS. After the list it tells the route's `log=` waits, which only see a line

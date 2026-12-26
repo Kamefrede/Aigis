@@ -1,0 +1,24 @@
+# lib/sweep_persona.route NAME=p005 (sweep-skills.py): the hero changes to the next persona of the run's list and casts the skill after it. The change leaves him the turn.
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=3000 else=^nowheel
+goto ^over if nobattle
+goto refuse if battle=allout
+partyhp 999
+include bt_attack.route
+press cross hold=1 gap=0
+wait acting=hero:24 stable=1 timeout=900 else=^nohit
+goto cast
+label refuse
+press circle
+sleep 20
+goto turn
+label fail
+goto ^nohit
+label nowheel
+goto ^nowheel
+label nohit
+goto ^nohit
+label over
+goto ^over
+label cast
+include sweep_cast.route

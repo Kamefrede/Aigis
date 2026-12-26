@@ -171,12 +171,14 @@ The first lines of most routes say which save they need and where they end.
 | Variable | What it does |
 |---|---|
 | `P4PC_TEST_ENCOUNTER=N` | Each Shadow of a Tartarus or Abyss floor starts encounter N. Needs an input script. `encounter.route` plays it |
-| `P4PC_TEST_SKILLS=LIST` | Each action of the hero becomes the next skill of the list, such as `0x2c` or `0-0x1cf`. Needs an input script. `spells.route` plays it |
+| `P4PC_TEST_SKILLS=LIST` | Each action of the hero becomes the next skill of the list, such as `0x2c` or `0-0x1cf`. `p0x05` changes his persona instead and leaves him the turn. Needs an input script. `spells.route` plays it |
 | `P4PC_PARTY_CONTROL=1` | Turns on commands for the whole party |
 | `P4PC_MC_NO_CARD=1` | Starts without a memory card |
 | `P4PC_CAPTURE_FRAMES`, `P4PC_CAPTURE_PNG` | Take screenshots of the named flips |
 
 With `P4PC_TEST_SKILLS` no skill costs, kills or ails, and every other turn ends at once. The log has a line as each skill starts.
+The original does the same with `--casts LIST` of `tools/p3vita/pcsx2/play.py`, without ranges. `tools/p3vita/sweep-skills.py` takes pictures of all skills
+and personas on both sides, at the same flips from the start of each cast.
 
 The bosses of the main game are in `decomp/include/GameIds/encountIds.h`. These bosses need a save of The Answer:
 

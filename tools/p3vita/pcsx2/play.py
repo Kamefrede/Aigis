@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Plays one of the port's input scripts (tools/p3/routes, docs/input-scripts.md) on the original game in PCSX2, headless.
 
-    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide]
+    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide]
 
 OUT gets shot_NAME.png (640x448, straight from PCSX2's GS output) and NAME.p2s (a savestate) for each `shot NAME` of the route.
 SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encounter makes each Shadow of a floor that encounter, as the port's
-P4PC_TEST_ENCOUNTER does. --fps limits the speed, default none. --poke writes a word at each game frame.
+P4PC_TEST_ENCOUNTER does. --casts turns each action of the hero into the next one of a list such as 0x2c,p0x05,0x01, as P4PC_TEST_SKILLS does.
+--fps limits the speed, default none. --poke writes a word at each game frame.
 --wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
 no other layout. The picture is still 640x448, to be shown 16:9.
 Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
@@ -37,9 +38,34 @@ STUB = [  # scePadRead(port $4, slot $5, data $6)
     0x03E00008, 0x24020020,              # return 32
     0x03E00008, 0x00001025,              # other port: return 0
 ]
+BATTLE = 0x007CE3EC     # gBtl, 0 outside a fight
+CAST_NEXT = 0x000FFF00  # the hero's next action, for the stub
+CAST_STUB, CAST_UPDATE = 0x000FF000, 0x000FF104
+CAST_WORDS = [  # cast_stub.s
+    0x3C080010, 0x8D09FF00, 0x8C8A0030, 0x914B00A2, 0x954C00A4, 0x05200039, 0x398C0001, 0x016C5825,
+    0x15600036, 0x240BFFFF, 0xAD0BFF00, 0x00095C02, 0x11600004, 0x240C0005, 0xA48C006C, 0x03E00008,
+    0xA4890074, 0x27BDFFE0, 0xFFBF0000, 0xFFB00008, 0xFFB10010, 0x00808021, 0x3C0B007D, 0x8D6BE3F8,
+    0x240C002C, 0x012C0018, 0x00008812, 0x022B8821, 0x240C0002, 0xA60C006C, 0xA609006E, 0x26050088,
+    0x92260009, 0x9227000A, 0x30E70003, 0x0C0AFF2C, 0x00004021, 0x960900C0, 0x15200007, 0x02002021,
+    0x26050088, 0x00003021, 0x24070001, 0x0C0AFF2C, 0x00004021, 0x960900C0, 0x922A0008, 0x15400002,
+    0x00000000, 0x24090001, 0xA609006A, 0x260A0030, 0x02005821, 0x8D6C0088, 0xAD6C0038, 0x256B0004,
+    0x156AFFFC, 0x00000000, 0xDFBF0000, 0xDFB00008, 0xDFB10010, 0x03E00008, 0x27BD0020, 0x03E00008,
+    0x00000000, 0x8C8A0030, 0x914B00A2, 0x954C00A4, 0x398C0001, 0x016C5825, 0x15600003, 0x00000000,
+    0x080A36FC, 0x00000000, 0x27BDFFF0, 0xFFBF0000, 0xFFB00008, 0x00808021, 0x0C09F91C, 0x24040506,
+    0x14400003, 0x02002021, 0x0C0A6758, 0x2405001F, 0xDFBF0000, 0xDFB00008, 0x03E00008, 0x27BD0010,
+]
+CAST_PATCHES = [  # the rest of the port's P4PC_TEST_SKILLS
+    (0x006934A0, CAST_STUB), (0x006934A4, CAST_UPDATE),      # init and update of the READY row of sActionStateTable
+    (0x002D6774, 0x24020000), (0x002D8174, 0x24020000),      # li $2, 0 for datCalcGetSkillUsability and datCalcGetSkillCost: no cost
+    (0x002D6CA8, 0x24020000),                                # and for datCalcRollInflictedBadStatus: no ailment, no instant death
+    (0x002D6D94, 0x24020001),                                # li $2, 1 for btlSkillGetTargetBuffReason: no buff
+    (0x002D70F4, 0xA6000000), (0x002D70F8, 0x10000004),      # sh $0, 0($16), then past the All-Out flag: no special result
+    (0x002975A4, 0x00000000),                                # no datPersonaEquipHeroPersonaById: the hero need not own the persona
+]
 RENDERERS = {"software": 13, "opengl": 12, "vulkan": 14}
 PINE_SAVE_STATE = 9
 STATE_SLOT = 1
+NO_CAST = 0xFFFFFFFF
 SHOT_LAG = 2  # the game frame after the one that asked, plus the one on screen while the game stands: the frame that the port's `shot` shows
 
 
@@ -76,6 +102,8 @@ def write_config(root, bin_dir, a):
     words = [(PAD_READ + 4 * i, w) for i, w in enumerate(STUB)]
     if a.encounter:
         words += [(PICK_ENCOUNTER + 4 * i, w) for i, w in enumerate((0x3C020001, 0x03E00008, 0x34420000 | a.encounter))]
+    if a.casts:
+        words += [(CAST_STUB + 4 * i, w) for i, w in enumerate(CAST_WORDS)] + CAST_PATCHES
     with open(os.path.join(data, "cheats", f"SLUS-21621_{CRC}.pnach"), "w") as f:
         f.writelines(f"patch=1,EE,{at:08X},word,{word:08X}\n" for at, word in words)
         if a.wide:
@@ -261,6 +289,9 @@ def play(game, a):
     frame, answer = game.word(MAIL), game.word(MAIL + 4)
     flip_limit, started, shots, code = 60000, time.time(), [], None
     first_flip = None
+    cast = game.word(CAST_NEXT)
+    casts = iter(a.casts)
+    next_cast = next(casts, NO_CAST)
     while code is None or shots:
         if frame.value == answer.value and not engine.engine_wait(mail, answer.value, flip_limit):
             print("play.py: the game stands still", file=sys.stderr)
@@ -281,6 +312,9 @@ def play(game, a):
             game.check_alive()
         for address, value in a.poke:
             game.word(address).value = value
+        if cast.value == NO_CAST and game.word(BATTLE).value != 0:  # a savestate can hold any word here
+            next_cast = next(casts, NO_CAST)
+        cast.value = next_cast  # at each frame: the savestate is loaded after the first one
         buttons = engine.engine_flip()
         if engine.engine_shot():
             shots.append((engine.engine_flips() + SHOT_LAG - 1, engine.engine_shot().decode()))
@@ -302,6 +336,11 @@ def poke(text):
     return int(address, 16), int(value, 0)
 
 
+def cast_list(text):
+    """The numbers of P4PC_TEST_SKILLS, but no ranges: 0x2c is a skill, p0x05 turns the hero's persona into 0x05."""
+    return [0x10000 | int(c[1:], 0) if c[0] == "p" else int(c, 0) for c in text.split(",")]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("route")
@@ -310,6 +349,7 @@ def main():
     p.add_argument("--state")
     p.add_argument("--renderer", choices=RENDERERS, default="software")
     p.add_argument("--encounter", type=lambda v: int(v, 0), default=0)
+    p.add_argument("--casts", type=cast_list, default=[])
     p.add_argument("--fps", type=float, default=0)
     p.add_argument("--no-states", action="store_true")
     p.add_argument("--wide", action="store_true")

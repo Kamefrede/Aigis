@@ -1,0 +1,60 @@
+# lib/sweep_cast.route NAME=s001 (sweep-skills.py): one cast of the fight, with its pictures NAME-00 to NAME-07, $EVERY flips apart from the flip the cast starts, and up to NAME-15
+# while it still runs. The run's list (P4PC_TEST_SKILLS, play.py --casts) turns the hero's Attack into the cast. A cast that was taken but shows no pictures would put the names out of step, so it ends the run: exit 12.
+label turn
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=3000 else=^nowheel
+goto ^over if nobattle
+goto refuse if battle=allout
+partyhp 999
+include bt_attack.route
+press cross hold=1 gap=0                                 # bt_first.route waits too long: the state of a cast lasts one flip before its packets run
+wait acting=hero:16 or acting=hero:15 or acting=hero:30 stable=1 timeout=900 else=^nohit
+shot $NAME-00
+sleep $EVERY
+shot $NAME-01
+sleep $EVERY
+shot $NAME-02
+sleep $EVERY
+shot $NAME-03
+sleep $EVERY
+shot $NAME-04
+sleep $EVERY
+shot $NAME-05
+sleep $EVERY
+shot $NAME-06
+sleep $EVERY
+shot $NAME-07
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-08
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-09
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-10
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-11
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-12
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-13
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-14
+sleep $EVERY
+goto last if !acting=hero:30
+shot $NAME-15
+label last
+sleep 9
+log cast $NAME ended
+goto done
+label refuse
+press circle
+sleep 20
+goto turn
+label fail
+goto ^nohit
+label done

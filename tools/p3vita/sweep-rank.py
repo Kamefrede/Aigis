@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ranks the picture pairs of sweep-fights.py by how much they differ, so that a person looks only at the first ones.
+"""Ranks the picture pairs of sweep-fights.py and sweep-skills.py by how much they differ, so that a person looks only at the first ones.
 
     sweep-rank.py OUT [--sheets N] [--jobs N]
 
 Writes OUT/rank.tsv (each stage of each fight, the most suspicious first), OUT/incomplete.tsv (fights without all pictures, with the reason) and
 OUT/sheets/NN-UNIT-STAGE.jpg for the first N: the original above the port's best match, the worst tile framed.
 
-A stage is a series of neighbouring pictures of one moment (open, wheel, hit, foe, fall). How a stage is judged:
+A stage is a series of neighbouring pictures of one moment (open, wheel, hit, foe, fall, or the whole cast of a skill). How a stage is judged:
 - The overall brightness is made equal first, up to 8 levels: the port is a few levels brighter.
 - A picture is compared with every picture of the other side's series, and the nearest counts: the sides may be some frames apart.
 - A cell of 4x4 pixels differs by its distance to the range of colours that the other picture has within one cell around it: a small shift, or text
@@ -21,7 +21,7 @@ from sweep_pictures import TILE, coarse, level, load, palette, palette_differenc
 
 NEAREST = 3                  # pictures that the coarse comparison passes on
 BRIGHTER = 8
-STAGES = ("open", "wheel", "hit", "foe", "fall")
+STAGES = ("open", "wheel", "hit", "foe", "fall", "cast")
 SIDES = ("original", "port")
 
 
@@ -77,7 +77,7 @@ def main():
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     jobs, incomplete = [], []
-    for unit in sorted(os.listdir(os.path.join(a.out, "units")), key=lambda u: (u[0] != "j", int(u[1:]))):
+    for unit in sorted(os.listdir(os.path.join(a.out, "units")), key=lambda u: (u[0] != "j", u[0], int(u[1:], 16))):
         folder = os.path.join(a.out, "units", unit)
         results = {}
         for side in SIDES:

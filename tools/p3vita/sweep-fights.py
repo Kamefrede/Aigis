@@ -27,6 +27,7 @@ REASONS = {0: "all pictures", 3: "place not reached", 4: "a step failed or the g
            -2: "the emulator ended"}
 AGAIN = (-1, -2, 3, 4)  # reasons of the emulator, not of the fight
 TRIES = 2
+LOCKS = []
 
 # The step that enters a place with Shadows whose fights have this arena.
 PLACES = {
@@ -193,9 +194,7 @@ class Sweep:
             f.write(f"[game]\niso = {VITA_DATA}/p3fes.iso\n")
         return env
 
-    def port(self, unit, env, shots, log):
-        book = unit["id"][0]
-        step, at = choose_place(unit).split()
+    def play_port(self, env, route, params, book, shots, log, *options):
         data = f"{env['P3VITA_VITA3K']}/pref/{VITA_DATA.replace(':', '/')}"
         for part in ("save", "shots"):
             shutil.rmtree(f"{data}/{part}", ignore_errors=True)
@@ -204,12 +203,11 @@ class Sweep:
         shutil.rmtree(f"{env['P3VITA_VITA3K']}/session", ignore_errors=True)
         shutil.copytree(self.saves[book], f"{data}/save")
         os.makedirs(f"{data}/shots")
-        subprocess.run([sys.executable, os.path.join(ROUTES, "flatten.py"), os.path.join(ROUTES, "sweep-fight.route"), f"{data}/route.flat"],
-                       env=dict(env, ROUTE_PARAMS=f"FROM={book} STEP={step} AT={at}"), check=True)
+        subprocess.run([sys.executable, os.path.join(ROUTES, "flatten.py"), os.path.join(ROUTES, route), f"{data}/route.flat"],
+                       env=dict(env, ROUTE_PARAMS=params), check=True)
         with open(f"{data}/env.txt", "w") as f:
             f.write("\n".join([f"P4PC_INPUT_SCRIPT={VITA_DATA}/route.flat", f"P4PC_SAVE_DIR={VITA_DATA}/save", "P4PC_TURBO=2", "P4PC_ASPECT=16:9",
-                               "P4PC_TRAP_CONTINUE=1", "P4PC_INPUT_STATE_LOG=1", f"P4PC_TEST_ENCOUNTER={unit['id'][1:]}",
-                               f"P4PC_CAPTURE_PNG={VITA_DATA}/shots/shot_%d.png", ""]))
+                               "P4PC_TRAP_CONTINUE=1", "P4PC_INPUT_STATE_LOG=1", *options, f"P4PC_CAPTURE_PNG={VITA_DATA}/shots/shot_%d.png", ""]))
         code = self.runner.run([os.path.join(HERE, "vita3k-headless.sh"), "exit", "-t", str(self.a.limit)], env, log + ".vita3k", self.a.limit + 30)
         text = open(f"{data}/orpheus.log", errors="replace").read() if os.path.exists(f"{data}/orpheus.log") else ""
         with open(log, "w") as f:
@@ -219,6 +217,11 @@ class Sweep:
             shutil.move(f"{data}/shots/{name}", shots)
         left = re.findall(r"\[input_script\] exit (\d+)", text)
         return int(left[-1]) if left else 4 if "INPUT_SCRIPT FAIL" in text else -1 if code in (0, -1) else -2
+
+    def port(self, unit, env, shots, log):
+        book = unit["id"][0]
+        step, at = choose_place(unit).split()
+        return self.play_port(env, "sweep-fight.route", f"FROM={book} STEP={step} AT={at}", book, shots, log, f"P4PC_TEST_ENCOUNTER={unit['id'][1:]}")
 
     # Both
 
@@ -265,6 +268,10 @@ class Sweep:
             for unit in (u for u in self.units if not self.is_done(u, side)):
                 work.put(unit)
             threads += [threading.Thread(target=self.worker, args=(side, n, work)) for n in range(min(count, work.qsize()))]
+        return self.wait(threads)
+
+    def wait(self, threads):
+        """Runs the workers. True when the user stopped them."""
         for t in threads:
             t.start()
         try:
@@ -277,6 +284,24 @@ class Sweep:
             t.join()
         shutil.rmtree(self.roots, ignore_errors=True)
         return self.runner.stopping
+
+
+def hold(out, parser):
+    """One sweep at a time in OUT, and one that Ctrl-C or a kill ends cleanly."""
+    lock = open(os.path.join(out, "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        parser.error(f"another sweep runs in {out}")
+    LOCKS.append(lock)  # held until this process ends
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell hands down an ignored SIGINT, and play.py stops by it
+    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
+def finish(sweep):
+    if sweep.go():
+        sys.exit(130)
+    sys.exit(subprocess.run([sys.executable, os.path.join(HERE, "sweep-rank.py"), sweep.a.out]).returncode)
 
 
 def main():
@@ -303,19 +328,11 @@ def main():
         p.error(f"no such unit: {' '.join(unknown)}" if unknown else "name units, or --cover")
     units = [table[n] for n in dict.fromkeys(names)]
     os.makedirs(a.out, exist_ok=True)
-    lock = open(os.path.join(a.out, "lock"), "w")  # held until this process ends
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        p.error(f"another sweep runs in {a.out}")
-    signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell hands down an ignored SIGINT, and play.py stops by it
-    signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+    hold(a.out, p)
     if a.redo:
         for u in units:
             shutil.rmtree(os.path.join(a.out, "units", u["id"]), ignore_errors=True)
-    if Sweep(a, units).go():
-        sys.exit(130)
-    sys.exit(subprocess.run([sys.executable, os.path.join(HERE, "sweep-rank.py"), a.out]).returncode)
+    finish(Sweep(a, units))
 
 
 if __name__ == "__main__":
