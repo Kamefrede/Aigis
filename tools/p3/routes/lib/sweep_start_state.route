@@ -1,0 +1,2 @@
+# lib/sweep_start_state.route: the savestate has loaded the save already.
+wait control timeout=300 else=^nofloor

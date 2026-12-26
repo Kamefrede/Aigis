@@ -70,6 +70,7 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_TASK_STAGED 0x007ce064u
 #define A_ITFMES_USED 0x00959ed0u    /* gItfMesManager.pool.usedHead (0x959ec0 + 0x10); entry: next +4, object +0xc */
 #define A_AFFTBL 0x007ce414u         /* gDatEnemyAffinityRows (decomp datCalc.c): the pointer to the enemy affinity table, DatAffinityRow (16 halfwords) per DatUnit.id2 */
+#define A_SWINGS 0x007ce294u         /* gFldWeaponTimings: eight FldEventWeaponTiming of 0x18 bytes, one for each type of weapon */
 #define A_BTL 0x007ce3ecu            /* gBtl */
 #define A_BCM 0x007ce2e8u            /* gBcmWork: flags +0, state +0x10 (reads 0 in the port: the port's gBcmWork is not at its retail address; the work is found through the panel task below) */
 #define A_BTLPANEL 0x007ce2e4u       /* sBtlPanelTask (bp_root.c): the "battle panel" task; workData (+0x3c) is the BpRootWork: flags +0 (4 = the command input runs), the BcmWork at +0x20 */
@@ -148,7 +149,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1206,6 +1207,10 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
+            st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
+        } else if (strcmp(tok[0], "reach") == 0) {
+            st->kind = S_REACH;
+            st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
         } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0 || strcmp(tok[0], "floor") == 0) {
             st->kind = S_SCENE;
             parseScene(st, tok, nt, line);
@@ -2740,10 +2745,35 @@ static const char *sceneStep(Step *st, const State *s)
         fail(st, s, why);                                                                                                    \
     }
 
+static int sFoeHpKept;   /* `foehp N keep`: 0 for none */
+
+/* Sets the HP of each unit of one of the battle's two lists, but a fallen member stays down. */
+static int setUnitsHp(uint32_t list, int hp)
+{
+    uint32_t u = rd32(rd32(A_BTL) + list);
+    int i, n = 0;
+
+    for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
+        const uint32_t d = rd32(u + 0xa2cu);
+
+        if (d != 0 && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
+            wr32(d + 8u, (rd32(d + 8u) & 0xffff0000u) | ((uint32_t)hp & 0xffffu));
+            n++;
+        }
+    }
+    return n;
+}
+
 static void run(const State *s)
 {
     int guard;
     unsigned flip = s->flip;
+
+    if (rd32(A_BTL) == 0) {
+        sFoeHpKept = 0;
+    } else if (sFoeHpKept != 0) {
+        setUnitsHp(0x158, sFoeHpKept);
+    }
 
     for (guard = 0; guard < 256 && sPc < sNSteps; guard++) {
         Step *st = &sSteps[sPc];
@@ -3037,25 +3067,29 @@ static void run(const State *s)
             fprintf(stderr, "[input_script] log: flip=%u %s\n", flip, st->text);
             sPc++;
             continue;
+        case S_REACH: {
+            const uint32_t swings = rd32(A_SWINGS);
+            const float around = 360.0f;
+            uint32_t fov, range;
+            uint32_t i;
+
+            memcpy(&fov, &around, 4);
+            memcpy(&range, &st->f[0], 4);
+            for (i = 0; swings != 0 && i < 8; i++) {
+                wr32(swings + 0x18u * i + 0x10u, fov);
+                wr32(swings + 0x18u * i + 0x14u, range);
+            }
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        }
         case S_FOEHP:
             if (rd32(A_BTL) == 0) {
                 return;   /* waits for a battle */
-            } else {
-                uint32_t u = rd32(rd32(A_BTL) + (uint32_t)st->n2);
-                int i, n = 0;
-
-                for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
-                    const uint32_t d = rd32(u + 0xa2cu);
-
-                    if (d != 0 && (st->n2 == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {   /* a fallen member stays down */
-                        uint32_t v = rd32(d + 8u);
-
-                        v = (v & 0xffff0000u) | ((uint32_t)st->n1 & 0xffffu);
-                        memcpy(P4_G2H(d + 8u), &v, 4);
-                        n++;
-                    }
-                }
-                fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, n, flip);
+            }
+            fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1), flip);
+            if (st->n2 == 0x158) {
+                sFoeHpKept = st->n3 ? st->n1 : 0;
             }
             stepOk(st, s, 0);
             sPc++;

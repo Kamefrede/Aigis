@@ -1,0 +1,7 @@
+# The save of one story (BOOK=j or a), loaded: tools/p3vita/sweep-fights.py keeps a savestate of its end for all fights of that story. Its picture is `start`.
+include lib/sweep_start_$BOOK.route
+shot start
+sleep 9
+exit 0
+label nofloor
+exit 3

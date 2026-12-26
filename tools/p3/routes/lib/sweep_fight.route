@@ -1,25 +1,24 @@
-# lib/sweep_fight.route (sweep-fight.route): from control on a floor to the pictures of one fight. Every Shadow made after this point is the fight of the run (P4PC_TEST_ENCOUNTER, play.py --encounter), so he takes the
-# stairs first. The random numbers are loaded at each stage, so that a stage that ran a few frames longer on one side does not change the next one.
+# lib/sweep_fight.route (sweep-fight.route): from control anywhere to the pictures of one fight. Every Shadow made after this point is the fight of the run (P4PC_TEST_ENCOUNTER, play.py --encounter), so the
+# place is entered now, and entered again when no Shadow could be touched. The random numbers are loaded at each stage, so that a stage that ran a few frames longer on one side does not change the next one.
 # Pictures: open-N (the camera over the enemies), wheel-N, hit-N (the hero strikes), foe-N (the 200 frames after it, in which the others act), fall-N (the hero strikes and every foe has 1 HP).
 # Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 14 the fight ended too early.
 zero 0
-include sweep_rng.route
-label stairs
-goto nofight if ctr0>=8
+label enter
+goto nofight if ctr0>=5
 inc 0
+include sweep_rng.route
+$STEP $AT timeout=2500 else=^nofloor
+wait control timeout=2500 else=^nofloor
 hold up 6
-teleport hit 3400 nudge=up post=3 press=cross
-sleep 20
-talk idle=60 until control or battle timeout=3000 else=nofight
-goto fight if battle
-hold up 6
-wait enemy timeout=150 else=stairs                         # they load after the floor
-include sweep_touch.route OFF=60,0 WAY=left POST=3
-include sweep_touch.route OFF=0,100 WAY=up POST=1
-include sweep_touch.route OFF=-60,0 WAY=right POST=3
-include sweep_touch.route OFF=0,120 WAY=up POST=3
-goto stairs
+wait enemy timeout=150 else=enter
+reach 400
+include sweep_touch.route OFF=100,0
+include sweep_touch.route OFF=0,100
+include sweep_touch.route OFF=-100,0
+include sweep_touch.route OFF=0,-100
+goto enter
 label fight
+foehp 30000 keep                                         # the allies would end it
 include sweep_rng.route
 include sweep_series.route NAME=open EVERY=$OPEN
 zero 2                                                   # turns
@@ -43,7 +42,6 @@ shot wheel-2
 sleep 6
 label aim
 goto last if ctr3>=2
-foehp 30000
 include bt_attack.route
 include bt_first.route
 include sweep_series.route NAME=hit EVERY=8
@@ -60,7 +58,7 @@ foehp 1
 include bt_attack.route
 include bt_first.route
 include sweep_rng.route
-include sweep_series.route NAME=fall EVERY=8
+include sweep_series.route NAME=fall EVERY=12
 exit 0
 label fail
 goto over if nobattle

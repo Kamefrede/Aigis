@@ -1,0 +1,5 @@
+# lib/sweep_start_a.route: the save of The Answer, with control.
+include load_slot1_answer.route
+wait control timeout=3000 else=^nofloor
+hold up 6
+sleep 30

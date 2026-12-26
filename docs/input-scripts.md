@@ -58,7 +58,8 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
 | `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
 | `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
-| `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight |
+| `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
+| `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 
 `teleport` takes `off=X,Z` (a distance from the target), `nudge=BTN`, `post=N` and `press=BTN`. The game updates the hero only while he walks, so the step

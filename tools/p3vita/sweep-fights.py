@@ -8,34 +8,33 @@ A unit is a line of sweep-list.py: j416 is encounter 416 of the Journey, a431 on
 as small JPEGs, a log and a result file. A run that stopped goes on where it was: start it again. --redo plays the named units again.
 Then sweep-rank.py OUT ranks them (this script starts it at the end).
 
-The routes: tools/p3/routes/sweep-floor.route and sweep-fight.route. The original starts each fight from a savestate on the floor, made once for each
-floor. The port cannot load states and walks there each time. One fight is one emulator run, as the port reads the number of the fight only once.
+The routes: tools/p3/routes/sweep-start.route and sweep-fight.route. The original starts each fight from a savestate of the loaded save, made once for
+each story. The port cannot load states and loads the save each time. One fight is one emulator run, as the port reads the number of the fight only once.
+The VPK must know the script step `floor`.
 
 Environment: P3VITA_ISO, P3VITA_PCSX2_ROOT (app/squashfs-root and portable/bios: copied, one copy for each run at a time), and what vita3k-headless.sh
 reads (P3VITA_VITA3K_SEED, VITA3K_APPRUN). Emulator copies are in OUT/roots (200 MB for the original, 360 MB for the port, each) and go at the end.
 """
-import argparse, json, os, queue, re, shutil, signal, subprocess, sys, threading, time
+import argparse, fcntl, json, os, queue, re, shutil, signal, subprocess, sys, threading, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "../.."))
 ROUTES = os.path.join(REPO, "tools/p3/routes")
-TITLE_ID = "PFES00001"
 VITA_DATA = "ux0:data/Orpheus/Persona3FES"
 PICTURE = "480x272!"
-REASONS = {0: "all pictures", 3: "floor not reached", 4: "a step failed or the game hung", 10: "no Shadow in reach", 11: "no command wheel",
+REASONS = {0: "all pictures", 3: "place not reached", 4: "a step failed or the game hung", 10: "no Shadow in reach", 11: "no command wheel",
            12: "the hero could not strike", 14: "the fight ended early", -1: "time limit",
            -2: "the emulator ended"}
 AGAIN = (-1, -2, 3, 4)  # reasons of the emulator, not of the fight
 TRIES = 2
 
-# The way to a floor whose next floor by the stairs has this arena.
-FLOORS = {
-    ("j", "221_001"): "UPS=1", ("j", "222_001"): "UPS=4", ("j", "223_001"): "UPS=8", ("j", "224_001"): "UPS=12", ("j", "225_001"): "UPS=16",
-    ("j", "226_001"): "UPS=21",
-    ("a", "241_001"): "X=-377 Z=-1028", ("a", "242_001"): "X=1090 Z=92", ("a", "243_001"): "X=-701 Z=831", ("a", "244_001"): "X=940 Z=-545",
-    ("a", "245_001"): "X=-942 Z=-540 CLIMB=4",
+# The step that enters a place with Shadows whose fights have this arena.
+PLACES = {
+    "j": {"221_001": "floor 3", "222_001": "floor 18", "223_001": "floor 66", "224_001": "floor 116", "225_001": "floor 166", "226_001": "floor 216",
+          "227_001": "floor 291", "251_001": "floor 400"},
+    "a": {"221_001": "floor 192", "241_001": "floor 3", "242_001": "floor 22", "243_001": "floor 11", "244_001": "floor 31", "245_001": "floor 110"},
 }
-DEFAULT_FLOOR = {"j": "221_001", "a": "243_001"}
+DEFAULT_ARENA = {"j": "221_001", "a": "243_001"}
 
 
 def read_units(path):
@@ -50,13 +49,16 @@ def read_units(path):
     return units
 
 
-def choose_floor(unit):
-    """The floor for a fight: of the arena it covers, else of another arena the game gives it. A fight with its own arena takes any floor."""
-    book = unit["id"][0]
-    for arena in unit["cover"] + unit["arenas"]:
-        if (book, arena) in FLOORS:
-            return book, arena
-    return book, DEFAULT_FLOOR[book]
+def choose_place(unit):
+    """The step that enters the place of a fight: of the arena it covers, else of another arena the game gives it. A fight with its own arena takes any place."""
+    places = PLACES[unit["id"][0]]
+    arena = next((a for a in unit["cover"] + unit["arenas"] if a in places), DEFAULT_ARENA[unit["id"][0]])
+    return places[arena]
+
+
+def title_id(vpk):
+    with zipfile.ZipFile(vpk) as archive:
+        return re.search(rb"[A-Z]{4}\d{5}", archive.read("sce_sys/param.sfo")).group().decode()
 
 
 class Runner:
@@ -118,8 +120,7 @@ class Sweep:
     def __init__(self, a, units):
         self.a, self.units, self.runner = a, units, Runner(a.out)
         self.saves = {"j": a.journey, "a": a.answer}
-        self.floors = {}
-        self.floor_lock = threading.Lock()
+        self.starts = {book: threading.Lock() for book in PLACES}
         self.roots = os.path.join(a.out, "roots")
         shutil.rmtree(self.roots, ignore_errors=True)
         os.makedirs(self.roots)
@@ -150,37 +151,36 @@ class Sweep:
         code = self.runner.run(command, dict(env, ROUTE_PARAMS=params, P4PC_INPUT_STATE_LOG="1"), log, limit)
         return -2 if code in (1, 134, 139, -6, -11) else code
 
-    def floor_state(self, env, key):
-        with self.floor_lock:
-            lock = self.floors.setdefault(key, threading.Lock())
-        with lock:
-            book, arena = key
-            out = os.path.join(self.a.out, "floors", f"{book}-{arena}")
-            state = os.path.join(out, "floor.p2s")
+    def start_state(self, env, book):
+        with self.starts[book]:
+            out = os.path.join(self.a.out, "start", book)
+            state = os.path.join(out, "start.p2s")
             for _ in range(TRIES):
                 if os.path.exists(state):
                     return state
                 os.makedirs(out, exist_ok=True)
                 part = os.path.join(out, "part")
-                code = self.play_original(env, "sweep-floor.route", f"BOOK={book} {FLOORS[key]}", part, os.path.join(out, "log.txt"), book, self.a.limit)
+                code = self.play_original(env, "sweep-start.route", f"BOOK={book}", part, os.path.join(out, "log.txt"), book, self.a.limit)
                 if code == 0:
-                    for name in ("shot_floor.png", "floor.p2s"):
+                    for name in ("shot_start.png", "start.p2s"):
                         os.replace(os.path.join(part, name), os.path.join(out, name))
                 shutil.rmtree(part, ignore_errors=True)
             return state if os.path.exists(state) else None
 
     def original(self, unit, env, shots, log):
-        key = choose_floor(unit)
-        state = self.floor_state(env, key)
+        book = unit["id"][0]
+        state = self.start_state(env, book)
         if state is None:
             return 3
-        return self.play_original(env, "sweep-fight.route", "FROM=state", shots, log, key[0], self.a.limit, "--no-states", "--state", state, "--encounter", unit["id"][1:])
+        step, at = choose_place(unit).split()
+        return self.play_original(env, "sweep-fight.route", f"FROM=state STEP={step} AT={at}", shots, log, book, self.a.limit, "--no-states", "--state", state,
+                                  "--encounter", unit["id"][1:])
 
     # The port
 
     def make_port_root(self, n):
         root = os.path.join(self.roots, f"port-{n}")
-        env = dict(os.environ, P3VITA_VITA3K=root, P3VITA_TITLE_ID=TITLE_ID, P3VITA_DISPLAY=f":{self.a.display + 50 + n}")
+        env = dict(os.environ, P3VITA_VITA3K=root, P3VITA_TITLE_ID=title_id(self.a.vpk), P3VITA_DISPLAY=f":{self.a.display + 50 + n}")
         code = self.runner.run([os.path.join(HERE, "vita3k-headless.sh"), "install", self.a.vpk], env, os.path.join(self.roots, f"port-{n}.txt"), 120)
         if code != 0:
             raise SystemExit(f"sweep-fights.py: the VPK was not installed: {self.roots}/port-{n}.txt")
@@ -194,17 +194,18 @@ class Sweep:
         return env
 
     def port(self, unit, env, shots, log):
-        key = choose_floor(unit)
+        book = unit["id"][0]
+        step, at = choose_place(unit).split()
         data = f"{env['P3VITA_VITA3K']}/pref/{VITA_DATA.replace(':', '/')}"
         for part in ("save", "shots"):
             shutil.rmtree(f"{data}/{part}", ignore_errors=True)
         if os.path.exists(f"{data}/orpheus.log"):
             os.unlink(f"{data}/orpheus.log")
         shutil.rmtree(f"{env['P3VITA_VITA3K']}/session", ignore_errors=True)
-        shutil.copytree(self.saves[key[0]], f"{data}/save")
+        shutil.copytree(self.saves[book], f"{data}/save")
         os.makedirs(f"{data}/shots")
         subprocess.run([sys.executable, os.path.join(ROUTES, "flatten.py"), os.path.join(ROUTES, "sweep-fight.route"), f"{data}/route.flat"],
-                       env=dict(env, ROUTE_PARAMS=f"FROM={key[0]} {FLOORS[key]}"), check=True)
+                       env=dict(env, ROUTE_PARAMS=f"FROM={book} STEP={step} AT={at}"), check=True)
         with open(f"{data}/env.txt", "w") as f:
             f.write("\n".join([f"P4PC_INPUT_SCRIPT={VITA_DATA}/route.flat", f"P4PC_SAVE_DIR={VITA_DATA}/save", "P4PC_TURBO=2", "P4PC_ASPECT=16:9",
                                "P4PC_TRAP_CONTINUE=1", "P4PC_INPUT_STATE_LOG=1", f"P4PC_TEST_ENCOUNTER={unit['id'][1:]}",
@@ -239,7 +240,7 @@ class Sweep:
             f.writelines(line + "\n" for line in text.splitlines() if not line.startswith("[state") and " rng " not in line)
         arena = re.search(r"field=f(2\d\d_\d+) [^\n]* btl=1", text)
         r = {"code": code, "reason": REASONS.get(code, f"code {code}"), "tries": self.result(unit, side)["tries"] + 1, "pictures": len(pictures),
-             "seconds": round(time.time() - started), "arena": arena.group(1) if arena else None, "floor": "-".join(choose_floor(unit)),
+             "seconds": round(time.time() - started), "arena": arena.group(1) if arena else None, "place": choose_place(unit),
              "traps": len(re.findall(r"^TRAP|\bTRAP:", text, re.M))}
         with open(self.unit_dir(unit, side + ".json.new"), "w") as f:
             json.dump(r, f)
@@ -261,8 +262,7 @@ class Sweep:
         threads = []
         for side, count in (("original", self.a.original), ("port", self.a.port)):
             work = queue.Queue()
-            # fights of one floor after each other: the first makes its state
-            for unit in sorted((u for u in self.units if not self.is_done(u, side)), key=choose_floor):
+            for unit in (u for u in self.units if not self.is_done(u, side)):
                 work.put(unit)
             threads += [threading.Thread(target=self.worker, args=(side, n, work)) for n in range(min(count, work.qsize()))]
         for t in threads:
@@ -286,8 +286,8 @@ def main():
     p.add_argument("--units", required=True, help="the table of sweep-list.py")
     p.add_argument("--cover", action="store_true", help="every fight of the small set that shows all enemies and arenas")
     p.add_argument("--vpk", required=True)
-    p.add_argument("--journey", required=True, help="a save of the Journey at the Tartarus Entrance with all Terminal Points")
-    p.add_argument("--answer", required=True, help="a save of the Answer in the lounge with the doors of the Abyss open")
+    p.add_argument("--journey", required=True, help="a save of the Journey with a strong party")
+    p.add_argument("--answer", required=True, help="a save of the Answer with a strong party")
     p.add_argument("--original", type=int, default=2, help="runs of the original at once (0: none)")
     p.add_argument("--port", type=int, default=2, help="runs of the port at once (0: none)")
     p.add_argument("--limit", type=int, default=400, help="seconds for one run")
@@ -302,6 +302,12 @@ def main():
     if unknown or not names:
         p.error(f"no such unit: {' '.join(unknown)}" if unknown else "name units, or --cover")
     units = [table[n] for n in dict.fromkeys(names)]
+    os.makedirs(a.out, exist_ok=True)
+    lock = open(os.path.join(a.out, "lock"), "w")  # held until this process ends
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        p.error(f"another sweep runs in {a.out}")
     signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell hands down an ignored SIGINT, and play.py stops by it
     signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
     if a.redo:

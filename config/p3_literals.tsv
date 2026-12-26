@@ -851,6 +851,7 @@ src/platform/os/os_posix.c	00100000	const	lowest guest RAM address
 src/platform/pad/input_script.c	0083679c	p3	manual:the day count datGetDaysSinceApr5 reads, with the time of datGetTime at +2 (decomp/src/Main/g_data.c)
 src/platform/pad/input_script.c	0083a21c	p3	manual:the flag words datGetFlag reads (decomp/src/Main/g_data.c)
 src/platform/pad/input_script.c	00100000	const	lowest guest RAM address
+src/platform/pad/input_script.c	007ce294	p3	symbol:gFldWeaponTimings (decomp k_event.h; the range and angle of the hero's swing in the field)
 src/platform/pad/input_script.c	007cd540	p3	symbol:gMtScene (decomp symbols_recovered; the field scene: major +0, minor +4, manager +8)
 src/platform/pad/input_script.c	007ce064	p3	manual:`static KwlnTask* sStagedTaskHead; // 007ce064` of decomp/src/Kernel/Kwln/kwlnTask.c
 src/platform/pad/input_script.c	007ce07c	p3	manual:`static KwlnTask* sRunningTaskHead; // 007ce07c` of decomp/src/Kernel/Kwln/kwlnTask.c

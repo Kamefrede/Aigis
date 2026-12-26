@@ -1,9 +1,8 @@
-# lib/sweep_touch.route OFF=X,Z WAY=BTN POST= (sweep_fight.route): one swing at the nearest Shadow, from OFF beside it, facing WAY. `goto ^fight` when the fight starts. A strong party makes the Shadows flee, so he
-# swings at once, and the place that hits differs from floor to floor.
-wait control or battle timeout=300 else=done
+# lib/sweep_touch.route OFF=X,Z (sweep_fight.route): one swing at the nearest Shadow, from OFF beside it. `goto ^fight` when the fight starts. A wall can stand between them at one place and not at the next.
+talk idle=60 nomenu until control or battle timeout=600 else=done
 goto ^fight if battle
 goto done if !enemy
-teleport enemy off=$OFF nudge=$WAY post=$POST press=cross
-wait battle timeout=60 stable=1 else=done
+teleport enemy off=$OFF nudge=up post=2 press=cross
+wait battle timeout=120 stable=1 else=done
 goto ^fight
 label done

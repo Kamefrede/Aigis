@@ -1,0 +1,5 @@
+# lib/sweep_start_j.route: the save of the Journey, with control.
+include load_slot1_any.route
+wait control timeout=3000 else=^nofloor
+hold up 6
+sleep 30
