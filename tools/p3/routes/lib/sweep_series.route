@@ -1,12 +1,12 @@
-# lib/sweep_series.route NAME= FROM= EVERY= : five pictures $EVERY flips apart (at least 4), numbered from $FROM, with a last wait until the fifth is written.
-default FROM 0
-shot $NAME-$FROM
+# lib/sweep_series.route NAME= FIRST= EVERY= : five pictures $EVERY flips apart (at least 4), numbered from $FIRST, with a last wait until the fifth is written.
+default FIRST 0
+shot $NAME-$FIRST
 sleep $EVERY
-shot $NAME-{$FROM+1}
+shot $NAME-{$FIRST+1}
 sleep $EVERY
-shot $NAME-{$FROM+2}
+shot $NAME-{$FIRST+2}
 sleep $EVERY
-shot $NAME-{$FROM+3}
+shot $NAME-{$FIRST+3}
 sleep $EVERY
-shot $NAME-{$FROM+4}
+shot $NAME-{$FIRST+4}
 sleep 9

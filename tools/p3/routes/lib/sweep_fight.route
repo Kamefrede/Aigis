@@ -24,7 +24,7 @@ sleep 20                                                 # the fade from the flo
 include sweep_series.route NAME=open EVERY=6
 wait !btlcam=2 stable=1 timeout=600 else=nowheel
 sleep 4
-include sweep_series.route NAME=open FROM=5 EVERY=$OPEN
+include sweep_series.route NAME=open FIRST=5 EVERY=$OPEN
 zero 2                                                   # tries of the hero's blow
 zero 3                                                   # 1: he strikes to end the fight
 zero 4                                                   # turns he let pass
@@ -50,7 +50,7 @@ include bt_attack.route
 include bt_first.route
 wait acting=hero:15 stable=1 timeout=600 else=turn
 include sweep_series.route NAME=hit EVERY=8
-include sweep_series.route NAME=hit FROM=5 EVERY=8
+include sweep_series.route NAME=hit FIRST=5 EVERY=8
 label others
 talk idle=60 nomenu until acting=foe:30 or battle=command or battle=allout or nobattle stable=1 timeout=3000 else=nowheel
 goto foe if acting=foe:30
@@ -71,7 +71,7 @@ include sweep_series.route NAME=foe EVERY=8
 wait cut stable=1 timeout=150 else=cut
 label cut
 sleep 4
-include sweep_series.route NAME=foe FROM=5 EVERY=12
+include sweep_series.route NAME=foe FIRST=5 EVERY=12
 inc 3
 goto turn
 label refuse
@@ -85,7 +85,7 @@ include bt_attack.route
 include bt_first.route
 wait acting=hero:15 stable=1 timeout=600 else=turn
 include sweep_series.route NAME=fall EVERY=8
-include sweep_series.route NAME=fall FROM=5 EVERY=12
+include sweep_series.route NAME=fall FIRST=5 EVERY=12
 exit 0
 label fail
 goto over if nobattle

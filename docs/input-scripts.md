@@ -61,6 +61,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
+| `rngkeep SEED` | From here on, the random numbers of a fight depend only on its turn and on what each unit does, so that the port and a PS2 play the same turns. `rngkeep 0` ends it |
 
 `teleport` takes `off=X,Z` (a distance from the target), `nudge=BTN`, `post=N` and `press=BTN`. The game updates the hero only while he walks, so the step
 holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then faces that way.
@@ -91,6 +92,8 @@ the end, and the next `event` can follow. A scene stops at its own last frame, s
 |---|---|
 | `field=f007_002`, `near=X,Z,R` | The hero is in this scene, or near this place |
 | `control`, `nocontrol` | The player can walk, or can not. No message, map, menu or fight is open |
+| `acting=WHO:STATE` | A unit of the fight has reached this state of its action |
+| `btlcam=N`, `cut` | The battle camera is in state N, or has changed its state since the step began |
 | `event_over`, `event_frame=N` | The event has ended (the player can walk, or no scene runs), or has reached its own frame N |
 | `prompt` | Cross would act: a door or a person is in reach |
 | `msg_open`, `msg_closed`, `msg_ready` | A message is open, is closed, or its page waits for a button |
