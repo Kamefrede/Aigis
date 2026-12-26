@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "../p4gl_envcolor.h"
+#include "../p4gl_rigidlight.h"
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
 #include "camera.h"
@@ -801,7 +802,8 @@ static const char *mesh_source(unsigned v)
 /* Each mesh draw runs the mesh program with its uniform switches decided at compile time, as each draw's fragment program holds only what
  * it uses (fragment_source): the generic program ran its every feature for every vertex, 111 instructions where a rigid unlit draw needs
  * 11. Each program is the generic program's arithmetic in its order for the switches' values, so its outputs are the generic program's
- * for the draws it serves. A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
+ * for the draws it serves, but for a lit rigid one: it takes the normal as it is, for lights that p4gl_rigid_lights made for that (no draw
+ * runs the generic program). A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
  * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
  * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
  * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, the lit colour
@@ -824,6 +826,8 @@ static const char kEnvironmentOutputs[] =
     "    float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
     "    oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
     "    oCol = float4(c.rgb * u[9].rgb, u[9].a);\n";
+
+#define MESH_LIGHT "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
 
 static const char *mesh_program_source(unsigned s)
 {
@@ -870,9 +874,7 @@ static const char *mesh_program_source(unsigned s)
              "}\n",
              s & MV_SKINNED ? 3 * MAX_BONES : 3, normal, s & MV_UV2 ? "uv2" : "uv", s & MV_SKINNED ? ", float4 boneIndex, float4 boneWeight" : "",
              s & MV_DUAL ? ", float2 uv2" : "", s & MV_FOG_ADDED ? "3" : "", s & MV_DUAL ? ", float2 out oDualUv : TEXCOORD3" : "", skin,
-             s & MV_LIT ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
-                          "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
-                        : "",
+             !(s & MV_LIT) ? "" : s & MV_SKINNED ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n" MESH_LIGHT : "    float3 n = sn;\n" MESH_LIGHT,
              s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "",
              s & MV_ENV ? kEnvironmentOutputs : outputs,
              s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
@@ -2595,9 +2597,12 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     if (lit && lights != NULL) {
         for (int c = 0; c < 3; c++) d->u[16 + c] = lights->ambient[c] * ka;
         d->u[19] = 1.0f;
+        float toward[2][3];
+        if (h->boneCount == 0) p4gl_rigid_lights(m->world, lights->at, toward);
+        else memcpy(toward, lights->at, sizeof toward);
         for (uint32_t l = 0; l < 2 && l < lights->directionalCount; l++) {
             for (int c = 0; c < 3; c++) {
-                d->u[20 + l * 8 + c] = lights->at[l][c];
+                d->u[20 + l * 8 + c] = toward[l][c];
                 d->u[24 + l * 8 + c] = lights->colour[l][c] * kd;
             }
         }
@@ -3488,8 +3493,15 @@ static BentMesh bent_corners(const Draw *d)
     /* A channel's own factor: a faint mesh's alpha parts by little, however far its bytes do. */
     const int lit = u[19] > 0.5f;
     const uint8_t *recorded = sMeshBuckets[d->geometry][d->bucket].colourRange;
-    float bright[2] = {0.0f, 0.0f}; /* the most of each light a vertex takes: its direction's length */
-    for (int l = 0; l < 2 && lit; l++) bright[l] = sqrtf(u[20 + l * 8] * u[20 + l * 8] + u[21 + l * 8] * u[21 + l * 8] + u[22 + l * 8] * u[22 + l * 8]);
+    float bright[2] = {0.0f, 0.0f}; /* the most of each light a vertex takes: its direction's length in the mesh's own space, where normals are units */
+    for (int l = 0; l < 2 && lit; l++) {
+        float square = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            const float own = u[20 + l * 8] * d->bones[i] + u[21 + l * 8] * d->bones[4 + i] + u[22 + l * 8] * d->bones[8 + i];
+            square += own * own;
+        }
+        bright[l] = sqrtf(square);
+    }
     GxmGouraudReach reach;
     float range = 0.0f;
     for (int c = 0; c < 4; c++) {

@@ -307,8 +307,7 @@ static void corners(void)
         const int front = gxm_gouraud_corners(&m, &which, 1, &got);
         float turned[3], facing[2];
         for (int i = 0; i < 3; i++) turned[i] = bones[i * 4] * normal[0] + bones[i * 4 + 1] * normal[1] + bones[i * 4 + 2] * normal[2];
-        const float unit = 1.0f / sqrtf(gxm_maxf(turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2], 1e-12f));
-        for (int l = 0; l < 2; l++) facing[l] = gxm_maxf(-(turned[0] * u[20 + l * 8] + turned[1] * u[21 + l * 8] + turned[2] * u[22 + l * 8]) * unit, 0.0f);
+        for (int l = 0; l < 2; l++) facing[l] = gxm_maxf(-(turned[0] * u[20 + l * 8] + turned[1] * u[21 + l * 8] + turned[2] * u[22 + l * 8]), 0.0f);
         int same = 1;
         for (int c = 0; c < 4; c++) {
             float colour = m.prelit == NULL ? m.plain[c] : (float)prelit[c] / 255.0f;

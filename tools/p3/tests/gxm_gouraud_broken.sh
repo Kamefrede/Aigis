@@ -37,6 +37,7 @@ variants=(
   "the share held against itself@times = apart * apart;@times = apart * apart * apart;"
   "the colours without their factor@vmulq_f32(apart, vld1q_f32(reach->scale))@vmulq_n_f32(apart, 0.1f)"
   "a light's own direction twice@vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 1)@vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 0)"
+  "a unit normal@vmax_f32(vneg_f32(along), none)@vmax_f32(vmul_n_f32(vneg_f32(along), 1.0f / sqrtf(turned[0] * turned[0] + turned[1] * turned[1] + turned[2] * turned[2])), none)"
   "a byte by a rounded share@vmulq_n_f32(whole, 0x1.010102p-24f)@vmulq_n_f32(whole, 0.0f)"
   "a side by the third corner's depth@near = w[k] < w[n] ? w[k] : w[n], far = w[k] < w[n] ? w[n] : w[k];@near = w[k], far = w[k];"
   "every deep triangle asked again@if (prelit == NULL) return (int)t + 1;@return (int)t + 1;"

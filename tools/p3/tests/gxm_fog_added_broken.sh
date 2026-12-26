@@ -8,7 +8,7 @@ variants=(
   "the last triangle's extent alone@b->extent[a] = gxm_fog_most(b->extent[a], extent[a]);@b->extent[a] = extent[a];"
   "the last triangle's colour alone@b->colour[a] = gxm_fog_most(b->colour[a], colour * extent[a]);@b->colour[a] = colour * extent[a];"
   "the red channel alone@prelit != NULL && c < 3@prelit != NULL && c < 1"
-  "normals as recorded@length2 > 0.0f ? 1.0f / sqrtf(length2) : 0.0f@0.5f"
+  "normals halved@range * extent[a]);@0.5f * range * extent[a]);"
   "the normals left out@b->normal[i][a] = gxm_fog_most(b->normal[i][a], @b->normal[i][a] = 0.0f * gxm_fog_most(b->normal[i][a], "
   "the most prelit colour for the least@b->least[c] = gxm_fog_least(b->least[c], gxm_fog_least(p[0], gxm_fog_least(p[1], p[2])));@b->least[c] = gxm_fog_most(p[0], gxm_fog_most(p[1], p[2]));"
   "no colour taken as white@prelit != NULL ? 1.0f : 0.0f@1.0f"
@@ -17,10 +17,8 @@ variants=(
   "one light@for (int l = 0; l < 2; l++)
                 if@for (int l = 0; l < 1; l++)
                 if"
-  "a light's direction in the world@at[0] * rows[i] + at[1] * rows[4 + i] + at[2] * rows[8 + i]) / sqrtf(size2)@at[i])"
-  "an uneven placing taken as a turn@: INFINITY;
-                const@: 0.0f;
-                const"
+  "a light's direction in the world@at[0] * rows[i] + at[1] * rows[4 + i] + at[2] * rows[8 + i])@at[i])"
+  "a light along one row@fabsf(at[0] * rows[i] + at[1] * rows[4 + i] + at[2] * rows[8 + i])@fabsf(at[0] * rows[i])"
   "the ambient light twice@b->least[c] + light[c]@b->least[c] + 2.0f * light[c]"
   "no fog depth taken as fog@if (!(end - start > 1e-3f)) return INFINITY;@if (!(end - start > 1e-3f)) return 0.0f;"
   "an eighth for a quarter@255.0f / 4.0f@255.0f / 8.0f"
@@ -32,6 +30,7 @@ check() {
     to=${to%$'\n'}
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
     cp src/render/gxm/{fog,cover}.h "$dir/src/render/gxm/"
+    cp src/render/p4gl_rigidlight.h "$dir/src/render/"
     cp tools/p3/tests/gxm_fog_test.c "$dir/tools/p3/tests/"
     FROM=$from TO=$to python3 - "$dir/src/render/gxm/fog.h" <<'P' || { echo "NOT APPLIED: $name"; return 1; }
 import os, sys

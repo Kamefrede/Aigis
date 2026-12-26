@@ -204,11 +204,9 @@ static inline int gxm_gouraud_corners(const GxmGouraudMesh *m, const uint16_t *w
                 const float *n = m->normals + v * 3u;
                 const float32x2_t nxy = vld1_f32(n);
                 const float32x4_t turned = vmlaq_lane_f32(vmlaq_lane_f32(vmulq_lane_f32(world0, nxy, 0), world1, nxy, 1), world2, vld1_dup_f32(n + 2), 0);
-                const float32x2_t low = vget_low_f32(turned), high = vget_high_f32(turned), squares = vmul_f32(low, low);
-                const float length = vget_lane_f32(vpadd_f32(squares, squares), 0) + vget_lane_f32(high, 0) * vget_lane_f32(high, 0);
-                const float unit = 1.0f / sqrtf(gxm_maxf(length, 1e-12f));
+                const float32x2_t low = vget_low_f32(turned), high = vget_high_f32(turned);
                 const float32x2_t along = vmla_lane_f32(vmla_lane_f32(vmul_lane_f32(towardX, low, 0), towardY, low, 1), towardZ, high, 0);
-                const float32x2_t facing = vmax_f32(vmul_n_f32(vneg_f32(along), unit), none);
+                const float32x2_t facing = vmax_f32(vneg_f32(along), none);
                 colour = vmlaq_lane_f32(vmlaq_lane_f32(colour, light0, facing, 0), light1, facing, 1);
             }
             colour = vminq_f32(colour, one);

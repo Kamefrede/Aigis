@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../../src/render/gxm/fog.h"
+#include "../../../src/render/p4gl_rigidlight.h"
 
 enum { ROUNDS = 60000, VERTICES = 6, TRIANGLES = 4 };
 
@@ -16,7 +17,7 @@ static unsigned below(unsigned n)
 }
 static float in(float lo, float hi) { return lo + (hi - lo) * (float)below(1u << 20) / (float)((1u << 20) - 1u); }
 
-typedef struct { float rows[12], clip[16], start, end, light[20], material[3]; int lit; } View;
+typedef struct { float rows[12], clip[16], start, end, light[20], material[3]; int lit, uneven; } View;
 
 static void view(View *v)
 {
@@ -29,7 +30,7 @@ static void view(View *v)
     for (int k = 0; k < 3; k++) axis[1][k] -= along * axis[0][k], length += axis[1][k] * axis[1][k];
     for (int k = 0; k < 3; k++) axis[1][k] /= sqrtf(length);
     for (int k = 0; k < 3; k++) axis[2][k] = axis[0][(k + 1) % 3] * axis[1][(k + 2) % 3] - axis[0][(k + 2) % 3] * axis[1][(k + 1) % 3];
-    const int uneven = below(8) == 0; /* a placing that does not only turn */
+    const int uneven = v->uneven = below(8) == 0; /* a placing that does not only turn */
     for (int r = 0; r < 3; r++) {
         for (int k = 0; k < 3; k++) v->rows[r * 4 + k] = axis[k][r] * size * (uneven ? in(0.3f, 3.0f) : 1.0f);
         v->rows[r * 4 + 3] = in(-500.0f, 500.0f);
@@ -44,22 +45,26 @@ static void view(View *v)
         v->light[c] = bright ? in(0.7f, 1.2f) : in(0.0f, 0.5f);
         for (int l = 0; l < 2; l++) v->light[8 + l * 8 + c] = below(3) ? in(0.0f, 1.0f) : 0.0f;
     }
+    float d[2][3], x[2][3], ltm[16] = {0.0f};
     for (int l = 0; l < 2; l++) {
-        float d[3], n = 0.0f;
-        for (int k = 0; k < 3; k++) d[k] = in(-1.0f, 1.0f), n += d[k] * d[k];
-        for (int k = 0; k < 3; k++) v->light[4 + l * 8 + k] = d[k] / sqrtf(n);
+        float n = 0.0f;
+        for (int k = 0; k < 3; k++) d[l][k] = in(-1.0f, 1.0f), n += d[l][k] * d[l][k];
+        for (int k = 0; k < 3; k++) d[l][k] /= sqrtf(n);
     }
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 3; k++) ltm[k * 4 + r] = v->rows[r * 4 + k];
+    p4gl_rigid_lights(ltm, d, x);
+    for (int l = 0; l < 2; l++) memcpy(v->light + 4 + l * 8, x[l], sizeof x[l]);
 }
 
 /* The mesh programs' colour and fog factor (gxm.c mesh_program_source). */
 static float vertex(const View *v, const float *p, const float *n, const uint8_t *prelit, float colour[3])
 {
-    float at[3], turned[3], w = v->clip[15], length = 0.0f;
+    float at[3], turned[3], w = v->clip[15];
     for (int r = 0; r < 3; r++) {
         const float *m = v->rows + r * 4;
         at[r] = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3];
         turned[r] = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
-        length += turned[r] * turned[r];
         w += v->clip[12 + r] * at[r];
     }
     for (int c = 0; c < 3; c++) {
@@ -67,7 +72,7 @@ static float vertex(const View *v, const float *p, const float *n, const uint8_t
             float sum = prelit[c] / 255.0f + v->light[c];
             for (int l = 0; l < 2; l++) {
                 const float *d = v->light + 4 + l * 8;
-                sum += v->light[8 + l * 8 + c] * fmaxf(-(d[0] * turned[0] + d[1] * turned[1] + d[2] * turned[2]) / sqrtf(fmaxf(length, 1e-12f)), 0.0f);
+                sum += v->light[8 + l * 8 + c] * fmaxf(-(d[0] * turned[0] + d[1] * turned[1] + d[2] * turned[2]), 0.0f);
             }
             colour[c] = fminf(sum, 1.0f) * v->material[c];
         } else {
@@ -82,7 +87,7 @@ static float mix(float a, float b, float f) { return a + (b - a) * f; }
 int main(void)
 {
     static const uint16_t kIndices[TRIANGLES * 3] = {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5};
-    unsigned within[2] = {0, 0}, close = 0, saturated = 0;
+    unsigned within[2] = {0, 0}, close = 0, saturated = 0, uneven = 0;
     for (unsigned round = 0; round < ROUNDS; round++) {
         View v;
         view(&v);
@@ -135,11 +140,13 @@ int main(void)
                 }
             }
         within[v.lit] += most <= GXM_FOG_BEND_MOST;
+        uneven += v.lit && v.uneven && most <= GXM_FOG_BEND_MOST;
         close += most < INFINITY && worst > 0.5f * most && worst > 0.1f;
         saturated += v.lit && most == 0.0f && bend > 0.0f;
     }
-    printf("gxm_fog_test: %u unlit and %u lit meshes within a level, %u bounds within twice the worst seen, %u saturated\n", within[0], within[1], close, saturated);
-    assert(within[0] > ROUNDS / 20 && within[1] > ROUNDS / 20 && close > ROUNDS / 200 && saturated > ROUNDS / 200);
+    printf("gxm_fog_test: %u unlit and %u lit meshes within a level, %u bounds within twice the worst seen, %u saturated, %u lit and scaled unevenly within a level\n", within[0], within[1], close, saturated,
+           uneven);
+    assert(within[0] > ROUNDS / 20 && within[1] > ROUNDS / 20 && close > ROUNDS / 200 && saturated > ROUNDS / 200 && uneven > ROUNDS / 200);
     puts("gxm_fog_test: ok");
     return 0;
 }
