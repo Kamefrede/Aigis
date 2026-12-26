@@ -41,7 +41,7 @@ SIZE = "640x360"
 ANSWER_MAJORS = {4, 5, 39, *range(41, 49), *range(71, 79)}   # as in sweep-list.py
 DARK_HOUR_MAJORS = {*range(20, 29), 31, 32, *range(41, 49), *range(51, 59), *range(71, 79)}
 GENERATED_MAJORS = {*range(21, 29), *range(41, 49)}
-DORM_MAJOR = 7
+DORM_MAJOR, ANSWER_DORM_MAJOR = 7, 4
 SEASON_DATES = {"3/1": "4/20", "4/27": "6/10", "9/23": "10/20", "12/4": "1/20"}   # a day inside each of sweep-list.py's SEASONS
 TIME_ORDER = (5, 6, 4, 2, 8, 7, 1, 0, 3)
 BEFORE_THE_CALENDAR = {"4/1", "4/2", "4/3", "4/4"}   # days of The Answer that the `date=` of input_script.c refuses
@@ -158,7 +158,7 @@ def older_event_steps(row):
 def area_steps(row, major, minor):
     unit = row["id"]
     date, hour = area_moment(row, major)
-    at = "at=0 " if major in DARK_HOUR_MAJORS else ""   # at the room's origin there is no floor, and marker 1 can start the boss
+    at = "at=0 " if major in DARK_HOUR_MAJORS or major == ANSWER_DORM_MAJOR else ""   # their origin has no floor, and marker 1 can start a boss
     return ["area f%03d_%03d %sdate=%s time=%d timeout=%d else=%s_dead" % (major, minor, at, date, hour, START_FLIPS, unit), RANDOM,
             "wait control timeout=240 else=%s_busy" % unit, "goto %s_look" % unit,
             "label %s_busy" % unit, *series(unit, "busy", 1, 6), "talk idle=40 until control timeout=3000 else=%s_dead" % unit,
@@ -379,6 +379,8 @@ class Run:
         seconds, self.changed = time.time() - self.changed, time.time()
         self.stop.wait(1)   # the last picture may still be on its way to the disk
         self.collect(unit)
+        if result == "done" and not list(self.side.folder(unit).glob("*.png")):
+            result, reason = "failed", "it ended before its first picture"
         if result == "failed" and unit.id != self.head:
             print("%s %s: failed, %s, once more later" % (self.side.name, unit.id, reason), flush=True)
             self.side.try_again(unit)

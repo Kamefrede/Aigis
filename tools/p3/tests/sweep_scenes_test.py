@@ -89,6 +89,7 @@ def test_run():
         folder = Path(folder)
         side = ss.Side("port", units, types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
         late = "[input_script] line 9 TIMEOUT: no start -> else F006_002_dead: area f006_002\n"
+        subprocess.run(["magick", "-size", "8x8", "xc:gray", folder / "shot_F006_001.stand-0.png"], check=True)
         game = FakeGame(folder, [said(10, "F006_001 begins") + said(90, "F006_001 done") + said(91, "F006_002 begins") + late + said(99, "F006_002 failed"),
                                  said(5, "F006_003 begins"), said(5, "F006_002 begins") + late + said(9, "F006_002 failed")])
         plays = []
