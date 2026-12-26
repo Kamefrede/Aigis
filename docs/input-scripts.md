@@ -57,6 +57,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `teleport ap` | Moves the party onto the Access Point of the floor |
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
 | `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
+| `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 
@@ -65,7 +66,7 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 
 `press=BTN` is held for the same time. Some doors ask that he faces them. Others give a prompt for one flip only, so they need `post=0` or `press=cross`.
 
-`event` and `area` take `date=M/D` and `time=N` (0 to 8, see the condition `time`). They wait until the player can walk or no scene runs, then ask as the
+`event`, `area` and `floor` take `date=M/D` and `time=N` (0 to 8, see the condition `time`). They wait until the player can walk or no scene runs, then ask as the
 game's own scripts do. When the game does not start the scene within `timeout`, the step fails and says what it waited for. They set no story flags and no party.
 A scene that reads those shows what the save has: after 3/3, for instance, a flag hides the days to the full moon in the date display.
 

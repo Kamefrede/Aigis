@@ -93,6 +93,8 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define SCENE_REQUEST_SIZE 0x1cu
 #define SEQ_FIELD 2                  /* AdminiSeqId (decomp/include/Main/admini.h) */
 #define SEQ_EVENT 3
+#define SEQ_DUNGEON 5
+#define DUNGEON_REQUEST_SIZE 8u    /* SeqDungeon: the floor and the marker he arrives at */
 #define EVENT_VIEWER "(ZikkiPlayMode)EventViewer"
 
 #ifdef P4_GUEST64
@@ -148,10 +150,10 @@ typedef struct {
 
 enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE };
 
-/* `event` and `area`: the scene to ask the game for */
+/* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
-    int seq;               /* AdminiSeqId: SEQ_FIELD (an area) or SEQ_EVENT */
-    int major, minor, sub; /* the event, its variant and sub-variant; or the area's two numbers and the marker he arrives at */
+    int seq;               /* AdminiSeqId: SEQ_FIELD (an area), SEQ_EVENT or SEQ_DUNGEON (a floor) */
+    int major, minor, sub; /* the event, its variant and sub-variant; the area's two numbers and the marker he arrives at; or the floor, 0 and the marker */
     int link;              /* event: the active social link */
     int day, time;         /* -1: as they are */
     int phase;
@@ -891,20 +893,25 @@ static int tokenize(char *line, char **tok, int max)
 }
 
 /* event [E]338_3 [sub=N] [link=L] [date=M/D] [time=N]
- * area [f]007_002 [at=N] [date=M/D] [time=N] */
+ * area [f]007_002 [at=N] [date=M/D] [time=N]
+ * floor N [at=N] [date=M/D] [time=N] */
 static void parseScene(Step *st, char **tok, int nt, int line)
 {
     SceneRequest *r = &st->scene;
-    const int event = tok[0][0] == 'e';
+    const int event = tok[0][0] == 'e', floor = tok[0][0] == 'f';
     char after;
     int i;
 
     memset(r, 0, sizeof *r);
-    r->seq = event ? SEQ_EVENT : SEQ_FIELD;
-    r->sub = event ? 0 : 0xff;
+    r->seq = event ? SEQ_EVENT : floor ? SEQ_DUNGEON : SEQ_FIELD;
+    r->sub = event || floor ? 0 : 0xff;
     r->link = 0xff;
     r->day = r->time = -1;
-    if (nt < 2 || sscanf(tok[1] + (tok[1][0] == (event ? 'E' : 'f')), "%d_%d%c", &r->major, &r->minor, &after) != 2 || r->major <= 0 || r->minor < 0) {
+    if (floor) {
+        if (nt < 2 || sscanf(tok[1], "%d%c", &r->major, &after) != 1 || r->major <= 0) {
+            die("line %d: floor wants the number of a floor", line);
+        }
+    } else if (nt < 2 || sscanf(tok[1] + (tok[1][0] == (event ? 'E' : 'f')), "%d_%d%c", &r->major, &r->minor, &after) != 2 || r->major <= 0 || r->minor < 0) {
         die("line %d: %s", line, event ? "event wants a number such as E338_003" : "area wants a number such as f007_002");
     }
     for (i = 2; i < nt; i++) {
@@ -1199,7 +1206,7 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
-        } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0) {
+        } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0 || strcmp(tok[0], "floor") == 0) {
             st->kind = S_SCENE;
             parseScene(st, tok, nt, line);
         } else if (strcmp(tok[0], "log") == 0) {
@@ -2614,7 +2621,7 @@ static void setCalendar(const SceneRequest *r)
     }
 }
 
-/* What the game's script commands CALL_EVENT, CALL_LINK_EVENT and CHANGE_FIELD do (k_dungeon.c), by writes alone, so that it also works on the
+/* What the game's script commands CALL_EVENT, CALL_LINK_EVENT, CHANGE_FIELD and CHANGE_DUNGEON_FLOOR do (k_dungeon.c), by writes alone, so that it also works on the
  * original in PCSX2: adminiChangeSeq's words, with the request in memory of ours. The game copies the request when it takes it and would free the
  * memory at the next change, so sceneStep takes the pointer back at once. */
 static void requestScene(const SceneRequest *r, uint32_t w)
@@ -2630,13 +2637,17 @@ static void requestScene(const SceneRequest *r, uint32_t w)
 
         memcpy(request + 0xc, event, sizeof event);
         wr16(A_SLBLOCK, r->link);
+    } else if (r->seq == SEQ_DUNGEON) {
+        const uint32_t floor[2] = { (uint32_t)r->major, (uint32_t)r->sub };
+
+        memcpy(request, floor, sizeof floor);
     } else {
         const uint16_t area[3] = { (uint16_t)r->major, (uint16_t)r->minor, (uint16_t)r->sub };
 
         memcpy(request, area, sizeof area);
     }
     wr32(w + 0x1cu, P4_H2G(request));
-    wr8(w + 0x20u, SCENE_REQUEST_SIZE);
+    wr8(w + 0x20u, r->seq == SEQ_DUNGEON ? DUNGEON_REQUEST_SIZE : SCENE_REQUEST_SIZE);
     wr8(w + 0x21u, 1);
     wr8(w + 9u, r->seq);
     wr32(w, (rd32(w) & ~0x1000cu) | 1u);
@@ -2669,11 +2680,11 @@ static const char *sceneWaits(const SceneRequest *r, int state)
     static char why[200];
     const char *what = state < 0 ? "the scene has no field root" : state < (int)(sizeof waits / sizeof waits[0]) ? waits[state] : "an unknown state";
 
-    snprintf(why, sizeof why, "TIMEOUT: the %s did not start: field root state %d, waits for: %s", r->seq == SEQ_EVENT ? "event" : "area", state, what);
+    snprintf(why, sizeof why, "TIMEOUT: the %s did not start: field root state %d, waits for: %s", r->seq == SEQ_EVENT ? "event" : r->seq == SEQ_DUNGEON ? "floor" : "area", state, what);
     return why;
 }
 
-/* One flip of `event` or `area`: NULL when the scene has started, else what it waits for. */
+/* One flip of `event`, `area` or `floor`: NULL when the scene has started, else what it waits for. */
 static const char *sceneStep(Step *st, const State *s)
 {
     static uint32_t payload;
@@ -2712,7 +2723,8 @@ static const char *sceneStep(Step *st, const State *s)
     root = findTask("field root");
     state = root != 0 ? (int)rd32(rd32(root + 0x3cu)) : -1;   /* FldRootWork.state */
     if (r->seq == SEQ_EVENT ? state == 14 && findTask(EVENT_VIEWER) != 0
-                            : state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor) {
+        : r->seq == SEQ_DUNGEON ? state >= 12 && state <= 13 && (int)K_FldDungeon_GetCurrentFloor() == r->major
+                                : state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor) {
         return NULL;
     }
     return sceneWaits(r, state);
