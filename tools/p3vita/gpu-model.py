@@ -202,7 +202,10 @@ def program_instructions(d, as_of):
         return GENERIC_INSTRUCTIONS[as_of]
     if d.mesh_switches & MV_ENV:
         slots = 1 + (d.mesh_switches >> MV_WEIGHTS_SHIFT & 3) if d.mesh_switches & MV_SKINNED else 0
-        return ENV_INSTRUCTIONS[slots][bool(d.mesh_switches & MV_FOG) and not d.mask_alpha]
+        # the colour by the vertex's, and for a lit mesh the lights as in the first pass (UNVERIFIED)
+        skin = d.mesh_switches & (MV_SKINNED | 3 << MV_WEIGHTS_SHIFT)
+        lights = MESH_INSTRUCTIONS[skin | MV_LIT] - MESH_INSTRUCTIONS[skin] if d.mesh_switches & MV_LIT else 0
+        return ENV_INSTRUCTIONS[slots][bool(d.mesh_switches & MV_FOG) and not d.mask_alpha] + 1 + lights
     switches = d.mesh_switches & ~(MV_UV2 | (MV_FOG_ADDED if d.dual else 0))
     if d.mask_alpha:  # gxm.c assign_mesh_program: no colour where none is written, nor lighting under a black material
         switches &= ~(MV_LIT | MV_FOG | MV_FOG_ADDED)
@@ -978,7 +981,7 @@ class Capture:
             p = extra_pass(base, "env")
             p.blend = 3 if env_alpha & 0xFF == 0x68 else 7
             p.recorded_blend = p.blend
-            p.mesh_switches = base.mesh_switches & ~(MV_LIT | MV_FOG_ADDED) | MV_ENV
+            p.mesh_switches = base.mesh_switches & ~MV_FOG_ADDED | MV_ENV
             p.extra_alpha, p.textured, p.texture = self._sampled(env_tex, slot_of, assets)
             if p.blend == 7 and base.black:
                 p.blend = p.recorded_blend = 0

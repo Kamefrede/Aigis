@@ -736,7 +736,7 @@ static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it 
  * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
  * the UV set (z: 1 the second) and the environment-map pass (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
- * camera-space normal with a flat colour in u[9], the first pass's times the effect's coefficient (p4gl_envcolor.h). */
+ * camera-space normal and draws it in the first pass's vertex colour times u[9], the material's times the coefficient (p4gl_envcolor.h). */
 /* The palette lives in vertex uniform buffer 0 (BUFFER[0]), copied per draw into the frame ring, sized for the largest index a vertex can
  * carry (U8): every RenderWare skin fits, where the default uniform block held 94 bones and dropped town's characters (99 to 142). */
 #define MAX_BONES 256
@@ -766,7 +766,7 @@ static const char *mesh_source(unsigned v)
     const char *env = flags & V_ENV ? "    if (u[14].w > 0.0f) {\n"
                                       "        float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
                                       "        oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
-                                      "        oCol = u[9];\n"
+                                      "        oCol = float4(c.rgb * u[9].rgb, u[9].a);\n"
                                       "    }\n"
                                     : "";
     snprintf(sMeshText[v], sizeof sMeshText[v],
@@ -804,7 +804,7 @@ static const char *mesh_source(unsigned v)
  * for the draws it serves. A rigid geometry's vertices are bone 0 with weight 1 (mesh_vertices): the generic sum adds 1 * the row and three
  * 0 * (finite) terms, and the rigid program takes the row alone, from the three palette rows the shader loads once per draw rather than
  * through each vertex's index. A skinned program sums only the weight slots its bucket's vertices use (GxmBucketBones.weights): every
- * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, one colour
+ * slot past them holds weight 0 in every vertex, where the generic sum adds 0 * (finite). A program with MV_ENV is the environment pass's (u[14].w): the normal, its texture coordinates, the lit colour
  * and the fog. Another order of the compiler's own moved one date94-1583 pixel by 1. Every program writes the generic program's outputs, so the fragment programs, patched against the
  * generic program, serve them all. A rigid program with MV_DUAL also writes the second UV set, moved by the dual texture's transform
  * (u[11] and u[12].xy, which only the environment pass reads otherwise), for kDualSource. A rigid program with MV_FOG_ADDED writes its colour
@@ -823,7 +823,7 @@ static char sMeshProgramText[4096];
 static const char kEnvironmentOutputs[] =
     "    float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
     "    oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
-    "    oCol = u[9];\n";
+    "    oCol = float4(c.rgb * u[9].rgb, u[9].a);\n";
 
 static const char *mesh_program_source(unsigned s)
 {
@@ -847,12 +847,10 @@ static const char *mesh_program_source(unsigned s)
                  normals ? "    float3 sn = float3(dot(palette.m[0].xyz, normal), dot(palette.m[1].xyz, normal), dot(palette.m[2].xyz, normal));\n" : "");
     char outputs[512];
     snprintf(outputs, sizeof outputs,
-             "    float4 c = prelit;\n"
-             "%s"
              "    oCol = c * u[9];\n"
              "    float2 t = %s;\n"
              "    oUv = u[13].xy * t.x + u[13].zw * t.y + u[14].xy;\n",
-             s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "", s & MV_UV2 ? "uv2" : "uv");
+             s & MV_UV2 ? "uv2" : "uv");
     snprintf(sMeshProgramText, sizeof sMeshProgramText,
              "uniform Bones { float4 m[%u]; } palette : BUFFER[0];\n"
              "void main(float3 position%s, float2 %s, float4 prelit%s%s, uniform float4 u[15],\n"
@@ -862,6 +860,8 @@ static const char *mesh_program_source(unsigned s)
              "%s"
              "    float4 p = float4(sp, 1.0f);\n"
              "    oPos = float4(dot(u[0], p), dot(u[1], p), dot(u[2], p), dot(u[3], p));\n"
+             "%s"
+             "    float4 c = prelit;\n"
              "%s"
              "%s"
              "    float fog = %s;\n"
@@ -873,6 +873,7 @@ static const char *mesh_program_source(unsigned s)
              s & MV_LIT ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n"
                           "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
                         : "",
+             s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "",
              s & MV_ENV ? kEnvironmentOutputs : outputs,
              s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
              s & MV_FOG_ADDED ? "    oCol.rgb = oCol.rgb * fog;\n"
@@ -5351,7 +5352,7 @@ static void build_mesh_programs(void)
         if (!(s & MV_SKINNED) && mesh_weights(s) != 1u) continue;
         if ((s & MV_DUAL) && (s & (MV_SKINNED | MV_UV2))) continue;
         if ((s & MV_FOG_ADDED) && ((s & (MV_SKINNED | MV_UV2 | MV_DUAL)) || !(s & MV_FOG))) continue;
-        if ((s & MV_ENV) && (s & (MV_LIT | MV_UV2 | MV_DUAL | MV_FOG_ADDED))) continue;
+        if ((s & MV_ENV) && (s & (MV_UV2 | MV_DUAL | MV_FOG_ADDED))) continue;
         char name[64], weights[2] = {0};
         if ((s & MV_SKINNED) && mesh_weights(s) < 4u) weights[0] = (char)('0' + mesh_weights(s));
         snprintf(name, sizeof name, "mesh-%s%s%s%s%s%s%s", s & MV_SKINNED ? "skinned" : "rigid", weights, s & MV_LIT ? "-lit" : "",
@@ -5440,7 +5441,7 @@ static void assign_mesh_program(Draw *d)
     const unsigned lit = coloured && d->u[19] > 0.5f ? MV_LIT : 0u;
     const unsigned skin = d->weights == 0 ? 0u : MV_SKINNED | (d->weights - 1u) << MV_WEIGHTS_SHIFT;
     const unsigned fog = !alphaAlone && d->u[42] > 0.5f ? MV_FOG : 0u;
-    const unsigned s = d->u[59] > 0.0f ? skin | fog | MV_ENV : skin | lit | fog |
+    const unsigned s = d->u[59] > 0.0f ? skin | lit | fog | MV_ENV : skin | lit | fog |
                        (d->u[58] > 0.5f ? MV_UV2 : 0u) | (d->dual ? MV_DUAL : 0u) | (fog_added(d) ? MV_FOG_ADDED : 0u);
     d->vp = sMeshPrograms[s].vp;
     d->uniforms = sMeshPrograms[s].u;

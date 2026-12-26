@@ -248,7 +248,7 @@ static const char kAtomicFragmentSource[] =
     "    /* Expanded portrait masks may sample beyond their image, never tile it. */\n"
     "    if (A_MODELUV && (any(lessThan(vUv, vec2(0.0))) || any(greaterThan(vUv, vec2(1.0))))) discard;\n"
     "    vec4 c = (vCol / vFogZ) * uMatColor;\n"
-    "    if (uEnvMap != 0) c = vec4(uEnvColor, uMatColor.a); /* p4gl_envcolor.h */\n"
+    "    if (uEnvMap != 0) c = vec4((vCol.rgb / vFogZ) * uEnvColor, uMatColor.a); /* p4gl_envcolor.h */\n"
     "    /* The GS interpolates and holds the vertex colour in whole steps of 1/128 (0x80 is 1.0): the texture stage multiplies the texel by that integer and\n"
     "     * shifts, so the colour the shader got as a float loses the fraction before it meets the texel. */\n"
     "    c.rgb = floor(c.rgb * 128.0 + 1.0 / 64.0) / 128.0;\n"
@@ -2035,7 +2035,7 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     sD[22][3] = 1.0f; /* the pass adds to the frame */
     sD[23][0] = 1.0f;
     p4gl_env_vertex_color((const uint8_t *)mat + P4_MATERIAL_COLOR, ptr_at(mat, P4_MATERIAL_TEXTURE) != NULL, coefficient,
-                          &sD[23][1]); /* the pipe's vertex colour: the first pass's colour x coefficient */
+                          &sD[23][1]); /* times the lit vertex colour: the first pass's colour x coefficient */
     d_flush();
     p4gl_glEnable(GL_BLEND);
     p4gl_glBlendEquation(GL_FUNC_ADD);
