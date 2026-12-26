@@ -159,9 +159,9 @@ def test_pictures():
     tmx = lambda width, height, bits: b"\2\0\0\0\0\0\0\0TMX0" + b"\0" * 6 + struct.pack("<HHB", width, height, bits) + b"\0" * 9
     check(sl.tmx_format(tmx(256, 128, 0x14)), "TMX 256x128 16 colours", "a picture's format")
     shape = pack(("a.cin", b"shape"), ("a0.tmx", tmx(64, 64, 0x13)))
-    check(sl.pack_shapes(shape), (1, {"TMX 64x64 256 colours"}), "a cut-in")
-    check(sl.pack_shapes(pack(("a.cpk", shape), ("b.cpk", shape), ("c.epl", b"light")))[0], 2, "a pack of cut-ins")
-    text = b"\xf5\x1f\x05\x01\x0d\x01\x02\x01\x01\x01Hi" + b"\xf4\x20\x0a\xff\x03\x01\x01\x01You" + b"\xf4\x43\x0a\x01\x03\x01\x01\x01"
+    check(sl.pack_shapes(shape), (0, 1, {"TMX 64x64 256 colours"}), "a cut-in")
+    check(sl.pack_shapes(pack(("a.cpk", shape), ("b.cpk", shape), ("c.cin", b"shape")))[:2], (2, 1), "a pack of cut-ins")
+    text = b"\xf5\x1f\x05\x01\x0d\x01\x02\x01\x01\x01Hi" + b"\xf4\x20\x0a\xff\x03\x01\x01\x01You" + b"\xf4\x43\x0a\x01\x03\x01\x01\x01" + b"\xf4\x20abcdef"
     check(sl.portraits(text), {(4, 12, 1), (9, 2, 0)}, "portraits that a text asks for")
     check(list(sl.portrait_files((4, 12, 1))), ["I_B_04C1"], "a portrait for the whole year")
     check(list(sl.portrait_files((9, 2, 0))), ["I_B_0920A", "I_B_0920B", "I_B_2920A", "I_B_2920B"], "a seasonal portrait with other files in the Answer")

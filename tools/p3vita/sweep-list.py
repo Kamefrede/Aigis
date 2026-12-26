@@ -244,7 +244,8 @@ def portraits(data):
     """{(character, group, variant)} that the texts in data ask for: codes 1f and 22 of frFontIds.h, numbers of two bytes, each one more than its value"""
     def value(low, high):
         return low - 1 & 0xff | (0 if high == 0xff else high - 1) << 8
-    return {tuple(value(*pair) for pair in struct.iter_unpack("BB", code)) for code in PORTRAIT_CODE.findall(data)}
+    keys = {tuple(value(*pair) for pair in struct.iter_unpack("BB", code)) for code in PORTRAIT_CODE.findall(data)}
+    return {key for key in keys if key[0] < 100 and key[1] < 16 and key[2] < 16}       # what a file name holds; the rest is other data with the same bytes
 
 
 def choice_texts(data, index):
@@ -1015,9 +1016,10 @@ def list_commands(game):
         if debug:
             note += "; unreferenced: only debug procedures call it"
         yield "command", "c%03d" % command, "%d" % command, names.get(function, "no name"), "function %08x" % function, note
-    texts = [s for s in game.scripts if s.choices]
+    texts, seen = [s for s in game.scripts if s.choices], collections.Counter()
     for script in sorted(texts, key=lambda s: (s.choices, s.name)):
-        yield "command", "choices:%s" % script.name, script.name, "%d choice texts" % script.choices, "choice texts", "in %d copies of the script" % script.copies
+        seen[script.name] += 1      # rooms can hold different scripts under one name
+        yield "command", "choices:%s" % script.name + ("~%d" % seen[script.name] if seen[script.name] > 1 else ""), script.name, "%d choice texts" % script.choices, "choice texts", "in %d copies of the script" % script.copies
     print("command: %d of %d commands are used, %d once or twice; %d choice texts in %d different scripts, %d with every copy" % (
         len(uses), len(game.commands), sum(u[1] <= 2 for u in uses.values()), sum(s.choices for s in texts), len(texts), sum(s.choices * s.copies for s in texts)), file=sys.stderr)
 
@@ -1045,17 +1047,17 @@ def tmx_format(data):
 
 
 def pack_shapes(data):
-    """(cut-in shapes, picture formats) of a pack, and of the packs in it"""
-    shapes, formats = 0, set()
+    """(shapes of cut-in packs, shapes that lie beside such packs, picture formats) of a .CPK, or of a .BIN that holds some"""
+    packed, loose, formats = 0, 0, set()
     for name, part in pack_entries(data).items():
         if name.endswith(".CPK"):
-            more, inner = pack_shapes(part)
-            shapes, formats = shapes + more, formats | inner
+            _, inside, inner = pack_shapes(part)
+            packed, formats = packed + inside, formats | inner
         elif name.endswith(".CIN"):
-            shapes += 1
+            loose += 1
         elif name.endswith(".TMX"):
             formats.add(tmx_format(part))
-    return shapes, formats
+    return packed, loose, formats
 
 
 def people(room_file):
@@ -1109,14 +1111,13 @@ def portrait_pictures(game):
     for key, where in asked.items():
         for stem in portrait_files(key):
             sources[stem] += where
-    names = game.elf.upper()
     for path in sorted(p for p in game.data_files if p.startswith("BUSTUP/") and p.endswith(".BIN")):
         stem = path[7:-4]
         parts = re.fullmatch("I_B_(..)(.)(.)([AB]?)", stem)
         if not parts:
             yield path, "-", "portrait", "", "h_chrdsp.c", "shown for a portrait without a file" if stem == "BUST_DUMMY" else "unreferenced: no reader makes this name"
             continue
-        if ("I_BUST_%s_%s%s%s.TMX" % parts.groups()).encode() not in names:
+        if ("\0i_bust_%s_%s%s%s.tmx\0" % parts.groups()).lower().encode() not in game.elf:
             note = "unreferenced: the code's name table lacks it, so the empty portrait shows"
         elif sources[stem]:
             note = callers(sources[stem])
@@ -1141,10 +1142,9 @@ def cutin_pictures(game):
                 asked[struct.unpack_from("<4h", payload, 4)].append("event E%03d_%03d" % event)
             sequences += payload[0] == 0 and payload[0x10] == 1
     sources = {"C%02d_%d%X%02d" % key: where for key, where in asked.items() if None not in key}
-    names = game.elf.upper()
     for path in sorted(p for p in game.data_files if p.startswith("CUTIN/SHAPE/") and p.endswith(".CPK")):
         stem = path[12:-4]
-        if (stem + ".CPK").encode() not in names:
+        if ("\0%s.cpk\0" % stem.lower()).encode() not in game.elf:
             note = "unreferenced: the code's name table lacks it, so C01_1100 shows"
         else:
             note = callers(sources[stem]) if stem in sources else "starter not found: no event record or script command asks for it"
@@ -1152,7 +1152,7 @@ def cutin_pictures(game):
     for path in sorted(p for p in game.btl_files if re.fullmatch(r"BATTLE/CUTIN/[^/]*\.(CPK|BIN)", p)):
         stem = path.rsplit("/", 1)[1][:-4]
         member = re.fullmatch("(AGS_)?PER_EFC0_(..)_00", stem)
-        if path.encode() in names:
+        if path.encode() in game.elf.upper():
             note = "the code names the file"
         elif member:
             note = "summon by member %d%s" % (int(member[2], 16), " in the Answer" if member[1] else "")
@@ -1216,6 +1216,8 @@ def weapon_pictures(game):
             note = "unreferenced: no weapon row has this number"
         elif kind in ("_H", "_R_H", "_L_H") and not owner & HERO_WEAPONS:
             note = "unreferenced: only the hero's reader takes it, and the weapon is not the hero's"
+        elif kind == "" and owner == HERO_WEAPONS:
+            note = "unreferenced: the hero's reader takes the H, R or L file"
         elif kind in ("", "_H") and number in pairs:
             note = "unreferenced: a weapon of two hands is read as its R and L files"
         else:
@@ -1224,15 +1226,17 @@ def weapon_pictures(game):
 
 
 def list_pictures(game):
-    totals, shapes = collections.Counter(), 0
+    totals, packed, loose = collections.Counter(), 0, 0
     for source in (persona_pictures, portrait_pictures, cutin_pictures, people_pictures, weapon_pictures):
         for path, reach, what, look, reader, note in source(game):
             if what == "portrait":
-                look = " + ".join(sorted(pack_shapes(game.data.read(path))[1]))
+                look = " + ".join(sorted(pack_shapes(game.data.read(path))[2])) or "no picture"
             elif isinstance(look, bytes):
-                count, formats = pack_shapes(look)
-                shapes += count
-                note = "%d shapes; " % count + note
+                inside, beside, formats = pack_shapes(look)
+                if path.endswith(".CPK"):
+                    inside, beside = beside, 0
+                packed, loose = packed + inside, loose + beside
+                note = "%d shapes; " % (inside + beside) + note
                 look = " + ".join(sorted(formats)) or "no picture"
             totals[what] += 1
             totals[what, "unreferenced" if "unreferenced:" in note else "starter not found" if "starter not found:" in note else "used"] += 1
@@ -1240,7 +1244,7 @@ def list_pictures(game):
     for what in [k for k in totals if isinstance(k, str)]:
         print("picture: %d %s files, %d with a starter, %d starter not found, %d unreferenced" % (
             totals[what], what, totals[what, "used"], totals[what, "starter not found"], totals[what, "unreferenced"]), file=sys.stderr)
-    print("picture: %d cut-in shapes" % shapes, file=sys.stderr)
+    print("picture: %d cut-in shapes in packs, %d beside them" % (packed, loose), file=sys.stderr)
 
 
 KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies, "command": list_commands,
