@@ -1,0 +1,31 @@
+# The room whose file holds a model that is only a light (F006_014; F001_000 and F013_003 have one too, but no script enters them): it is entered and
+# left by three scenes and on foot, and leaving destroys the light with its room. The last scene, E520_043, plays in a room without such a model.
+# Needs a save that loads into control as the first of the card.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=1
+measure
+
+event E520_044 time=5 timeout=2500
+talk idle=30 until event_over timeout=3000
+
+event E690_199 date=1/12 time=5 timeout=2500
+log light-room: left E520_044
+talk idle=30 until event_over timeout=3000
+
+event E690_030 date=1/12 time=5 timeout=2500
+log light-room: left E690_199
+talk idle=30 until event_over timeout=6000
+
+area f006_014 time=5 timeout=2500
+log light-room: left E690_030
+wait control timeout=2500
+shot light-room-6-14
+
+area f006_002 time=5 timeout=2500
+log light-room: left area 6,14
+
+event E520_043 time=5 timeout=2500
+talk idle=30 until event_over timeout=3000
+log light-room: left E520_043
+exit 0

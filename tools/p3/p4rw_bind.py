@@ -34,6 +34,8 @@ PORT_PREFIXES = ("p4pc_", "p4_", "p4gl_", "P4_")
 FUNC_NAME = re.compile(r"^(?:func|FUN)_([0-9a-fA-F]{8})(?:_\w+)?$")
 DATA_NAME = re.compile(r"^(?:D|DAT|jtbl|PTR_DAT)_([0-9a-fA-F]{8})(?:_abs)?$")
 GP_NAME = re.compile(r"^(?:iGp|fGp)([0-9a-f]{8})$")
+# Two variables of the library that may share a word: both only count the open instances of a module, and nothing reads the count.
+SHARED_WORDS = {("binWorldModule", "vectorModule")}
 SYMBOL_RE = re.compile(r"^\s*(\w+)\s*=\s*0x([0-9a-fA-F]+)\s*;\s*//\s*type:(\w+)")
 PLACEMENT_RE = re.compile(r"^\s*(\w+)\s+0x([0-9a-fA-F]+)\s+(func|data)\b")
 
@@ -422,6 +424,15 @@ class RwClean:
             print("p4rw_bind: clean layer: the twin map disagrees: " + line, file=sys.stderr)
 
 
+def check_shared_words(named):
+    """A wrong address in the Persona 4 symbol files puts two variables on one word, and each then reads what the other wrote."""
+    shared = {tuple(sorted(names)): a3 for a3, names in named.items() if len(names) > 1}
+    wrong = {names: a3 for names, a3 in shared.items() if names not in SHARED_WORDS}
+    if wrong:
+        sys.exit("\n".join(f"p4rw_bind: {' and '.join(names)} are different variables bound to one word, 0x{a3:08x}: read the original's instructions for each and "
+                           "correct the name in config/p4rw_fixes.txt" for names, a3 in wrong.items()))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--objects", required=True, help="file listing the raw library objects, one per line")
@@ -478,6 +489,7 @@ def main():
     if rwc:
         rwc.apply_renames(rename, per, objs)
     rows = []
+    named = {}
     stats = {"E": 0, "F": 0, "D": 0, "U": 0, "host": 0, "port": 0}
     for name in sorted(undef_all):
         if name.startswith(PORT_PREFIXES):
@@ -521,6 +533,9 @@ def main():
             else:
                 rows.append(("D", final, "%08x" % a3))
                 stats["D"] += 1
+                if not DATA_NAME.match(name) and not GP_NAME.match(name):
+                    named.setdefault(a3, []).append(name)
+    check_shared_words(named)
     exports = {}
     for name, typ in defs_all.items():
         if typ not in "Tt":

@@ -90,6 +90,15 @@ rewriter. The translator (`tools/p3/mips2c_ee.py`) makes C from the original's i
 - Check: `tools/p3/audit_statics.py` and `audit_statics_xunit.py`. `audit_ronly.py` finds objects that are read and never written. `audit_datafn.py` finds data names
   that are functions.
 
+### 33. Two objects of the RenderWare library on one word of the game
+
+- Shows as: an object that works alone and breaks beside another kind. A list gives a pointer that is no object, or 12 bytes beside a new object become 0.
+- Cause: the library's symbol file gives a variable its neighbour's address. The name for a light's link in a clump had the word of the camera's link: every light
+  wrote past its end, and `RpClumpDestroy` of a clump with a light wrote through address 0. The original has a word for each and no dead link.
+- Fix: read which word the original's instructions use, and correct the name with a row in `config/p4rw_fixes.txt`.
+- Check: `tools/p3/p4rw_bind.py`, in the build, stops at two named variables on one word. `tools/p3/tests/clump_light_test.py` tests the lights of a clump, and
+  `tools/p3/routes/light-room.route` enters and leaves the room with such a clump.
+
 ### 8. A local that is read before it is written
 
 - Shows as: a result that changes with the compiler or with unrelated code.
