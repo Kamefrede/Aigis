@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools" / "p3vita"))
 spec = importlib.util.spec_from_file_location("sweep_rank", ROOT / "tools" / "p3vita" / "sweep-rank.py")
 sr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sr)
