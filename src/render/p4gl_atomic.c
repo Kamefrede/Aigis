@@ -2446,6 +2446,7 @@ int p4gl_atomic_draw(void *atomic)
 
     numMaterials = gv.numMaterials;
     const int modelCanvas = p4gl_layout_model_scale() != 1.0f;
+    const int effectPasses = p4rw_draws_effect_passes(atomic);
     for (b = 0; b <= (uint32_t)numMaterials; b++) {
         uint32_t count = e->ranges[2u * b + 1u];
         const void *mat = NULL;
@@ -2523,7 +2524,7 @@ int p4gl_atomic_draw(void *atomic)
                     state.texture = 0u;
                 }
                 if (mat != NULL) memcpy(&state.materialColour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
-                p4rw_packet_material(mat);
+                p4rw_packet_material(mat, effectPasses);
                 p4pkt_draw_mesh(&state, &source, (uint32_t)(uintptr_t)mat, b, count,
                                 frame != NULL ? (const uint8_t *)frame + P4_FRAME_LTM : NULL,
                                 hier ? ptr_at(hier, P4_HANIM_MATRICES) : NULL, hier ? (uint32_t)i32_at(hier, P4_HANIM_NUMNODES) : 0u);
@@ -2594,7 +2595,7 @@ int p4gl_atomic_draw(void *atomic)
         }
         if (shadowTag) p4gl_date_stencil_end(shadowTag);
         sD[15][3] = alphaFunc;
-        if (mat != NULL) {
+        if (mat != NULL && effectPasses) {
             draw_dual_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
             draw_env_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
         }

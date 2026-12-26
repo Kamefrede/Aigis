@@ -291,6 +291,18 @@ int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient)
     return 0;
 }
 
+/* An atomic's pipeline decides what is drawn, whatever effect its materials name. RpSkin's generic pipeline draws the base texture alone; RpSkin has others for
+ * skins with effects (0x11013 and 0x11014). The trees behind the Tartarus gate are skins on the generic one whose material carries their own image as a dual
+ * texture: added, it left them white. */
+int p4rw_draws_effect_passes(const void *atomic)
+{
+    if (*(const uint8_t *)atomic != P4_OBJECT_ATOMIC) {
+        return 1;
+    }
+    const void *pipeline = ptr_at(atomic, P4_ATOMIC_PIPELINE);
+    return pipeline == NULL || i32_at(pipeline, P4_PIPELINE_ID) != P4_PIPELINE_SKIN_GENERIC;
+}
+
 uint32_t p4rw_raster_guest_of(const void *texture)
 {
     const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
@@ -316,7 +328,7 @@ uint32_t p4rw_mesh_raster(const void *texture)
     return nearLevel >= 0.5f * (float)slot->lastLevelNumber ? slot->lastLevel : raster;
 }
 
-void p4rw_packet_material(const void *mat)
+void p4rw_packet_material(const void *mat, int effectPasses)
 {
     P4PktMaterial m;
     const uint8_t *rec = p4rw_matfx_record(mat);
@@ -335,8 +347,8 @@ void p4rw_packet_material(const void *mat)
     m.effects = rec != NULL ? (uint32_t)i32_at(rec, P4_MATFX_EFFECTS) : 0u;
     p4rw_matfx_uv(mat, m.uv);
     memcpy(m.dualUv, identity, sizeof m.dualUv);
-    if (!p4rw_matfx_dual(mat, &dual, &m.dualSrcBlend, &m.dualDstBlend, m.dualUv)) dual = NULL;
-    if (rec != NULL && m.effects == P4_MATFX_ENVMAP) {
+    if (!effectPasses || !p4rw_matfx_dual(mat, &dual, &m.dualSrcBlend, &m.dualDstBlend, m.dualUv)) dual = NULL;
+    if (effectPasses && rec != NULL && m.effects == P4_MATFX_ENVMAP) {
         (void)p4rw_matfx_env(mat, &env, &m.envCoefficient);
         for (int slot = 0; slot < 2; slot++) {
             const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;

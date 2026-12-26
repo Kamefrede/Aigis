@@ -262,6 +262,7 @@ int p4gl_atomic_draw(void *atomic)
                                     skin ? ptr_at(skin, P4_SKIN_MATRICES) : NULL, skin ? ptr_at(skin, P4_SKIN_INDICES) : NULL,
                                     skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
                                     skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};
+    const int effectPasses = p4rw_draws_effect_passes(atomic);
     for (uint32_t b = 0; b <= (uint32_t)gv.numMaterials; b++) {
         if (counts[b] == 0) continue;
         const void *mat = b < (uint32_t)gv.numMaterials ? p4rw_view_material(&gv, b) : NULL;
@@ -280,7 +281,7 @@ int p4gl_atomic_draw(void *atomic)
             state.addressV = (sampler >> 12) & 15u;
         }
         if (mat != NULL) memcpy(&state.materialColour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
-        p4rw_packet_material(mat);
+        p4rw_packet_material(mat, effectPasses);
         p4pkt_draw_mesh(&state, &source, (uint32_t)(uintptr_t)mat, b, counts[b], world,
                         hier ? ptr_at(hier, P4_HANIM_MATRICES) : NULL, hier ? (uint32_t)i32_at(hier, P4_HANIM_NUMNODES) : 0u);
     }

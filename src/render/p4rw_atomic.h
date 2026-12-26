@@ -16,6 +16,9 @@
 #define P4_ATOMIC_PARENT 4         /* RwObject.parent: the RwFrame */
 #define P4_ATOMIC_GEOMETRY 24      /* RpAtomic.geometry */
 #define P4_ATOMIC_WORLD_SPHERE 44  /* RpAtomic.worldBoundingSphere (RwSphere) */
+#define P4_ATOMIC_PIPELINE 108     /* RpAtomic.pipeline (RxPipeline *), NULL for the default */
+#define P4_PIPELINE_ID 48          /* RxPipeline.pluginData: the id it was registered with */
+#define P4_PIPELINE_SKIN_GENERIC 0x11002
 #define P4_FRAME_LTM 80            /* RwFrame.ltm (RwMatrix) */
 #define P4_GEOM_FLAGS 8           /* RpGeometry.flags: rpGEOMETRYLIGHT 0x20, rpGEOMETRYNORMALS 0x10 */
 #define P4_GEOM_LOCKED 12          /* RpGeometry.lockedSinceLastInst (u16) */
@@ -174,11 +177,13 @@ const uint8_t *p4rw_matfx_record(const void *mat);
 void p4rw_matfx_uv(const void *mat, float uv[3][2]);
 int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32_t *dst, float uv[3][2]);
 int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient);
+/* Whether the pipeline of an atomic or world sector draws the passes of its materials' effects (p4rw_matfx_dual, p4rw_matfx_env). */
+int p4rw_draws_effect_passes(const void *atomic);
 /* The guest address of an RwTexture's raster, 0 for none. */
 uint32_t p4rw_raster_guest_of(const void *texture);
 uint32_t p4rw_mesh_raster(const void *texture);
-/* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. */
-void p4rw_packet_material(const void *mat);
+/* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. effectPasses: p4rw_draws_effect_passes of its atomic. */
+void p4rw_packet_material(const void *mat, int effectPasses);
 
 typedef struct {
     uint32_t idx[3];
