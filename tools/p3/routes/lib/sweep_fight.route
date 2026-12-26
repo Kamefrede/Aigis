@@ -20,6 +20,7 @@ goto enter
 label fight
 foehp 30000 keep                                         # the allies would end it
 include sweep_rng.route
+sleep 60                                                 # the fade from the floor
 include sweep_series.route NAME=open EVERY=$OPEN
 zero 2                                                   # turns
 zero 3                                                   # 1: hit, 2: foe
