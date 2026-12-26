@@ -56,7 +56,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `teleport hit ID` | Moves the party onto a hit box of the scene (a hexadecimal number). In Tartarus, 3400 is the stairs up |
 | `teleport ap` | Moves the party onto the Access Point of the floor |
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
-| `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
+| `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen. No run has proven this step yet |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 
@@ -67,6 +67,10 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 
 `event` and `area` take `date=M/D` and `time=N` (0 to 8, see the condition `time`). They wait until the player can walk or no scene runs, then ask as the
 game's own scripts do. When the game does not start the scene within `timeout`, the step fails and says what it waited for. They set no story flags and no party.
+A scene that reads those shows what the save has: after 3/3, for instance, a flag hides the days to the full moon in the date display.
+
+`event` ends as the scene begins, while the screen can still be white. Wait for `event_frame=N` before a picture. Then `talk until event_over` plays it to
+the end, and the next `event` can follow. A scene stops at its own last frame, so a wait for a later one never ends. `lib/event_pictures.route` does all this.
 
 `flatten.py` adds a few words of its own:
 
@@ -142,6 +146,7 @@ Common mistakes:
 | `operation-*`, `monorail-*`, `june-*`, `story-*` | The full moons and the long parts of the story |
 | `encounter.route`, `spells.route`, `party-*.route` | Any fight, any skill, the party's commands. They need the test hooks below |
 | `ui-*`, `cfg-*`, `camp-*`, `velvet-*`, `shops-*` | Menus, settings and shops |
+| `pictures-*` | Pictures to compare with the original. `pictures-scenes.route` starts four events with the `event` step |
 | `sl-*`, `town-*`, `school-*`, `tartarus-*`, `kyoto-*` | Social Links and places |
 | `probe-*`, `fps-*` | Looks at one question. Copy from them, but do not rely on them |
 | `lib/` | Parts to include |

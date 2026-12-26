@@ -1,0 +1,8 @@
+# Four event scenes in one run, started by the `event` step, each with three pictures: a talk on the roof, a talk at school, a story scene with effects and
+# a Social Link scene. Any save of The Journey that loads with control will do. The story flags, the party and the ranks stay the save's own.
+include lib/load_slot1_any.route
+include lib/event_pictures.route EVENT=E338_003 DATE=3/5 TIME=2 A=100 B=700 C=1400
+include lib/event_pictures.route EVENT=E142_001 DATE=5/1 TIME=5 A=60 B=180 C=320
+include lib/event_pictures.route EVENT=E311_002 DATE=12/2 TIME=8 A=200 B=800 C=1400
+include lib/event_pictures.route EVENT=E501_020 DATE=4/28 TIME=5 LINK=1 A=60 B=170 C=280
+exit 0

@@ -1,0 +1,15 @@
+# One event scene from its request to its end, with a picture at three of its own frames: EVENT=E142_001 DATE=5/1 TIME=5 A=60 B=180 C=320 [LINK=1].
+# The frames must come before the scene's end, the second word of the PM2 file's section 0. An assert fails when they do not.
+default LINK 255
+event $EVENT date=$DATE time=$TIME link=$LINK timeout=2500
+talk idle=30 until event_frame=$A or event_over timeout=9000
+assert event_frame=$A
+shot $EVENT-1
+talk idle=30 until event_frame=$B or event_over timeout=9000
+assert event_frame=$B
+shot $EVENT-2
+talk idle=30 until event_frame=$C or event_over timeout=9000
+assert event_frame=$C
+shot $EVENT-3
+talk idle=30 until event_over timeout=9000
+log event $EVENT is over
