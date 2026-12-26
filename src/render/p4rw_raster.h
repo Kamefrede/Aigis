@@ -20,7 +20,7 @@
 #define P4_RASTER_DONTALLOCATE 0x80u
 
 /* Format byte (cFormat = rwRASTERFORMAT >> 8, rwcore.h:1302-1320). MIPMAP (0x80) is
- * masked off: only level 0 exists. 0 (DEFAULT) becomes 8888. */
+ * masked off: a raster is one level, the last one a raster of its own (P4RwSlot.lastLevel). 0 (DEFAULT) becomes 8888. */
 #define P4_FMT_1555 0x01u
 #define P4_FMT_565 0x02u
 #define P4_FMT_4444 0x03u
@@ -43,6 +43,8 @@ typedef struct P4RwSlot {
     uint8_t frame;    /* 1 draw raster, 2 display raster: the texture is a copy of the framebuffer */
     int16_t mipK;       /* TEX1.K as the game set it (RpSkyTextureSetMipmapK): 1/16 units, -2048..2047 */
     uint8_t mipL;       /* TEX1.L (p4only_func_003f68a0): 0..3 */
+    uint8_t lastLevelNumber; /* TEX1.MXL of a raster with a lastLevel */
+    uint32_t lastLevel;      /* the raster of the smallest mip level (guest address), destroyed with this one; 0 without levels */
     P4ContentRaster *content;
     uint8_t content_origin;
 } P4RwSlot;

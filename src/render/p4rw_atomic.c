@@ -1,10 +1,13 @@
 /* The GL-free reading of atomics, sectors, skins and lights (p4rw_atomic.h). */
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "p4rw_atomic.h"
+#include "p4gl.h"
+#include "p4rw_raster.h"
 #include "packet/p4pkt.h"
 
 void p4rw_atomic_sphere(const void *atomic, float sphere[4])
@@ -294,6 +297,25 @@ uint32_t p4rw_raster_guest_of(const void *texture)
     return raster != NULL ? P4_H2G(raster) : 0u;
 }
 
+/* The raster a mesh samples. The GS takes the mip level from the depth alone, log2(depth) + K, not from the size on the screen. The disc's textures all
+ * have K = -4 and at most 5 levels past the first: at a near plane of 100 the level is already 2.6, and it is past 5 from a depth of 512 on. So a mesh gets
+ * the last level, unless the near plane's level is closer to the first. */
+uint32_t p4rw_mesh_raster(const void *texture)
+{
+    const uint32_t raster = p4rw_raster_guest_of(texture);
+
+    if (raster == 0u || ((uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER) & 255u) < P4_FILTER_MIPNEAREST) {
+        return raster;
+    }
+    const P4RwSlot *slot = p4rw_slot_find((const P4RwRaster *)P4_G2H(raster));
+    const void *camera = p4gl_camera_current();
+    if (slot == NULL || slot->lastLevel == 0u || camera == NULL || i32_at(camera, P4_CAMERA_PROJECTION) != P4_CAMERA_PERSPECTIVE) {
+        return raster;
+    }
+    const float nearLevel = log2f(f32_at(camera, P4_CAMERA_NEAR)) + (float)slot->mipK / 16.0f;
+    return nearLevel >= 0.5f * (float)slot->lastLevelNumber ? slot->lastLevel : raster;
+}
+
 void p4rw_packet_material(const void *mat)
 {
     P4PktMaterial m;
@@ -324,8 +346,8 @@ void p4rw_packet_material(const void *mat)
         }
     }
     m.dualSampler = dual != NULL ? (uint32_t)i32_at(dual, P4_TEXTURE_SAMPLER) : 0u;
-    m.dualTexture = p4rw_raster_guest_of(dual);
-    m.envTexture = p4rw_raster_guest_of(env);
+    m.dualTexture = p4rw_mesh_raster(dual);
+    m.envTexture = p4rw_mesh_raster(env);
     p4pkt_material(&m);
 }
 

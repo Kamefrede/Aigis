@@ -3,7 +3,7 @@
  *
  * Kind 2: the data chunk is a GIF stream of the uploads the retail sky texture cache replays:
  * A+D register packets (TRXPOS, TRXREG, TRXDIR) each followed by an IMAGE tag. The first IMAGE is
- * the pixels, the last the CLUT. The pixels are the texture's PSMT8 / PSMT4 memory image written
+ * the pixels, one more follows for each mip level, the last is the CLUT. The pixels are the texture's PSMT8 / PSMT4 memory image written
  * through PSMCT32 / PSMCT16 (the usual pre-swizzle): as a raster of (w/2 x h/2) words for 8 bit
  * and (w/2 x h/2) half words for 4 bit. They are undone as follows.
  *   PSMT8 pixel (x, y): swap = (((y + 2) >> 2) & 1) * 4, posY = (((y & ~3) >> 1) + (y & 1)) & 7;
@@ -100,7 +100,7 @@ static inline __attribute__((always_inline)) void unswizzleRow8(const uint8_t *l
  * 8k.. 8k+7 in the order of the row's swap, at a byte offset that depends only on x & 15 (kRow8). */
 static int unswizzle8(const uint8_t *src, uint32_t srcBytes, int32_t w, int32_t h, uint8_t *dst)
 {
-    if ((w & 15) != 0 || (h & 15) != 0 || srcBytes < (uint32_t)w * (uint32_t)h) {
+    if ((w & 15) != 0 || (h & 7) != 0 || srcBytes < (uint32_t)w * (uint32_t)h) {
         return 0;
     }
     for (int32_t y = 0; y < h; y++) {
@@ -219,20 +219,20 @@ int p4gl_nativetex_decode_raw(const uint8_t *data, uint32_t size, int32_t w, int
 }
 
 
-int p4gl_nativetex_decode(const uint8_t *data, uint32_t size, int32_t w, int32_t h, int32_t depth, uint8_t *indices,
+int p4gl_nativetex_decode(const uint8_t *data, uint32_t size, int32_t level, int32_t w, int32_t h, int32_t depth, uint8_t *indices,
                           uint8_t *palette)
 {
     P4GifImage imgs[P4_GIF_MAX_IMAGES];
     int count = gifImages(data, size, imgs, P4_GIF_MAX_IMAGES);
 
-    if (count < 2 || (depth != 8 && depth != 4)) {
+    if (level < 0 || count < level + 2 || (depth != 8 && depth != 4)) {
         return 0;
     }
     /* A texture narrower than the GS block (PSMT8 16 pixels, PSMT4 32) is uploaded padded to the block width (a 16x16 PSMT4 texture is 256
      * stream bytes: 32x16): unswizzle the padded image and keep the left w columns. */
     const int32_t block = depth == 8 ? 16 : 32;
     int32_t pw = (w + block - 1) & ~(block - 1);
-    if (pw != w && (uint64_t)imgs[0].bytes * 2u < (uint64_t)pw * (uint64_t)h * (depth == 8 ? 2u : 1u)) {
+    if (pw != w && (uint64_t)imgs[level].bytes * 2u < (uint64_t)pw * (uint64_t)h * (depth == 8 ? 2u : 1u)) {
         pw = w;   /* the stream holds only the w columns (the 16-wide uploads of the school roof): decoded directly, missing half words read 0 */
     }
     uint8_t *padded = pw != w ? malloc((size_t)pw * (size_t)h) : NULL;
@@ -240,8 +240,8 @@ int p4gl_nativetex_decode(const uint8_t *data, uint32_t size, int32_t w, int32_t
         return 0;
     }
     uint8_t *target = padded != NULL ? padded : indices;
-    const int swizzled = depth == 8 ? unswizzle8(imgs[0].data, imgs[0].bytes, pw, h, target)
-                                    : unswizzle4(imgs[0].data, imgs[0].bytes, pw, h, target);
+    const int swizzled = depth == 8 ? unswizzle8(imgs[level].data, imgs[level].bytes, pw, h, target)
+                                    : unswizzle4(imgs[level].data, imgs[level].bytes, pw, h, target);
     if (swizzled && padded != NULL) {
         for (int32_t y = 0; y < h; y++) {
             memcpy(indices + (size_t)y * (size_t)w, padded + (size_t)y * (size_t)pw, (size_t)w);
@@ -266,15 +266,15 @@ int p4gl_nativetex_decode(const uint8_t *data, uint32_t size, int32_t w, int32_t
     return 1;
 }
 
-int p4gl_nativetex_decode_ct32(const uint8_t *data, uint32_t size, int32_t w, int32_t h, uint8_t *rgba)
+int p4gl_nativetex_decode_ct32(const uint8_t *data, uint32_t size, int32_t level, int32_t w, int32_t h, uint8_t *rgba)
 {
     P4GifImage imgs[P4_GIF_MAX_IMAGES];
     const int count = gifImages(data, size, imgs, P4_GIF_MAX_IMAGES);
     const uint32_t bytes = (uint32_t)w * (uint32_t)h * 4u;
 
-    if (count < 1 || imgs[0].bytes < bytes) {
+    if (level < 0 || count < level + 1 || imgs[level].bytes < bytes) {
         return 0;
     }
-    memcpy(rgba, imgs[0].data, bytes);
+    memcpy(rgba, imgs[level].data, bytes);
     return 1;
 }

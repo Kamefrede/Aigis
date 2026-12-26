@@ -84,7 +84,6 @@ static int obj3_enabled(void)
     return on;
 }
 
-#define P4_CAMERA_NEAR 128 /* RwCamera.nearPlane */
 
 /* What the bucket counts need of a geometry or sector, kept per geometry as the GL cache keeps its index ranges (p4gl_atomic.c
  * cache_lookup_or_build): the same key (the array pointers and counts), made again when the geometry was locked since its last draw.
@@ -267,13 +266,13 @@ int p4gl_atomic_draw(void *atomic)
         if (counts[b] == 0) continue;
         const void *mat = b < (uint32_t)gv.numMaterials ? p4rw_view_material(&gv, b) : NULL;
         const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;
-        const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
+        const uint32_t raster = p4rw_mesh_raster(texture);
         P4PktState state;
 
         p4pkt_state_now(&state);
         memcpy(state.sphere, sphere, sizeof state.sphere);
-        state.texture = raster != NULL ? P4_H2G(raster) : 0u;
-        if (raster != NULL) {
+        state.texture = raster;
+        if (raster != 0u) {
             /* The material's own RwTexture sampler, as the GL backend binds it, not the render states a sprite left behind. */
             const uint32_t sampler = p4gl_texture_sampler(state.texture, (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER));
             state.filter = sampler & 255u;

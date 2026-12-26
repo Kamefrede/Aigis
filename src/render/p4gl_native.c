@@ -18,6 +18,7 @@
 
 #include "p4gl.h"
 #include "p4gl_nativetex.h"
+#include "p4rw_raster.h"
 #include "p4pc/gmem.h"
 #include "p4pc/content_source.h"
 
@@ -104,6 +105,7 @@ extern void *RwRasterUnlock(void *raster);
 extern uint8_t *RwRasterLockPalette(void *raster, int32_t lockMode);
 extern void *RwRasterUnlockPalette(void *raster);
 #define P4_RASTERLOCKWRITE 0x01
+#define P4_RASTERFORMAT_MIPMAPS 0x9000u /* rwRASTERFORMATMIPMAP | rwRASTERFORMATAUTOMIPMAP */
 
 /* A texture the game cannot read leaves its dictionary half built, and the game then walks it without end: stop here, loudly. */
 static void *rasterFail(void *raster, int32_t errorCode)
@@ -114,6 +116,111 @@ static void *rasterFail(void *raster, int32_t errorCode)
     abort();
 }
 
+
+/* PSMCT32: no palette, the pixels in raster order; PS2 alpha (0x80 opaque) doubled as for kind 0 and 1. */
+static int fillTrueColour(const P4RwRaster *r, uint8_t *pixels, const uint8_t *data, int32_t size, uint32_t flags, int32_t level)
+{
+    const int32_t n = r->width * r->height * 4;
+
+    if (r->stride * r->height < n || !p4gl_nativetex_decode_ct32(data, (uint32_t)size, level, r->width, r->height, pixels)) {
+        return 0;
+    }
+    if ((flags & 0x0F00u) == 0x0500u) {
+        for (int32_t i = 3; i < n; i += 4) {
+            pixels[i] = pixels[i] >= 0x80u ? 0xFFu : (uint8_t)(pixels[i] * 2u);
+        }
+    }
+    return 1;
+}
+
+/* Mip level `level` of a paletted native texture into the locked pixels and the palette of a raster of that level's size. */
+static int fillPaletted(void *raster, uint8_t *pixels, const uint8_t *data, int32_t size, const uint32_t hdr[16], int32_t level, const P4ContentSource *origin)
+{
+    const P4RwRaster *r = raster;
+    const int32_t w = r->width, h = r->height, stride = r->stride;
+    const int32_t depth = (int32_t)hdr[2];
+    const uint32_t kind = hdr[3] >> 16;
+    int ok;
+
+    const uint32_t entries = depth == 8 ? 256u : 16u;
+    uint8_t *idx = malloc((size_t)w * (size_t)h);
+    uint8_t palette[256 * 4];
+
+    if (kind < 2) {
+        const uint32_t bytes = entries * 4u;
+        ok = idx != NULL && size >= 0 && hdr[12] <= (uint32_t)size &&
+             hdr[13] >= bytes && bytes <= (uint32_t)size - hdr[12] &&
+             p4gl_nativetex_decode_raw(data, hdr[12], w, h, depth, kind == 1, idx);
+        if (ok) memcpy(palette, data + hdr[12], bytes);
+    } else {
+        ok = idx != NULL && p4gl_nativetex_decode(data, (uint32_t)size, level, w, h, depth, idx, palette);
+    }
+    if (ok) {
+        if (depth == 8) {
+            memcpy(pixels, idx, (size_t)w * (size_t)h);
+        } else {
+            for (int32_t y = 0; y < h; y++) {
+                const uint8_t *row = idx + (size_t)y * (size_t)w;
+                uint8_t *packed = pixels + (size_t)y * (size_t)stride;
+                int32_t x = 0;
+                for (; x + 1 < w; x += 2) {
+                    packed[x / 2] = (uint8_t)(row[x] | row[x + 1] << 4);
+                }
+                if (x < w) {
+                    packed[x / 2] = row[x];
+                }
+            }
+        }
+        uint8_t *pal = RwRasterLockPalette(raster, P4_RASTERLOCKWRITE);
+        if (pal == NULL) {
+            ok = 0;
+        } else {
+            /* A raster palette is in GS CLUT memory order (what the game's TMX loader stores too): the
+             * 8-bit CSM1 read swaps index bits 3 and 4, so entry j holds logical entry csm1(j). */
+            for (uint32_t j = 0; j < entries; j++) {
+                const uint32_t src = kind >= 2 && depth == 8
+                    ? ((j & ~0x18u) | ((j & 8u) << 1) | ((j & 16u) >> 1)) : j;
+
+                memcpy(pal + 4u * j, palette + 4u * src, 4u);
+            }
+            if (origin != NULL) p4gl_raster_content_source(raster, origin);
+            RwRasterUnlockPalette(raster);
+        }
+    }
+    free(idx);
+    return ok;
+}
+
+/* Header word 7 holds TEX1 as the pipe loads it (MXL in bits 2-4), word 15 TEX1.K. Only the last level is kept, the one the meshes are drawn
+ * with (p4rw_mesh_raster). All the disc's textures with levels are of kind 2. */
+static void readLastLevel(void *raster, const uint8_t *data, int32_t size, const uint32_t hdr[16])
+{
+    const int32_t level = (int32_t)(hdr[7] >> 2 & 7u);
+    const int32_t w = (int32_t)hdr[0] >> level, h = (int32_t)hdr[1] >> level;
+    P4RwSlot *slot = p4rw_slot_find(raster);
+
+    if (level == 0 || hdr[3] >> 16 != 2u || w == 0 || h == 0 || slot == NULL) {
+        return;
+    }
+    const uint32_t flags = hdr[3] & 0xFFFFu & ~P4_RASTERFORMAT_MIPMAPS;
+    void *last = RwRasterCreate(w, h, (int32_t)hdr[2], flags);
+    uint8_t *pixels = last != NULL ? RwRasterLock(last, 0, P4_RASTERLOCKWRITE) : NULL;
+    const int ok = pixels != NULL && (hdr[2] == 32u ? fillTrueColour(last, pixels, data, size, flags, level) : fillPaletted(last, pixels, data, size, hdr, level, NULL));
+
+    if (pixels != NULL) {
+        RwRasterUnlock(last);
+    }
+    if (!ok) {
+        fprintf(stderr, "p4gl_native: no mip level %d of a %ux%u depth %u texture\n", (int)level, (unsigned)hdr[0], (unsigned)hdr[1], (unsigned)hdr[2]);
+        if (last != NULL) {
+            func_004cde90(last);
+        }
+        return;
+    }
+    slot->lastLevel = P4_H2G(last);
+    slot->lastLevelNumber = (uint8_t)level;
+    slot->mipK = (int16_t)((int32_t)(hdr[15] << 20) >> 20);
+}
 
 /* Retail 003fd940 (readTEXFromStream): the raster of a native texture. Two type-1 chunks follow in the
  * stream: a 64-byte header and the data. Header words: [0] width, [1] height, [2] depth, [3] raster
@@ -193,66 +300,16 @@ void *func_004df3f0(void *stream)
             }
         }
     } else if (depth == 32) {
-        /* PSMCT32: no palette, the pixels in raster order; PS2 alpha (0x80 opaque) doubled as for kind 0 and 1. */
-        const int32_t n = stride * h;
-
-        ok = n >= w * h * 4 && p4gl_nativetex_decode_ct32(data, (uint32_t)size, w, h, pixels);
-        if (ok && (flags & 0x0F00u) == 0x0500u) {
-            for (int32_t i = 3; i < w * h * 4; i += 4) {
-                pixels[i] = pixels[i] >= 0x80u ? 0xFFu : (uint8_t)(pixels[i] * 2u);
-            }
-        }
+        ok = fillTrueColour(raster, pixels, data, size, flags, 0);
     } else {
-        const uint32_t entries = depth == 8 ? 256u : 16u;
-        uint8_t *idx = malloc((size_t)w * (size_t)h);
-        uint8_t palette[256 * 4];
-
-        if (kind < 2) {
-            const uint32_t bytes = entries * 4u;
-            ok = idx != NULL && size >= 0 && hdr[12] <= (uint32_t)size &&
-                 hdr[13] >= bytes && bytes <= (uint32_t)size - hdr[12] &&
-                 p4gl_nativetex_decode_raw(data, hdr[12], w, h, depth, kind == 1, idx);
-            if (ok) memcpy(palette, data + hdr[12], bytes);
-        } else {
-            ok = idx != NULL && p4gl_nativetex_decode(data, (uint32_t)size, w, h, depth, idx, palette);
-        }
-        if (ok) {
-            if (depth == 8) {
-                memcpy(pixels, idx, (size_t)w * (size_t)h);
-            } else {
-                for (int32_t y = 0; y < h; y++) {
-                    const uint8_t *row = idx + (size_t)y * (size_t)w;
-                    uint8_t *packed = pixels + (size_t)y * (size_t)stride;
-                    int32_t x = 0;
-                    for (; x + 1 < w; x += 2) {
-                        packed[x / 2] = (uint8_t)(row[x] | row[x + 1] << 4);
-                    }
-                    if (x < w) {
-                        packed[x / 2] = row[x];
-                    }
-                }
-            }
-            uint8_t *pal = RwRasterLockPalette(raster, P4_RASTERLOCKWRITE);
-            if (pal == NULL) {
-                ok = 0;
-            } else {
-                /* A raster palette is in GS CLUT memory order (what the game's TMX loader stores too): the
-                 * 8-bit CSM1 read swaps index bits 3 and 4, so entry j holds logical entry csm1(j). */
-                for (uint32_t j = 0; j < entries; j++) {
-                    const uint32_t src = kind >= 2 && depth == 8
-                        ? ((j & ~0x18u) | ((j & 8u) << 1) | ((j & 16u) >> 1)) : j;
-
-                    memcpy(pal + 4u * j, palette + 4u * src, 4u);
-                }
-                if (hasOrigin) p4gl_raster_content_source(raster,&origin);
-                RwRasterUnlockPalette(raster);
-            }
-        }
-        free(idx);
+        ok = fillPaletted(raster, pixels, data, size, hdr, 0, hasOrigin ? &origin : NULL);
     }
     if (ok && hasOrigin && (kind<2 || depth==32))
         p4gl_raster_content_source(raster,&origin);
     RwRasterUnlock(raster);
+    if (ok) {
+        readLastLevel(raster, data, size, hdr);
+    }
     if (p4_content_sources_enabled) p4_content_host_read_end(&inputScope);
     free(data);
     if (!ok) {

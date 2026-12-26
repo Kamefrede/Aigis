@@ -33,6 +33,10 @@
 #define P4_MATERIAL_COLOR 4        /* RpMaterial.color (RwRGBA) */
 #define P4_TEXTURE_RASTER 0        /* RwTexture.raster (RwRaster *) */
 #define P4_TEXTURE_SAMPLER 80      /* RwTexture.filterAddressing */
+#define P4_FILTER_MIPNEAREST 3u    /* RwTextureFilterMode: the first of the four that read mip levels */
+#define P4_CAMERA_PROJECTION 20    /* RwCamera.projectionType */
+#define P4_CAMERA_PERSPECTIVE 1
+#define P4_CAMERA_NEAR 128         /* RwCamera.nearPlane */
 #define P4_TRIANGLE_SIZE 8         /* RpTriangle: vertIndex[3] u16, matIndex i16 */
 #define P4_TRIANGLE_MAT 6
 #define P4_ATOMIC_MAX_MATERIALS 4096
@@ -172,6 +176,7 @@ int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32
 int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient);
 /* The guest address of an RwTexture's raster, 0 for none. */
 uint32_t p4rw_raster_guest_of(const void *texture);
+uint32_t p4rw_mesh_raster(const void *texture);
 /* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. */
 void p4rw_packet_material(const void *mat);
 

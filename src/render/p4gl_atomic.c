@@ -29,7 +29,6 @@
 #include "p4gl_texpack.h"
 #include "p4pc/gmem.h"
 
-#define P4_CAMERA_NEAR 128         /* RwCamera.nearPlane */
 #define P4_CAMERA_FAR 132          /* RwCamera.farPlane */
 #define P4_CAMERA_FOGPLANE 136     /* RwCamera.fogPlane */
 
@@ -1966,15 +1965,15 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
     const void *dualTexture = NULL;
     uint32_t dualSrc = 0, dualDst = 0;
     float dualUv[3][2];
-    const void *dualRaster;
+    uint32_t dualRaster;
     float saved[3][4];
     float savedFlags[4];
 
     if (!p4rw_matfx_dual(mat, &dualTexture, &dualSrc, &dualDst, dualUv)) {
         return;
     }
-    dualRaster = ptr_at(dualTexture, P4_TEXTURE_RASTER);
-    if (dualRaster == NULL || !p4gl_texture_bind_sampler(P4_H2G(dualRaster), (uint32_t)i32_at(dualTexture, P4_TEXTURE_SAMPLER))) {
+    dualRaster = p4rw_mesh_raster(dualTexture);
+    if (dualRaster == 0u || !p4gl_texture_bind_sampler(dualRaster, (uint32_t)i32_at(dualTexture, P4_TEXTURE_SAMPLER))) {
         bind_material(mat); /* the failed bind may have changed the bound texture */
         return;
     }
@@ -2013,7 +2012,7 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
 static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32_t alphaFunc)
 {
     const void *envTexture = NULL;
-    const void *envRaster;
+    uint32_t envRaster;
     float coefficient = 0.0f;
     float savedFog[3];
     float savedBlended;
@@ -2021,8 +2020,8 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     if (!p4rw_matfx_env(mat, &envTexture, &coefficient)) {
         return;
     }
-    envRaster = ptr_at(envTexture, P4_TEXTURE_RASTER);
-    if (envRaster == NULL || !p4gl_texture_bind_sampler(P4_H2G(envRaster), (uint32_t)i32_at(envTexture, P4_TEXTURE_SAMPLER))) {
+    envRaster = p4rw_mesh_raster(envTexture);
+    if (envRaster == 0u || !p4gl_texture_bind_sampler(envRaster, (uint32_t)i32_at(envTexture, P4_TEXTURE_SAMPLER))) {
         bind_material(mat);
         return;
     }
@@ -2078,14 +2077,14 @@ static unsigned fb_pass_cull(const P4AtomicCacheEntry *e, uint32_t bucket, int s
     }
     if (mat != NULL) {
         const void *texture = ptr_at(mat, P4_MATERIAL_TEXTURE);
-        const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
+        const uint32_t raster = p4rw_mesh_raster(texture);
 
         matAlpha = ((const uint8_t *)mat)[P4_MATERIAL_COLOR + 3] / 255.0f;
-        if (raster != NULL) {
+        if (raster != 0u) {
             const uint32_t sampler = (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER);
 
             /* border addressing samples a transparent border; a raster whose pixels are not all known may hold any alpha */
-            if (((sampler >> 8) & 15u) == 4u || ((sampler >> 12) & 15u) == 4u || !p4gl_raster_alpha_range((const P4RwRaster *)raster, &tlo, &thi)) {
+            if (((sampler >> 8) & 15u) == 4u || ((sampler >> 12) & 15u) == 4u || !p4gl_raster_alpha_range((const P4RwRaster *)P4_G2H(raster), &tlo, &thi)) {
                 return 0u;
             }
         }
@@ -2101,11 +2100,11 @@ static unsigned fb_pass_cull(const P4AtomicCacheEntry *e, uint32_t bucket, int s
 static unsigned replaced_alpha_test(const P4AtomicCacheEntry *e, uint32_t bucket, int skinned, const void *mat, int32_t func, float ref)
 {
     const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;
-    const void *raster = texture != NULL ? ptr_at(texture, P4_TEXTURE_RASTER) : NULL;
+    const uint32_t raster = p4rw_mesh_raster(texture);
     unsigned tlo, thi;
     uint32_t sampler;
 
-    if (!p4gl_texpack_on || func == 0 || raster == NULL || !p4gl_raster_replaced_alpha_range((const P4RwRaster *)raster, &tlo, &thi)) {
+    if (!p4gl_texpack_on || func == 0 || raster == 0u || !p4gl_raster_replaced_alpha_range((const P4RwRaster *)P4_G2H(raster), &tlo, &thi)) {
         return 0u;
     }
     sampler = (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER);
@@ -2137,12 +2136,12 @@ static void bind_material(const void *mat)
             snprintf(sLogMat, sizeof sLogMat, "material rgba %02x%02x%02x%02x", rgba[0], rgba[1], rgba[2], rgba[3]);
         }
         if (texture) {
-            const void *raster = ptr_at(texture, P4_TEXTURE_RASTER);
+            const uint32_t raster = p4rw_mesh_raster(texture);
 
             if (raster) {
-                const P4RwRaster *rr = (const P4RwRaster *)raster;
+                const P4RwRaster *rr = (const P4RwRaster *)P4_G2H(raster);
 
-                textured = p4gl_texture_bind_sampler(P4_H2G(raster), (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER));
+                textured = p4gl_texture_bind_sampler(raster, (uint32_t)i32_at(texture, P4_TEXTURE_SAMPLER));
                 if (logWanted) {
                     size_t l = strlen(sLogMat);
                     snprintf(sLogMat + l, sizeof sLogMat - l, " texture %dx%d d%d fmt%02x", (int)rr->width, (int)rr->height, (int)rr->depth, (unsigned)rr->cFormat);
@@ -2516,7 +2515,7 @@ int p4gl_atomic_draw(void *atomic)
                 if (sD[11][3] != 0.0f) { /* bind_material bound the material's texture */
                     const uint32_t sampler = p4gl_texture_bound_sampler();
 
-                    state.texture = p4rw_raster_guest_of(texture);
+                    state.texture = p4rw_mesh_raster(texture);
                     state.filter = sampler & 255u;
                     state.addressU = (sampler >> 8) & 15u;
                     state.addressV = (sampler >> 12) & 15u;

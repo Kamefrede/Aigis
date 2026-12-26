@@ -1,6 +1,7 @@
 /* The PS2 pre-swizzle undo of src/render/p4gl_nativetex.c (unswizzle8 / unswizzle4, row tables) against the per-pixel addressing it replaced (the
  * reference copies below): random streams of every width and height the decoder accepts up to 256, a few larger ones and short streams, the
- * same result and the same pixels every time.
+ * same result and the same pixels every time. Then native textures with mip levels, as the disc has them: each level decodes from its own image, with
+ * the colour table behind the last one, and a level the stream does not hold is refused.
  *
  * Build and run (from the repository root):
  *   clang -O1 -Isrc/render tools/p3/tests/nativetex_unswizzle_test.c -o nativetex_unswizzle_test && ./nativetex_unswizzle_test
@@ -38,7 +39,7 @@ static uint32_t refT4Nibble(uint32_t x, uint32_t y)
 /* PSMT8 image of w x h bytes from its (w/2 x h/2)-word pre-swizzled stream. */
 static int refUnswizzle8(const uint8_t *src, uint32_t srcBytes, int32_t w, int32_t h, uint8_t *dst)
 {
-    if ((w & 15) != 0 || (h & 15) != 0 || srcBytes < (uint32_t)w * (uint32_t)h) {
+    if ((w & 15) != 0 || (h & 7) != 0 || srcBytes < (uint32_t)w * (uint32_t)h) {
         return 0;
     }
     for (int32_t y = 0; y < h; y++) {
@@ -124,8 +125,72 @@ static void check(int depth, int32_t w, int32_t h, uint32_t bytes)
     free(got);
 }
 
+static uint32_t putTag(uint8_t *out, uint32_t loops, uint32_t format)
+{
+    const uint64_t tag[2] = {loops | (uint64_t)format << 58 | (uint64_t)1 << 60, 0xEu};
+    memcpy(out, tag, sizeof tag);
+    return sizeof tag;
+}
+
+static void expect(int ok, const char *what, int depth, int32_t w, int32_t h, int32_t level)
+{
+    cases++;
+    if (!ok && fails++ < 10) {
+        fprintf(stderr, "nativetex_unswizzle_test: FAIL %s, depth %d %dx%d level %d\n", what, depth, w, h, level);
+    }
+}
+
+/* One upload of the stream: three registers (their values do not matter to the decoder), then the image. */
+static const uint8_t *putImage(uint8_t *stream, uint32_t *size, uint32_t bytes)
+{
+    *size += putTag(stream + *size, 3, 0);
+    memset(stream + *size, 0, 48);
+    *size += 48;
+    *size += putTag(stream + *size, bytes / 16u, 2);
+    uint8_t *image = stream + *size;
+    for (uint32_t i = 0; i < bytes; i++) {
+        image[i] = (uint8_t)nextRandom();
+    }
+    *size += bytes;
+    return image;
+}
+
+static void checkLevels(int depth, int32_t w, int32_t h, int32_t last)
+{
+    static uint8_t stream[1 << 19], want[256 * 256 * 4], got[256 * 256 * 4];
+    const uint8_t *image[8];
+    uint8_t palette[1024];
+    uint32_t size = 0;
+    const int32_t block = depth == 8 ? 16 : depth == 4 ? 32 : 1;
+
+    for (int32_t l = 0; l <= last; l++) {
+        const int32_t padded = ((w >> l) + block - 1) / block * block;
+        image[l] = putImage(stream, &size, (uint32_t)(padded * (h >> l) * depth / 8));
+    }
+    const uint8_t *clut = depth == 32 ? NULL : putImage(stream, &size, depth == 8 ? 1024u : 96u);
+    for (int32_t l = 0; l <= last; l++) {
+        const int32_t lw = w >> l, lh = h >> l, padded = (lw + block - 1) / block * block;
+
+        if (depth == 32) {
+            expect(p4gl_nativetex_decode_ct32(stream, size, l, lw, lh, got) && memcmp(got, image[l], (size_t)(lw * lh * 4)) == 0, "level", depth, w, h, l);
+            continue;
+        }
+        const uint32_t bytes = (uint32_t)(padded * lh * depth / 8);
+        int ok = (depth == 8 ? refUnswizzle8(image[l], bytes, padded, lh, want) : refUnswizzle4(image[l], bytes, padded, lh, want)) &&
+                 p4gl_nativetex_decode(stream, size, l, lw, lh, depth, got, palette) && memcmp(palette, clut, 32) == 0;
+        for (int32_t y = 0; ok && y < lh; y++) {
+            ok = memcmp(got + y * lw, want + y * padded, (size_t)lw) == 0;
+        }
+        expect(ok, "level", depth, w, h, l);
+    }
+    expect(depth == 32 ? !p4gl_nativetex_decode_ct32(stream, size, last + 1, 1, 1, got) : !p4gl_nativetex_decode(stream, size, last + 1, 16, 8, depth, got, palette),
+           "a level past the last", depth, w, h, last + 1);
+}
+
 int main(void)
 {
+    static const int32_t levels[][4] = {{4, 16, 16, 1}, {8, 16, 16, 1}, {32, 32, 32, 2}, {4, 32, 64, 2}, {8, 64, 32, 2}, {4, 64, 64, 3}, {8, 64, 128, 3},
+                                        {32, 64, 128, 3}, {4, 128, 128, 4}, {8, 256, 128, 4}, {32, 256, 256, 5}, {8, 256, 256, 5}};
     static const int32_t large[][2] = {{512, 512}, {1024, 256}, {384, 128}, {16, 1024}, {640, 48}, {1024, 1024}};
     for (int32_t w = 16; w <= 256; w += 16) {
         for (int32_t h = 8; h <= 256; h += 8) {
@@ -136,6 +201,9 @@ int main(void)
     for (size_t i = 0; i < sizeof large / sizeof large[0]; i++) {
         check(8, large[i][0], large[i][1], (uint32_t)(large[i][0] * large[i][1]));
         check(4, large[i][0], large[i][1], (uint32_t)(large[i][0] * large[i][1] / 2));
+    }
+    for (size_t i = 0; i < sizeof levels / sizeof levels[0]; i++) {
+        checkLevels((int)levels[i][0], levels[i][1], levels[i][2], levels[i][3]);
     }
     check(8, 64, 64, 64 * 64 - 1);
     check(4, 64, 64, 64 * 32 - 1);

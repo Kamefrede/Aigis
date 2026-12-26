@@ -15,6 +15,8 @@
 #include "p4pc/platform.h"
 #include "p4pc/ps2_libc.h"
 
+extern void func_004cde90(void *raster); /* RwRasterDestroy */
+
 P4RwSlot p4rw_slots[P4RW_RASTER_SLOTS];
 
 static unsigned slotHash(const void *key)
@@ -64,6 +66,7 @@ P4RwSlot *p4rw_slot_claim(P4RwRaster *key)
         freeSlot->pixels = NULL;
         freeSlot->borrowed = 0;
         freeSlot->frame = 0;
+        freeSlot->lastLevel = 0;
         freeSlot->content = NULL;
         freeSlot->content_origin = P4_TEXTURE_UNKNOWN;
         p4gl_raster_claimed(freeSlot);
@@ -266,6 +269,10 @@ int32_t func_004dd2e0(void *pOut, void *pInOut, int32_t nI)
         s->state = P4_SLOT_DEAD;
         s->key = NULL;
         s->pixels = NULL;
+        if (s->lastLevel != 0) {
+            func_004cde90(P4_G2H(s->lastLevel));
+            s->lastLevel = 0;
+        }
     }
     p4pc_heap_free(P4_G2H(r->palette));
     r->palette = 0;
