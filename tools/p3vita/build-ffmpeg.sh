@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the pinned FFmpeg for the Vita into a private prefix (lib/libavcodec.a, libswscale.a, libavutil.a and their headers) and prints the
-# prefix. VitaSDK's own ffmpeg package is left alone: it lacks the mpeg2video and adpcm_adx decoders the movie player needs.
+# prefix. VitaSDK's own ffmpeg package is left alone: it lacks the mpeg2video decoder the movie player needs.
 #
-# Only what src/movie/ calls is enabled:
+# Only what src/movie/ calls is enabled, and one decoder that it no longer calls:
 #   mpeg2video decoder + mpegvideo parser  mpeg2_dec.c (the SFD video, MPEG-1 and MPEG-2)
-#   adpcm_adx decoder                      adx_dec.c (the SFD audio)
+#   adpcm_adx decoder                      unused: adx_dec.c decodes the SFD audio itself
 #   swscale                                mpeg2_dec.c's CPU YUV -> RGBA conversion, which 32-bit ARM uses (no integer YUV shader there)
 # No libavformat: the port demuxes the SFD itself (sfd_demux.c). The version is the Linux build's (8.0.1), so the decoders and the converter are
 # the same code on both. pthreads are on because the decoder runs on its own thread and frees its pictures' buffer pool from another. The build
@@ -16,8 +16,8 @@
 # NEON IDCT gave in Vita3K were Vita3K's: it does not implement VSUBHN, which the patch replaces.
 #
 # 4-byte enums (-fno-short-enums), unlike the SDK's GCC default: FFmpeg stores enums in int fields and passes their addresses as enum pointers
-# (libswscale's handle_jpeg(&sws->src_format)), which short enums turn into wrong-width writes. The two port files that read FFmpeg's structs,
-# mpeg2_dec.c and adx_dec.c, are compiled with the same flag (cmake/vita-port.cmake); only ints cross from them into the platform layer.
+# (libswscale's handle_jpeg(&sws->src_format)), which short enums turn into wrong-width writes. The port file that reads FFmpeg's structs,
+# mpeg2_dec.c, is compiled with the same flag (cmake/vita-port.cmake); only ints cross from it into the platform layer.
 #
 # Environment: P3VITA_CACHE (default ~/.cache/p3vita; the source, build log and prefix live in its ffmpeg/).
 set -euo pipefail

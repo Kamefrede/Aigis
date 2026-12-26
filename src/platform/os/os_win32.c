@@ -921,7 +921,8 @@ int p4_os_file_identity(FILE *stream, P4OSFileIdentity *out) {
 /* The exe image owns the PS2 RAM range: the link places a zero-filled `.ps2ram` section exactly
  * at 0x00100000..0x02000000 (win32_ps2ram.S, CMakeLists.txt), because Windows' own start-up
  * (heaps, stacks, locale tables) has already taken parts of that range by the time main runs,
- * so a runtime VirtualAlloc there fails. What is left to do is to make the pages executable. */
+ * so a runtime VirtualAlloc there fails. What is left to do is to make the pages plain read/write data:
+ * guest RAM holds no code this program runs. */
 static int owned_by_image(uint32_t addr, size_t size) {
     uintptr_t at = addr, end = (uintptr_t)addr + size;
     HMODULE exe = GetModuleHandleW(NULL);
@@ -937,13 +938,13 @@ static int owned_by_image(uint32_t addr, size_t size) {
 int p4_os_map_fixed(uint32_t addr, size_t size, const char **why) {
     if (owned_by_image(addr, size)) {
         DWORD old;
-        if (!VirtualProtect((void *)(uintptr_t)addr, size, PAGE_EXECUTE_READWRITE, &old)) {
+        if (!VirtualProtect((void *)(uintptr_t)addr, size, PAGE_READWRITE, &old)) {
             *why = "VirtualProtect on the image's .ps2ram section failed";
             return -1;
         }
         return 0;
     }
-    if (VirtualAlloc((void *)(uintptr_t)addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) !=
+    if (VirtualAlloc((void *)(uintptr_t)addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) !=
         (void *)(uintptr_t)addr) {
         *why = "VirtualAlloc at the fixed address failed (range in use, and not provided by the exe's "
                ".ps2ram section)";

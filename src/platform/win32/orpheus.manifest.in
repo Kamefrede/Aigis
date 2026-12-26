@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- SPDX-License-Identifier: MIT. Orpheus runs as the user who starts it. cmake/p3/900-link.cmake fills the @...@ fields in. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Raikaru.Orpheus.@ORPHEUS_NAME@" version="@ORPHEUS_VERSION_DOTTED@"/>
+  <description>@ORPHEUS_DESCRIPTION@</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>

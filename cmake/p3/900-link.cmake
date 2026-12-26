@@ -276,4 +276,33 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
   set_target_properties(p3pc_modlauncher PROPERTIES OUTPUT_NAME pcsx2-orpheus)
   target_compile_options(p3pc_modlauncher PRIVATE -Wall -Wextra)
   add_dependencies(p3pc p3pc_modlauncher)
+
+  # Both programs say what they are: version information (publisher, product, release and project address: Explorer's Details tab, and what
+  # Windows and virus scanners read) and a manifest that runs them as the user who started them (no elevation, no guessing from the file name,
+  # no UAC file redirection, as in the 64-bit build). A program without either looks like nobody's.
+  execute_process(COMMAND "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/build_id.py" --source "${CMAKE_SOURCE_DIR}" --print-version
+    OUTPUT_VARIABLE ORPHEUS_VERSION_TEXT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(ORPHEUS_VERSION_TEXT MATCHES "^v([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    set(ORPHEUS_VERSION_NUMBERS "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0")
+    set(ORPHEUS_VERSION_DOTTED "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}.0")
+  else()
+    set(ORPHEUS_VERSION_TEXT "development build")
+    set(ORPHEUS_VERSION_NUMBERS "0,0,0,0")
+    set(ORPHEUS_VERSION_DOTTED "0.0.0.0")
+  endif()
+  function(orpheus_version_resource target ORPHEUS_NAME ORPHEUS_DESCRIPTION)
+    set(dir "${CMAKE_BINARY_DIR}/res")
+    configure_file("${CMAKE_SOURCE_DIR}/src/platform/win32/orpheus.rc.in" "${dir}/${ORPHEUS_NAME}.rc" @ONLY)
+    configure_file("${CMAKE_SOURCE_DIR}/src/platform/win32/orpheus.manifest.in" "${dir}/${ORPHEUS_NAME}.manifest" @ONLY)
+    add_custom_command(OUTPUT "${dir}/${ORPHEUS_NAME}.res.o"
+      COMMAND "${CMAKE_RC_COMPILER}" -O coff -i "${ORPHEUS_NAME}.rc" -o "${ORPHEUS_NAME}.res.o"
+      DEPENDS "${dir}/${ORPHEUS_NAME}.rc" "${dir}/${ORPHEUS_NAME}.manifest"
+      WORKING_DIRECTORY "${dir}" VERBATIM)
+    target_sources(${target} PRIVATE "${dir}/${ORPHEUS_NAME}.res.o")
+  endfunction()
+  if(NOT CMAKE_RC_COMPILER)
+    enable_language(RC)
+  endif()
+  orpheus_version_resource(p3pc p3pc "Orpheus")
+  orpheus_version_resource(p3pc_modlauncher pcsx2-orpheus "Orpheus launcher for mod managers")
 endif()

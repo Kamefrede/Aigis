@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT
+// Version information and the manifest of Orpheus's Windows programs. cmake/p3/900-link.cmake fills the @...@ fields in.
+1 VERSIONINFO
+FILEVERSION @ORPHEUS_VERSION_NUMBERS@
+PRODUCTVERSION @ORPHEUS_VERSION_NUMBERS@
+FILEFLAGSMASK 0x3fL
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Raikaru"
+      VALUE "ProductName", "Orpheus"
+      VALUE "FileDescription", "@ORPHEUS_DESCRIPTION@"
+      VALUE "FileVersion", "@ORPHEUS_VERSION_TEXT@"
+      VALUE "ProductVersion", "@ORPHEUS_VERSION_TEXT@"
+      VALUE "InternalName", "@ORPHEUS_NAME@"
+      VALUE "OriginalFilename", "@ORPHEUS_NAME@.exe"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Raikaru and others; see NOTICE"
+      VALUE "Comments", "Unofficial open-source port. https://github.com/Raikaru/Orpheus"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+1 24 "@ORPHEUS_NAME@.manifest"

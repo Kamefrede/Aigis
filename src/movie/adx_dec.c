@@ -1,23 +1,27 @@
-/* adx_dec: ADX audio on libavcodec's adpcm_adx decoder. See adx_dec.h. */
+/* adx_dec: ADX audio decoded with the arithmetic of the retail decoder. See adx_dec.h.
+ *
+ * Not libavcodec's adpcm_adx, which differs from the PS2 decoder in two places:
+ *   - it rounds the two predictor coefficients to the nearest integer, in whatever rounding mode the opening thread is in, where the retail ADX_GetCoefficient
+ *     truncates them. At 48 kHz and a 500 Hz cutoff the second one is -3342.58: retail uses -3342, libavcodec in round-to-nearest (always, on 32-bit x86 Linux)
+ *     -3343. Every sample is predicted from the two before it, so the whole track comes out more than a percent away;
+ *   - it multiplies by the scale word as stored, where the retail decoders use its low 13 bits plus one. */
 #include "adx_dec.h"
 
-#include <libavcodec/avcodec.h>
-#include <libavutil/channel_layout.h>
-#include <libavutil/samplefmt.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include "p4pc/profile_trace.h"
-#include "p4pc/hostmath.h" /* after the FFmpeg headers: it redefines the libm names as macros */
 
-#define MAX_CH 8
+#define MAX_CH 2
 #define HDR_MIN 16
 #define BLOCK 18
+#define BLOCK_SAMPLES 32
+#define BATCH 16 /* frames decoded between two locks of the queue */
 
 struct P4Adx {
-    AVCodecContext *ctx;
-    AVPacket *pkt;
-    AVFrame *frame;
+    int c1, c2;             /* predictor coefficients, Q12 */
+    int y1[MAX_CH], y2[MAX_CH]; /* the last two samples of each channel, newest first */
     uint8_t *in;            /* bytes not yet consumed */
     int in_len, in_cap;
     int header_done;
@@ -40,9 +44,6 @@ void p4adx_set_limit(P4Adx *a, int frames) { a->limit = frames; }
 
 void p4adx_close(P4Adx *a) {
     if (!a) return;
-    avcodec_free_context(&a->ctx);
-    av_packet_free(&a->pkt);
-    av_frame_free(&a->frame);
     free(a->in);
     free(a->pcm);
     pthread_mutex_destroy(&a->lock);
@@ -67,70 +68,91 @@ int64_t p4adx_total(P4Adx *a) {
 static int be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
 static int be32(const uint8_t *p) { return (int)(((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]); }
 
-static int open_decoder(P4Adx *a, const uint8_t *hdr, int hdr_size) {
-    const AVCodec *c = avcodec_find_decoder(AV_CODEC_ID_ADPCM_ADX);
-    if (!c) return -1;
-    a->ctx = avcodec_alloc_context3(c);
-    a->pkt = av_packet_alloc();
-    a->frame = av_frame_alloc();
-    if (!a->ctx || !a->pkt || !a->frame) return -1;
-    a->ctx->sample_rate = a->rate;
-    av_channel_layout_default(&a->ctx->ch_layout, a->channels);
-    a->ctx->block_align = BLOCK * a->channels;
-    /* The decoder takes the coefficients and layout from the file header as extradata. */
-    a->ctx->extradata = av_mallocz(hdr_size + AV_INPUT_BUFFER_PADDING_SIZE);
-    if (!a->ctx->extradata) return -1;
-    memcpy(a->ctx->extradata, hdr, hdr_size);
-    a->ctx->extradata_size = hdr_size;
-    /* The decoder works out its predictor coefficients at open, from the header's cutoff, with libm functions in double (libavcodec/adx.c), and the game
-     * thread runs the EE's round toward zero. Opened in that mode the Windows builds decoded a movie's audio a percent away from the Linux build's (the
-     * audio of a route differed for exactly the length of the movie); opened in round-to-nearest the decoded PCM is bit-identical on Linux i386, win32 and
-     * win64 (the decoding itself is integer). docs/p3/bug-classes.md class 21. */
-    {
-        const unsigned csr = p4pc_fpu_host_enter();
-        const int rc = avcodec_open2(a->ctx, c, NULL);
+/* x as the EE keeps a single: cut toward zero (add, subtract, multiply, float conversions) or to the nearest (div.s, sqrt.s). On the bits of the double, so that
+ * neither depends on the calling thread's rounding mode (the game thread runs in round toward zero) nor on the host's libm conversions. */
+static double single_bits(double x, uint64_t round) {
+    uint64_t u;
+    memcpy(&u, &x, sizeof u);
+    u = (u + round) & ~(uint64_t)0x1fffffff;
+    memcpy(&x, &u, sizeof x);
+    return x;
+}
+static double cut(double x) { return single_bits(x, 0); }
+static double nearest(double x) { return single_bits(x, (uint64_t)1 << 28); }
 
-        p4pc_fpu_host_leave(csr);
-        return rc;
+/* Retail ADX_GetCoefficient (src/cri): with a = sqrt(2) - cos(2 pi cutoff / rate) and k = sqrt(2) - 1, b = (a - sqrt((a + k)(a - k))) / k,
+ * c1 = 2b and c2 = -b^2 in Q12, both truncated toward zero, in single precision. */
+static void coefficients(int cutoff, int rate, int *c1, int *c2) {
+    const double root2 = nearest(1.4142135623730951);
+    const double angle = nearest(cut(cutoff * 0x1.921fb4p+2) / cut(rate));
+    const double a = cut(root2 - nearest(cos(angle)));
+    const double k = cut(root2 - 1.0);
+    const double b = nearest(cut(a - nearest(sqrt(cut(cut(a + k) * cut(a - k))))) / k);
+    *c1 = (int16_t)(int)cut(cut(b + b) * 4096.0);
+    *c2 = (int16_t)(int)cut(cut(-b * b) * 4096.0);
+}
+
+static int clip16(int v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+
+/* One frame of one channel (a scale word, 32 signed nibbles, high one first) into every `stride`-th sample of out. */
+static void decode_block(P4Adx *a, int c, const uint8_t *in, int16_t *out, int stride) {
+    const int scale = (be16(in) & 0x1fff) + 1, c1 = a->c1, c2 = a->c2;
+    int y1 = a->y1[c], y2 = a->y2[c];
+    for (const uint8_t *p = in + 2; p < in + BLOCK; p++, out += 2 * stride) {
+        const int high = ((*p >> 4) ^ 8) - 8, low = ((*p & 15) ^ 8) - 8;
+        y2 = clip16(high * scale + ((c1 * y1 + c2 * y2) >> 12));
+        out[0] = (int16_t)y2;
+        y1 = clip16(low * scale + ((c1 * y2 + c2 * y1) >> 12));
+        out[stride] = (int16_t)y1;
     }
+    a->y1[c] = y1;
+    a->y2[c] = y2;
 }
 
-static int store_locked(P4Adx *a, const AVFrame *f, int n, int ch);
-static int store(P4Adx *a, const AVFrame *f) {
-    const int n = f->nb_samples, ch = a->channels;
-    pthread_mutex_lock(&a->lock);
-    int rc = store_locked(a, f, n, ch);
-    pthread_mutex_unlock(&a->lock);
-    return rc;
-}
-
-static int store_locked(P4Adx *a, const AVFrame *f, int n, int ch) {
-    if (a->pcm_frames + n > a->pcm_cap) {
-        int ncap = (a->pcm_frames + n) * 2 + 4096;
+static int queue_locked(P4Adx *a, const int16_t *pcm, int samples) {
+    const int ch = a->channels;
+    if (a->pcm_frames + samples > a->pcm_cap) {
+        int ncap = (a->pcm_frames + samples) * 2 + 4096;
         int16_t *np = realloc(a->pcm, (size_t)ncap * ch * sizeof *np);
         if (!np) return -1;
         a->pcm = np;
         a->pcm_cap = ncap;
     }
-    int16_t *o = a->pcm + (size_t)a->pcm_frames * ch;
-    if (f->format == AV_SAMPLE_FMT_S16P) {
-        for (int c = 0; c < ch; c++) {
-            const int16_t *plane = (const int16_t *)f->data[c];
-            for (int i = 0; i < n; i++) o[i * ch + c] = plane[i];
-        }
-    } else if (f->format == AV_SAMPLE_FMT_S16) {
-        memcpy(o, f->data[0], (size_t)n * ch * sizeof *o);
-    } else {
-        memset(o, 0, (size_t)n * ch * sizeof *o);
-    }
-    a->pcm_frames += n;
-    a->total += n;
+    memcpy(a->pcm + (size_t)a->pcm_frames * ch, pcm, (size_t)samples * ch * sizeof *pcm);
+    a->pcm_frames += samples;
+    a->total += samples;
     if (a->limit > 0 && a->pcm_frames > a->limit * 2) {
         /* Nobody is pulling: forget the oldest half so the queue stays bounded. */
         int drop = a->pcm_frames - a->limit;
         memmove(a->pcm, a->pcm + (size_t)drop * ch, (size_t)(a->pcm_frames - drop) * ch * sizeof *a->pcm);
         a->pcm_frames -= drop;
     }
+    return 0;
+}
+
+/* Decodes n whole frames (one block per channel each) into the queue. Not under the lock: the audio device thread waits for it. */
+static int store(P4Adx *a, const uint8_t *in, int n) {
+    int16_t pcm[BATCH * BLOCK_SAMPLES * MAX_CH];
+    const int ch = a->channels;
+    int rc = 0;
+    while (n > 0) {
+        const int batch = n < BATCH ? n : BATCH;
+        int16_t *o = pcm;
+        for (int i = 0; i < batch; i++, o += BLOCK_SAMPLES * ch)
+            for (int c = 0; c < ch; c++, in += BLOCK)
+                decode_block(a, c, in, o + c, ch);
+        pthread_mutex_lock(&a->lock);
+        if (queue_locked(a, pcm, batch * BLOCK_SAMPLES) < 0) rc = -1;
+        pthread_mutex_unlock(&a->lock);
+        n -= batch;
+    }
+    return rc;
+}
+
+/* A frame whose scale word has bit 15 set (80 01) ends the stream; it is not audio. */
+static int is_end(const P4Adx *a, const uint8_t *frame) {
+    for (int c = 0; c < a->channels; c++)
+        if (frame[c * BLOCK] & 0x80) return 1;
     return 0;
 }
 
@@ -169,35 +191,25 @@ int p4adx_feed(P4Adx *a, const uint8_t *data, int size) {
             p4pc_prof_span_end(trace_start, "audio.adx.feed", size, 0, (uintptr_t)a, NULL);
             return 0;
         }
-        if (open_decoder(a, a->in, a->hdr_size) < 0) {
+        /* the header ends with the copyright string, after the cutoff at +16 */
+        if (a->hdr_size < 24 || memcmp(a->in + a->hdr_size - 6, "(c)CRI", 6) != 0) {
             p4pc_prof_span_end(trace_start, "audio.adx.feed", size, -1, (uintptr_t)a, NULL);
             return -1;
         }
+        coefficients(be16(a->in + 16), a->rate, &a->c1, &a->c2);
         a->header_done = 1;
         pos = a->hdr_size;
     }
     const int frame_bytes = BLOCK * a->channels;
     int ret = 0;
-    /* Whole frames only; an ADX end marker frame (first bytes 80 01) is not audio. */
+    /* Whole frames only, up to the end frame. */
     while (a->in_len - pos >= frame_bytes) {
-        int n = (a->in_len - pos) / frame_bytes;
-        if (n > 1500) n = 1500;
+        const int n = (a->in_len - pos) / frame_bytes;
         int take = 0;
-        while (take < n && !(a->in[pos + take * frame_bytes] == 0x80 && a->in[pos + take * frame_bytes + 1] == 0x01)) take++;
-        if (take == 0) { pos = a->in_len; break; }   /* end marker */
-        if (av_new_packet(a->pkt, take * frame_bytes) < 0) {
-            p4pc_prof_span_end(trace_start, "audio.adx.feed", size, -1, (uintptr_t)a, NULL);
-            return -1;
-        }
-        memcpy(a->pkt->data, a->in + pos, (size_t)take * frame_bytes);
-        int r = avcodec_send_packet(a->ctx, a->pkt);
-        av_packet_unref(a->pkt);
+        while (take < n && !is_end(a, a->in + pos + take * frame_bytes)) take++;
+        if (take == 0) { pos = a->in_len; break; }
+        if (store(a, a->in + pos, take) < 0) ret = -1;
         pos += take * frame_bytes;
-        if (r < 0) { ret = -1; continue; }
-        while (avcodec_receive_frame(a->ctx, a->frame) >= 0) {
-            if (store(a, a->frame) < 0) ret = -1;
-            av_frame_unref(a->frame);
-        }
     }
     if (pos > 0) {
         memmove(a->in, a->in + pos, a->in_len - pos);

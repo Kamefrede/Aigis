@@ -122,7 +122,8 @@ rewriter. The translator (`tools/p3/mips2c_ee.py`) makes C from the original's i
 - Shows as: sound or a curve that differs in the last bit between two systems.
 - Cause: `pow`, `cos` and others differ between libraries. The game thread's rounding mode makes some of them much worse.
 - Fix: use the original's functions for the game and `p4snd_detmath.c` for sound. Put `p4pc_fpu_host_enter` and `p4pc_fpu_host_leave` around a
-  library that expects the normal mode.
+  library that expects the normal mode. Where the original's arithmetic is known, write it out: the films' sound was the same everywhere and still wrong, because the
+  library rounded a coefficient that the original cuts (`src/movie/adx_dec.c`).
 - Check: `config/host_symbols_allow.txt`, in the build, for game code.
 
 ### 22, 25 and 26. Heap memory that nobody has written
@@ -132,6 +133,13 @@ rewriter. The translator (`tools/p3/mips2c_ee.py`) makes C from the original's i
   bytes they leave differ between a 32-bit and a 64-bit build.
 - Fix: the heap is filled with 0, as the locals are (class 8). `P4PC_HEAP_ZERO=0` turns this off, for a comparison only.
 - Look for it with: `P4PC_HEAP_CHECK=2`, which fills new blocks with 0xCD. Mode 1 finds only writes outside a block and writes after its release.
+
+### 36. A write into memory that the game has already freed
+
+- Shows as: nothing on most runs. If the block has a new owner, that object breaks.
+- Cause: the original frees an object while a task still points at it, or destroys a frame before the atomic that hangs on it.
+- Fix: take the object off its user before the release, or change the order (the `fades1` and `order1` rows).
+- Look for it with: `P4PC_HEAP_CHECK=1`. Tests: `tools/p3/tests/freed_memory/`.
 
 ### 23 and 24. An access outside an array
 

@@ -26,6 +26,7 @@
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
 #include "p4gl_gsblend.h"
+#include "p4gl_packsample.h"
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
 #include "p4gl_readback.h"
@@ -221,6 +222,9 @@ static const char kImFragmentSource[] =
     "#if defined(P4_AA_LINE) || defined(P4_RECT_CELLS)\n"
     "uniform vec2 uViewport;\n"
     "#endif\n"
+    "#ifdef P4_RECT_CELLS\n"
+    P4GL_CELL_SAMPLE_GLSL
+    "#endif\n"
     "#ifdef P4_AA_LINE\n"
     "flat in vec4 vLine;\n"
     "flat in ivec4 vLine16;\n"
@@ -294,12 +298,14 @@ static const char kImFragmentSource[] =
     "        /* The half-pixel shift puts a nearest sample exactly on a texel boundary, where float error picks\n"
     "         * either side: a 1/64 texel bias picks the GS's (the later) texel. */\n"
     "#ifdef P4_RECT_CELLS\n"
-    "        /* Preserve the original virtual-centre interpolation phase for continuous frame/camera copies. */\n"
+    "        /* Frame and camera copies and texture pack images are read at the screen pixel (virtual-centre interpolation phase). */\n"
     "        vec4 uvWeights=weights;\n"
     "        if(uCellContinuousUV!=0) {\n"
     "            vec2 p=physical*uViewport/uCellPhysical;\n"
     "            if(!identity) p=(p-uViewport*0.5-uCanvas.zw*vec2(1.0,-1.0)*uViewport*0.5)/uCanvas.xy+uViewport*0.5;\n"
-    "            uvWeights=cellWeights(p-vec2(0.5));\n"
+    "            p-=vec2(0.5);\n"
+    "            if(uCellContinuousUV==2) p=clamp(p, p4CellSample(vCells.xy), p4CellSample(vCells.zw-vec2(1.0)));\n" /* p4gl_packsample.h */
+    "            uvWeights=cellWeights(p);\n"
     "        }\n"
     "        vec3 uvq=vUVQ0*uvWeights.x+vUVQ1*uvWeights.y+vUVQ2*uvWeights.z+vUVQ3*uvWeights.w;\n"
     "#else\n"
@@ -401,6 +407,9 @@ static const char kExactVertexSource[] =
     "#ifdef P4_X_TEX\n"
     "flat out vec3 vUVQ0, vUVQ1, vUVQ2, vUVQ3;\n"
     "#endif\n"
+    "#ifdef P4_X_CONT\n"
+    "flat out vec4 vCells;\n"
+    "#endif\n"
     "#if !defined(P4_X_CONSTC) || defined(P4_X_TEX)\n"
     "flat out vec4 vRect;\n"
     "flat out vec2 vSize;\n"
@@ -430,6 +439,9 @@ static const char kExactVertexSource[] =
     "    }\n"
     "    /* an edge far outside the target covers the same pixels as one just outside it, and keeps the arithmetic exact */\n"
     "    cells=clamp(cells,vec4(-4.0),vec4(uCellNative+vec2(4.0),uCellNative+vec2(4.0)).xyxy*vec4(1.0));\n"
+    "#ifdef P4_X_CONT\n"
+    "    vCells=cells;\n"
+    "#endif\n"
     "    vec2 corner=vec2(float(gl_VertexID&1), float(gl_VertexID>>1));\n"
     "    vec2 px=pixelEdge(mix(cells.xy, cells.zw, corner));\n"
     "#ifdef P4_X_OVER\n"
@@ -486,6 +498,11 @@ static const char kExactFragmentSource[] =
     "uniform sampler2D uTexture;\n"
     "uniform int uTextured;\n"
     "uniform int uBorder;\n"
+    "#ifdef P4_X_CONT\n"
+    "flat in vec4 vCells;\n"
+    "uniform int uCellContinuousUV;\n"
+    P4GL_CELL_SAMPLE_GLSL
+    "#endif\n"
     "#ifndef P4_X_NOALPHA\n"
     "uniform int uAlphaFunc;\n"
     "uniform float uAlphaRef;\n"
@@ -545,7 +562,9 @@ static const char kExactFragmentSource[] =
     "#ifdef P4_X_CONT\n"
     "        vec2 p=physical*uViewport/uCellPhysical;\n"
     "        if(!identity) p=(p-uViewport*0.5-uCanvas.zw*vec2(1.0,-1.0)*uViewport*0.5)/uCanvas.xy+uViewport*0.5;\n"
-    "        vec4 uvWeights=cellWeights(p-vec2(0.5));\n"
+    "        p-=vec2(0.5);\n"
+    "        if(uCellContinuousUV==2) p=clamp(p, p4CellSample(vCells.xy), p4CellSample(vCells.zw-vec2(1.0)));\n"
+    "        vec4 uvWeights=cellWeights(p);\n"
     "#else\n"
     "        vec4 uvWeights=weights;\n"
     "#endif\n"
@@ -1453,7 +1472,8 @@ static int im2d_prepare_texture(ImTextureState *out)
         const int camera = (raster->cType & 15u) == 5u;
         out->virtualWidth = frame || camera ? (GLfloat)raster->width : 0;
         out->virtualHeight = frame || camera ? (GLfloat)raster->height : 0;
-        out->continuous = frame || camera;
+        /* A texture pack image is read at every screen pixel too: once per PS2 pixel threw its detail away (p4gl_packsample.h) */
+        out->continuous = p4gl_uv_sampling(frame || camera, p4gl_texpack_on && p4gl_raster_replaced(raster));
         /* A frame read takes colour only (TEX0.TCC = 0) whatever the blend: the frame's alpha channel is what earlier draws left there, and with a blend that does not
          * read the source alpha it still becomes the written alpha. The battle camera-cut crossfade copies the shown frame into its texture with such a blend
          * (mdlEffectCaptureCrossfadeDisplay, ALPHA_1 0x2024) and then blends that texture by its alpha: the alpha of every HUD quad's empty texels came through as

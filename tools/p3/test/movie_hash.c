@@ -7,7 +7,7 @@
  * Each movie goes through the player's own code (src/movie/sfd_demux.c, mpeg2_dec.c, adx_dec.c) as src/movie/mwply.c drives it:
  * video stream 0xE0 into p4mpeg2_feed, stream 0xC0 into p4adx_feed, every picture received in display order, a flush at the end.
  * Hashed: the decoded 4:2:0 planes (libavcodec), the libswscale RGBA of each picture (p4mpeg2_to_rgba) and the 16-bit PCM of the
- * ADX track (libavcodec's adpcm_adx). The files are read from the host file system (the SFDs copied off the disc; a stand-in for the
+ * ADX track (adx_dec.c's own decoder). The files are read from the host file system (the SFDs copied off the disc; a stand-in for the
  * port VFS below), so the tool never needs the disc image or the game.
  *
  * Build (tools/p3/test/movie_hash.sh does it for each target): cc -O2 -Isrc/movie -Iinclude -Isrc/platform/files tools/p3/test/movie_hash.c

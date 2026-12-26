@@ -97,7 +97,11 @@ def main():
     parser.add_argument("--source", default=".")
     parser.add_argument("--out")
     parser.add_argument("--print-id", action="store_true")
+    parser.add_argument("--print-version", action="store_true")
     args = parser.parse_args()
+    if args.print_version:
+        print(version(args.source))
+        return 0
     commit, dirty = resolve(args.source)
     text = render(commit, dirty, version(args.source))
     if args.print_id:
