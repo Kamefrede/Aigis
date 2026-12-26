@@ -461,7 +461,11 @@ static void rngLoadFile(const char *path, unsigned flip)
 /* ---- the actions of a fight ---- */
 #define BTL_CAMERA_STATE 0xf0u
 #define BTL_ACTIONS_TAIL 0x14cu
+#define BTL_ORDER_FLAGS 0x248u   /* 2: roll the order again before an enemy's turn, 4: before one of the party */
 #define BTL_TURN 0x24cu
+#define BTL_ORDER_NEXT 0x254u
+#define ACTION_STANDBY 1
+#define ACTION_END_HOME 32
 #define ACTION_STATE 0x0cu
 #define ACTION_IDLE_WEAPON 0x24u   /* s32, counts down to an idle animation */
 #define ACTION_UNIT 0x30u
@@ -549,12 +553,30 @@ static uint32_t fightKey(void)
 {
     uint32_t actions[MAX_ACTIONS], key = mixWord(sRngKept, rd32(A_BTL) != 0 ? rd32(rd32(A_BTL) + BTL_TURN) + 1u : 0);
     const int n = listActions(actions);
+    uint32_t doing = 0;
     int i;
 
     for (i = 0; i < n; i++) {
-        key = mixWord(key, (uint32_t)rd16s(actions[i] + ACTION_STATE));
+        const int state = rd16s(actions[i] + ACTION_STATE);
+
+        if (state > ACTION_STANDBY && state < ACTION_END_HOME) {   /* how long the others walk home or die depends on frames */
+            doing += mixWord((uint32_t)rd16s(rd32(actions[i] + ACTION_UNIT) + 0xa4u), (uint32_t)state);
+        }
     }
-    return key;
+    return mixWord(key, doing);
+}
+
+/* The first order of the turns is rolled while the units load, a different number of them in each frame. The game's own flag rolls it again after the first turn. */
+static void rerollFirstOrder(void)
+{
+    const uint32_t battle = rd32(A_BTL), first = rd32(battle + BTL_ORDER_NEXT);
+
+    if (battle != 0 && first != 0 && rd32(battle + BTL_TURN) == 1) {
+        const uint16_t reroll = whoActs(first) == WHO_FOE ? 2u : 4u;
+        const uint16_t flags = (uint16_t)((rd16s(battle + BTL_ORDER_FLAGS) & ~6) | reroll);
+
+        memcpy(P4_G2H(battle + BTL_ORDER_FLAGS), &flags, 2);
+    }
 }
 
 static void keepRng(void)
@@ -576,6 +598,7 @@ static void keepRng(void)
     snap.prev = 1000;   /* no percent roll is near it */
     snap.have_rp = snap.have_eff = snap.have_prev = 1;
     rngStore(&snap);
+    rerollFirstOrder();
     for (i = 0; i < n; i++) {
         wr32(actions[i] + ACTION_IDLE_WEAPON, never);
         memcpy(P4_G2H(actions[i] + ACTION_IDLE_MOVE), &never, 2);
