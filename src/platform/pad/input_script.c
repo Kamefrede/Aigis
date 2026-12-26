@@ -98,6 +98,17 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define SEQ_DUNGEON 5
 #define DUNGEON_REQUEST_SIZE 8u    /* SeqDungeon: the floor and the marker he arrives at */
 #define EVENT_VIEWER "(ZikkiPlayMode)EventViewer"
+#define MOVIES 44                    /* gSfdMovieTable */
+/* HSfd (decomp/include/h_sfdply.h), the work of a task "H_SfdPlay" */
+#define MOVIE_FRAME 0x64u            /* frame.frameNumber: the player's own count */
+#define MOVIE_STATE 0x1e4u           /* s16, 0 idle, 2 waits for the fade, 3 to 5 plays */
+#define MOVIE_ID 0x1eau              /* s16 */
+#define MOVIE_TIMER 0x1eeu           /* s16 */
+#define MOVIE_OWN_TASK 0x1f4u        /* set in the task that an event or the title makes for one movie */
+#define MOVIE_REINIT 0x1fcu          /* the renderer comes back in the flip after the movie */
+#define MOVIE_FADE_OUT 0x204u
+#define MOVIE_FADE_IN 0x208u
+#define MOVIE_FLAGS 0x20cu
 
 #ifdef P4_GUEST64
 #define IS_TOP (P4_GUEST_SIZE - 4u)
@@ -138,7 +149,7 @@ static int rd8s(uint32_t a)
 /* ---- the script ---- */
 enum { C_FIELD = 1, C_CONTROL, C_NOCONTROL, C_MSG, C_NOMSG, C_CHOICE, C_NOCHOICE, C_CCURSOR, C_LOG, C_TASK, C_NOTASK, C_TOWNMAP, C_CURSOR, C_SLOT,
        C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_ENEMYBIG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
-       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME, C_ACTING, C_BTLCAM, C_CUT };
+       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME, C_ACTING, C_BTLCAM, C_CUT, C_MOVIEFRAME, C_MOVIEOVER };
 
 typedef struct {
     int kind;
@@ -150,7 +161,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -994,6 +1005,10 @@ static int parseCond1(const char *tok, Cond *c, int line)
         c->kind = C_MS; c->a = atoi(v);                           /* host time since the step began: `hold l1 until ms=2000` turns for the same time at any frame rate */
     } else if (IS("event") && v != NULL) {
         c->kind = C_EVENT; c->a = atoi(v);
+    } else if (IS("movie_frame") && v != NULL) {
+        c->kind = C_MOVIEFRAME; c->a = atoi(v);
+    } else if (IS("movie_over")) {
+        c->kind = C_MOVIEOVER;
     } else if (IS("event_over")) {
         c->kind = C_EVENTOVER;
     } else if (IS("event_frame") && v != NULL) {
@@ -1375,6 +1390,19 @@ static void parseScript(const char *text)
         } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0 || strcmp(tok[0], "floor") == 0) {
             st->kind = S_SCENE;
             parseScene(st, tok, nt, line);
+        } else if (strcmp(tok[0], "movie") == 0) {
+            char after;
+
+            st->kind = S_MOVIE;
+            if (nt < 2 || sscanf(tok[1], "%d%c", &st->n1, &after) != 1 || st->n1 < 0 || st->n1 >= MOVIES) {
+                die("line %d: movie wants a number from 0 to %d", line, MOVIES - 1);
+            }
+            for (i = 2; i < nt; i++) {
+                if (strncmp(tok[i], "timeout=", 8) != 0) {
+                    die("line %d: bad movie argument '%s'", line, tok[i]);
+                }
+                st->timeout = atoi(tok[i] + 8);
+            }
         } else if (strcmp(tok[0], "log") == 0) {
             st->kind = S_LOG;
             st->text[0] = '\0';
@@ -1683,6 +1711,30 @@ static uint32_t sequenceWork(void)
     const uint32_t task = findTask("admini");
 
     return task != 0 ? rd32(task + 0x3cu) : 0;
+}
+
+/* The work of the movie player that scripts use (H_SfdPlay_CreateTaskIdle): a loaded game always has it, idle between movies. */
+static uint32_t moviePlayer(void)
+{
+    int i;
+
+    for (i = 0; i < sNTasks; i++) {
+        if (strcmp(sTasks[i].name, "H_SfdPlay") == 0) {
+            const uint32_t w = rd32(sTasks[i].addr + 0x3cu);
+
+            if (w != 0 && rd32(w + MOVIE_OWN_TASK) == 0) {
+                return w;
+            }
+        }
+    }
+    return 0;
+}
+
+static int movieOver(void)
+{
+    const uint32_t w = moviePlayer();
+
+    return w != 0 && rd16s(w + MOVIE_STATE) == 0 && rd32(w + MOVIE_REINIT) == 0;
 }
 
 /* No scene runs and none is asked for: how an event leaves the game when no area follows it. */
@@ -2410,6 +2462,12 @@ static int condTrue1(const Cond *c, const State *s)
     case C_BALLOUT: return s->in_battle && (s->bact_states & (1u << 28)) != 0;
     case C_DATE: return (int)datGetDaysSinceApr5() == c->a;
     case C_TIME: return (int)datGetTime() == c->a;
+    case C_MOVIEFRAME: {
+        const uint32_t w = moviePlayer();
+
+        return w != 0 && rd16s(w + MOVIE_STATE) >= 3 && (int)rd32(w + MOVIE_FRAME) >= c->a;
+    }
+    case C_MOVIEOVER: return movieOver();
     case C_EVENTOVER: return s->control || sequenceIdle();
     case C_EVENTFRAME: {
         const uint32_t viewer = findTask(EVENT_VIEWER);
@@ -2758,6 +2816,15 @@ static void stepOk(const Step *st, const State *s, unsigned waited)
     }
 }
 
+static struct {
+    int id;                      /* the movie of the last `movie` step, -1 when it is over */
+    int first, last;             /* frame numbers, -1 before the first picture */
+    unsigned begun, start, end;  /* flips: asked for, first picture, last new picture */
+    int skipped, held;           /* frame numbers left out, flips without a new picture before the last one */
+    int wait;
+    char shot[200];              /* a `shot` was asked for in the flip before */
+} sMovie = { .id = -1 };
+
 static void doShot(const Step *st, const State *s)
 {
     const char *pat = getenv("P4PC_CAPTURE_PNG");
@@ -2775,6 +2842,9 @@ static void doShot(const Step *st, const State *s)
     dir = slash != NULL ? (size_t)(slash - pat) + 1 : 0;
     snprintf(path, sizeof path, "%.*sshot_%s.png", (int)dir, pat, st->text);
     p4gl_context_capture_next(path);
+    if (sMovie.id >= 0) {
+        snprintf(sMovie.shot, sizeof sMovie.shot, "%s", st->text);
+    }
     sShotPending = 1;
     sShotFlip = s->flip;
 }
@@ -2931,6 +3001,76 @@ static const char *sceneStep(Step *st, const State *s)
     return sceneWaits(r, state);
 }
 
+/* Follows the movie at each flip: the frame number that each picture shows, and at the end what was played. */
+static void followMovie(unsigned flip)
+{
+    const uint32_t w = sMovie.id >= 0 ? moviePlayer() : 0;
+    int frame;
+
+    if (w == 0) {
+        return;
+    }
+    frame = (int)rd32(w + MOVIE_FRAME);
+    if (sMovie.shot[0] != '\0') {
+        fprintf(stderr, "[input_script] log: flip=%u picture %s shows movie frame %d\n", flip, sMovie.shot, frame);
+        sMovie.shot[0] = '\0';
+    }
+    if (frame >= 0 && sMovie.first < 0) {
+        sMovie.first = sMovie.last = frame;
+        sMovie.start = sMovie.end = flip;
+    } else if (frame > sMovie.last) {
+        sMovie.skipped += frame - sMovie.last - 1;
+        sMovie.held += sMovie.wait;
+        sMovie.wait = 0;
+        sMovie.last = frame;
+        sMovie.end = flip;
+    } else if (sMovie.first >= 0) {
+        sMovie.wait++;
+    }
+    if (movieOver()) {
+        fprintf(stderr, "[input_script] log: flip=%u movie %d over: frames %d to %d, first after %u flips, played %u flips, %d skipped, %d held, %u flips to the end\n",
+                flip, sMovie.id, sMovie.first, sMovie.last, sMovie.start - sMovie.begun, sMovie.end - sMovie.start, sMovie.skipped, sMovie.held, flip - sMovie.end);
+        sMovie.id = -1;
+    }
+}
+
+/* One flip of `movie`: NULL when its first picture is out, else what it waits for. What the script command CALL_MOVIE does (H_SfdPlayCmd_CALL_MOVIE), by writes alone. */
+static const char *movieStep(Step *st, const State *s)
+{
+    const uint32_t w = moviePlayer();
+
+    if (s->flip == st->t0) {
+        st->stable_count = 0;
+        st->n2 = 0;
+    }
+    if (st->n2 == 0) {
+        const uint32_t seq = sequenceWork();
+        const int quiet = movieOver() && seq != 0 && rd8s(seq + 9u) == -1 && (s->control || sequenceIdle());
+
+        st->stable_count = quiet ? st->stable_count + 1 : 0;
+        if (st->stable_count < 10) {
+            return "TIMEOUT: the game is not at rest: no idle movie player, or the hero has no control and a scene runs";
+        }
+        memset(&sMovie, 0, sizeof sMovie);
+        sMovie.id = st->n1;
+        sMovie.first = sMovie.last = -1;
+        sMovie.begun = s->flip;
+        wr16(w + MOVIE_ID, st->n1);
+        wr16(w + MOVIE_TIMER, 0);
+        wr32(w + MOVIE_FADE_OUT, 0);
+        wr32(w + MOVIE_FADE_IN, 0);
+        wr32(w + MOVIE_FLAGS, 0);
+        wr32(w + MOVIE_FRAME, 0xffffffffu);
+        wr16(w + MOVIE_STATE, 2);
+        st->n2 = 1;
+        return "";
+    }
+    if (movieOver()) {
+        return "TIMEOUT: the movie ended before its first picture (is there such a file?)";
+    }
+    return (int)rd32(w + MOVIE_FRAME) >= 0 ? NULL : "TIMEOUT: the movie has no picture yet: it waits for the fade, or for the disc";
+}
+
 /* a timeout (or a false assert) of a step with `else=LABEL` goes there instead of failing: an adaptive route (retry a fight, try the next facing) */
 #define TIMEOUT_ELSE(why) {                                                                                                  \
         if (st->elsepc >= 0) {                                                                                               \
@@ -2968,6 +3108,7 @@ static void run(const State *s)
     if (sRngKept != 0) {
         keepRng();
     }
+    followMovie(flip);
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = 0;
     } else if (sFoeHpKept != 0) {
@@ -3252,6 +3393,20 @@ static void run(const State *s)
             continue;
         case S_SCENE: {
             const char *waits = sceneStep(st, s);
+
+            if (waits == NULL) {
+                stepOk(st, s, flip - st->t0);
+                sMark = sSeq;
+                sPc++;
+                continue;
+            }
+            if (st->timeout > 0 && flip - st->t0 > (unsigned)st->timeout) {
+                TIMEOUT_ELSE(waits);
+            }
+            return;
+        }
+        case S_MOVIE: {
+            const char *waits = movieStep(st, s);
 
             if (waits == NULL) {
                 stepOk(st, s, flip - st->t0);

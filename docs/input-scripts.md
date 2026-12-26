@@ -58,6 +58,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
 | `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
 | `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
+| `movie N` | Plays movie N (0 to 43, `HSfdId` in `decomp/include/h_sfdply.h`) as the game's script command does, and ends when its first picture is out |
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
@@ -72,12 +73,16 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 game's own scripts do. When the game does not start the scene within `timeout`, the step fails and says what it waited for. They set no story flags and no party.
 A scene that reads those shows what the save has: after 3/3, for instance, a flag hides the days to the full moon in the date display.
 
-Both steps have run on the original and on the port. `tools/p3vita/sweep-scenes.py` uses them to take pictures of all scenes and areas,
+Both steps have run on the original and on the port. `tools/p3vita/sweep-scenes.py` uses them to take pictures of all scenes, areas and movies,
 and `tools/p3vita/sweep-rank-scenes.py` lists those pictures with the most suspicious pairs first.
 Without `at`, the hero stands at the room's origin. In Tartarus no floor is there: `at=0` is the entrance, and `at=1` can start a boss. A generated floor
 (`f021_000` and the like) stays black. Some events leave a screen effect on that only the story's next scene ends, on both sides: `E990_003` is one.
 `event` ends as the scene begins, while the screen can still be white. Wait for `event_frame=N` before a picture. Then `talk until event_over` plays it to
 the end, and the next `event` can follow. A scene stops at its own last frame, so a wait for a later one never ends. `lib/event_pictures.route` does all this.
+
+`movie` waits as `event` does. A movie takes the scene away, so enter an area or start an event after `movie_over`. A `shot` shows the frame after the one that
+`movie_frame` names: for frame 100, use `wait movie_frame=99 stable=1`. The log names the frame of each picture, and at the end the first and last frame,
+the length in flips, and the frames that were skipped or held.
 
 `flatten.py` adds a few words of its own:
 
@@ -94,6 +99,7 @@ the end, and the next `event` can follow. A scene stops at its own last frame, s
 | `control`, `nocontrol` | The player can walk, or can not. No message, map, menu or fight is open |
 | `acting=WHO:STATE` | A unit of the fight has reached this state of its action |
 | `btlcam=N`, `cut` | The battle camera is in state N, or has changed its state since the step began |
+| `movie_frame=N`, `movie_over` | The movie of the `movie` step has reached its frame N by the player's own count, or has ended |
 | `event_over`, `event_frame=N` | The event has ended (the player can walk, or no scene runs), or has reached its own frame N |
 | `prompt` | Cross would act: a door or a person is in reach |
 | `msg_open`, `msg_closed`, `msg_ready` | A message is open, is closed, or its page waits for a button |
