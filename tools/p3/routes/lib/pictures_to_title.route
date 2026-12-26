@@ -1,0 +1,11 @@
+# From control in a place to "press any button": System, Back to title, Yes. It reads the cursors, so it works in The Answer too, whose menu has fewer entries.
+include w5_camp_open.route
+include w5_camp_root_to.route N=6
+include w5_sys_to.route N=5
+wait choice_ready timeout=600
+sleep 10
+press up
+sleep 10
+press cross
+wait title=5 or title=8 timeout=6000
+spam start every=40 until title=8 timeout=4000

@@ -1,0 +1,15 @@
+# From the 1F Lounge on the evening of 5/8 to the full moon's Dark Hour on the Monorail Bridge, the event before the train, and its first carriage.
+include to_monorail.route
+hold up 6
+sleep 60
+include pictures_series.route NAME=bridge EVERY=12
+teleport hit 3401 nudge=up post=3
+wait msg_ready timeout=3000
+shot train
+sleep 2
+talk idle=60 until field=f031_002 timeout=6000
+wait msg_ready timeout=3000
+include pictures_series.route NAME=carriage-talk EVERY=8
+talk idle=60 until field=f031_002 control timeout=6000
+sleep 60
+include pictures_series.route NAME=carriage EVERY=12

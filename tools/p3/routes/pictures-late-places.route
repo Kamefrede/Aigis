@@ -1,0 +1,16 @@
+# Pictures of places late in the game, for the comparison with the original (tools/p3vita/pcsx2): The Answer's Desert of Doors and Abyss, the beach, Adamah and the monorail of the first
+# operation. The card: slot 1 the beach on 7/20, slot 2 the Tartarus Entrance on 1/31, slot 3 the 1F Lounge on the evening of 5/8, and one save of The Answer in the lounge.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_abyss.route
+include lib/pictures_to_title.route
+include lib/pictures_slot.route N=1
+include lib/pictures_beach.route
+include lib/pictures_to_title.route
+include lib/pictures_slot.route N=2
+include lib/pictures_adamah.route
+include lib/pictures_to_title.route
+include lib/pictures_slot.route N=3
+include lib/pictures_monorail.route
+sleep 9                                                  # the last picture is written
+exit 0

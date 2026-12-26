@@ -1,0 +1,6 @@
+# Pictures of the first full moon's operation alone, for the comparison with the original (tools/p3vita/pcsx2): the last part of pictures-late-places.route.
+# The card's first save is the 1F Lounge on the evening of 5/8. It takes about 10,000 flips, most of them before the first picture.
+include lib/load_slot1.route
+include lib/pictures_monorail.route
+sleep 9                                                  # the last picture is written
+exit 0

@@ -1,0 +1,6 @@
+# From control on the beach of 7/20, seen from afar: the waves and the light, 30 flips from one picture to the next.
+wait field=f033_001 control timeout=3000
+sleep 60
+include pictures_series.route NAME=beach-a EVERY=30
+sleep 28
+include pictures_series.route NAME=beach-b EVERY=30

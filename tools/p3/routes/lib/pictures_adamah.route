@@ -1,0 +1,28 @@
+# From control in the Tartarus Entrance of 1/31 to Adamah, the last block: its first floor by the warp pad, the stairs, and the next floor. The floors are random.
+wait field=f032_002 control timeout=600
+hold up 6
+sleep 30
+include w3_npc.route X=685 Z=938 D=70
+goto go
+label nonpc
+exit 3
+label go
+sleep 100
+wait task=y_StratumParts_proc timeout=300
+press down
+sleep 40
+press cross
+sleep 60
+talk idle=60 until control or battle timeout=6000
+hold up 6
+sleep 60
+include pictures_series.route NAME=adamah EVERY=12
+teleport hit 3400 nudge=down post=3
+sleep 40
+shot adamah-stairs
+sleep 2
+press cross
+sleep 40
+talk idle=60 until control timeout=3000
+sleep 60
+include pictures_series.route NAME=adamah-next EVERY=12

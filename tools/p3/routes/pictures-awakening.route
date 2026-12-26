@@ -1,0 +1,25 @@
+# Pictures of the first awakening, for the comparison with the original (tools/p3vita/pcsx2): from the 1F Lounge on the evening of 4/7 through 4/8 and 4/9 to the roof.
+# It takes about 25,000 flips, most of them before the first picture.
+include lib/load_slot1.route
+assert field=f007_002 control
+hold down 10                                               # the load leaves him mid-lounge: to the front desk (save-lounge-4-18.route's walk)
+hold right 3
+spam cross every=40 until choice_ready timeout=1500        # the sheet: Save / Go back to your room / Do nothing
+press down
+wait choice_cursor=1
+press cross                                                # Go back to your room
+talk idle=60 until field=f009_001 timeout=20000            # 4/8: the gate, class, the Bookworms street
+talk idle=60 until field=f007_002 timeout=6000
+talk idle=60 until choice_ready timeout=6000               # Ikutsuki's welcome
+spam up every=15 hold=1 until choice_cursor=3 timeout=200
+press cross
+talk idle=60 until control timeout=60000                   # the Command Room, the Dark Hour, 4/9, the Dark Hour again, "Wake up!!"
+assert field=f007_003 control
+hold up 6
+teleport hit 3402 nudge=up post=3                          # 2F -> 3F landing
+talk idle=60 until field=f007_004 control timeout=3000
+hold up 6
+teleport hit 3400 nudge=up post=3                          # the landing of the 4th floor
+include lib/pictures_awakening.route
+sleep 9                                                  # the last picture is written
+exit 0

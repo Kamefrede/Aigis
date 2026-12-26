@@ -1,0 +1,13 @@
+# From the stairs of the dorm's third floor, on the way to the roof in the Dark Hour of 4/9, to the first fight: the cut-in of the noise and the frightened face, the roof's door,
+# and the movie of the awakening. The movie runs by itself, so its pictures are counted from its start.
+wait task=H_CutInDraw timeout=3000
+include pictures_series.route NAME=noise EVERY=4
+talk idle=60 until task=IconEplDestroyDell timeout=6000
+sleep 4
+shot roof-door
+sleep 2
+talk idle=60 until notask=evtPMFileReader timeout=6000
+sleep 300
+include pictures_series.route NAME=awakening-a EVERY=200
+sleep 200
+include pictures_series.route NAME=awakening-b EVERY=200
