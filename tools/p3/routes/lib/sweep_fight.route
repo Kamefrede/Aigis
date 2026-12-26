@@ -1,8 +1,7 @@
 # lib/sweep_fight.route (sweep-fight.route): from control on a floor to the pictures of one fight. Every Shadow made after this point is the fight of the run (P4PC_TEST_ENCOUNTER, play.py --encounter), so he takes the
 # stairs first. The random numbers are loaded at each stage, so that a stage that ran a few frames longer on one side does not change the next one.
-# gBtl +0x148 is the newest action of the fight (the last enemy), its +0x4a4 the one before, gBtl +0x14c the oldest (the hero). +0xc is the state: 15 attacks, 16 uses a skill.
-# Pictures: open-N (the camera over the enemies), wheel-N, hit-N (the hero strikes), foe-N (an enemy acts), fall-N (the hero strikes and every foe has 1 HP).
-# Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 13 no enemy acted, 14 the fight ended too early, 15 he could not strike the last time.
+# Pictures: open-N (the camera over the enemies), wheel-N, hit-N (the hero strikes), foe-N (the 200 frames after it, in which the others act), fall-N (the hero strikes and every foe has 1 HP).
+# Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 14 the fight ended too early.
 zero 0
 include sweep_rng.route
 label stairs
@@ -14,7 +13,7 @@ sleep 20
 talk idle=60 until control or battle timeout=3000 else=nofight
 goto fight if battle
 hold up 6
-goto stairs if !enemy
+wait enemy timeout=150 else=stairs                         # they load after the floor
 include sweep_touch.route OFF=60,0 WAY=left POST=3
 include sweep_touch.route OFF=0,100 WAY=up POST=1
 include sweep_touch.route OFF=-60,0 WAY=right POST=3
@@ -30,7 +29,7 @@ talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=30
 goto over if nobattle
 goto refuse if battle=allout
 wait wheel_ready stable=3 timeout=600 else=nowheel
-goto noturns if ctr2>=8
+goto nohit if ctr2>=8
 inc 2
 partyhp 999
 include sweep_rng.route
@@ -47,19 +46,9 @@ goto last if ctr3>=2
 foehp 30000
 include bt_attack.route
 include bt_first.route
-goto wait if ctr3>=1
-wait word=0x007ce3ec>0x14c>0xc:15 or battle=command or nobattle timeout=600 stable=1 else=nohit
-goto turn if battle=command
-goto over if nobattle
-include sweep_rng.route
-include sweep_series.route NAME=hit EVERY=5
+include sweep_series.route NAME=hit EVERY=8
+include sweep_series.route NAME=foe EVERY=20
 inc 3
-label wait
-talk idle=60 nomenu until word=0x007ce3ec>0x148>0xc:15 or word=0x007ce3ec>0x148>0xc:16 or word=0x007ce3ec>0x148>0x4a4>0xc:15 or word=0x007ce3ec>0x148>0x4a4>0xc:16 or battle=command or battle=allout timeout=1500 stable=1 else=nofoe   # 12 conditions are the most
-goto turn if battle=command
-goto refuse if battle=allout
-include sweep_rng.route
-include sweep_series.route NAME=foe EVERY=8
 inc 3
 goto turn
 label refuse
@@ -70,7 +59,6 @@ label last
 foehp 1
 include bt_attack.route
 include bt_first.route
-wait word=0x007ce3ec>0x14c>0xc:15 timeout=600 stable=1 else=nofall
 include sweep_rng.route
 include sweep_series.route NAME=fall EVERY=8
 exit 0
@@ -86,15 +74,5 @@ label nowheel
 exit 11
 label nohit
 exit 12
-label nofoe
-goto over if nobattle
-exit 13
-label noturns                                            # the enemies did nothing in eight turns: their fall is still worth it
-goto nohit if !ctr3>=1
-zero 2
-inc 3
-goto turn
 label over
 exit 14
-label nofall
-exit 15

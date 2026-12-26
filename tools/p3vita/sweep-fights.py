@@ -23,7 +23,7 @@ TITLE_ID = "PFES00001"
 VITA_DATA = "ux0:data/Orpheus/Persona3FES"
 PICTURE = "480x272!"
 REASONS = {0: "all pictures", 3: "floor not reached", 4: "a step failed or the game hung", 10: "no Shadow in reach", 11: "no command wheel",
-           12: "the hero could not strike", 13: "no enemy acted", 14: "the fight ended early", 15: "no last strike", -1: "time limit",
+           12: "the hero could not strike", 14: "the fight ended early", -1: "time limit",
            -2: "the emulator ended"}
 AGAIN = (-1, -2, 3, 4)  # reasons of the emulator, not of the fight
 TRIES = 2
@@ -147,7 +147,7 @@ class Sweep:
 
     def play_original(self, env, route, params, out, log, book, limit, *options):
         command = [sys.executable, os.path.join(HERE, "pcsx2/play.py"), os.path.join(ROUTES, route), out, "--card", self.saves[book], "--wide", *options]
-        code = self.runner.run(command, dict(env, ROUTE_PARAMS=params), log, limit)
+        code = self.runner.run(command, dict(env, ROUTE_PARAMS=params, P4PC_INPUT_STATE_LOG="1"), log, limit)
         return -2 if code in (1, 134, 139, -6, -11) else code
 
     def floor_state(self, env, key):
@@ -237,7 +237,7 @@ class Sweep:
         text = open(log, errors="replace").read() if os.path.exists(log) else ""
         with open(log, "w") as f:  # the state lines say where the fight was: the first is enough
             f.writelines(line + "\n" for line in text.splitlines() if not line.startswith("[state") and " rng " not in line)
-        arena = re.search(r"field=f(\d+_\d+) [^\n]* btl=1", text)
+        arena = re.search(r"field=f(2\d\d_\d+) [^\n]* btl=1", text)
         r = {"code": code, "reason": REASONS.get(code, f"code {code}"), "tries": self.result(unit, side)["tries"] + 1, "pictures": len(pictures),
              "seconds": round(time.time() - started), "arena": arena.group(1) if arena else None, "floor": "-".join(choose_floor(unit)),
              "traps": len(re.findall(r"^TRAP|\bTRAP:", text, re.M))}

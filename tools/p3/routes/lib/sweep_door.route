@@ -1,8 +1,7 @@
 # lib/sweep_door.route X= Z= FACE= (sweep_floor_a.route): one try at a door of the Abyss. `goto ^in` when the hero came to a floor behind it.
 teleport $X 3 $Z nudge=$FACE post=2
 press cross
-sleep 20
-talk idle=60 until !field=f039_003 or control timeout=2500 else=^nofloor
-sleep 30
+wait nocontrol timeout=90 stable=1 else=shut
 talk idle=60 until control timeout=6000 else=^nofloor
 goto ^in if !field=f039_003
+label shut
