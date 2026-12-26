@@ -55,6 +55,8 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `teleport enemy [N] [maxgroup=G] [mingroup=G]` | Moves the party onto an enemy. Contact starts the fight |
 | `teleport hit ID` | Moves the party onto a hit box of the scene (a hexadecimal number). In Tartarus, 3400 is the stairs up |
 | `teleport ap` | Moves the party onto the Access Point of the floor |
+| `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
+| `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 
@@ -62,6 +64,9 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then faces that way.
 
 `press=BTN` is held for the same time. Some doors ask that he faces them. Others give a prompt for one flip only, so they need `post=0` or `press=cross`.
+
+`event` and `area` take `date=M/D` and `time=N` (0 to 8, see the condition `time`). They wait until the player can walk or no scene runs, then ask as the
+game's own scripts do. When the game does not start the scene within `timeout`, the step fails and says what it waited for. They set no story flags and no party.
 
 `flatten.py` adds a few words of its own:
 
@@ -76,6 +81,7 @@ holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then fa
 |---|---|
 | `field=f007_002`, `near=X,Z,R` | The hero is in this scene, or near this place |
 | `control`, `nocontrol` | The player can walk, or can not. No message, map, menu or fight is open |
+| `event_over`, `event_frame=N` | The event has ended (the player can walk, or no scene runs), or has reached its own frame N |
 | `prompt` | Cross would act: a door or a person is in reach |
 | `msg_open`, `msg_closed`, `msg_ready` | A message is open, is closed, or its page waits for a button |
 | `choice`, `nochoice`, `choice_ready`, `choice_cursor=N` | A choice is open, is not, takes input, or is on entry N |

@@ -86,6 +86,15 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_HEROPERSONA 0x00836ba8u     /* gGlobalWork.heroPersona (DatHeroPersona): equippedPersona s16 +0 (0..11), personas[12] of 0x34 bytes at +4 (DatPersonaWork: flags u16 +0, id u16 +2, level u8 +4) */
 #define A_PCS 0x00833948u            /* gPcs: DatPc[] of 0x364 bytes, the unit at +4 (party member id N: gPcs[N]) */
 #define A_OPROOT 0x007ce388u         /* sOpRoot (op_root.c, the title): mode +4, selected item +0x4520, stage +0x4528 */
+#define A_FLAGS 0x0083a21cu          /* the game's flags, one bit each */
+#define A_DAY 0x0083679cu            /* days since 4/5, s16; the time of day is the byte at +2 */
+#define FLAG_EVENING 2693            /* FLG_TIME_IS_EVENING */
+#define FLAG_CALENDAR_BUSY 5136      /* FLG_CLND_ACTION_RUNNING */
+#define A_SCENE_REQUEST 0x000fff40u  /* free on both sides: below the game, above the PS2's kernel, and before the words of tools/p3vita/pcsx2/play.py */
+#define SCENE_REQUEST_SIZE 0x1cu
+#define SEQ_FIELD 2                  /* AdminiSeqId (decomp/include/Main/admini.h) */
+#define SEQ_EVENT 3
+#define EVENT_VIEWER "(ZikkiPlayMode)EventViewer"
 
 #ifdef P4_GUEST64
 #define IS_TOP (P4_GUEST_SIZE - 4u)
@@ -126,7 +135,7 @@ static int rd8s(uint32_t a)
 /* ---- the script ---- */
 enum { C_FIELD = 1, C_CONTROL, C_NOCONTROL, C_MSG, C_NOMSG, C_CHOICE, C_NOCHOICE, C_CCURSOR, C_LOG, C_TASK, C_NOTASK, C_TOWNMAP, C_CURSOR, C_SLOT,
        C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_ENEMYBIG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
-       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS };
+       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME };
 
 typedef struct {
     int kind;
@@ -138,7 +147,16 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE };
+
+/* `event` and `area`: the scene to ask the game for */
+typedef struct {
+    int seq;               /* AdminiSeqId: SEQ_FIELD (an area) or SEQ_EVENT */
+    int major, minor, sub; /* the event, its variant and sub-variant; or the area's two numbers and the marker he arrives at */
+    int link;              /* event: the active social link */
+    int day, time;         /* -1: as they are */
+    int phase;
+} SceneRequest;
 
 #define MAX_CONDS 12
 typedef struct {
@@ -159,6 +177,7 @@ typedef struct {
     int begun;
     unsigned t0, stable_count, last_press;
     uint64_t ms0;          /* SDL_GetTicks() when the step began: the `ms=N` condition */
+    SceneRequest scene;
     int navsig, navready;   /* nav: the menu's signature at the last press, flips the UI has been ready */
 } Step;
 
@@ -812,6 +831,10 @@ static int parseCond1(const char *tok, Cond *c, int line)
         c->kind = C_MS; c->a = atoi(v);                           /* host time since the step began: `hold l1 until ms=2000` turns for the same time at any frame rate */
     } else if (IS("event") && v != NULL) {
         c->kind = C_EVENT; c->a = atoi(v);
+    } else if (IS("event_over")) {
+        c->kind = C_EVENTOVER;
+    } else if (IS("event_frame") && v != NULL) {
+        c->kind = C_EVENTFRAME; c->a = atoi(v);
     } else if (IS("near") && v != NULL) {
         const char *p = v;
 
@@ -866,6 +889,46 @@ static int tokenize(char *line, char **tok, int max)
         }
     }
     return n;
+}
+
+/* event [E]338_3 [sub=N] [link=L] [date=M/D] [time=N]
+ * area [f]007_002 [at=N] [date=M/D] [time=N] */
+static void parseScene(Step *st, char **tok, int nt, int line)
+{
+    SceneRequest *r = &st->scene;
+    const int event = tok[0][0] == 'e';
+    char after;
+    int i;
+
+    memset(r, 0, sizeof *r);
+    r->seq = event ? SEQ_EVENT : SEQ_FIELD;
+    r->sub = event ? 0 : 0xff;
+    r->link = 0xff;
+    r->day = r->time = -1;
+    if (nt < 2 || sscanf(tok[1] + (tok[1][0] == (event ? 'E' : 'f')), "%d_%d%c", &r->major, &r->minor, &after) != 2 || r->major <= 0 || r->minor < 0) {
+        die("line %d: %s", line, event ? "event wants a number such as E338_003" : "area wants a number such as f007_002");
+    }
+    for (i = 2; i < nt; i++) {
+        const char *v = strchr(tok[i], '=');
+        int month, day;
+
+        v = v != NULL ? v + 1 : "";
+        if (event && strncmp(tok[i], "sub=", 4) == 0) {
+            r->sub = atoi(v);
+        } else if (event && strncmp(tok[i], "link=", 5) == 0) {
+            r->link = atoi(v);
+        } else if (!event && strncmp(tok[i], "at=", 3) == 0) {
+            r->sub = atoi(v);
+        } else if (strncmp(tok[i], "date=", 5) == 0 && sscanf(v, "%d/%d", &month, &day) == 2 && is_calendar_day(month, day)) {
+            r->day = calendar_day_of(month, day);
+        } else if (strncmp(tok[i], "time=", 5) == 0 && v[0] >= '0' && v[0] <= '8' && v[1] == '\0') {
+            r->time = v[0] - '0';
+        } else if (strncmp(tok[i], "timeout=", 8) == 0) {
+            st->timeout = atoi(v);
+        } else {
+            die("line %d: bad %s argument '%s'", line, tok[0], tok[i]);
+        }
+    }
 }
 
 static void parseScript(const char *text)
@@ -1137,6 +1200,9 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
+        } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0) {
+            st->kind = S_SCENE;
+            parseScene(st, tok, nt, line);
         } else if (strcmp(tok[0], "log") == 0) {
             st->kind = S_LOG;
             st->text[0] = '\0';
@@ -1433,6 +1499,22 @@ static uint32_t findTask(const char *name)
         }
     }
     return 0;
+}
+
+/* The work of the task that changes the game's scene (AdminiWork), 0 before the game has one. */
+static uint32_t sequenceWork(void)
+{
+    const uint32_t task = findTask("admini");
+
+    return task != 0 ? rd32(task + 0x3cu) : 0;
+}
+
+/* No scene runs and none is asked for: how an event leaves the game when no area follows it. */
+static int sequenceIdle(void)
+{
+    const uint32_t w = sequenceWork();
+
+    return w != 0 && rd8s(w + 8u) == 0 && rd8s(w + 9u) == -1;
 }
 
 typedef struct {
@@ -2149,6 +2231,12 @@ static int condTrue1(const Cond *c, const State *s)
     case C_BALLOUT: return s->in_battle && (s->bact_states & (1u << 28)) != 0;
     case C_DATE: return (int)datGetDaysSinceApr5() == c->a;
     case C_TIME: return (int)datGetTime() == c->a;
+    case C_EVENTOVER: return s->control || sequenceIdle();
+    case C_EVENTFRAME: {
+        const uint32_t viewer = findTask(EVENT_VIEWER);
+
+        return viewer != 0 && (int)rd32(rd32(viewer + 0x3cu) + 0x18u) >= c->a;   /* EvtEventWork.frame */
+    }
     case C_NEAR: return hero_alive(s) && fabsf(sHero[0] - c->x) <= c->r && fabsf(sHero[2] - c->z) <= c->r;
     case C_EVENT: return s->event_type == c->a;
     default: return 0;
@@ -2495,6 +2583,106 @@ static void jumpTo(int pc)
     }
 }
 
+static void wr8(uint32_t a, int v) { *(volatile uint8_t *)P4_G2H(a) = (uint8_t)v; }
+static void wr16(uint32_t a, int v)
+{
+    const uint16_t h = (uint16_t)v;
+
+    memcpy(P4_G2H(a), &h, 2);
+}
+
+static void setCalendar(const SceneRequest *r)
+{
+    const uint32_t hud = findTask("H_DayPartsDraw");
+    const uint32_t evening = A_FLAGS + 4u * (FLAG_EVENING / 32), bit = 1u << (FLAG_EVENING % 32);
+
+    if (r->day >= 0) {
+        wr16(A_DAY, r->day);
+    }
+    if (r->time >= 0) {
+        wr8(A_DAY + 2u, r->time);
+        wr32(evening, r->time == 6 ? rd32(evening) | bit : rd32(evening) & ~bit);
+    }
+    if (hud != 0) {   /* CalendarDayPartsWork: month, day, time */
+        const uint32_t w = rd32(hud + 0x3cu);
+        int month, day;
+
+        calendar_month_day(datGetDaysSinceApr5(), &month, &day);
+        wr32(w + 0x18u, (uint32_t)month);
+        wr32(w + 0x1cu, (uint32_t)day);
+        wr32(w + 0x20u, datGetTime());
+    }
+}
+
+/* What the game's script commands CALL_EVENT, CALL_LINK_EVENT and CHANGE_FIELD do (k_dungeon.c), by writes alone, so that it also works on the
+ * original in PCSX2: adminiChangeSeq's words, with the request in memory of ours. The game copies the request when it takes it and would free the
+ * memory at the next change, so sceneStep takes the pointer back at once. */
+static void requestScene(const SceneRequest *r, uint32_t w)
+{
+    uint8_t *request = (uint8_t *)P4_G2H(A_SCENE_REQUEST);
+
+    memset(request, 0, SCENE_REQUEST_SIZE);
+    if (r->seq == SEQ_EVENT) {
+        const uint32_t event[3] = { (uint32_t)r->major, (uint32_t)r->minor, (uint32_t)r->sub };
+
+        memcpy(request + 0xc, event, sizeof event);
+        wr16(A_SLBLOCK, r->link);
+    } else {
+        const uint16_t area[3] = { (uint16_t)r->major, (uint16_t)r->minor, (uint16_t)r->sub };
+
+        memcpy(request, area, sizeof area);
+    }
+    wr32(w + 0x1cu, A_SCENE_REQUEST);
+    wr8(w + 0x20u, SCENE_REQUEST_SIZE);
+    wr8(w + 0x21u, 1);
+    wr8(w + 9u, r->seq);
+    wr32(w, (rd32(w) & ~0x1000cu) | 1u);
+}
+
+/* One flip of `event` or `area`: NULL when the scene has started, else what it waits for. */
+static const char *sceneStep(Step *st, const State *s)
+{
+    static uint32_t payload;
+    static int payload_size;
+    SceneRequest *r = &st->scene;
+    const uint32_t w = sequenceWork();
+    uint32_t root;
+    int state;
+
+    if (s->flip == st->t0) {
+        r->phase = 0;
+        st->stable_count = 0;
+    }
+    if (r->phase == 0) {
+        const int quiet = w != 0 && rd8s(w + 9u) == -1 && (rd32(w) & 1u) == 0 && datGetFlag(FLAG_CALENDAR_BUSY) == 0 && (s->control || sequenceIdle());
+
+        st->stable_count = quiet ? st->stable_count + 1 : 0;
+        if (st->stable_count < 10) {
+            return "TIMEOUT: the game is not at rest: the hero has no control and a scene runs";
+        }
+        payload = rd32(w + 0x1cu);
+        payload_size = rd8s(w + 0x20u);
+        setCalendar(r);
+        requestScene(r, w);
+        r->phase = 1;
+        return "";
+    }
+    if (r->phase == 1) {
+        if (rd8s(w + 8u) != r->seq || rd8s(w + 9u) != -1) {
+            return "TIMEOUT: the game did not take the request";
+        }
+        wr32(w + 0x1cu, payload);
+        wr8(w + 0x20u, payload_size);
+        r->phase = 2;
+    }
+    root = findTask("field root");
+    state = root != 0 ? (int)rd32(rd32(root + 0x3cu)) : -1;   /* FldRootWork.state */
+    if (r->seq == SEQ_EVENT) {
+        return state == 14 && findTask(EVENT_VIEWER) != 0 ? NULL : state == 0 ? "TIMEOUT: the event's files did not load: is there such an event?" : "TIMEOUT: the event's area did not load";
+    }
+    return state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor ? NULL : "TIMEOUT: the area did not load";
+}
+
 /* a timeout (or a false assert) of a step with `else=LABEL` goes there instead of failing: an adaptive route (retry a fight, try the next facing) */
 #define TIMEOUT_ELSE(why) {                                                                                                  \
         if (st->elsepc >= 0) {                                                                                               \
@@ -2784,6 +2972,20 @@ static void run(const State *s)
                 sPc++;
             }
             continue;
+        case S_SCENE: {
+            const char *waits = sceneStep(st, s);
+
+            if (waits == NULL) {
+                stepOk(st, s, flip - st->t0);
+                sMark = sSeq;
+                sPc++;
+                continue;
+            }
+            if (st->timeout > 0 && flip - st->t0 > (unsigned)st->timeout) {
+                TIMEOUT_ELSE(waits);
+            }
+            return;
+        }
         case S_LOG:
             fprintf(stderr, "[input_script] log: flip=%u %s\n", flip, st->text);
             sPc++;
