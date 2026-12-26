@@ -1456,7 +1456,8 @@ typedef struct {
 } State;
 
 #define MAX_TASKS 1024
-static struct { uint32_t addr; char name[64]; } sTasks[MAX_TASKS], sOldTasks[MAX_TASKS];   /* the task's name field is 0x40 bytes (next at +0x40): up to 63 characters */
+#define TASK_NAME_MAX 23   /* kwlnTaskInit cuts a longer name */
+static struct { uint32_t addr; char name[TASK_NAME_MAX + 1]; } sTasks[MAX_TASKS], sOldTasks[MAX_TASKS];
 static int sNTasks, sNOldTasks;
 
 #define MAX_ENEMIES 64
@@ -1481,8 +1482,8 @@ static void collectTasks(void)
                 break;
             }
             sTasks[sNTasks].addr = t;
-            memcpy(sTasks[sNTasks].name, P4_G2H(t), 63);
-            sTasks[sNTasks].name[63] = '\0';
+            memcpy(sTasks[sNTasks].name, P4_G2H(t), TASK_NAME_MAX);
+            sTasks[sNTasks].name[TASK_NAME_MAX] = '\0';
             sNTasks++;
             t = rd32(t + 0x40u);
         }
@@ -1494,7 +1495,7 @@ static uint32_t findTask(const char *name)
     int i;
 
     for (i = 0; i < sNTasks; i++) {
-        if (strcmp(sTasks[i].name, name) == 0) {
+        if (strncmp(sTasks[i].name, name, TASK_NAME_MAX) == 0) {
             return sTasks[i].addr;
         }
     }
@@ -2639,6 +2640,37 @@ static void requestScene(const SceneRequest *r, uint32_t w)
     wr32(w, (rd32(w) & ~0x1000cu) | 1u);
 }
 
+/* Why the scene does not run yet, by the state of the field root (FldRootWork.state, k_field.c; -1: there is no root). */
+static const char *sceneWaits(const SceneRequest *r, int state)
+{
+    static const char *const waits[] = {
+        "the event's file (is there such an event?)",
+        "the sounds and effects",
+        "the area's files",
+        "the area's script",
+        "the script that runs before the area loads",
+        "the area's models and tables",
+        "the script that runs when the area has loaded",
+        "the models of the party, or for an event also flag 5136 to clear or the hold on the fade",
+        "the area's script of the party",
+        "the area's script of the party",
+        "the Shadows, the supporter or the fade",
+        "the fade",
+        "nothing: an area is on screen",
+        "nothing: an area is on screen",
+        "the end of an event",
+        "the party after an event",
+        "the script after an event",
+        "the fade to the next scene",
+        "nothing: it has stopped",
+    };
+    static char why[200];
+    const char *what = state < 0 ? "the scene has no field root" : state < (int)(sizeof waits / sizeof waits[0]) ? waits[state] : "an unknown state";
+
+    snprintf(why, sizeof why, "TIMEOUT: the %s did not start: field root state %d, waits for: %s", r->seq == SEQ_EVENT ? "event" : "area", state, what);
+    return why;
+}
+
 /* One flip of `event` or `area`: NULL when the scene has started, else what it waits for. */
 static const char *sceneStep(Step *st, const State *s)
 {
@@ -2677,10 +2709,11 @@ static const char *sceneStep(Step *st, const State *s)
     }
     root = findTask("field root");
     state = root != 0 ? (int)rd32(rd32(root + 0x3cu)) : -1;   /* FldRootWork.state */
-    if (r->seq == SEQ_EVENT) {
-        return state == 14 && findTask(EVENT_VIEWER) != 0 ? NULL : state == 0 ? "TIMEOUT: the event's files did not load: is there such an event?" : "TIMEOUT: the event's area did not load";
+    if (r->seq == SEQ_EVENT ? state == 14 && findTask(EVENT_VIEWER) != 0
+                            : state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor) {
+        return NULL;
     }
-    return state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor ? NULL : "TIMEOUT: the area did not load";
+    return sceneWaits(r, state);
 }
 
 /* a timeout (or a false assert) of a step with `else=LABEL` goes there instead of failing: an adaptive route (retry a fight, try the next facing) */
