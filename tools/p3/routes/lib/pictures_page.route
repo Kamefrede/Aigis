@@ -1,0 +1,3 @@
+# Leaves one page of an event, as soon as the page takes the press.
+wait msg_ready timeout=3000
+press cross

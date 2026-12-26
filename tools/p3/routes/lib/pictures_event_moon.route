@@ -1,0 +1,65 @@
+# From the 1F Lounge on the evening of 5/8 to the station on the full moon's Dark Hour: the school gate, the circle that closes on the classroom, the clock that turns green,
+# the Command Room with its two cut-ins, and the station. The events count their flips from the page before, so each series starts at a page.
+wait field=f007_002 control timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f006_002 timeout=6000
+sleep 340
+include pictures_series.route NAME=gate
+talk idle=60 until field=f006_003 timeout=6000
+measure                                                  # the circle and the clock may use the frames before them
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_series.route NAME=circle EVERY=4
+wait field=f007_006 timeout=3000
+sleep 30
+include pictures_series.route NAME=clock-blue EVERY=6
+sleep 60
+include pictures_series.route NAME=clock-green EVERY=12
+include pictures_page.route
+include pictures_page.route
+wait msg_ready timeout=3000
+sleep 4
+include shot3.route NAME=command-room
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_series.route NAME=surprise EVERY=7
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_series.route NAME=glare EVERY=6
+talk idle=60 until field=f009_002 timeout=6000
+include pictures_page.route
+include pictures_page.route
+sleep 30
+include pictures_series.route NAME=station

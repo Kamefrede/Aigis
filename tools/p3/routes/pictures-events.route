@@ -1,0 +1,12 @@
+# Pictures of events, for the comparison with the original (tools/p3vita/pcsx2): the start of a Social Link, then the full moon's night with its fades, clock and cut-ins.
+# The card's first save is the 1F Lounge on the evening of 4/21, its second the lounge on the evening of 5/8.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=1
+include lib/pictures_event_link.route
+include lib/w4_system_title.route
+include lib/pictures_slot.route N=2
+include lib/pictures_event_moon.route
+exit 0
+label notitle
+exit 3

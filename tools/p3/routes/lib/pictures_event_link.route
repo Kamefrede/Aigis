@@ -1,0 +1,44 @@
+# From the 1F Lounge on the evening of 4/21 to the evening of 4/22 with control: the noodle shop and the start of the Magician's Social Link, whose card comes, turns and breaks into sparks.
+wait field=f007_002 control timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+talk idle=60 until field=f009_005 timeout=6000
+wait msg_ready timeout=3000
+sleep 4
+include pictures_series.route NAME=noodles
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+wait choice_ready timeout=3000
+press cross
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+include pictures_page.route
+sleep 20
+include pictures_series.route NAME=card-in EVERY=6
+sleep 10
+include pictures_series.route NAME=card-turn EVERY=6
+include pictures_page.route
+include pictures_series.route NAME=card-out EVERY=6
+wait msg_ready timeout=3000
+sleep 4
+shot link-text
+sleep 2
+talk idle=60 until control timeout=12000
+sleep 30

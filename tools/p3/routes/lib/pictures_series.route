@@ -1,0 +1,22 @@
+# Ten neighbouring pictures $NAME-0 to $NAME-9, $EVERY flips apart (at least 4).
+default EVERY 8
+shot $NAME-0
+sleep $EVERY
+shot $NAME-1
+sleep $EVERY
+shot $NAME-2
+sleep $EVERY
+shot $NAME-3
+sleep $EVERY
+shot $NAME-4
+sleep $EVERY
+shot $NAME-5
+sleep $EVERY
+shot $NAME-6
+sleep $EVERY
+shot $NAME-7
+sleep $EVERY
+shot $NAME-8
+sleep $EVERY
+shot $NAME-9
+sleep 2
