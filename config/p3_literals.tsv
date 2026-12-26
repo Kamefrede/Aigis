@@ -7,6 +7,9 @@
 # file	value	class	evidence
 src/render/p4gl_rt2d.c	0095edf0	p3	manual:Rt2d CTM stack, guest RwMatrix pointers (func_004aaa60 / func_004aae00 index it)
 src/render/p4gl_rt2d.c	0095ee70	p3	manual:Rt2d CTM stack top index (func_004aaa60 increments, func_004aad50 decrements)
+src/render/p4gl_rt2d.c	0095ee74	p3	manual:func_004aa410 stores twice the camera's viewWindow.x (the Rt2d canvas's extent; func_004aae60 reads it)
+src/render/p4gl_rt2d.c	0095ee78	p3	manual:func_004aa410 stores twice the camera's viewWindow.y
+src/render/p4gl_rt2d.c	0095ef84	p3	manual:func_004aa410 stores its RwCamera
 src/render/p4gl_rt2d.c	0095ef98	p3	manual:func_0046bd00 first path node of the fill (front chain of func_00470e10)
 src/render/p4gl_rt2d.c	0095ef9c	p3	manual:func_0046bd00 last path node before the closing one (back chain of func_00470e10)
 src/render/p4gl_rt2d.c	0095efc4	p3	manual:func_0046bd00 vertex count of the fill strip

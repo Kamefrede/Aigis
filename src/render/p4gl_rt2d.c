@@ -12,8 +12,13 @@
  * Rt2d coordinates have their origin at the BOTTOM left, y up: the game converts its screen
  * positions on the way in (uttmxDrawCutInFrame passes 448 - y). The strip goes through the top
  * of the Rt2d CTM stack; the game's window is the whole 640x448 canvas (every caller passes
- * func_004a9f20 0,0,640,448; the words it keeps at 0x0095ef70 are not that window), so
- * screen x = x and screen y = 448 - y.
+ * func_004a9f20 0,0,640,448; the words it keeps at 0x0095ef70 are not that window).
+ *
+ * Retail then takes the canvas into the camera's space (func_004aae60): it fills the extent that
+ * func_004aa410 stored at 0x0095ee74, in the middle of the camera's view window. That extent is
+ * the whole view window (twice RwCamera.viewWindow), so screen x = x and screen y = 448 - y,
+ * except where the 16:9 layout changes it (config/widescreen_sites.tsv, 004aa444 and 004aa460):
+ * the canvas is then scaled about the middle of the screen.
  *
  * Brush layout, set by func_004a5470 (decomp/src/rw/rwext.c), its corners named in Rt2d's
  * y-up space and interpolated over the bounds of the untransformed path:
@@ -38,6 +43,10 @@
 #define P4_RT2D_COUNT 0x0095efc4u /* vertices of the strip (even) */
 #define P4_RT2D_CTM_TOP 0x0095ee70u   /* Rt2d CTM stack: index of the top (func_004aaa60 pushes, func_004aad50 pops) */
 #define P4_RT2D_CTM_STACK 0x0095edf0u /* guest pointer to the RwMatrix of each level (func_004aae00 translates the top) */
+#define P4_RT2D_EXTENT_X 0x0095ee74u  /* the canvas's extent in the camera's view window (func_004aa410) */
+#define P4_RT2D_EXTENT_Y 0x0095ee78u
+#define P4_RT2D_CAMERA 0x0095ef84u    /* the RwCamera func_004aa410 took them from */
+#define P4_RWCAMERA_VIEW_WINDOW 0x68u /* half the view window: x, y */
 #define P4_RT2D_NODE 0x18u
 #define RT2D_CHUNK 64 /* strip vertices per Im2D draw */
 
@@ -48,8 +57,9 @@ typedef struct Rt2dBrush {
     float uv3[2], uv2[2], uv0[2], uv1[2];
 } Rt2dBrush;
 
-/* One strip vertex: the path node at `node`, coloured and textured by its place in the path's bounds, moved by the CTM and put on the canvas. */
-static void rt2d_vertex(P4Sky2Vertex *v, uint32_t node, const Rt2dBrush *b, const float bounds[4], const float ctm[6])
+/* One strip vertex: the path node at `node`, coloured and textured by its place in the path's bounds, moved by the CTM and put on the screen. */
+static void rt2d_vertex(P4Sky2Vertex *v, uint32_t node, const Rt2dBrush *b, const float bounds[4], const float ctm[6],
+                        const float scale[2])
 {
     const float x = P4_GF32(node + 4u);
     const float y = P4_GF32(node + 8u);
@@ -62,8 +72,8 @@ static void rt2d_vertex(P4Sky2Vertex *v, uint32_t node, const Rt2dBrush *b, cons
     int i;
 
     memset(v, 0, sizeof *v);
-    v->x = tx;
-    v->y = 448.0f - ty;
+    v->x = 320.0f + (tx - 320.0f) * scale[0];
+    v->y = 224.0f - (ty - 224.0f) * scale[1];
     v->z = 65535.0f - 100.0f; /* RwIm2DGetNearScreenZ() - 100, as H_Fade_Anim's fill quad uses */
     v->recipZ = 1.0f;
     for (i = 0; i < 4; i++) {
@@ -92,6 +102,8 @@ int p4gl_rt2d_fill_draw(void)
     const uint32_t count = P4_G32(P4_RT2D_COUNT);
     const uint32_t top = P4_G32(P4_RT2D_CTM_TOP);
     const float bounds[4] = {P4_GF32(P4_RT2D_X0), P4_GF32(P4_RT2D_Y0), P4_GF32(P4_RT2D_INV_W), P4_GF32(P4_RT2D_INV_H)};
+    const uint32_t camera = P4_G32(P4_RT2D_CAMERA);
+    float scale[2];
     float ctm[6] = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
     Rt2dBrush b;
     P4Sky2Vertex v[RT2D_CHUNK];
@@ -101,6 +113,11 @@ int p4gl_rt2d_fill_draw(void)
         || !(bounds[2] > 0.0f) || !(bounds[3] > 0.0f) || bounds[2] > 1e30f || bounds[3] > 1e30f) {
         return 0;
     }
+    if (camera == 0 || !(P4_GF32(camera + P4_RWCAMERA_VIEW_WINDOW) > 0.0f) || !(P4_GF32(camera + P4_RWCAMERA_VIEW_WINDOW + 4u) > 0.0f)) {
+        return 0;
+    }
+    scale[0] = P4_GF32(P4_RT2D_EXTENT_X) / (2.0f * P4_GF32(camera + P4_RWCAMERA_VIEW_WINDOW));
+    scale[1] = P4_GF32(P4_RT2D_EXTENT_Y) / (2.0f * P4_GF32(camera + P4_RWCAMERA_VIEW_WINDOW + 4u));
     if (top < 32u) {
         const uint32_t matrix = P4_G32(P4_RT2D_CTM_STACK + top * 4u);
 
@@ -137,7 +154,7 @@ int p4gl_rt2d_fill_draw(void)
             const uint32_t k = first + i;
             const uint32_t node = (k & 1u) == 0u ? front + (k / 2u) * P4_RT2D_NODE : back - (k / 2u) * P4_RT2D_NODE;
 
-            rt2d_vertex(&v[i], node, &b, bounds, ctm);
+            rt2d_vertex(&v[i], node, &b, bounds, ctm, scale);
         }
         func_004edba0(4, (uint8_t *)v, (int32_t)n); /* rwPRIMTYPETRISTRIP */
     }
