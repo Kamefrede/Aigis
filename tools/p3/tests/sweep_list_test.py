@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Host test for tools/p3vita/sweep-list.py: its parsers and rules on made-up bytes. Needs no disc.
+
+Run: python3 tools/p3/tests/sweep_list_test.py
+"""
+import importlib.util
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("sweep_list", ROOT / "tools" / "p3vita" / "sweep-list.py")
+sl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sl)
+FAILS = []
+
+
+def check(got, want, what):
+    if got != want:
+        FAILS.append(what)
+        print("FAIL: %s: got %r, want %r" % (what, got, want))
+
+
+def pack(*files):
+    out = b""
+    for name, data in files:
+        out += name.encode().ljust(252, b"\0") + struct.pack("<I", len(data)) + data + b"\0" * (-len(data) % 64)
+    return out
+
+
+def flow(procedures, code):
+    """an FLW0 with the given procedure starts and (op, operand) instructions"""
+    procs = b"".join(b"p".ljust(24, b"\0") + struct.pack("<II", at, 0) for at in procedures)
+    body = b"".join(struct.pack("<i", c) if isinstance(c, int) else struct.pack("<Hh", *c) for c in code)
+    at = 0x20 + 16 * 3
+    sections = struct.pack("<IIiI", 0, 32, len(procedures), at) + struct.pack("<IIiI", 1, 32, 0, at + len(procs))
+    sections += struct.pack("<IIiI", 2, 4, len(code), at + len(procs))
+    head = struct.pack("<II", 0, at + len(procs) + len(body)) + b"FLW0" + b"\0" * 4 + struct.pack("<I", 3) + b"\0" * 12
+    return head + sections + procs + body
+
+
+def pm2(section_size, light):
+    info = struct.pack("<4I2I4BhHB3x", 0, 90, 91, 0, 6, 4, 0, 0, 120, 0, light, 0, 0)[:section_size]
+    return b"\0" * 0x10 + struct.pack("<I", 1) + b"\0" * 12 + struct.pack("<4i", 0, section_size, 1, 0x30) + info
+
+
+def test_formats():
+    entries = sl.pack_entries(pack(("a.bf", b"x" * 65), ("b.ENV", b"y")) + b"\0" * 300)
+    check(entries, {"A.BF": b"x" * 65, "B.ENV": b"y"}, "pack entries, with one longer than a padding step")
+    try:
+        sl.pack_entries(pack(("a.bf", b"x" * 65))[:-100])
+        check("no error", "ValueError", "a cut pack")
+    except ValueError:
+        pass
+    check(sl.tbl_banks(struct.pack("<I", 14) + b"a" * 14 + b"\0" * 14 + struct.pack("<I", 2) + b"bb"), [b"a" * 14, b"bb"], "table banks")
+    check(sl.scene(pm2(0x24, 204)), sl.Scene(91, 6, 4, 120, 204), "event scene info")
+    check(sl.scene(pm2(0x10, 0)), None, "an older event file names no room")
+
+
+def test_scripts():
+    commands = [(0, 0)] * 200
+    commands[118] = (0, 3)
+    push = lambda n: (29, n)
+    # arguments are pushed last first: event 140 = 100 + 40, variant from a variable, then a second procedure with a leftover on no stack
+    code = [push(0), (30, 1), (0, 0), 100, push(40), (14, 0), (8, 118), push(1), (9, 0), push(5), push(2), (8, 118)]
+    calls = sl.script_calls(b"junk" * 4 + flow([0, 9], code), 0, commands)
+    check(calls, [sl.Call(118, (140, None, 0), 0), sl.Call(118, (2, 5, None), 1)], "script calls")
+
+
+def test_dates():
+    directory = [(0, 0)] * 0x90
+    dated = struct.pack("<3BxHBB3BB12x", 4, 9, 2, 172, 1, 0, 4, 9, 5, 0) + struct.pack("<3BxHBB3BB12x", 5, 1, 6, 7, 0, 0xff, 5, 2, 1, 0)
+    lesson = struct.pack("<BB2xiHBB", 4, 18, 1, 0x325, 3, 0)
+    base = 4 + 8 * 0x90
+    directory[0x60], directory[0x7d], directory[0x77] = (base, 48), (base + 48, 12), (base + 60, 12)
+    prompts = struct.pack("<hHBBhHBB", 255, 9, 9, 0, 3, 600, 20, 0)
+    table = b"\1\0\0\0" + b"".join(struct.pack("<II", *d) for d in directory) + dated + lesson + prompts
+    starts, procedures = sl.table_events(table)
+    check(starts, [(172, 1, "4/9 t2", "dated event"), (0x325, 3, "4/18 t4", "class"), (600, 20, "", "link table 77")], "table events")
+    check(dict(procedures), {7: ["5/1 t6"]}, "dated procedures")
+
+
+def test_lights():
+    for args, want in (((6, 2, 2, 0), 2), ((6, 2, 2, 1), 502), ((6, 2, 1, 2), 602), ((6, 2, 4, 3), 702), ((6, 2, 5, 1), 102), ((6, 2, 6, 0), 202),
+                       ((6, 2, 7, 0), 202), ((6, 2, 0, 0), 402), ((6, 2, 8, 0), 302), ((6, 4, 2, 1), 4), ((6, 4, 5, 1), 104), ((6, 13, 2, 1), 113),
+                       ((8, 1, 6, 1), 1), ((8, 1, 0, 1), 401), ((1, 1, 6, 0), 201), ((33, 1, 6, 0), 201), ((21, 0, 8, 0), 0), ((21, 50, 8, 0), 50),
+                       ((52, 1, 8, 0), 1), ((4, 2, 1, 1), 202), ((221, 1, 6, 1), 1)):
+        check(sl.alternate_minor(*args), want, "light number of %s" % (args,))
+    room = {"F006_002.ENV": b"day", "F006_502.ENV": b"day", "F006_602.ENV": b"autumn", "F006_202.ENV": b"night"}
+    check(sorted((n, t) for n, _, t in sl.area_lights(room, 6, 2)),
+          [(2, "t1-4 3/1-4/26+4/27-9/22"), (202, "t6-7"), (402, "t0,t5,t8 and t1-4 12/4-2/28"), (602, "t1-4 9/23-12/3")], "lights with equal bytes join")
+    check(sl.light_file({"F022_000.ENV": b"floor"}, 52, 1, 1), b"floor", "a boss floor takes the light of its block")
+
+
+def test_encounters():
+    slots = [(0, 0)] * 30
+    slots[0], slots[1], slots[20], slots[25] = (7, 10), (8, 0), (9, 5), (10, 5)
+    table = bytes((100, 0, 0, 0)) + b"".join(struct.pack("<HH", *s) for s in slots)
+    check(sl.pickable(table), {7, 10}, "a slot without weight and a bucket without rate are never picked")
+    chosen, least = sl.cover({"a": {1, 2}, "b": {2, 3}, "c": {3, 4}, "d": {2, 3}})
+    check((sorted(chosen), least), (["a", "c"], 2), "cover")
+    check(sl.cover({}), ([], 0), "cover of nothing")
+    check(sl.spans([3, 1, 2, 7]), "1-3 7", "spans")
+
+
+def main():
+    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters):
+        test()
+    print("sweep_list_test: " + ("FAILED (%d)" % len(FAILS) if FAILS else "ok"))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
