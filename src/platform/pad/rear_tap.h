@@ -7,8 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-/* The longest tap. A deliberate tap takes about 50 to 150 ms; the rest is for a slow finger and for a sample's error at either end. */
-#define REAR_TAP_LONGEST_US 200000u
+/* The longest tap, 200 ms and a margin: twelve steps of the pad's samples take 200.2 ms. A deliberate tap takes about 50 to 150 ms; the rest is for a slow
+ * finger and for a sample's error at either end. */
+#define REAR_TAP_LONGEST_US 208000u
 /* How far a tap may move, and how near a new contact is the same finger: about 6 mm, the pad being 1920 units wide. Neighbouring fingertips are further apart. */
 #define REAR_TAP_REACH 100
 /* The pad can lose a finger for a sample or two. A contact back in its place sooner than this goes on as the same touch, so a tap is only sure after it. */
