@@ -1,0 +1,7 @@
+# Pictures of the full moon's night alone, with its two cut-ins ("!!" and the eyes), for the comparison with the original: the second half of pictures-events.route.
+# The card's second save is the 1F Lounge on the evening of 5/8.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=2
+include lib/pictures_event_moon.route
+exit 0

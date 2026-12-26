@@ -33,4 +33,5 @@ sleep 100
 press up
 sleep 30
 press cross
-wait title=8 timeout=6000 else=^notitle
+wait title=5 or title=8 timeout=6000 else=^notitle           # the opening movie (about 3100 flips) or the title itself: Start ends the movie
+spam start every=40 until title=8 timeout=4000 else=^notitle
