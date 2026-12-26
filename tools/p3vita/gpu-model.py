@@ -361,7 +361,7 @@ class Geometry:
 
 
 def fog_bend(g, material):
-    """fog.h gxm_fog_bend: over the bucket's triangles the largest extent per axis, that times the prelit colour's range and times each unit
+    """fog.h gxm_fog_bend: over the bucket's triangles the largest extent per axis, that times the prelit colour's range and times each
     normal coordinate's range, and the least prelit colour."""
     if material in g.fog_bends:
         return g.fog_bends[material]
@@ -369,18 +369,14 @@ def fog_bend(g, material):
     used = {v for t in tris for v in t}
     pos = {v: struct.unpack_from("<3f", g.data, g.positions + 12 * v) for v in used}
     tint = {v: [c / 255.0 for c in g.data[g.prelit + 4 * v:g.prelit + 4 * v + 3]] for v in used} if g.prelitBytes else None
-    unit = {}
-    for v in used if g.lit else ():
-        n = struct.unpack_from("<3f", g.data, g.normals + 12 * v)
-        length = math.sqrt(sum(x * x for x in n))
-        unit[v] = [x / length if length else 0.0 for x in n]
+    normals = {v: struct.unpack_from("<3f", g.data, g.normals + 12 * v) for v in used} if g.lit else {}
     extent, colour, normal = [0.0] * 3, [0.0] * 3, [[0.0] * 3 for _ in range(3)]
     for a, b, c in tris:
         def ranges(of):
             return [max(x) - min(x) for x in zip(of[a], of[b], of[c])]
         e = ranges(pos)
         tinted = max(ranges(tint)) if tint else 0.0
-        turned = ranges(unit) if unit else (0.0, 0.0, 0.0)
+        turned = ranges(normals) if normals else (0.0, 0.0, 0.0)
         for k in range(3):
             extent[k] = max(extent[k], e[k])
             colour[k] = max(colour[k], tinted * e[k])
@@ -389,6 +385,17 @@ def fog_bend(g, material):
     least = [min(x) for x in zip(*tint.values())] if tint else [0.0] * 3
     g.fog_bends[material] = extent, colour, normal, least
     return g.fog_bends[material]
+
+
+def rigid_light(world, at):
+    """p4gl_rigidlight.h: a light's direction for a rigid mesh's normal, turned by the world matrix and not normalised."""
+    r, u, a = world[0:3], world[4:7], world[8:11]
+    column = [[p[(i + 1) % 3] * q[(i + 2) % 3] - p[(i + 2) % 3] * q[(i + 1) % 3] for i in range(3)] for p, q in ((u, a), (a, r), (r, u))]
+    scale = abs(sum(x * y for x, y in zip(r, column[0]))) * math.sqrt(sum(c[2] * c[2] for c in column))
+    if struct.unpack("<I", struct.pack("<f", world[3]))[0] & 3 == 3 or not scale > 0.0:
+        return at
+    along = [sum(x * y for x, y in zip(at, c)) / scale for c in column]
+    return [sum(along[k] * column[k][i] for k in range(3)) for i in range(3)]
 
 
 def fog_bend_levels(bend, rows, clip, start, end, light, material):
@@ -400,15 +407,12 @@ def fog_bend_levels(bend, rows, clip, start, end, light, material):
     reach, prelit = sum(t * e for t, e in zip(through, extent)), sum(t * c for t, c in zip(through, colour))
     changes = [prelit] * 3
     if light is not None:
-        along = [[sum(rows[r][i] * rows[r][j] for r in range(3)) for j in range(3)] for i in range(3)]
-        size2 = along[0][0]
-        turned = size2 > 0.0 and all(abs(along[i][j] - (size2 if i == j else 0.0)) <= 1e-3 * size2 for i in range(3) for j in range(3))
         for at, shine in light[1]:
             facing = 0.0
             for i in range(3):
                 turn = sum(t * n for t, n in zip(through, normal[i]))
                 if turn > 0.0:
-                    facing += turn * (abs(sum(at[r] * rows[r][i] for r in range(3))) / math.sqrt(size2) if turned else math.inf)
+                    facing += turn * abs(sum(at[r] * rows[r][i] for r in range(3)))
             changes = [c + s * facing if s > 0.0 else c for c, s in zip(changes, shine)]
         changes = [min(c, reach * max(1.0 - (l + a), 0.0)) for c, l, a in zip(changes, least, light[0])]
     return max(m * c for m, c in zip(material, changes)) * (255.0 / 4.0) * 1.01
@@ -925,7 +929,7 @@ class Capture:
         if d.fog and g.boneCount == 0 and not d.date and d.fix == 1.0 and not d.black and \
                 d.textured and not d.mask_alpha:
             ambient, _, diffuse = struct.unpack_from("<3f", data, material + 8) if material is not None else (1.0, 1.0, 1.0)
-            light = ([a * ambient for a in self.lights[0]], [(at, [c * diffuse for c in shine]) for at, shine in self.lights[1]]) \
+            light = ([a * ambient for a in self.lights[0]], [(rigid_light(world, at), [c * diffuse for c in shine]) for at, shine in self.lights[1]]) \
                 if d.mesh_switches & MV_LIT else None
             tint = [(s.materialColour >> (8 * c) & 255) / 255.0 for c in range(3)]
             d.fog_added = fog_bend_levels(fog_bend(g, material_index), bones[0], clip, cam["fogPlane"], cam["far"], light, tint) <= FOG_BEND_MOST

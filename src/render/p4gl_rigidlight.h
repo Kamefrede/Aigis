@@ -42,4 +42,16 @@ static inline void p4gl_rigid_lights(const float ltm[16], const float at[2][3], 
     }
 }
 
+/* A world sector's normal, whose three bytes make it a little off a unit: the shaders no longer make it one. */
+static inline void p4gl_unit_normal(float n[3])
+{
+    const float square = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    const float scale = square > 0.0f ? 1.0f / sqrtf(square) : 0.0f;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        n[i] *= scale;
+    }
+}
+
 #endif

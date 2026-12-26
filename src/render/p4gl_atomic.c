@@ -21,6 +21,7 @@
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
 #include "p4gl_envcolor.h"
+#include "p4gl_rigidlight.h"
 #include "p4gl_trace.h"
 #include "p4gl_passcull.h"
 #include "p4gl_profile.h"
@@ -96,7 +97,7 @@ typedef struct P4GpuSkin {
 
 /* The per-draw values of both shaders, packed in one vec4 array so that a draw costs one glUniform4fv instead of about a dozen uniform calls (the GL driver pays
  * per call, and on the render thread per recorded call). The macros keep the shaders' code as it was; every value is the float it was before (integers
- * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns, 10 model uv xyz + lit mode,
+ * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns + 7.w normalise the normal (a skin), 10 model uv xyz + lit mode,
  * 11 ambient + textured, 12 light 0 direction + border mode, 13 light 1 direction + lit, 14 light 0 colour + date, 15 light 1 colour + alpha function, 16 material colour,
  * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX) + 22.w the GL blend is on (the pass then writes the colour the blend
  * reads, not the frame buffer's), 23.x env map, 23.yzw env colour, 23.w skin bone count. */
@@ -110,6 +111,7 @@ typedef struct P4GpuSkin {
     "#define uMvp mat4(uD[0], uD[1], uD[2], uD[3])\n" \
     "#define uNrm mat3(uD[4].xyz, uD[5].xyz, uD[6].xyz)\n" \
     "#define uWorldRot mat3(uD[7].xyz, uD[8].xyz, uD[9].xyz)\n" \
+    "#define uSkinned (uD[7].w != 0.0)\n" \
     "#define uModelUv uD[10].xyz\n" \
     "#define uLitMode int(uD[10].w)\n" \
     "#define uAmb uD[11].xyz\n" \
@@ -200,7 +202,8 @@ static const char kAtomicVertexSource[] =
     "        /* RenderWare lighting of a lit geometry: the prelit colour plus the ambient light and the directional\n"
     "         * lights (surfaces facing against the light's at vector), each scaled by the material's ambient or\n"
     "         * diffuse coefficient (uAmb and uDirCol arrive scaled). */\n"
-    "        vec3 n = p4Normalize(uWorldRot * iNrm);\n"
+    "        vec3 n = uWorldRot * iNrm;\n"
+    "        if (uSkinned) n = p4Normalize(n); /* p4gl_rigidlight.h */\n"
     "        vec3 l = uAmb + uDirCol0 * max(-dot(n, uDirAt0), 0.0) + uDirCol1 * max(-dot(n, uDirAt1), 0.0);\n"
     "        vCol.rgb = min(aCol.rgb + l, vec3(1.0));\n"
     "    }\n"
@@ -671,6 +674,7 @@ static inline __attribute__((always_inline)) void fill_vertices(const P4GeomView
             v->nrm[0] = (float)packed[0] * (1.0f / 128.0f);
             v->nrm[1] = (float)packed[1] * (1.0f / 128.0f);
             v->nrm[2] = (float)packed[2] * (1.0f / 128.0f);
+            p4gl_unit_normal(v->nrm);
         } else if (g->normals) {
             memcpy(v->nrm, (const uint8_t *)g->normals + (size_t)i * 12u, 12);
         } else {
@@ -2393,8 +2397,21 @@ int p4gl_atomic_draw(void *atomic)
         p4pkt_lights(&lights);
     }
     sD[10][3] = (float)geometry_lit(&gv);
-    memcpy(sD[12], p4rw_lights.at[0], sizeof p4rw_lights.at[0]);
-    memcpy(sD[13], p4rw_lights.at[1], sizeof p4rw_lights.at[1]);
+    {
+        float toward[2][3];
+
+        if (frame != NULL) {
+            float ltm[16];
+
+            memcpy(ltm, (const uint8_t *)frame + P4_FRAME_LTM, sizeof ltm);
+            p4gl_rigid_lights(ltm, p4rw_lights.at, toward);
+        } else {
+            memcpy(toward, p4rw_lights.at, sizeof toward);
+        }
+        memcpy(sD[12], toward[0], sizeof toward[0]);
+        memcpy(sD[13], toward[1], sizeof toward[1]);
+        sD[7][3] = (float)skinned;
+    }
 
     /* Depth, blending and fog follow the render state the game set. Derived from sky2hook
      * src/render_queue.cpp (readRenderStateInto) and src/device.cpp (captureCameraState),

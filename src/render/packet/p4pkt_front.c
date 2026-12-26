@@ -1,6 +1,7 @@
 /* The renderer's front half: turns RW's draws into packets (p4pkt.h). Plain C, no graphics API: it reads the RW render state the
  * device tracks (p4gl_state.c's getters) and guest memory, so the Vita driver links it unchanged. */
 #include "p4pkt.h"
+#include "../p4gl_rigidlight.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -542,8 +543,10 @@ static const float *sector_normals(const int8_t *packed, size_t count)
         scratch = grown;
         scratchCount = count;
     }
-    for (size_t i = 0; i < count; i++)
+    for (size_t i = 0; i < count; i++) {
         for (size_t axis = 0; axis < 3; axis++) scratch[3 * i + axis] = (float)packed[4 * i + axis] * (1.0f / 128.0f);
+        p4gl_unit_normal(scratch + 3 * i);
+    }
     return scratch;
 }
 
