@@ -1,0 +1,7 @@
+# Three neighbouring pictures of one moment, $NAME-1 to $NAME-3: haze, blinking marks and idle poses differ from one to the next (tools/p3vita/pcsx2).
+shot $NAME-1
+sleep 12
+shot $NAME-2
+sleep 12
+shot $NAME-3
+sleep 2

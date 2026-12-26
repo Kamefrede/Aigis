@@ -1,0 +1,13 @@
+# Paulownia Mall by night, then a day's calendar, conversation, classroom and corridor, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's saves: 3 an evening in the 1F Lounge (4/21), 5 the lounge on the evening of 5/11. The return to the title takes about 3150 frames.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=3
+include lib/pictures_town_night.route
+include lib/w4_system_title.route
+include lib/pictures_slot.route N=5
+include lib/pictures_day.route DATE=5/12
+sleep 30
+exit 0
+label notitle
+exit 3

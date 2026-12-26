@@ -1,0 +1,26 @@
+# From the Tartarus Entrance of 1/31: the Velvet Room up to the result of a normal fusion.
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+wait msg_ready timeout=1500
+sleep 30
+include shot3.route NAME=velvet-igor
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include shot3.route NAME=velvet-choice
+include choice_to.route N=0
+press cross
+wait task=fclCombine timeout=600
+sleep 150
+include shot3.route NAME=velvet-spread
+press cross
+sleep 100
+include shot3.route NAME=velvet-list
+press cross
+sleep 100
+include shot3.route NAME=velvet-second
+press down
+sleep 30
+press cross
+sleep 120
+include shot3.route NAME=velvet-result

@@ -1,0 +1,13 @@
+# The save screen, the Velvet Room and a party member's pages, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's fourth save is the Tartarus Entrance with three members (1/31). The member's pages come last: they are on Thebel 2F.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+include lib/pictures_slot.route N=4
+include lib/pictures_save.route
+sleep 60
+include lib/pictures_velvet.route
+spam circle every=60 until control timeout=1500
+sleep 60
+include lib/pictures_party.route
+sleep 30
+exit 0

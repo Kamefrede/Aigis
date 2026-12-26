@@ -1,0 +1,44 @@
+# From the Tartarus Entrance of 1/31 with three members to Thebel 2F: a member's menu, status and equipment.
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=60 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+sleep 30
+zero 1
+label member
+goto fight if ctr1>=12
+inc 1
+hold down 8
+sleep 20
+goto ask if prompt
+hold left 8
+sleep 20
+goto ask if prompt
+hold right 8
+sleep 20
+goto ask if prompt
+hold up 8
+sleep 20
+goto ask if prompt
+goto member
+label ask
+press cross
+talk idle=40 until choice_ready timeout=300 else=member
+sleep 30
+include shot3.route NAME=member-menu
+press cross
+wait task=H_CampFrStatusRoot timeout=600 else=member
+sleep 200
+include shot3.route NAME=member-equip
+press cross
+sleep 150
+include shot3.route NAME=member-equip-list
+press circle
+sleep 100
+press right
+sleep 150
+include shot3.route NAME=member-persona
+spam circle every=60 until control timeout=1500
+label fight

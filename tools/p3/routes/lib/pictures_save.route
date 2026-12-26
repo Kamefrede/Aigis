@@ -1,0 +1,6 @@
+# From the Tartarus Entrance of 1/31: the save screen, and back to control.
+teleport -794 3 -300 nudge=down post=4 press=cross
+wait task=mcProc timeout=900
+sleep 200
+include shot3.route NAME=save-list
+spam circle every=60 until control timeout=3000

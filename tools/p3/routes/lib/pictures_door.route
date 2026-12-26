@@ -1,0 +1,44 @@
+# From Classroom 2-F to the 2F Hallway through door B. The original needs another step into the hit box than the port does, so each direction is tried.
+teleport hit 3401 nudge=down post=2
+sleep 6
+press cross
+sleep 60
+goto out if field=f006_004
+teleport hit 3401 nudge=up post=2
+sleep 6
+press cross
+sleep 60
+goto out if field=f006_004
+teleport hit 3401 nudge=left post=2
+sleep 6
+press cross
+sleep 60
+goto out if field=f006_004
+teleport hit 3401 nudge=right post=2
+sleep 6
+press cross
+sleep 60
+goto out if field=f006_004
+teleport 597 3 581 nudge=up post=0
+sleep 2
+press cross
+sleep 60
+goto out if field=f006_004
+teleport 597 3 581 nudge=left post=0
+sleep 2
+press cross
+sleep 60
+goto out if field=f006_004
+teleport 597 3 581 nudge=right post=0
+sleep 2
+press cross
+sleep 60
+goto out if field=f006_004
+teleport 597 3 581 nudge=down post=0
+sleep 2
+press cross
+sleep 60
+goto out if field=f006_004
+label out
+wait field=f006_004 control timeout=600
+hold up 12

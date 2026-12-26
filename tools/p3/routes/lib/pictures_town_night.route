@@ -1,0 +1,4 @@
+# From the 1F Lounge of 4/21, evening, to Paulownia Mall by night.
+include w4_to_place.route SLOT=1
+sleep 90
+include shot3.route NAME=mall-night
