@@ -5,9 +5,9 @@
 
 One unit a line, tab separated, after a header line. Totals go to stderr. The list is game data: keep it out of git.
 
-    kind     event, area, encounter, skill, persona or movie (all without --kind)
+    kind     event, area, encounter, skill, persona, movie or command (all without --kind)
     id       unique within the kind
-    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number. movie: number for command 426
+    reach    event: number,variant. area: major,minor,alternate minor id. encounter: number. skill: number for P4PC_TEST_SKILLS. persona: number. movie: number for command 426. command: number, or the script
     differs  what tells the unit from its neighbours: dates month/day, times of day tN, the light file
     group    units with one group key share files or code: a sweep takes one of each group first
     note     who starts it, what it holds, `unreferenced: reason` when nothing on the disc or in the known code does
@@ -23,6 +23,8 @@ skill      Every number with an effect file of its own, or with a user. One grou
 persona    Every persona with an entry in PERSONA.TBL or PERSONA_F.TBL, and those the boss code summons. One group shares the model's bytes and the
            summoner's cut-in. The light of the summon itself is the same for all of them. Personas that events show are not known.
 movie      Every .SFD file. The length comes from the time stamps in the film. One group shares size, pixel format, frame rate and the way it is drawn.
+command    Every script command used on the disc, the rarest first, then one unit for each different script with choice texts. A command's calls are counted
+           once per different script, the copies in the packs apart. One group shares the function in the executable; all choice texts are one group.
            The note names who uses it, and the fights to see it in when only enemies, items or the party do.
 """
 import argparse
@@ -43,7 +45,6 @@ COLUMNS = ("kind", "id", "reach", "differs", "group", "note")
 CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE = 33, 467, 118, 401, 148, 426
 CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK = 113, 116, 323, 375, 380, 385
 AI_COMMANDS = (CMD_AI_ACTION, CMD_AI_SUMMON, CMD_AI_SUMMON_SKILL, CMD_AI_PERSONA, CMD_AI_BOSS, CMD_AI_ATTACK)
-WANTED = (CMD_FIELD, CMD_FIELD_CLEAR, CMD_EVENT, CMD_EVENT_LINK, CMD_BATTLE, CMD_MOVIE, *AI_COMMANDS)
 
 # comuTimerSequence.c, comuFunction.c, datCalendar.c: events started with numbers written in the code
 CODE_EVENTS = {(0x8c, 4): "", (0x8d, 1): "4/21", (0x6f, 2): "4/27", (0x320, 1): "", (0x321, 1): "", (0x322, 1): "", (0x323, 1): "",
@@ -185,8 +186,8 @@ def picture_times(data, rate):
 Call = collections.namedtuple("Call", "command args procedure debug")
 
 
-def script_calls(data, index, commands, wanted=WANTED):
-    """The calls of the index-th FLW0 of data to the wanted commands, constant arguments as numbers, computed ones as None."""
+def script_calls(data, index, commands):
+    """The command calls of the index-th FLW0 of data, constant arguments as numbers, computed ones as None."""
     sections = flw_dis.load(data, index)
     procs, po = sections[0]
     starts = {struct.unpack_from("<I", data, po + 32 * j + 24)[0]: j for j in range(procs)}
@@ -226,8 +227,7 @@ def script_calls(data, index, commands, wanted=WANTED):
             stack.append(None)
         elif name == "COMM":
             args = tuple(pop() for _ in range(commands[short][1]))
-            if short in wanted:
-                calls.append(Call(short, args, proc, proc in debug))
+            calls.append(Call(short, args, proc, proc in debug))
         pc += 1
     return calls
 
@@ -237,11 +237,18 @@ def procedure_names(data, index):
     return [flw_dis.cstr(data[o + 32 * j:o + 32 * j + 24]) for j in range(count)]
 
 
+def choice_texts(data, index):
+    sections = flw_dis.load(data, index)
+    return sum(kind == "sel" for _, kind, _ in flw_dis.messages(data, sections)) if sections.get(3, (0,))[0] else 0
+
+
 class Script:
-    def __init__(self, name, calls, procedures):
+    def __init__(self, name, calls, procedures, choices):
         self.name = name
         self.calls = calls
         self.procedures = procedures
+        self.choices = choices
+        self.copies = 0
         self.answer = False
         self.journey = False
 
@@ -258,7 +265,8 @@ def read_scripts(game):
             size = struct.unpack_from("<I", data, at - 4)[0]
             key = hashlib.sha1(data[at - 8:at - 8 + size]).digest()
             if key not in found:
-                found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index))
+                found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index), choice_texts(data, index))
+            found[key].copies += 1
             found[key].answer |= answer is not False
             found[key].journey |= answer is not True
             at += 4
@@ -964,7 +972,42 @@ def list_movies(game):
     print("movie: %d numbers have no file: %s" % (len(missing), "; ".join(missing)), file=sys.stderr)
 
 
-KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies}
+# ---- script commands
+
+def command_uses(scripts):
+    """{command: [calls in different scripts, calls with every copy, different scripts, first (script, call), only debug procedures call it]}"""
+    out = {}
+    for script in scripts:
+        for command, calls in collections.Counter(c.command for c in script.calls).items():
+            use = out.setdefault(command, [0, 0, 0, None, True])
+            use[0] += calls
+            use[1] += calls * script.copies
+            use[2] += 1
+        for call in script.calls:
+            use = out[call.command]
+            if use[3] is None or use[4] and not call.debug:
+                use[3] = script, call
+            use[4] &= call.debug
+    return out
+
+
+def list_commands(game):
+    uses = command_uses(game.scripts)
+    names = flw_dis.func_names(str(Path(__file__).resolve().parents[2] / "decomp"))
+    for command, (calls, copies, scripts, (script, call), debug) in sorted(uses.items(), key=lambda u: (u[1][0], u[0])):
+        function = game.commands[command][0]
+        note = "%d calls in %d different scripts, %d with every copy; e.g. %s procedure %s" % (calls, scripts, copies, script.name, script.procedures[call.procedure])
+        if debug:
+            note += "; unreferenced: only debug procedures call it"
+        yield "command", "c%03d" % command, "%d" % command, names.get(function, "no name"), "function %08x" % function, note
+    texts = [s for s in game.scripts if s.choices]
+    for script in sorted(texts, key=lambda s: (s.choices, s.name)):
+        yield "command", "choices:%s" % script.name, script.name, "%d choice texts" % script.choices, "choice texts", "in %d copies of the script" % script.copies
+    print("command: %d of %d commands are used, %d once or twice; %d choice texts in %d different scripts, %d with every copy" % (
+        len(uses), len(game.commands), sum(u[1] <= 2 for u in uses.values()), sum(s.choices for s in texts), len(texts), sum(s.choices * s.copies for s in texts)), file=sys.stderr)
+
+
+KINDS = {"event": list_events, "area": list_areas, "encounter": list_encounters, "skill": list_skills, "persona": list_personas, "movie": list_movies, "command": list_commands}
 
 
 def main():

@@ -139,8 +139,24 @@ def test_movies():
     check([[struct.unpack_from("<h", p)[0] for p in sl.event_records(event(size), 29)] for size in (60, 44)], [[7], [7]], "event records in both layouts")
 
 
+def test_commands():
+    def script(name, copies, *calls):
+        out = sl.Script(name, [sl.Call(command, (), 0, debug) for command, debug in calls], ["start"], 0)
+        out.copies = copies
+        return out
+    first, second = script("a", 3, (5, True), (5, True), (6, True)), script("b", 1, (5, False))
+    uses = sl.command_uses([first, second])
+    check(uses[5], [3, 7, 2, (second, second.calls[0]), False], "uses of a command, with an example outside debug procedures")
+    check(uses[6], [1, 3, 1, (first, first.calls[2]), True], "uses of a command that only debug procedures call")
+    entry = b"pick".ljust(24, b"\0") + struct.pack("<HHII", 1, 0, 0, 2) + b"ok"
+    bmd = b"\0" * 0x18 + struct.pack("<II", 2, 0) + struct.pack("<4I", 1, 0x10, 0, 0x10) + entry
+    data = b"\0" * 8 + b"FLW0" + b"\0" * 4 + struct.pack("<I12x", 1) + struct.pack("<IIiI", 3, 1, len(bmd), 0x30) + bmd
+    check(sl.choice_texts(data, 0), 1, "choice texts, without the dialogue")
+    check(sl.choice_texts(flow([(b"init", 0)], []), 0), 0, "a script without messages")
+
+
 def main():
-    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills, test_personas, test_movies):
+    for test in (test_formats, test_scripts, test_dates, test_lights, test_encounters, test_skills, test_personas, test_movies, test_commands):
         test()
     print("sweep_list_test: " + ("FAILED (%d)" % len(FAILS) if FAILS else "ok"))
     return 1 if FAILS else 0
