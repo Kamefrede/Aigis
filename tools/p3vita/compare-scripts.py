@@ -438,12 +438,12 @@ def name_of(part, offset):
         if first <= at < first + step * count and (at - first) % step < size:
             index = (at - first) // step
             return name and (name % (start + index) if "%d" in name else name), first + index * step - base, size
-    return "byte %x" % at, offset, 1
+    return None, offset, 1
 
 
 def ignored(name):
     if name is None:
-        return "nothing uses these bytes"
+        return "no save keeps these bytes, or nothing uses them"
     if name == "counter %d" % PLAY_TIME:
         return "the play time counts frames, and each side takes its own number of them"
     return None
