@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "../p4gl_envcolor.h"
+#include "../p4gl_envuv.h"
 #include "../p4gl_rigidlight.h"
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
@@ -766,7 +767,7 @@ static const char *mesh_source(unsigned v)
     const unsigned flags = mv->flags;
     const char *env = flags & V_ENV ? "    if (u[14].w > 0.0f) {\n"
                                       "        float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
-                                      "        oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
+                                      "        oUv = float2(" P4GL_ENV_UV_TEXT(P4GL_ENV_UV(e.x, e.y)) ");\n"
                                       "        oCol = float4(c.rgb * u[9].rgb, u[9].a);\n"
                                       "    }\n"
                                     : "";
@@ -824,7 +825,7 @@ static char sMeshProgramText[4096];
 /* The vertex colour and texture coordinates of an environment pass, and of any other draw. */
 static const char kEnvironmentOutputs[] =
     "    float2 e = float2(u[11].x, u[12].x) * sn.x + float2(u[11].y, u[12].y) * sn.y + float2(u[11].z, u[12].z) * sn.z;\n"
-    "    oUv = float2(0.5f + 0.5f * e.x, 0.5f - 0.5f * e.y);\n"
+    "    oUv = float2(" P4GL_ENV_UV_TEXT(P4GL_ENV_UV(e.x, e.y)) ");\n"
     "    oCol = float4(c.rgb * u[9].rgb, u[9].a);\n";
 
 #define MESH_LIGHT "    float3 l = u[4].rgb + u[6].rgb * max(-dot(n, u[5].xyz), 0.0f) + u[8].rgb * max(-dot(n, u[7].xyz), 0.0f);\n"
