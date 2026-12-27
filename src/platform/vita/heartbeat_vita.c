@@ -46,7 +46,16 @@ static int sThreadCount;
 
 static void write_synced(const char *line, int length)
 {
-    sceIoWrite(sFd, line, (SceSize)length);
+    if (sceIoWrite(sFd, line, (SceSize)length) < 0) { /* a wake of the console invalidates the descriptor (kept_file_vita.h) */
+        const SceUID fresh = sceIoOpen(PATH, SCE_O_WRONLY | SCE_O_APPEND, 0666);
+
+        if (fresh < 0) {
+            return; /* the card is not back yet: the next line tries again */
+        }
+        sceIoClose(sFd);
+        sFd = fresh;
+        sceIoWrite(sFd, line, (SceSize)length);
+    }
     sceIoSyncByFd(sFd, 0);
 }
 
