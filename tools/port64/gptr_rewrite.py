@@ -2172,8 +2172,9 @@ class Rewriter:
                 continue
             sp = span(a)
             if sp and self.mine(sp[0], sp[1]):
+                # (the definition's own width: a declaration without a prototype narrows nothing, and 64 bits take an aligned register pair on 32-bit ARM)
                 self.edits.wrap(sp[0], sp[1], sp[2], "({ __auto_type p4sx_v = (",
-                                "); unsigned long long p4sx_r = 0; __builtin_memcpy(&p4sx_r, &p4sx_v, sizeof p4sx_v); p4sx_r; })", depth + 1)
+                                f"); unsigned long long p4sx_r = 0; __builtin_memcpy(&p4sx_r, &p4sx_v, sizeof p4sx_v); ({d['params'][i]['ct']})p4sx_r; }})", depth + 1)
                 self.census["struct-arg-packed"] += 1
 
     def fn_type_params(self, qt):
