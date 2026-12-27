@@ -7,6 +7,7 @@
  *           fields depends on separable register bits, so this covers every distinct output
  *   decay   p4snd_decay_factor for the distinct decay / sustain-decay / release times the converter produced
  *   limiter p4snd_soft_limit (the output stage's tanh knee) over about 3,000 float bit patterns from 0.85 to 12, both signs, and a grid of 80,001 decimals
+ * It also checks p4snd_cri_gains against levels the retail CRI_ADXI.IRX computes (its pan routine at IOP 0x27e4 run in an R3000 interpreter) and exits 1 on a difference.
  * `--list` prints the distinct times (float bits) with their decay factors (float bits) for tools/p4snd_detmath_check.py, which compares them with the
  * exactly rounded value of 0.001f^(1/(seconds*48000)). `--rtz` runs everything with the SSE rounding mode set to round-toward-zero (the EE mode of the game
  * thread) to show that the functions are independent of it. `--old` adds `O` lines: the host's powf(0.001f, 1 / (seconds * 48000)) of the old mixer, and
@@ -127,6 +128,31 @@ static uint64_t limiter_hash(int list, int old)
     return h;
 }
 
+/* The two 8-bit levels of the retail module; 255 is a gain of 1, any other level is level / 256. */
+static int check_gains(void)
+{
+    static const struct {
+        int vol, pan, left, right;
+    } want[] = {
+        {0, 0, 180, 180}, {0, -15, 255, 0}, {0, 15, 0, 255}, {0, -5, 220, 127}, {0, 10, 65, 246}, {0, 20, 0, 255}, {-60, -15, 128, 0}, {-999, 0, 0, 0},
+    };
+    int bad = 0;
+    size_t i;
+
+    for (i = 0; i < sizeof want / sizeof want[0]; i++) {
+        const float wl = want[i].left == 255 ? 1.0f : (float)want[i].left / 256.0f;
+        const float wr = want[i].right == 255 ? 1.0f : (float)want[i].right / 256.0f;
+        float l, r;
+
+        p4snd_cri_gains(want[i].vol, want[i].pan, &l, &r);
+        if (l != wl || r != wr) {
+            printf("FAIL gains(%d, %d) = %f %f, retail %f %f\n", want[i].vol, want[i].pan, l, r, wl, wr);
+            bad++;
+        }
+    }
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     int list = 0, rtz = 0, old = 0, i, n = 0;
@@ -190,5 +216,5 @@ int main(int argc, char **argv)
            (unsigned long long)hd, n, ntimes, (unsigned long long)limiter_hash(list, old));
     printf("db10_amp(-624) = %016llx, db10_amp(-508) = %016llx, decay_factor(66 ms) = %08x\n", (unsigned long long)dbits(p4snd_db10_amp(-624)),
            (unsigned long long)dbits(p4snd_db10_amp(-508)), (unsigned)fbits(p4snd_decay_factor(0.066f, 48000.0)));
-    return 0;
+    return check_gains() != 0;
 }

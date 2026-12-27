@@ -252,7 +252,7 @@ int p4snd_voice_playing(const P4SndVoice *v);
 /* ------------------------------------------------------------------ helpers */
 
 /* Gains for a CRI output: vol in 1/10 dB (0 = full, more negative = quieter) and pan in -15..15
- * (-15 left, 0 centre, 15 right). Equal power. */
+ * (-15 left, 0 centre, 15 right). Constant power in the 8-bit steps of the retail IOP mixer. */
 void p4snd_cri_gains(int32_t vol_db10, int32_t pan, float *left, float *right);
 
 /* Golden-only cue seam. Inputs borrow the player's ACB/bank buffers until
