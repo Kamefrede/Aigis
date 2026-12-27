@@ -245,6 +245,7 @@ CUE_BANK = {"comse": 0, "bse": 1}       # the others go to the bank slot of a fi
 MARK = "sound cue 0 1 0"    # a sound of the shared bank tells where the log and the recording of a side lie
 MARKS_BEFORE, MARK_SECONDS = 3, 3
 TIMEOUT = 600
+ROUTE = "cues.route"
 TRIES = 3                   # PCSX2 can freeze anywhere; the same route goes through the next time
 
 
@@ -321,9 +322,9 @@ def record(a, folder, side, root, display):
     out.mkdir()
     env = dict(os.environ, P3VITA_DISPLAY=display, P3VITA_PCSX2_ROOT=str(root))
     if side == "original":
-        command = [sys.executable, HERE / "pcsx2/play.py", folder / "cues.route", out, "--card", a.card, "--no-states", "--sound", "--renderer", "null", "--fps", str(a.fps)]
+        command = [sys.executable, HERE / "pcsx2/play.py", folder / ROUTE, out, "--card", a.card, "--no-states", "--sound", "--renderer", "null", "--fps", str(a.fps)]
     else:
-        command = [HERE / "run-linux.sh", "-b", a.game, "-o", out, "-r", folder / "cues.route", "-s", a.card, "-t", str(TIMEOUT), "P4PC_SOUND_LOG=1", "P4PC_TURBO=2",
+        command = [HERE / "run-linux.sh", "-b", a.game, "-o", out, "-r", folder / ROUTE, "-s", a.card, "-t", str(TIMEOUT), "P4PC_SOUND_LOG=1", "P4PC_TURBO=2",
                    "P4PC_AUDIO_DUMP=%s" % (out / "sound.wav")]
     began = time.time()
     with open(out / "play.log", "wb") as log:
@@ -558,7 +559,7 @@ def run(a):
         if (folder / "verdicts.tsv").exists():
             continue
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "cues.route").write_text(route(group))
+        (folder / ROUTE).write_text(route(group))
         write_rows(folder / "cues.tsv", FIELDS, group)
         jobs[folder] = [pool.submit(side, folder, s) for s in ("original", "port") if not (folder / s / "finished").exists()]
     print("%d batches, %d still to do" % (len(work), len(jobs)), flush=True)
