@@ -1,0 +1,49 @@
+# Pictures of the weapon fusion in Shinshoudo Antiques, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save has a weapon that can be a base, and Personas (1/31, level 99). The Mall is entered on the afternoon of 12/2.
+include lib/load_slot1.route
+hold up 6
+area f008_001 date=12/2 time=5
+talk idle=60 until field=f008_001 control timeout=3000
+hold up 6
+teleport 707 3 -1211 nudge=up post=2
+spam cross every=40 until task=fclShop timeout=200 else=left
+goto open
+label left
+teleport 707 3 -1211 nudge=left post=2
+spam cross every=40 until task=fclShop timeout=200 else=down
+goto open
+label down
+teleport 707 3 -1211 nudge=down post=2
+spam cross every=40 until task=fclShop timeout=200 else=right
+goto open
+label right
+teleport 707 3 -1211 nudge=right post=2
+spam cross every=40 until task=fclShop timeout=300
+label open
+include lib/shop_open.route
+talk idle=1200 until msg_closed stable=90 timeout=1500     # the greeting can open after shop_open has ended
+sleep 60
+include lib/shot3.route NAME=antique-menu
+press cross
+sleep 150
+include lib/shot3.route NAME=antique-weapons
+press cross
+sleep 150
+include lib/shot3.route NAME=antique-personas
+press cross
+talk idle=40 until choice_ready timeout=800
+sleep 20
+shot antique-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 60
+wait msg_ready timeout=800
+sleep 20
+shot antique-ordered
+sleep 3
+press cross
+sleep 250
+shot antique-menu-again
+sleep 9
+exit 0
