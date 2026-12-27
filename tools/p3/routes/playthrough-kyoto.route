@@ -21,9 +21,17 @@ goto end if control
 talk idle=60 until control timeout=40000 else=end
 goto step
 label k1
+goto k1up if !date=11/19 or flag=4032
+include lib/w4_talk_npc.route X=1262 Y=3 Z=20 D=90         # SCR_3N_NPC009_01: on the last night our room stays shut until he has told us of the bath
+goto step
+label k1up
 include lib/op_any.route HIT=3400
 goto step
 label k2
+goto k2room if !date=11/19 or flag=4032
+include lib/op_any.route HIT=3401                          # down to the 1F
+goto step
+label k2room
 include lib/op_any.route HIT=3402
 goto step
 label k3
