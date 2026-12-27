@@ -116,7 +116,7 @@ typedef struct {
     float dualUv[3][2];
     uint32_t envTexture;  /* raster asset index */
     float envCoefficient;
-    uint32_t envAlpha, envFix; /* the GS ALPHA and FIX the effect asks for: the GL backend draws only ALPHA 0x68 with FIX 0x80 (additive) */
+    uint32_t envAlpha, envFix; /* the GS ALPHA and FIX the effect asks for: additive ones, 0x68 with FIX 0x80 and 0x58 (times the frame's alpha) */
 } P4PktMaterial;
 
 typedef struct {

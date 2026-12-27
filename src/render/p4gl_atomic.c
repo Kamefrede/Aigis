@@ -101,8 +101,8 @@ typedef struct P4GpuSkin {
  * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns + 7.w normalise the normal (a skin), 10 model uv xyz + lit mode,
  * 11 ambient + textured, 12 light 0 direction + border mode, 13 light 1 direction + lit, 14 light 0 colour + date, 15 light 1 colour + alpha function, 16 material colour,
  * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX) + 22.w the GL blend is on (the pass then writes the colour the blend
- * reads, not the frame buffer's), 23.x env map, 23.yzw env colour, 23.w skin bone count. */
-#define P4_ATOMIC_PACKED_COUNT 24
+ * reads, not the frame buffer's), 23.x env map, 23.w skin bone count, 24.xyz env colour. */
+#define P4_ATOMIC_PACKED_COUNT 25
 #define P4_ATOMIC_STR_(x) #x
 #define P4_ATOMIC_STR(x) P4_ATOMIC_STR_(x)
 #define P4_ATOMIC_PACKED_UNIFORMS \
@@ -137,7 +137,7 @@ typedef struct P4GpuSkin {
     "#define uUvM mat3(uD[20].xyz, uD[21].xyz, uD[22].xyz)\n" \
     "#define uBlended int(uD[22].w)\n" \
     "#define uEnvMap int(uD[23].x)\n" \
-    "#define uEnvColor uD[23].yzw\n"
+    "#define uEnvColor uD[24].xyz\n"
 
 /* GPU skinning (skin_gpu_prepare): programs for a skinned draw get these pieces before the vertex body (the attributes, the bone palette block and the blend), the others
  * get none and the body's P4_SKIN_APPLY is empty. The blend is the expression of p4gl_skin_verts_scalar (p4gl_skin.h) term for term. aBone holds the four bone indices
@@ -2022,7 +2022,9 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     float savedFog[3];
     float savedBlended;
 
-    if (!p4rw_matfx_env(mat, &envTexture, &coefficient)) {
+    const int adds = p4rw_matfx_env(mat, &envTexture, &coefficient);
+
+    if (adds == P4_ENV_NONE) {
         return;
     }
     envRaster = p4rw_mesh_raster(envTexture);
@@ -2040,11 +2042,11 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     sD[22][3] = 1.0f; /* the pass adds to the frame */
     sD[23][0] = 1.0f;
     p4gl_env_vertex_color((const uint8_t *)mat + P4_MATERIAL_COLOR, ptr_at(mat, P4_MATERIAL_TEXTURE) != NULL, coefficient,
-                          &sD[23][1]); /* times the lit vertex colour: the first pass's colour x coefficient */
+                          sD[24]); /* times the lit vertex colour: the first pass's colour x coefficient */
     d_flush();
     p4gl_glEnable(GL_BLEND);
     p4gl_glBlendEquation(GL_FUNC_ADD);
-    p4gl_glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
+    p4gl_glBlendFuncSeparate(adds == P4_ENV_ADDS_BY_FRAME ? GL_DST_ALPHA : GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
     p4gl_glDepthMask(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u ? GL_TRUE : GL_FALSE);
     p4gl_glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void *)(uintptr_t)(sIndexBase + first * sizeof(uint32_t)));
     sD[23][0] = 0.0f;

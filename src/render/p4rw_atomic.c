@@ -265,7 +265,7 @@ int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32
 
 /* The environment-map effect of RpMatFX (effect kind 2): the material draws its triangles a second time with the environment texture, added to the frame
  * (ALPHA (Cs - 0) * FIX + Cd, FIX 0x80), no alpha test, fog to black, the texture looked up by the camera-space normal and tinted by the first pass's colour times the effect's coefficient (p4gl_envcolor.h). The
- * record's slot tagged type 2 holds the frame at +0 (none here), the texture at +4, the coefficient at +8, and the GS ALPHA register and FIX the pipe uses at +0x28
+ * record's slot tagged type 2 holds the frame at +0 (none here: the game sets none), the texture at +4, the coefficient at +8, and the GS ALPHA register and FIX the pipe uses at +0x28
  * and +0x2C. The pass matters less for its colour than for its depth: it has no alpha test, so it writes depth over every pixel of the triangles, which the first
  * pass does not when its fragments fail the test under AFAIL FB_ONLY / RGB_ONLY. The rainy-morning umbrella canopies (GEQUAL 0x5f over alpha 0x39, RGB_ONLY, coefficient
  * 0.1; GS draws 10568 and 10588 of the 04/28 road) are drawn that way, and the walls drawn after them painted over them without it. */
@@ -276,7 +276,7 @@ int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient)
     int slot;
 
     if (rec == NULL || i32_at(rec, P4_MATFX_EFFECTS) != P4_MATFX_ENVMAP) {
-        return 0;
+        return P4_ENV_NONE;
     }
     for (slot = 0; slot < 2; slot++) {
         const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
@@ -284,11 +284,18 @@ int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient)
         if (i32_at(entry, P4_MATFX_SLOT_TYPE) == P4_MATFX_ENVMAP) {
             *texture = ptr_at(entry, 4);
             *coefficient = f32_at(entry, 8);
-            /* only the additive pass the game's materials use: ALPHA (Cs - 0) * FIX + Cd with FIX 0x80 */
-            return *texture != NULL && ((uint32_t)i32_at(entry, P4_MATFX_ENV_ALPHA) & 0xFFu) == P4_GS_ALPHA_ADD_FIX && i32_at(entry, P4_MATFX_ENV_FIX) == 0x80;
+            const uint32_t alpha = (uint32_t)i32_at(entry, P4_MATFX_ENV_ALPHA) & 0xFFu;
+
+            if (*texture == NULL) {
+                return P4_ENV_NONE;
+            }
+            if (alpha == P4_GS_ALPHA_ADD_BY_FRAME) {
+                return P4_ENV_ADDS_BY_FRAME;
+            }
+            return alpha == P4_GS_ALPHA_ADD_FIX && i32_at(entry, P4_MATFX_ENV_FIX) == 0x80 ? P4_ENV_ADDS : P4_ENV_NONE;
         }
     }
-    return 0;
+    return P4_ENV_NONE;
 }
 
 /* An atomic's pipeline decides what is drawn, whatever effect its materials name. RpSkin's generic pipeline draws the base texture alone; RpSkin has others for

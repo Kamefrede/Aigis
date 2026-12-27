@@ -172,6 +172,9 @@ void p4rw_gather_lights(int world);
 #define P4_MATFX_ENV_ALPHA 0x28
 #define P4_MATFX_ENV_FIX 0x2C
 #define P4_GS_ALPHA_ADD_FIX 0x68u
+#define P4_GS_ALPHA_ADD_BY_FRAME 0x58u /* Cs * Ad + Cd: a material that keeps its gloss in the frame's alpha */
+
+enum { P4_ENV_NONE = 0, P4_ENV_ADDS, P4_ENV_ADDS_BY_FRAME }; /* p4rw_matfx_env */
 
 const uint8_t *p4rw_matfx_record(const void *mat);
 void p4rw_matfx_uv(const void *mat, float uv[3][2]);
