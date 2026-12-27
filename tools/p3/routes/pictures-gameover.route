@@ -38,12 +38,9 @@ include lib/shot3.route NAME=lost
 sleep 60
 include lib/shot3.route NAME=lost-later
 sleep 90
-include lib/shot3.route NAME=gameover
-sleep 240
+shot gameover-loading
+sleep 266
 include lib/shot3.route NAME=gameover-later
-talk idle=60 until title=5 or title=8 or choice_ready timeout=3000
-sleep 30
-shot gameover-end
 sleep 9
 exit 0
 label fail
