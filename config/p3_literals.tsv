@@ -1130,3 +1130,6 @@ src/platform/files/program_variant.c	0016c434	p3	manual: the instruction program
 src/platform/files/program_variant.c	0016c438	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
 src/platform/files/program_variant.c	0015a278	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (lui of gDatCalendarEventNames on the calendar screen)
 src/platform/files/program_variant.c	0015a27c	p3	manual: the instruction program_variant.c reads; tools/p3/program_retail.py asserts its retail word (its low half)
+src/platform/p3_script_run.c	007ce228	p3	manual: gFldScrMemory (decomp/config/symbols_recovered.txt)
+src/platform/p3_script_run.c	007ce23c	p3	manual: gFldObjScrMemory (decomp/config/symbols_recovered.txt)
+src/platform/p3_script_run.c	0095b074	p3	manual: gComuTable (0x0095b070) + 4, scriptHeader (decomp/include/comuTable.h)
