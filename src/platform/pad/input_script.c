@@ -24,6 +24,9 @@
  *   rngarm                                    DEV ONLY: the route's `rng` lines load immediately before the next datCalcRand call (a battle's set-up rolls), from inside the game
  *   rnglog 0|1                                DEV ONLY: the RpRandom / effMiscRand draw log on / off (`RngDraw n value flip=f`, `EffRng n value flip=f`; P4PC_LOG_RNG=1 from the start)
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
+ *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
+ *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
+ *   talk pick=N until COND...                 each question gets its entry N (the last one when it has fewer), the next one each time it comes back
  *   log TEXT...                               a line "[input_script] log: TEXT" on stderr
  *   shot NAME                                 a screenshot of the next presented frame (shot_NAME.png beside P4PC_CAPTURE_PNG)
  *   measure                                   every frame is drawn from here on (P4PC_TURBO=2 drew none before) and a new perf window starts (P4PC_DIAG): a scenario's scene
@@ -49,10 +52,12 @@
 #include "p4pc/guest.h"
 #include "p4pc/input_script.h"
 #include "p4pc/pace.h"
+#include "p4pc/script_run.h"
 #include "p4pc/settings.h"
 #include "pad_sdl.h"
 
 extern uint32_t datGetFlag(int32_t bit);
+extern void datSetFlag(int32_t bit, int32_t on);
 extern int16_t datGetDaysSinceApr5(void);   /* the calendar: 0 = 4/5 (g_data.c) */
 extern uint8_t datGetTime(void);            /* the time of day: 1 early morning .. 5 after school, 6 evening, 7 late night, 8 dark hour (datCalendar.h) */
 extern uint32_t K_FldDungeon_GetCurrentFloor(void);   /* the Tartarus floor (0 outside a dungeon) */
@@ -90,6 +95,7 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_OPROOT 0x007ce388u         /* sOpRoot (op_root.c, the title): mode +4, selected item +0x4520, stage +0x4528 */
 #define A_FLAGS 0x0083a21cu          /* the game's flags, one bit each */
 #define A_DAY 0x0083679cu            /* days since 4/5, s16; the time of day is the byte at +2 */
+#define FLAGS 0x1600                 /* scrCommand_SET_FLAG_ON */
 #define FLAG_EVENING 2693            /* FLG_TIME_IS_EVENING */
 #define FLAG_CALENDAR_BUSY 5136      /* FLG_CLND_ACTION_RUNNING */
 #define SCENE_REQUEST_SIZE 0x1cu
@@ -161,7 +167,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -176,6 +182,7 @@ typedef struct {
 typedef struct {
     int kind, line;
     uint16_t button;
+    int n4;                /* talk: the button of the last press */
     int n1, n2, n3;        /* press: hold, gap; spam: hold, every; sleep: n1; goto: the step index */
     int timeout, stable;
     float f[3];
@@ -193,6 +200,7 @@ typedef struct {
     int camera;            /* the battle camera's state when the step began: the `cut` condition */
     uint64_t ms0;          /* SDL_GetTicks() when the step began: the `ms=N` condition */
     SceneRequest scene;
+    int pick;               /* talk pick=N: N + 1, 0 without it */
     int navsig, navready;   /* nav: the menu's signature at the last press, flips the UI has been ready */
 } Step;
 
@@ -1289,6 +1297,8 @@ static void parseScript(const char *text)
                     st->n3 = (st->n3 & 0x10000) | buttonBit(tok[i] + 5);     /* talk hold=up until ...: walks that way, Cross at the prompt of a hit box too */
                 } else if (strcmp(tok[i], "until") == 0) {
                     seen = 1;
+                } else if (strncmp(tok[i], "pick=", 5) == 0) {
+                    st->pick = 1 + atoi(tok[i] + 5);
                 } else if (strcmp(tok[i], "nomenu") == 0) {
                     st->n3 |= 0x10000;                  /* talk nomenu until ...: no press while the battle menu takes input (the wheel, a list, the target cursor: the policy's own presses) */
                 } else if (strncmp(tok[i], "timeout=", 8) == 0) {
@@ -1390,6 +1400,22 @@ static void parseScript(const char *text)
         } else if (strcmp(tok[0], "event") == 0 || strcmp(tok[0], "area") == 0 || strcmp(tok[0], "floor") == 0) {
             st->kind = S_SCENE;
             parseScene(st, tok, nt, line);
+        } else if (strcmp(tok[0], "flag") == 0) {
+            st->kind = S_FLAG;
+            st->n1 = nt == 3 ? atoi(tok[1]) : -1;
+            st->n2 = nt == 3 ? atoi(tok[2]) : 0;
+            if (st->n1 < 0 || st->n1 >= FLAGS) {
+                die("line %d: flag wants a number below %d and 0 or 1", line, FLAGS);
+            }
+        } else if (strcmp(tok[0], "script") == 0) {
+            st->kind = S_SCRIPT;
+            if (nt == 4 && strncmp(tok[3], "timeout=", 8) == 0) {
+                st->timeout = atoi(tok[3] + 8);
+            } else if (nt != 3) {
+                die("line %d: script wants a file and a procedure", line);
+            }
+            snprintf(st->text, sizeof st->text, "%s", tok[1]);
+            snprintf(st->cond[0].text, sizeof st->cond[0].text, "%s", tok[2]);
         } else if (strcmp(tok[0], "movie") == 0) {
             char after;
 
@@ -2480,6 +2506,42 @@ static int condTrue1(const Cond *c, const State *s)
     }
 }
 
+/* talk pick=N: the button that brings the open question to its answer. A question that comes back gets the next entry, so a menu ends. */
+static uint16_t pickButton(const Step *st, int begins)
+{
+    static struct { int row, count, times; } asked[64];
+    static int nasked, open = -1;
+    int i, k, want;
+
+    if (begins) {
+        nasked = 0;
+        open = -1;
+    }
+    for (i = 0; i < 16 && sMes[i].sel != 2; i++) {
+    }
+    if (i == 16 || sMes[i].cnt <= 0) {
+        return st->button;
+    }
+    for (k = 0; k < nasked && (asked[k].row != sMes[i].box0 || asked[k].count != sMes[i].cnt); k++) {
+    }
+    if (k == nasked && nasked < 64) {
+        asked[nasked].row = sMes[i].box0;
+        asked[nasked].count = sMes[i].cnt;
+        asked[nasked++].times = 0;
+    }
+    if (k == 64) {
+        return st->button;
+    }
+    open = k;
+    want = st->pick - 1 < sMes[i].cnt ? st->pick - 1 : sMes[i].cnt - 1;
+    want = (want + asked[open].times) % sMes[i].cnt;
+    if (sMes[i].cur != want) {
+        return P4PC_PAD_DOWN;
+    }
+    asked[open].times++;
+    return st->button;
+}
+
 static int condsTrue(const Step *st, const State *s)
 {
     int i, ok = 1;
@@ -3277,12 +3339,13 @@ static void run(const State *s)
             }
             /* st->t1 is the flip of the last press start (0 = none yet since the step began) */
             if (st->last_press != 0 && flip - st->last_press < (unsigned)st->n1) {
-                sOut |= st->button;
+                sOut |= (uint16_t)(st->n4 != 0 ? st->n4 : st->button);
                 return;
             }
             if ((s->msg_ready || s->choice_ready || ((st->n3 & 0xffff) != 0 && s->control && s->prompt)) && (st->last_press == 0 || flip - st->last_press >= 8u)) {
+                st->n4 = st->pick != 0 && s->choice_ready ? pickButton(st, st->last_press == 0) : st->button;
                 st->last_press = flip;
-                sOut |= st->button;
+                sOut |= (uint16_t)st->n4;
             } else if (flip - (st->last_press != 0 ? st->last_press : st->t0) >= (unsigned)st->n2) {
                 st->last_press = flip;
                 sOut |= st->button;
@@ -3416,6 +3479,25 @@ static void run(const State *s)
             }
             if (st->timeout > 0 && flip - st->t0 > (unsigned)st->timeout) {
                 TIMEOUT_ELSE(waits);
+            }
+            return;
+        }
+        case S_FLAG:
+            datSetFlag(st->n1, st->n2);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_SCRIPT: {
+            const char *wrong = s->control ? p4pc_script_start(st->text, st->cond[0].text) : "the hero has no control";
+
+            if (wrong == NULL) {
+                stepOk(st, s, flip - st->t0);
+                sMark = sSeq;
+                sPc++;
+                return;
+            }
+            if (st->timeout > 0 && flip - st->t0 > (unsigned)st->timeout) {
+                TIMEOUT_ELSE(wrong);
             }
             return;
         }

@@ -7,6 +7,7 @@ add_library(p3port OBJECT
   src/platform/guest.c
   src/platform/p3_addr.c
   src/platform/p3_test_hooks.c
+  src/platform/p3_script_run.c
   src/platform/ee_float.c
   src/platform/ps2_kernel.c
   src/platform/kernel_init.c

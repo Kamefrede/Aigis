@@ -19,6 +19,8 @@
 /* input_script.c's links to the game, SDL and the renderer: parsing a script calls none of them. */
 uint32_t K_FldDungeon_GetCurrentFloor(void) { return 0; }
 uint32_t datGetFlag(int32_t bit) { (void)bit; return 0; }
+void datSetFlag(int32_t bit, int32_t on) { (void)bit; (void)on; }
+const char *p4pc_script_start(const char *file, const char *procedure) { (void)file; (void)procedure; return NULL; }
 int16_t datGetDaysSinceApr5(void) { return 0; }
 uint8_t datGetTime(void) { return 0; }
 uint16_t datGetItemCount(int16_t pcId, int16_t index) { (void)pcId; (void)index; return 0; }
