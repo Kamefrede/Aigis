@@ -1,0 +1,47 @@
+# Pictures of the Velvet Room's second menu, for the comparison with the original (tools/p3vita/pcsx2): Elizabeth's requests, the compendium and a Persona's record.
+# The card's first save is the Tartarus Entrance of 1/31 with a free place in the stock.
+include lib/load_slot1.route
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include lib/choice_to.route N=1
+press cross
+sleep 150
+include lib/shot3.route NAME=requests-menu
+press cross
+sleep 150
+include lib/shot3.route NAME=requests-accept
+press down
+sleep 30
+shot requests-accept-second
+sleep 3
+press circle
+sleep 150
+press down
+sleep 30
+shot requests-cancel-grey                                 # no request is open in this save. Circle would leave the menu
+sleep 3
+press down
+sleep 30
+press cross
+sleep 150
+include lib/shot3.route NAME=compendium-list
+press r1
+sleep 60
+shot compendium-sorted
+sleep 3
+press down
+sleep 30
+shot compendium-second
+sleep 3
+press cross
+sleep 150
+include lib/shot3.route NAME=compendium-status
+press cross
+sleep 60
+shot compendium-owned
+sleep 3
+sleep 9
+exit 0
