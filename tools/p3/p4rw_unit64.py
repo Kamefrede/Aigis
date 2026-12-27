@@ -64,6 +64,7 @@ def main():
     ap.add_argument("--launcher", default="")
     ap.add_argument("--auto-init", choices=("pattern", "zero"), help="dev (cmake -DP4_AUTO_INIT): -ftrivial-auto-var-init for the library's locals too")
     ap.add_argument("--p3-addresses", action="store_true", help="the unit's retail addresses are Persona 3's already (the clean layer): no twin-map translation")
+    ap.add_argument("--arm-calls", metavar="FILE", help="write the unit's calls and definitions as 32-bit ARM passes them (arm_calls.py)")
     a = ap.parse_args()
     iz = Path(a.izanagi)
     unit64 = str(iz / "tools" / "port64" / "unit64.py")
@@ -96,6 +97,10 @@ def main():
     if q.returncode:
         sys.stderr.write("$ " + " ".join(shlex.quote(c) for c in cc) + "\n" + q.stderr)
         sys.exit(q.returncode)
+    if a.arm_calls:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import arm_calls
+        arm_calls.scan_unit([a.clang] + unit64.T64 + unit64.gr.stage2_flags(base) + ["-x", "cpp-output", "-c", out_i], a.arm_calls)
     os.remove(out_i)
 
 

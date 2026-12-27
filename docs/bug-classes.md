@@ -79,6 +79,17 @@ rewriter. The translator (`tools/p3/mips2c_ee.py`) makes C from the original's i
 - Fix: `tools/p3_narrow.py` widens such results in the mirror. In `src/`, use the callee's true type.
 - Check: `check_abi.py` (`narrow-return`).
 
+### 34. An argument in another register on 32-bit ARM
+
+- Shows as: a colour, a counter or a file position that is garbage on the Vita only. The Linux build is right.
+- Cause: the call passes 64 bits and the function reads 32, or the reverse. ARM puts 64 bits in an even pair of registers, so after one other argument they go to r2 and r3
+  while the function reads r1. x86 finds the low half in the same place. A small struct is no danger by itself: clang passes 4 bytes in one register with and without a
+  prototype. The rewriter made 64 bits of each one, and only a prototype made them narrow again. It hid the effects of ailments in a fight.
+- Fix: declare the callee as it is defined. In translated code, give the callee a `sig` row with `l` for a 64-bit argument. The rewriter now uses the width of the definition.
+- Check: `tools/p3/arm_calls.py`, in the Vita build. It compares each call with its callee in the LLVM IR of the rewritten units. The older checks do not see the class:
+  `audit_callview.py` reads the mirror before the rewriter and for i386, `audit_prototypes.py --classes` counts every integer width as one register, and `check_abi.py`
+  reads the text only. Accepted findings are in `config/arm_call_ledger.tsv`. Calls through pointers are not compared.
+
 ## Objects and memory
 
 ### 7, 14, 15, 16 and 28. Two objects for one word of the game

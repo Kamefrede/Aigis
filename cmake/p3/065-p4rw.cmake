@@ -197,14 +197,22 @@ if(P3_P4RW_DECOMP AND P3_P4RW_IZANAGI)
   if(P4_PORT64)
     # pass 2: the same units against the ABI table that has the Persona 3 callee rows of the library's imports
     set(P4RW_RAW_OBJS2)
+    set(P4RW_ARM_CALLS)
+    set(_arm_calls)
+    set(_arm_calls_arg)
     foreach(unit IN LISTS P4RW_SRCS)
       string(REPLACE "${P4RW_GEN}/decomp/" "" rel "${unit}")
       set(obj "${P4RW_G64}/units2/${rel}.64.o")
-      add_custom_command(OUTPUT "${obj}"
+      if(P4_VITA)
+        set(_arm_calls "${obj}.calls")
+        set(_arm_calls_arg "--arm-calls=${_arm_calls}")
+        list(APPEND P4RW_ARM_CALLS "${_arm_calls}")
+      endif()
+      add_custom_command(OUTPUT "${obj}" ${_arm_calls}
         COMMAND ${P4_PORT64_ENV} "${P4_PYTHON}" -W ignore "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" --izanagi "${P3_P4RW_IZANAGI}"
                 --p4 "${P3_P4RW_DECOMP}" --gen "${P4RW_GEN}" --unit "${rel}" --abi "${P4RW_G64}/abi_final.json" --out "${obj}" --clang "${P4_CLANG}" --opt "${P4_PORT64_OPT}" ${P4_AUTO_INIT_ARGS}
-                ${_rw_launcher}
-        DEPENDS "${unit}" "${P4RW_G64}/abi_final.json" ${_rw_tools} "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_bind.py"
+                ${_rw_launcher} ${_arm_calls_arg}
+        DEPENDS "${unit}" "${P4RW_G64}/abi_final.json" ${_rw_tools} "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" "${CMAKE_SOURCE_DIR}/tools/p3/arm_calls.py" "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_bind.py"
                 "${CMAKE_SOURCE_DIR}/tools/p3/retarget.py" "${CMAKE_SOURCE_DIR}/tools/p3/data/twinmap.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/data/addrmap.tsv"
                 "${CMAKE_SOURCE_DIR}/tools/p3/data/datamap2.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/data/p4rw_manual.tsv"
                 DEPFILE "${obj}.d" JOB_POOL port64 VERBATIM)
@@ -217,12 +225,17 @@ if(P3_P4RW_DECOMP AND P3_P4RW_IZANAGI)
     if(P3_RWCLEAN_ACTIVE)
       foreach(_rwc_s IN LISTS P3_RWCLEAN_SOURCES)
         set(obj "${P4RW_G64}/units2/${_rwc_s}.64.o")
-        add_custom_command(OUTPUT "${obj}"
+        if(P4_VITA)
+          set(_arm_calls "${obj}.calls")
+          set(_arm_calls_arg "--arm-calls=${_arm_calls}")
+          list(APPEND P4RW_ARM_CALLS "${_arm_calls}")
+        endif()
+        add_custom_command(OUTPUT "${obj}" ${_arm_calls}
           COMMAND ${P4_PORT64_ENV} "${P4_PYTHON}" -W ignore "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" --izanagi "${P3_P4RW_IZANAGI}"
                   --p4 "${P3_P4RW_DECOMP}" --gen "${P4RWC_GEN}" --unit "${_rwc_s}" --abi "${P4RW_G64}/abi_final.json" --out "${obj}" --clang "${P4_CLANG}" --opt "${P4_PORT64_OPT}" ${P4_AUTO_INIT_ARGS}
-                  --p3-addresses ${_rw_launcher}
+                  --p3-addresses ${_rw_launcher} ${_arm_calls_arg}
           DEPENDS "${P4RWC_GEN}/decomp/${_rwc_s}" "${P4RWC_GEN}/decomp/src/rwclean/rwc.h" "${P4RWC_GEN}/decomp/src/rwclean/bind/p3.h" "${P4RW_G64}/abi_final.json" ${_rw_tools}
-                  "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" DEPFILE "${obj}.d" JOB_POOL port64 VERBATIM)
+                  "${CMAKE_SOURCE_DIR}/tools/p3/p4rw_unit64.py" "${CMAKE_SOURCE_DIR}/tools/p3/arm_calls.py" DEPFILE "${obj}.d" JOB_POOL port64 VERBATIM)
         list(APPEND P4RWC_OBJS2 "${obj}")
       endforeach()
       file(GENERATE OUTPUT "${P4RW_GEN}/rwclean_objects2.txt" CONTENT "$<JOIN:${P4RWC_OBJS2},\n>\n")

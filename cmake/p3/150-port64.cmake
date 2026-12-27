@@ -6,6 +6,9 @@
 if(P4_PORT64)
   set(P4_G64 "${P4_GEN}/${P4_OBJ64}")
   set(P4_PORT64_TOOLS "${CMAKE_SOURCE_DIR}/tools/port64/unit64.py" "${CMAKE_SOURCE_DIR}/tools/port64/gptr_rewrite.py" "${CMAKE_SOURCE_DIR}/tools/gen_port.py")
+  if(P4_VITA)
+    list(APPEND P4_PORT64_TOOLS "${CMAKE_SOURCE_DIR}/tools/p3/arm_calls.py")
+  endif()
 
   # The ABI of every unit (the non-static functions it defines) ...
   set(P4_PORT64_ABIS)
@@ -113,15 +116,43 @@ if(P4_PORT64)
   # The rewritten mirror: one object per unit (the EE arithmetic launcher as the i386 mirror has).
   set(P4_PORT64_LAUNCHER "--launcher=${P4_PYTHON}|${CMAKE_SOURCE_DIR}/tools/ee_float_cc.py|--modes=${P4_EE_FLOAT_OPS}")
   set(P4_PORT64_OBJS)
+  # On the Vita each unit also writes its calls and definitions as ARM passes them, and one step compares them (tools/p3/arm_calls.py, docs/bug-classes.md class 34).
+  set(P4_ARM_CALLS)
+  set(_arm_calls)
+  set(_arm_calls_arg)
   foreach(rel IN LISTS P4_PORT64_UNITS)
     set(obj "${P4_G64}/units/${rel}.64.o")
-    add_custom_command(OUTPUT "${obj}"
+    if(P4_VITA)
+      set(_arm_calls "${obj}.calls")
+      set(_arm_calls_arg "--arm-calls=${_arm_calls}")
+      list(APPEND P4_ARM_CALLS "${_arm_calls}")
+    endif()
+    add_custom_command(OUTPUT "${obj}" ${_arm_calls}
       COMMAND ${P4_PORT64_ENV} "${P4_PYTHON}" -W ignore "${CMAKE_SOURCE_DIR}/tools/port64/unit64.py" build --gen "${P4_GEN}" --root "${CMAKE_SOURCE_DIR}"
               --decomp "${P4_DECOMP}" --unit "${rel}" --abi "${P4_G64}/abi.json" --out "${obj}" --clang "${P4_CLANG}" --check --opt "${P4_PORT64_OPT}"
-              ${P4_PORT64_LAUNCHER} ${P4_AUTO_INIT_ARGS}
+              ${P4_PORT64_LAUNCHER} ${P4_AUTO_INIT_ARGS} ${_arm_calls_arg}
       DEPENDS "${P4_GEN}/decomp/${rel}" "${P4_G64}/abi.json" ${P4_PORT64_TOOLS} ${P4_DECOMP_SYMBOL_FILES} DEPFILE "${obj}.d" JOB_POOL port64 VERBATIM)
     list(APPEND P4_PORT64_OBJS "${obj}")
   endforeach()
   add_custom_target(p3decomp64 DEPENDS ${P4_PORT64_OBJS})
+  if(P4_VITA)
+    option(P3_CHECK_ARM_CALLS "Fail the Vita build on a call that passes an argument where its callee does not read it (tools/p3/arm_calls.py)" ON)
+    file(GENERATE OUTPUT "${P4_G64}/arm-calls.txt" CONTENT "$<JOIN:${P4_ARM_CALLS},\n>\n")
+    set(_arm_check "${P4_PYTHON}" "${CMAKE_SOURCE_DIR}/tools/p3/arm_calls.py" check --ledger "${CMAKE_SOURCE_DIR}/config/arm_call_ledger.tsv")
+    set(_arm_rw_command)
+    if(P4RW_ARM_CALLS)
+      file(GENERATE OUTPUT "${P4RW_GEN}/arm-calls.txt" CONTENT "$<JOIN:${P4RW_ARM_CALLS},\n>\n")
+      set(_arm_rw_command COMMAND ${_arm_check} --list "${P4RW_GEN}/arm-calls.txt" --abi "${P4RW_GEN}/${P4_OBJ64}/abi_final.json")
+    endif()
+    add_custom_command(OUTPUT "${P4_G64}/arm_calls.ok"
+      COMMAND ${_arm_check} --list "${P4_G64}/arm-calls.txt" --abi "${P4_G64}/abi.json"
+      ${_arm_rw_command}
+      COMMAND "${CMAKE_COMMAND}" -E touch "${P4_G64}/arm_calls.ok"
+      DEPENDS ${P4_ARM_CALLS} ${P4RW_ARM_CALLS} "${P4_G64}/abi.json" "${CMAKE_SOURCE_DIR}/config/arm_call_ledger.tsv" "${CMAKE_SOURCE_DIR}/tools/p3/arm_calls.py"
+      VERBATIM COMMENT "Checking every call of the game code by ARM's argument registers (config/arm_call_ledger.tsv)")
+    if(P3_CHECK_ARM_CALLS)
+      add_custom_target(p3_check_arm_calls ALL DEPENDS "${P4_G64}/arm_calls.ok")
+    endif()
+  endif()
   message(STATUS "port64: ${P4_PORT64_JOBS} parallel jobs; ${P4_PORT64_OPT} objects in ${P4_G64}/units")
 endif()

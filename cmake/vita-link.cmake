@@ -34,6 +34,9 @@ target_link_options(p3pc PRIVATE "-Wl,--wrap=_free_vita_newlib")
 # memory_vita.c says when newlib's heap cannot grow (malloc is about to return NULL).
 # It also gives blocks of 1 MiB and up their own memblock: the link sends every malloc, calloc, realloc and free through it.
 target_link_options(p3pc PRIVATE "-Wl,--wrap=_sbrk_r" "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc" "-Wl,--wrap=free")
+if(TARGET p3_check_arm_calls)
+  add_dependencies(p3pc p3_check_arm_calls)
+endif()
 set(_p4_vita_bin "${VITASDK}/bin")
 set(_p4_vita_out "${CMAKE_BINARY_DIR}/vita")
 # The Vita's loader applies R_ARM_JUMP24 as a plain `b<cond>`, so a conditional `bl` carrying one loses its link (docs/bug-classes.md class 31). The game code is

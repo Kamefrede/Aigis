@@ -369,6 +369,10 @@ def cmd_build(a):
     if p.returncode:
         sys.stderr.write(f"$ {' '.join(shlex.quote(c) for c in cc)}\n{p.stderr}")
         sys.exit(p.returncode)
+    if a.arm_calls:
+        sys.path.insert(0, os.path.join(a.root, "tools", "p3"))
+        import arm_calls
+        arm_calls.scan_unit([a.clang] + T64 + gr.stage2_flags(base) + ["-x", "cpp-output", "-c", out_i], a.arm_calls)
     if not a.keep_i:
         os.remove(out_i)
 
@@ -611,6 +615,7 @@ def main():
             s.add_argument("--launcher", default="", help="command that wraps the final compile (ccache; ee_float_cc.py), words joined by '|'")
             s.add_argument("--check", action="store_true", help="P4_GUEST_CHECK: faults on a host pointer stored in guest memory")
             s.add_argument("--keep-i", action="store_true")
+            s.add_argument("--arm-calls", metavar="FILE", help="write the unit's calls and definitions as 32-bit ARM passes them (tools/p3/arm_calls.py)")
             s.add_argument("--generate-only", action="store_true", help="write rewritten source and census only; do not compile an object")
     s = sub.add_parser("merge")
     s.add_argument("--clang", default="clang")
