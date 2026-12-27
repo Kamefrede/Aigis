@@ -37,15 +37,15 @@ def picture(path, move=0, brighter=0, patch=None, spark=None):
     subprocess.run(["magick", "-size", f"{WIDTH}x{HEIGHT}", "-depth", "8", "rgb:-", "-quality", "88", str(path)], input=out, check=True)
 
 
-def fight(out, unit, **port):
-    for side in sr.SIDES:
+def fight(out, unit, codes=(0, 0), **port):
+    for side, code in zip(sr.SIDES, codes):
         folder = out / "units" / unit / side
         folder.mkdir(parents=True)
         for n in range(4):
             late = side == "port"
             spark = (random.randrange(40, 440), random.randrange(40, 230)) if n == 2 else None
             picture(folder / f"shot_hit-{n}.jpg", move=6 * n + (3 if late else 0), brighter=4 if late else 0, spark=spark, **(port if late else {}))
-        (out / "units" / unit / (side + ".json")).write_text(json.dumps({"code": 0, "reason": "", "arena": "221_001", "pictures": 4}))
+        (out / "units" / unit / (side + ".json")).write_text(json.dumps({"code": code, "reason": "", "arena": "221_001", "pictures": 4}))
 
 
 def main():
@@ -54,11 +54,15 @@ def main():
         fight(out, "j1")
         fight(out, "j2", patch=(200, 100))
         fight(out, "a3")
+        fight(out, "a4", codes=(15, 15))
+        fight(out, "a5", codes=(15, 0))
+        fight(out, "a6", codes=(14, 14))
         subprocess.run([sys.executable, str(ROOT / "tools/p3vita/sweep-rank.py"), d, "--sheets", "1"], check=True)
         rows = [line.split("\t") for line in (out / "rank.tsv").read_text().splitlines()[1:]]
-        good = [rows[0][1] == "j2", float(rows[0][4]) > 4 * float(rows[1][4]), len(list((out / "sheets").iterdir())) == 1]
+        incomplete = [line.split("\t")[0] for line in (out / "incomplete.tsv").read_text().splitlines()[1:]]
+        good = [sorted(incomplete) == ["a5", "a6"], rows[0][1] == "j2", float(rows[0][4]) > 4 * float(rows[1][4]), len(list((out / "sheets").iterdir())) == 1]
         if not all(good):
-            print("FAIL:", good, rows)
+            print("FAIL:", good, rows, incomplete)
             return 1
     print("sweep_rank_test: ok")
     return 0

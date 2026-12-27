@@ -23,7 +23,8 @@ ROUTES = os.path.join(REPO, "tools/p3/routes")
 VITA_DATA = "ux0:data/Orpheus/Persona3FES"
 PICTURE = "480x272!"
 REASONS = {0: "all pictures", 3: "place not reached", 4: "a step failed or the game hung", 10: "no Shadow in reach", 11: "no command wheel",
-           12: "the hero could not strike", 14: "the fight ended early", -1: "time limit",
+           12: "the hero could not strike", 13: "no one else acted", 14: "the fight ended early",
+           15: "the enemy fled", 16: "the enemy beat the party", -1: "time limit",
            -2: "the emulator ended"}
 AGAIN = (-1, -2, 3, 4)  # reasons of the emulator, not of the fight
 TRIES = 2
@@ -33,7 +34,7 @@ LOCKS = []
 PLACES = {
     "j": {"221_001": "floor 3", "222_001": "floor 18", "223_001": "floor 66", "224_001": "floor 116", "225_001": "floor 166", "226_001": "floor 216",
           "227_001": "floor 291", "251_001": "floor 400"},
-    "a": {"221_001": "floor 192", "241_001": "floor 3", "242_001": "floor 22", "243_001": "floor 11", "244_001": "floor 31", "245_001": "floor 110"},
+    "a": {"241_001": "floor 3", "242_001": "floor 22", "243_001": "floor 11", "244_001": "floor 31", "245_001": "floor 110"},
 }
 DEFAULT_ARENA = {"j": "221_001", "a": "243_001"}
 

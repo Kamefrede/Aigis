@@ -1,7 +1,8 @@
 # lib/sweep_fight.route (sweep-fight.route): from control anywhere to the pictures of one fight. Every Shadow made after this point is the fight of the run (P4PC_TEST_ENCOUNTER, play.py --encounter), so the
 # place is entered now, and entered again when no Shadow could be touched. `rngkeep` gives both sides the same turns, however long a load takes. A picture is so many flips after a state of the fight.
 # Pictures: open-N (the camera over the enemies, then on the first unit), wheel-N, hit-N (the hero strikes), foe-N (an enemy acts: its start, then the camera's next cut), fall-N (the hero strikes and every foe
-# has 1 HP). Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 13 no one else acted, 14 the fight ended too early.
+# has 1 HP). Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 13 no one else acted, 14 the fight ended too early,
+# 15 the enemy fled, 16 the enemy beat the party.
 rngkeep $SEED
 zero 0
 label enter

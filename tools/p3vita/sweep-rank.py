@@ -23,6 +23,7 @@ NEAREST = 3                  # pictures that the coarse comparison passes on
 BRIGHTER = 8
 STAGES = ("open", "wheel", "hit", "foe", "fall", "cast")
 SIDES = ("original", "port")
+WHOLE = (0, 15, 16)          # exit codes of sweep-fight.route: all pictures, or the game ended the fight: the enemy fled, or beat the party
 
 
 def judge(job):
@@ -85,7 +86,7 @@ def main():
                 results[side] = json.load(open(os.path.join(folder, side + ".json")))
             except OSError:
                 results[side] = {"code": None, "reason": "not played", "arena": None, "pictures": 0}
-        if any(r["code"] != 0 for r in results.values()) or results["original"]["arena"] != results["port"]["arena"]:
+        if results["original"]["code"] not in WHOLE or any(results["original"][k] != results["port"][k] for k in ("code", "arena")):
             incomplete.append([unit] + [str(results[s][k]) for s in SIDES for k in ("reason", "pictures", "arena")])
         for stage in STAGES:
             files = [pictures(os.path.join(folder, side), stage) for side in SIDES]
