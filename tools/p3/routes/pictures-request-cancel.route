@@ -1,0 +1,71 @@
+# Pictures of a request of Elizabeth that is accepted and then cancelled, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31 with every request done or closed. Flag 4464 + N says that request N is done: the route clears it for request 6, which has no last day and asks for a Persona that the save does not have.
+include lib/load_slot1.route
+flag 4470 0
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include lib/choice_to.route N=1
+press cross
+sleep 150
+press cross
+sleep 150
+press up                                                 # the list goes round: request 1
+sleep 20
+press up
+sleep 20
+press up
+sleep 20
+press up
+sleep 20
+press up
+sleep 20
+press up
+sleep 60
+shot request-list
+sleep 3
+press cross
+sleep 60
+shot request-accept
+sleep 3
+talk idle=60 until choice_ready or msg_closed timeout=300
+sleep 20
+shot request-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 60
+shot request-taken
+sleep 3
+spam cross every=40 until msg_closed timeout=600          # no press after that: it asks again
+sleep 60                                                 # the list takes no press at first
+press circle
+sleep 150
+press down
+sleep 30
+shot request-menu
+sleep 3
+press cross
+sleep 150
+shot cancel-list
+sleep 3
+press cross
+sleep 60
+shot cancel-page
+sleep 3
+talk idle=60 until choice_ready timeout=300
+sleep 20
+shot cancel-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 60
+shot cancel-done
+sleep 3
+spam cross every=40 until msg_closed timeout=600
+sleep 100
+shot cancel-after
+sleep 9
+exit 0
