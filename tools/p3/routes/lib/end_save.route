@@ -2,7 +2,7 @@
 # Any other place fails with the state dump, so a run never goes on from a save it did not make.
 assert field=f007_002 control
 sleep 10
-include face_hit.route HIT=3405
+include face_desk.route
 spam cross every=40 until choice_ready timeout=1500        # "What will you do?" Save / Go back to your room / Do nothing
 press cross
 sleep 150                                                  # "Checking memory card (8MB)": the card screens are no message windows, they run on flips

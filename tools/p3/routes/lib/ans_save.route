@@ -3,7 +3,7 @@
 assert field=f004_010 control
 hold up 6
 sleep 10
-include face_hit.route HIT=3401
+include face_desk.route
 press cross
 sleep 150                                                  # "Checking memory card (8MB)": the card screens are no message windows, they run on flips
 press cross                                                # slot 1
