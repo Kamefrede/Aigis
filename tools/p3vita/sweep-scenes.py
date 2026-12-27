@@ -307,7 +307,7 @@ class Port(Emulator):
         subprocess.run([sys.executable, ROUTES / "flatten.py", self.root / "batch.route", self.data / "route.flat"], check=True)
         (self.data / "orpheus.ini").write_text("[game]\niso = %s/p3fes.iso\n" % vita)
         (self.data / "env.txt").write_text("\n".join((
-            "P4PC_INPUT_SCRIPT=%s/route.flat" % vita, "P4PC_SAVE_DIR=%s/save" % vita, "P4PC_TURBO=2", "P4PC_ASPECT=16:9", "P4PC_TRAP_CONTINUE=1",
+            "P4PC_INPUT_SCRIPT=%s/route.flat" % vita, "P4PC_SAVE_DIR=%s/save" % vita, "P4PC_TURBO=2", "P4PC_ASPECT=16:9", "P4PC_TRAP_CONTINUE=1", *os.environ.get("P3VITA_SWEEP_ENV", "").split(),
             "P4PC_CAPTURE_PNG=%s/shots/shot_%%d.png" % vita, "")))
         self.spawn([HERE / "vita3k-headless.sh", "exit", "-t", "86400"], self.env, self.root / "harness.log")
 
