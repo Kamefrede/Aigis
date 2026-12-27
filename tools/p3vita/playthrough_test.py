@@ -34,7 +34,7 @@ case "$ROUTE_PARAMS" in
     trap) state 1 4/18 13; log "p4pc: TRAP f (PS2 0x1) called from 0"; sleep 60 ;;
     crash) state 1 4/18 13; kill -SEGV $$ ;;
     hang) state 1 4/18 13; sleep 60 ;;
-    lost) state 1 4/18 13; log "[input_script] line 3 ok flip=4 waited=0: LOST"; log "[input_script] exit 7 at flip=4"; exit 7 ;;
+    lost) state 1 4/18 13; log "[input_script] line 3 ok flip=4 waited=0: LOST@4"; log "[input_script] exit 7 at flip=4"; exit 7 ;;
     left) state 1 4/18 13; log "[input_script] exit 5 at flip=4"; exit 5 ;;
     bad) log "## EXEC EVENT = 2 ##"; sleep 60 ;;
     stuck) state 1 4/18 13; for i in 1 2 3; do log "p4diag: perf t=1s area=x n=50000 avg=1"; done; sleep 60 ;;

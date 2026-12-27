@@ -4,5 +4,6 @@ include lib/ans_story.route UNTIL=$UNTIL
 include lib/ans_save.route CARD=old
 label title
 log ANSWER title-too-early
-label LOST                                                 # only a game over leads to the title from here
+goto LOST                                                  # only a game over leads to the title from here
+label LOST
 exit 3

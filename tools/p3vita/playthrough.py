@@ -159,7 +159,7 @@ class Watch:
             self.exit, self.flip = int(m[1]), int(m[2])
         elif line.startswith("[input_script] line "):
             text = line.strip().rsplit(": ", 1)[-1]
-            self.lost |= text in ("LOST", "GIVEUP")
+            self.lost |= text.split("@")[0] in ("LOST", "GIVEUP")  # flatten.py numbers the labels
             if text.startswith("W4 "):
                 self.notes.append(text)
 
