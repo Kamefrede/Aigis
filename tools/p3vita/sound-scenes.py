@@ -10,8 +10,8 @@ line for each unit, OUT/reports/UNIT.txt what sound-cmp.py says about it. OUT ho
 a verdict and none is a fault, 1 not so. The same command goes on where it stopped.
 
 How: a batch is a route over a few units of one save. Both sides record it, a unit's verdict comes from sound-cmp.py. A unit that one side does not get
-through is played again in a later batch, TRIES times in all, then its verdict is `stuck`, at once when both sides stick; the units after it only move to another batch. A mark, the same
-effect played alone, tells at the start of a batch where the log and the recording of the original lie. The recordings of a batch are deleted once it is
+through is played again in a later batch, TRIES times in all, then its verdict is `stuck`, at once when both sides stick. The batch ends there, for
+no scene starts after one that is stuck: the units after it move to another batch. A mark, the same effect played alone, tells at the start of a batch where the log and the recording of the original lie. The recordings of a batch are deleted once it is
 judged. Those of a unit with a fault are kept as OUT/faults/UNIT, up to KEPT bytes in all.
 
 The list leaves out an event whose script and timeline files are the same bytes as another's, in the same room: `skip` names the other one. A room stands for
@@ -117,11 +117,11 @@ def make_list(a):
         same = first.setdefault((hashlib.sha1(files).digest(), sweep.room(row)), row["id"])
         length = re.search(r"(\d+) frames", row["note"])
         skip = "already compared" if row["id"] in done else "the same script and timeline as " + same if same != row["id"] else ""
-        rows.append([row["id"], "event", unit.book, "%.1f" % ((int(length[1]) if length else 1000) / FLIPS), re.sub(r" else=\S+", "", start), skip])
+        rows.append([row["id"], "event", unit.book, "%.1f" % ((int(length[1]) if length else 1000) / FLIPS), re.sub(r" timeout=\d+| else=\S+", "", start), skip])
     for place, date, hour in ROOMS:
         room = "f%03d_%03d" % tuple(map(int, place.split("_")))
         rows.append(["R:%s@%s@%d" % (room, date.replace("/", "-"), hour), "room", "journey", "14.0",
-                     "area %s date=%s time=%d timeout=%d" % (room, date, hour, sweep.START_FLIPS), ""])
+                     "area %s date=%s time=%d" % (room, date, hour), ""])
     rows += stream_rows(iso)
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerows([FIELDS] + rows)
@@ -134,7 +134,10 @@ def make_list(a):
 # ---- routes
 
 BATCH = 240                 # s of game time
-LOADING = 4                 # s, for each unit
+LOADING = 8                 # s, for each unit
+READING = 2.2               # an event lasts that much longer than its timeline: the text waits
+START_FLIPS = 900           # the slowest start seen took 218
+LONGEST_SCENE = 120, 6      # s, and for each second of the timeline
 PAST_LOOP = 6               # s
 AFTER_STOP = 1              # s
 LIBRARY = HERE.parent / "p3/routes/lib"
@@ -146,10 +149,11 @@ def unit_steps(row):
         return [*loads, "log unit %s begins" % row["id"], start, "sleep %d" % (float(row["seconds"]) * FLIPS), "sound stop " + channel,
                 "sleep %d" % (AFTER_STOP * FLIPS), "log unit %s done" % row["id"]]
     stuck = " else=%s_stuck" % row["id"]
-    play = ["talk idle=30 until event_over timeout=9000" + stuck]
+    fixed, each = LONGEST_SCENE
+    play = ["talk idle=30 until event_over timeout=%d" % ((fixed + each * float(row["seconds"])) * FLIPS) + stuck]
     if row["kind"] == "room":
         play = ["wait control timeout=600" + stuck, "sleep 150", *("hold %s 40" % way for way in ("up", "down", "left", "right")), "sleep 60"]
-    return [sweep.RANDOM, "log unit %s begins" % row["id"], row["start"] + stuck, *play, "log unit %s done" % row["id"], "goto %s_over" % row["id"],
+    return [sweep.RANDOM, "log unit %s begins" % row["id"], "%s timeout=%d" % (row["start"], START_FLIPS) + stuck, *play, "log unit %s done" % row["id"], "goto %s_over" % row["id"],
             "label %s_stuck" % row["id"], "log unit %s failed" % row["id"], "sleep 9", "exit 5", "label %s_over" % row["id"]]
 
 
@@ -166,7 +170,7 @@ def route(rows):
 def batches(rows):
     groups = []
     for row in rows:
-        cost = float(row["seconds"]) + LOADING
+        cost = float(row["seconds"]) * (READING if row["kind"] == "event" else 1) + LOADING
         kind = row["book"], row["kind"] == "stream"
         if not groups or groups[-1][0] != kind or groups[-1][1] + cost > BATCH:
             groups.append([kind, 0, []])
@@ -225,14 +229,16 @@ def keep(out, unit, calc):
 
 # ---- the run
 
-KEPT = 1 << 30
+KEPT = 1 << 29
 TRIES = 3
+UNITS = "units.txt"
 BOTH = "original and the port alike"
 
 
 class Run:
     def __init__(self, a):
-        self.out, self.keep_all, self.game = a.out.resolve(), a.keep, a.game
+        self.out, self.keep_all, self.game, self.sessions = a.out.resolve(), a.keep, a.game, a.sessions
+        self.unfinished = [file.parent for file in sorted(self.out.glob("batches/*/" + UNITS)) if any(file.parent.glob("*/finished"))]
         self.cards = {"journey": a.card, "answer": a.answer_card}
         self.table = self.out / "verdicts.tsv"
         self.rows = [row for row in cues.read_rows(a.list) if not row["skip"] and (not a.only or re.search(a.only, row["id"]))]
@@ -248,8 +254,33 @@ class Run:
     def left(self):
         return [row for row in self.rows if row["id"] not in self.done]
 
+    def next_batches(self, flying):
+        """[(folder, rows)] to start now, first what an earlier run left half recorded. Few at once: the recordings of a batch are 100 MB."""
+        taken = {row["id"] for group, _ in flying.values() for row in group}
+        rows = {row["id"]: row for row in self.left() if row["id"] not in taken}
+        free, found = self.sessions - len(flying), []
+        for folder in self.unfinished:
+            group = [rows.get(unit) for unit in (folder / UNITS).read_text().split()]
+            if all(group) and (folder / cues.ROUTE).read_text() == route(group) and len(found) < free:
+                found.append((folder, group))
+                for row in group:
+                    del rows[row["id"]]
+            elif folder not in flying and not self.keep_all:
+                shutil.rmtree(folder)
+        self.unfinished = []
+        for group in batches(list(rows.values()))[:free - len(found)]:
+            folder = self.out / "batches" / hashlib.sha1(route(group).encode()).hexdigest()[:10]
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True)
+            (folder / cues.ROUTE).write_text(route(group))
+            (folder / UNITS).write_text("\n".join(row["id"] for row in group) + "\n")
+            found.append((folder, group))
+        return found
+
     def side(self, folder, name, card):
         """(exit code, seconds) of one side of a batch"""
+        if (folder / name / "finished").exists():
+            return 0, float((folder / name / "finished").read_text())
         place = self.places.get()
         try:
             began = time.time()
@@ -266,7 +297,7 @@ class Run:
         """Verdicts for what the recordings of a batch hold"""
         try:
             reports, stuck, calc = judge(folder)
-        except (SystemExit, OSError, ValueError, IndexError) as error:
+        except (SystemExit, OSError, ValueError, IndexError, disc.DiscError) as error:
             reports, stuck, calc = {}, {}, None
             print("%s: no verdict: %s" % (folder.name, error), flush=True)
         for row in group:
@@ -280,12 +311,12 @@ class Run:
                 self.missed(row, "does not end on the " + stuck[unit])
         if not reports and not stuck:
             self.missed(group[0], "no usable recording")
-        cues.write_rows(self.table, COLUMNS, [self.done[row["id"]] for row in self.rows if row["id"] in self.done])
+        cues.write_rows(self.table, COLUMNS, list(self.done.values()))
         if not self.keep_all:
             shutil.rmtree(folder, ignore_errors=True)
         print("%s: %d units, %d judged, %d with a fault, stuck: %s; original %.0f s (code %d), port %.0f s (code %d); %d of %d done" % (
               folder.name, len(group), len(reports), sum(bool(r.faults) for r in reports.values()), stuck or "none", results[0][1], results[0][0], results[1][1],
-              results[1][0], len(self.done), len(self.rows)), flush=True)
+              results[1][0], len(self.rows) - len(self.left()), len(self.rows)), flush=True)
 
 
 def run(a):
@@ -293,15 +324,15 @@ def run(a):
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, cues.interrupted)
     with concurrent.futures.ThreadPoolExecutor(a.sessions) as pool:
-        while left := job.left():
-            started = []
-            for group in batches(left)[:a.sessions]:        # few at once: the recordings of a batch are 100 MB
-                folder = job.out / "batches" / hashlib.sha1(route(group).encode()).hexdigest()[:10]
-                shutil.rmtree(folder, ignore_errors=True)
-                folder.mkdir(parents=True)
-                (folder / cues.ROUTE).write_text(route(group))
-                started.append((folder, group, [pool.submit(job.side, folder, name, job.cards[group[0]["book"]]) for name in ("original", "port")]))
-            for folder, group, sides in started:
+        flying = {}         # {folder: (its rows, its two sides)}
+        while True:
+            for folder, group in job.next_batches(flying):
+                flying[folder] = group, [pool.submit(job.side, folder, name, job.cards[group[0]["book"]]) for name in ("original", "port")]
+            if not flying:
+                break
+            concurrent.futures.wait([side for _, sides in flying.values() for side in sides if not side.done()], return_when=concurrent.futures.FIRST_COMPLETED)
+            for folder in [folder for folder, (_, sides) in flying.items() if all(side.done() for side in sides)]:
+                group, sides = flying.pop(folder)
                 job.settle(folder, group, [side.result() for side in sides])
     counts = collections.Counter(job.done[row["id"]]["verdict"] for row in job.rows)
     print("%s: %s" % (job.table, dict(counts)))

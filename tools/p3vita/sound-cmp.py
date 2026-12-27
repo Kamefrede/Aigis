@@ -172,8 +172,9 @@ class Port(Side):
         self.mutes = []
         for line in open(self.folder / "orpheus.log", errors="replace"):
             if m := self.VOLUME.match(line):
-                if self.set_volume(m[2], int(m[1]), int(m[3])):
-                    self.mutes.append((int(m[1]), m[2]))
+                at = int(m[1])
+                if self.set_volume(m[2], at, int(m[3])):
+                    self.mutes.append((at, m[2]))
                 continue
             if not (m := self.LINE.match(line)):
                 continue
@@ -228,16 +229,26 @@ class Port(Side):
 class Tracks:
     """The streams' own files, as the disc has them: what a sound is, without the sounds that play over it."""
 
-    FOLDERS = (("BGM:", "BGM", ""), ("VOL:EVE_", "DATA", "SOUND2/EVENT/"), ("VOL:", "DATA", "SOUND/"))
+    PLACES = {"BGM": ("BGM", ("",)), "VOL": ("DATA", ("SOUND/", "SOUND/VOICE/", "SOUND2/EVENT/", "SOUND2/BATTLE/"))}    # the logs name no folder
 
     def __init__(self, calc, path):
         self.calc, self.disc, self.made = calc, disc.Disc(path), {}
 
+    @staticmethod
+    def find(volume, paths):
+        for path in paths[:-1]:
+            try:
+                return volume.find(path)
+            except disc.DiscError:
+                pass
+        return volume.find(paths[-1])
+
     def data(self, name):
-        prefix, label, folder = next(f for f in self.FOLDERS if name.startswith(f[0]))
-        path, *member = name.split(":")[1].split()
+        prefix, rest = name.split(":")
+        label, folders = self.PLACES[prefix]
+        path, *member = rest.split()
         volume = disc.cvm(self.disc, label)
-        at, size = volume.find(folder + path)
+        at, size = self.find(volume, [folder + path for folder in folders])
         if member:
             volume.fh.seek(at + 8 + 8 * int(member[0]))     # AFS: magic, count, then the place and size of each member
             place, size = struct.unpack("<II", volume.fh.read(8))
@@ -357,6 +368,11 @@ LOST = -20                      # dB of the file: not there
 FADE_STEP = RATE // 5           # samples: a longer stand of the volume parts two fades
 SMALL_FADE = 10                 # tenths of a dB
 FADE_FAULT, FADE_PART = 0.1, 0.1        # s, and of the length: the longer of the two
+JUMP = 0.4                      # s
+PASS, PASSES = RATE * 1001 // 30000, 2  # samples between two changes of a fade, and how many of them two fades may lie apart
+HASTY = RATE * 6 // 10
+STANDS_OUT = 6                  # dB
+LONG_CUT = 1                    # s
 END_FAULT = RATE // 2
 FADE = 0.7                      # dB between the halves of a piece: its volume is on the move
 
@@ -415,16 +431,17 @@ def listen(calc, kind, original, port, rooms, skip, frames):
     if None in places:
         return Stream(original, port, track, places, [], rooms)
     last = min(track.frames, *(min(place.end, start.at + room) - place.at for place, start, room in zip(places, (original, port), rooms)))
+    piece = min(PIECE[kind], max(last * 2 // 3, SHORTEST))      # a short file has no second
     pieces = []
-    for offset in range(skip, last - PIECE[kind] + 1, STEP[kind]):
+    for offset in range(skip, last - piece + 1, STEP[kind]):
         if calc.loudness(track, offset) > AUDIBLE:
             sides = []
             for side, place in zip((calc.o, calc.p), places):
-                likeness, there = calc.find(track, offset, side, place.at + offset, PIECE[kind], DRIFT)
-                half = PIECE[kind] // 2
+                likeness, there = calc.find(track, offset, side, place.at + offset, piece, DRIFT)
+                half = piece // 2
                 first, second = (gains([calc.products(track, offset + at, side, there + at, half)])[:2] for at in (0, half))
                 fades = any(a is not None and b is not None and abs(a - b) > FADE for a, b in zip(first, second))
-                sides.append((likeness, *calc.products(track, offset, side, there, PIECE[kind]), fades))
+                sides.append((likeness, *calc.products(track, offset, side, there, piece), fades))
             pieces.append(Piece(offset, *sides))
     return Stream(original, port, track, places, pieces, rooms)
 
@@ -522,11 +539,11 @@ def compare_scene(calc, scene_o, scene_p, report):
         rooms = [next((s.at for s in starts if s.kind == o.kind and s.at > mine.at and s.name.startswith(PORT_LOGS + ("VOL:V",))), end) - mine.at
                  for starts, mine, end in ((streams[0], o, ends[0]), (streams[1], p, ends[1]))]
         stream = listen(calc, o.kind, o, p, rooms, skip, min(max(rooms), LONGEST))
-        compare_stream(stream, report)
+        compare_stream(calc, stream, report)
         if o.kind == "voice":
             compare_voice(stream, report)
         if None not in stream.places:
-            compare_course(calc, stream, ends, report)
+            compare_course(calc, stream, ends, hasty_voices(pairs), report)
         if stream.pieces:
             heard.append(stream)
 
@@ -547,12 +564,22 @@ def name_archives(ours, theirs):
     return named
 
 
-def compare_stream(stream, report):
+def sounds_alike(calc, stream, wait):
+    """Whether both sides are about as loud where a short file is due, and louder than right before it"""
+    peaks = [[max(calc.loudness(side, start.at + wait + at) for at in range(first, first + 3 * WINDOW, WINDOW // 4)) for first in (-WINDOW // 2, -5 * WINDOW)]
+             for side, start in ((calc.o, stream.original), (calc.p, stream.port))]
+    return abs(peaks[0][0] - peaks[1][0]) < LEVEL_FAULT and all(due > before + STANDS_OUT for due, before in peaks)
+
+
+def compare_stream(calc, stream, report):
     o, p, places, pieces = stream.original, stream.port, stream.places, stream.pieces
     report.streams += 1
     name = "%s %s (frame %d, port %s)" % (o.kind, o.name, o.flip, p.flip if p.flip >= 0 else "not logged")
     if None in places:
         there = next((place for place in places if place), None)
+        if there and stream.track.frames < RATE and sounds_alike(calc, stream, there.at - (o, p)[places.index(there)].at):
+            report.line("%s: a short sound, found by its waveform only in the %s, but as loud in both at its time" % (name, "original" if places[0] else "port"))
+            return
         if there and there.likeness >= FOUND and stream.rooms[places.index(None)] >= ROOM_ENOUGH:
             report.fault("%s: heard only in the %s (likeness %.2f)" % (name, "original" if places[0] else "port", there.likeness))
         else:
@@ -575,32 +602,114 @@ def compare_stream(stream, report):
 
 
 
+class Fade:
+    """A run of volume steps in one direction"""
+
+    def __init__(self, at, start, volume):
+        self.at, self.start, self.steps = at, start, [(at, volume)]
+
+    @property
+    def end(self):
+        return self.steps[-1][0]
+
+    @property
+    def to(self):
+        return self.steps[-1][1]
+
+    @property
+    def seconds(self):
+        return (self.end - self.at) / RATE
+
+    @property
+    def size(self):
+        return abs(self.to - self.start)
+
+    def volume(self, after):
+        return next((volume for at, volume in reversed(self.steps) if at <= self.at + after), self.start)
+
+    def __str__(self):
+        return "%+.1f to %+.1f dB in %.2f s" % (self.start / 10, self.to / 10, self.seconds)
+
+
 def fades(history, first, last):
-    """[(sample, from, to, seconds)] of the volume between two samples, small ones left out. The driver changes the volume in steps, one each server pass."""
+    """([Fade], [Fade that the next sound cut short]) between two samples, small ones left out. The driver changes the volume in steps, one each server pass.
+    Music under a voice is lowered, and comes back slowly after it: how far it comes hangs on when the next voice starts, and so on the speed of the game."""
     known = [(at, max(volume, MUTE)) for at, volume in history]
     level = next((volume for at, volume in reversed(known) if at <= first), 0)
     found = []
     for at, volume in known:
         if first < at < last:
-            if found and at - found[-1][3] < FADE_STEP and (volume > level) == (found[-1][2] > found[-1][1]):
-                found[-1][2:] = [volume, at]
+            if found and at - found[-1].end < FADE_STEP and (volume > level) == (found[-1].to > found[-1].start):
+                found[-1].steps.append((at, volume))
             else:
-                found.append([at, level, volume, at])
+                found.append(Fade(at, level, volume))
             level = volume
-    return [(at, a, b, (end - at) / RATE) for at, a, b, end in found if abs(b - a) >= SMALL_FADE]
+    whole, cut = [], []
+    for fade in found:
+        before = whole[-1] if whole else None
+        if before and fade.seconds < JUMP and fade.at - before.end < FADE_STEP and abs(fade.to - before.start) < SMALL_FADE:
+            cut.append(whole.pop())
+        else:
+            whole.append(fade)
+    return [[fade for fade in some if fade.size >= SMALL_FADE] for some in (whole, cut)]
 
 
-def compare_course(calc, stream, ends, report):
-    """The fades of a stream, and what ends it"""
+def same_course(one, other):
+    """Whether two fades go the same way for as long as both last, give or take PASSES"""
+    common = min(one.end - one.at, other.end - other.at)
+    return any(all(abs(one.volume(after) - other.volume(after + shift * PASS)) <= SMALL_FADE for after in range(PASS // 2, common + 1, PASS))
+               for shift in range(-PASSES, PASSES + 1))
+
+
+def same_fades(both, firsts, lasts):
+    """Whether two sides have the same fades. `both`: what fades() gives for each"""
+    whole, cut = [list(side[0]) for side in both], [side[1] for side in both]
+    # The music starts while the fade after a voice of the scene before still runs, when that side loads faster.
+    entering = [bool(side) and side[0].at - first < FADE_STEP and MUTE < side[0].start < side[0].to for side, first in zip(whole, firsts)]
+    if entering[0] != entering[1]:
+        del whole[entering.index(True)][0]
+    ended = [bool(side) and side[-1].end + FADE_STEP > last for side, last in zip(whole, lasts)]
+    if len(whole[0]) != len(whole[1]):
+        longer = len(whole[1]) > len(whole[0])
+        if not ended[longer] or abs(len(whole[0]) - len(whole[1])) > 1:
+            return False
+        whole[longer].pop()
+        ended = [False, False]
+    for i, (o, p) in enumerate(zip(*whole)):
+        broken = any(following.at - fade.end < FADE_STEP for fade, following in ((side[i], side[i + 1]) for side in whole if i + 1 < len(side)))
+        if broken or i == len(whole[0]) - 1 and any(ended):
+            alike = same_course(o, p) if abs(o.start - p.start) < SMALL_FADE else (o.to > o.start) == (p.to > p.start)
+        else:
+            alike = abs(o.to - p.to) < SMALL_FADE and (abs(o.start - p.start) >= SMALL_FADE or abs(o.seconds - p.seconds) <= max(FADE_FAULT, FADE_PART * o.seconds))
+        if not alike:
+            return False
+    for mine, theirs in ((0, 1), (1, 0)):
+        for fade in cut[mine]:
+            others = [f for f in both[theirs][0] + both[theirs][1] if abs(f.start - fade.start) < SMALL_FADE and (f.to > f.start) == (fade.to > fade.start)]
+            if not any(same_course(fade, other) for other in others) and (others or fade.seconds > LONG_CUT):
+                return False
+    return True
+
+
+def hasty_voices(pairs):
+    """For each side [(first, last sample)] around the voices that the next one cuts at once, on either side. Whether such a voice sounds at all, and so what
+    the music under it does, hangs on a few frames of the disc and of the page's turn."""
+    voices = [pair for pair in pairs if pair[0].kind == "voice"]
+    cut = [(one, following) for one, following in zip(voices, voices[1:]) if min(b.at - a.at for a, b in zip(one, following)) < HASTY]
+    return [[(one[side].at, following[side].at + HASTY) for one, following in cut] for side in (0, 1)]
+
+
+def compare_course(calc, stream, ends, hasty, report):
+    """The fades of a stream, and what ends it. `hasty`: what hasty_voices() gives for each side"""
     starts, places, track = (stream.original, stream.port), stream.places, stream.track
     sides = calc.o, calc.p
     name = "%s %s (frame %d)" % (stream.original.kind, stream.original.name, stream.original.flip)
     lasts = [min(place.end + 1, end) for place, end in zip(places, ends)]
     both = [fades(side.volumes.get(side.player(start, place.at), []), place.at, last) for side, start, place, last in zip(sides, starts, places, lasts)]
-    text = ["; ".join("%+.1f to %+.1f dB in %.2f s" % (a / 10, b / 10, seconds) for _, a, b, seconds in side) or "none" for side in both]
-    alike = len(both[0]) == len(both[1]) and all(abs(o[1] - p[1]) < SMALL_FADE and abs(o[2] - p[2]) < SMALL_FADE and
-                                               abs(o[3] - p[3]) <= max(FADE_FAULT, FADE_PART * o[3]) for o, p in zip(*both))
-    if both[0] or both[1]:
+    both = [[[fade for fade in some if not any(a <= fade.at < b for a, b in spans)] for some in side] for side, spans in zip(both, hasty)]
+    text = ["; ".join([str(fade) for fade in whole] + ["cut short: %s" % fade for fade in cut]) or "none" for whole, cut in both]
+    if text != ["none", "none"]:
+        alike = same_fades(both, [place.at for place in places], lasts)
         (report.line if alike else report.fault)("%s: fades %s%s" % (name, text[0], "" if alike else ", port " + text[1]))
     if not track.loops:
         lengths = [last - place.at for place, last in zip(places, lasts)]
