@@ -21,7 +21,7 @@ missed at any speed, and a picture is taken while the game stands. Exit code: th
 P3VITA_PCSX2_ROOT: app/squashfs-root (the AppImage, extracted) and portable/bios. P3VITA_ISO: the retail disc. P3VITA_DISPLAY: a free
 X display, default :690. One run for each root at a time.
 """
-import argparse, ctypes, glob, os, shutil, signal, socket, struct, subprocess, sys, time, zipfile
+import argparse, ctypes, glob, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "../../.."))
@@ -245,8 +245,7 @@ class Original:
         self.root, self.display = root, os.environ.get("P3VITA_DISPLAY", ":690")
         bin_dir = os.path.join(root, "app/squashfs-root/usr/bin")
         self.data = write_config(root, bin_dir, a)
-        self.runtime = os.path.join(self.data, "runtime")
-        os.makedirs(self.runtime, mode=0o700, exist_ok=True)
+        self.runtime = tempfile.mkdtemp(prefix="pcsx2-")  # PCSX2's socket is in it: the path of a socket has at most 107 bytes
         self.env = dict(os.environ, DISPLAY=self.display, QT_QPA_PLATFORM="xcb", XDG_RUNTIME_DIR=self.runtime)
         self.log_path = os.path.join(self.data, "pcsx2.log")
         self.xvfb = subprocess.Popen(["Xvfb", self.display, "-screen", "0", "1280x960x24"], stderr=subprocess.DEVNULL)
@@ -361,6 +360,7 @@ class Original:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+        shutil.rmtree(self.runtime, ignore_errors=True)
 
 
 class SoundLog:

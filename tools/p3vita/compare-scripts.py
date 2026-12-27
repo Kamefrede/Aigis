@@ -75,7 +75,7 @@ def round_steps(sweep, unit, number, pick, options):
     steps += ["trace %d" % SEED,
               "script %s %s timeout=%d else=%s_refused" % (unit.file, unit.id.split(":", 1)[1], START_FLIPS, name),
               "talk pick=%d idle=60 until event_over stable=%d timeout=%d else=%s_menu" % (pick, QUIET_FLIPS, options.flips, name)]
-    steps += ["poke %s %d" % tuple(options.spoil.split("="))] if options.spoil else []
+    steps += ["poke %s %s" % tuple(options.spoil.split("="))] if options.spoil else []
     ends = lambda how: ["trace 0", "state write %s" % tag, "log round %s %s" % (tag, how)]
     steps += ends("done") + ["goto %s_next" % name, "label %s_menu" % name,
               "spam circle every=30 until event_over stable=%d timeout=%d else=%s_stuck" % (QUIET_FLIPS, CIRCLE_FLIPS, name)]
