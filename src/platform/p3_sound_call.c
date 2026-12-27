@@ -4,6 +4,7 @@
 
 #include "p4pc/guest.h"
 #include "p4pc/sound_call.h"
+#include "sound/p4snd.h"
 
 #define TEXT_SIZE 128u
 
@@ -33,6 +34,10 @@ void p4pc_sound_call(int function, const uint32_t a[SOUND_CALL_ARGS], const char
     }
     snprintf(name, TEXT_SIZE, "%s", text);
     result = 0;
+    if (getenv("P4PC_SOUND_LOG") != NULL) {
+        fprintf(stderr, "[snd t=%llu] script call %d %u %u %u %u\n", (unsigned long long)p4snd_frames_rendered(), function, (unsigned)a[0], (unsigned)a[1],
+                (unsigned)a[2], (unsigned)a[3]);
+    }
     switch (function) {
     case SOUND_CALL_BGM: H_Snd_PlayBgm((int16_t)a[0], 0); break;
     case SOUND_CALL_FILE: H_Snd_PlayFile((int16_t)a[0], name); break;
