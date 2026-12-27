@@ -125,6 +125,7 @@ the length in flips, and the frames that were skipped or held.
 | `acting=WHO:STATE` | A unit of the fight has reached this state of its action |
 | `btlcam=N`, `cut` | The battle camera is in state N, or has changed its state since the step began |
 | `movie_frame=N`, `movie_over` | The movie of the `movie` step has reached its frame N by the player's own count, or has ended |
+| `script_over=N`, `script_stops=N`, `script_waits` | During a `trace`: the script of the step `script` asks for a day, scene, floor, fight or film, or has been over for N flips. `script_waits`: it waits for a menu to be left, or has done nothing new for 600 flips. `script_stops`: either of them |
 | `event_over`, `event_frame=N` | The event has ended (the player can walk, or no scene runs), or has reached its own frame N |
 | `prompt` | Cross would act: a door or a person is in reach |
 | `msg_open`, `msg_closed`, `msg_ready` | A message is open, is closed, or its page waits for a button |

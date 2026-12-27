@@ -1144,3 +1144,4 @@ src/platform/p3_script_run.c	00836798	p3	manual: gGlobalWork.heroEquip.itemCount
 src/platform/p3_script_run.c	0083679c	p3	manual: gGlobalWork.calendarWork (g_data.h)
 src/platform/p3_script_run.c	0083aa9c	p3	manual: the end of gNewGameCycleCount 0x0083aa98 (symbols_recovered.txt)
 src/platform/p3_script_run.c	00960070	p3	manual: RwGlobals, as in input_script.c
+src/platform/p3_script_run.c	007ce07c	p3	manual: sRunningTaskHead (decomp/src/Kernel/Kwln/kwlnTask.c)

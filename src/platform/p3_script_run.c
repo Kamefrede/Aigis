@@ -49,12 +49,14 @@
 #define FIELD_SCRIPT 0x1048u
 #define FIELD_NS_SCRIPT 0x114cu
 #define TASK_WORK 0x3cu
+#define TASK_NEXT 0x40u
 /* FldEvent (k_event.h) */
 #define EVENT_TYPE 0x00u
 #define EVENT_SCRIPT_TASK 0x60u
 #define EVENT_TYPE_IDLE 1u
 #define EVENT_TYPE_OBJ_INTERACT 2u
 
+#define A_TASK_RUNNING 0x007ce07cu /* the running tasks (kwlnTask.c) */
 #define A_FIELD_BF 0x007ce228u     /* gFldScrMemory; its size is the word before */
 #define A_NPCCOMU_BF 0x007ce23cu   /* gFldObjScrMemory; its size is the word before */
 #define A_COMU_SCRIPT 0x0095b074u  /* gComuTable.scriptHeader: SITEIBIEVENT.BF */
@@ -337,23 +339,20 @@ static int traceCommand(uint32_t scr, uint32_t command, int done)
     return 0;
 }
 
-static uint32_t fieldEvent(void)
-{
-    const void *fp = K_Field_Get();
-    const uint32_t task = fp != NULL ? rd(P4_H2G(fp) + FIELD_EVENT_TASK) : 0;
-
-    return task != 0 ? rd(task + TASK_WORK) : 0;
-}
+/* The script of p4pc_script_start. Its task tells whether it still runs: the area that it began in can be gone, as in a shop. */
+static struct { uint32_t task, scr; } started;
 
 int p4pc_script_at(void)
 {
-    const uint32_t event = fieldEvent();
-    uint32_t task, scr, op;
+    uint32_t task = started.task != 0 ? rd(A_TASK_RUNNING) : 0, op;
 
-    if (event == 0 || rd(event + EVENT_TYPE) != EVENT_TYPE_OBJ_INTERACT || (task = rd(event + EVENT_SCRIPT_TASK)) == 0 || (scr = rd(task + TASK_WORK)) == 0) {
+    while (task != 0 && task != started.task) {
+        task = rd(task + TASK_NEXT);
+    }
+    if (task == 0 || rd(task + TASK_WORK) != started.scr) {
         return -1;
     }
-    op = operation(scr, rd(scr + SCR_PC));
+    op = operation(started.scr, rd(started.scr + SCR_PC));
     return (op & 0xffffu) == OP_COMMAND ? (int)(op >> 16) : -1;
 }
 
@@ -536,6 +535,8 @@ const char *p4pc_script_start(const char *file, const char *procedure)
     }
     task = size != 0 ? scrCreateTaskFromScriptMemory(PRIO_GAME_ROOT, P4_G2H(header), size, (uint32_t)index)
                      : scrCreateTaskFromHeader(PRIO_GAME_ROOT, P4_G2H(header), (uint32_t)index);
+    started.task = P4_H2G(task);
+    started.scr = rd(started.task + TASK_WORK);
     if (request != NULL) {
         H_Cdvd_Destroy(request);
     }

@@ -227,6 +227,9 @@ class Session:
             self.heard = time.monotonic()
             flip, number, pick, what = int(found[1]), int(found[2]), int(found[3]), found[4]
             if what == "begins":
+                if self.kept:
+                    (self.options.out / ("kept-%s-%s.txt" % (self.side.name, self.batch[0].book))).write_text("\n".join(self.kept) + "\n")
+                    self.kept = []
                 if number not in self.waiting:
                     raise SystemExit("a round of a procedure that has ended")
                 if pick == 0:
@@ -267,8 +270,6 @@ class Session:
                 self.stop.wait(0.2)
         finally:
             playthrough.stop(self.process)
-        if self.kept:
-            (self.options.out / ("kept-%s-%s.txt" % (self.side.name, self.batch[0].book))).write_text("\n".join(self.kept) + "\n")
         if not self.stop.is_set() and (self.round or self.rounds):
             if self.round:
                 if self.side.name == "port":
