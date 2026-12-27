@@ -151,6 +151,7 @@ static struct {
     int opened;
 #ifndef P4SND_HEADLESS
     SDL_AudioStream *stream;
+    SDL_Mutex *stream_lock; /* held to use `stream` off the audio thread; never by the audio thread, whose stream lock comes first */
     SDL_Thread *pacer;
     _Atomic int pacer_run;
 #endif
@@ -346,6 +347,10 @@ static struct {
     uint32_t events_read;                                    /* the poller's */
 } dg = {.stream_low_us = UINT64_MAX};
 
+#if !defined(P4SND_HEADLESS) && defined(__vita__)
+#define P4SND_REOPENS_OUTPUT 1
+#endif
+
 /* audio.latency (p4snd.h): read by p4snd_open. */
 static int sLatencyMode = P4SND_LATENCY_NORMAL;
 
@@ -469,7 +474,9 @@ void p4snd_diag_poll(P4SndDiag *out)
 #ifdef P4SND_HEADLESS
     out->device = 0;
 #else
+    SDL_LockMutex(g.stream_lock);
     out->device = g.stream != NULL && !g.virtual_clock;
+    SDL_UnlockMutex(g.stream_lock);
 #endif
     out->period_us = (uint32_t)(dg.period_ns / 1000u);
     out->callbacks = atomic_load_explicit(&dg.callbacks, memory_order_relaxed);
@@ -1425,9 +1432,11 @@ void p4snd_set_user_volume(float gain)
 {
     g.user_gain = gain < 0.0f ? 0.0f : (gain > 1.0f ? 1.0f : gain);
 #ifndef P4SND_HEADLESS
+    SDL_LockMutex(g.stream_lock);
     if (g.stream != NULL) {
         SDL_SetAudioStreamGain(g.stream, g.user_gain);
     }
+    SDL_UnlockMutex(g.stream_lock);
 #ifdef P4SND_OWN_AAUDIO
     atomic_store_explicit(&sAa.gain, g.user_gain, memory_order_relaxed);
 #endif
@@ -1858,9 +1867,153 @@ static int start_pacer(void)
     return g.pacer != NULL ? 0 : -1;
 }
 
+static void stop_pacer(void)
+{
+    if (g.pacer != NULL) {
+        atomic_store(&g.pacer_run, 0);
+        SDL_WaitThread(g.pacer, NULL);
+        g.pacer = NULL;
+    }
+}
+
+/* A stream on the default device, playing. Returns -1 when there is none (SDL_GetError). */
+static int open_stream(int safe_path)
+{
+    const SDL_AudioSpec spec = {.format = SDL_AUDIO_F32, .channels = 2, .freq = P4SND_RATE};
+    /* A live deterministic session feeds samples from virtual_tick. The SDL
+     * consumer must never render or advance game-visible voice/sequence time. */
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, g.virtual_clock ? NULL : audio_cb, NULL);
+
+    if (stream == NULL) {
+        return -1;
+    }
+    {
+        /* What the device really is, for a bug report: SDL converts our 48 kHz stereo float to it. The buffer is what the callback must fill each time. */
+        const SDL_AudioDeviceID id = SDL_GetAudioStreamDevice(stream);
+        SDL_AudioSpec device;
+        int buffer = 0;
+        const char *name = id != 0 ? SDL_GetAudioDeviceName(id) : NULL;
+
+        if (id != 0 && SDL_GetAudioDeviceFormat(id, &device, &buffer) && device.freq > 0 && buffer > 0) {
+            dg.period_ns = (uint64_t)buffer * 1000000000ull / (uint64_t)device.freq;
+            fprintf(stderr, "p4snd: output \"%s\" via %s: device %d Hz, %d ch, %s, buffer %d frames (%.1f ms); mixer %d Hz stereo float\n",
+                    name != NULL ? name : "?", SDL_GetCurrentAudioDriver() != NULL ? SDL_GetCurrentAudioDriver() : "?", device.freq, device.channels,
+                    SDL_GetAudioFormatName(device.format), buffer, (double)dg.period_ns / 1e6, P4SND_RATE);
+            fprintf(stderr, "p4snd: audio.latency=%s: the platform's low-latency path %s%s\n",
+                    sLatencyMode == P4SND_LATENCY_LOW ? "low" : sLatencyMode == P4SND_LATENCY_SAFE ? "safe" : "normal", sLatencyMode == P4SND_LATENCY_LOW ? "requested" : "not requested",
+                    sLatencyMode == P4SND_LATENCY_SAFE && !safe_path ? " (the OpenSL ES output did not open or is not available here)" : "");
+        } else {
+            fprintf(stderr, "p4snd: output \"%s\": the device format is not known (%s)\n", name != NULL ? name : "?", SDL_GetError());
+        }
+    }
+    SDL_LockMutex(g.stream_lock);
+    SDL_SetAudioStreamGain(stream, g.user_gain);
+    g.stream = stream;
+    SDL_UnlockMutex(g.stream_lock);
+    stop_pacer(); /* the stream was opened paused: from here on the device keeps the mixer's time */
+    SDL_ResumeAudioStreamDevice(stream);
+    return 0;
+}
+
+#ifdef P4SND_REOPENS_OUTPUT
+/* The Vita has one audio device, and SDL (3.4.16) gives it up for good after one failed sceAudioOutOutput: the callbacks go on, their sound is thrown
+ * away, and every later open gets the same dead device. Only a restart of SDL's audio finds the device again. SDL wants that restart on the thread that
+ * pumps the events, the game's, where it is short. The rest waits for threads and the system, so a thread of its own does it, made at the first loss.
+ * From the moment the dead device is let go until another plays, the pacer keeps the mixer's time: a movie follows it. */
+#define REOPEN_TRIES 5
+#define REOPEN_WAIT_MS 1000
+#define REOPEN_HEALTHY_MS 10000 /* an output that lasted this long gets all its tries again */
+
+static SDL_Semaphore *sOutputLost;
+
+static void SDLCALL restart_sdl_audio(void *restarted)
+{
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    *(bool *)restarted = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    if (!*(bool *)restarted) {
+        fprintf(stderr, "p4snd: SDL audio did not start again: %s\n", SDL_GetError());
+    }
+}
+
+static int reopen_output(void)
+{
+    SDL_AudioStream *lost;
+    bool restarted = false;
+
+    SDL_LockMutex(g.stream_lock);
+    lost = g.stream;
+    g.stream = NULL;
+    SDL_UnlockMutex(g.stream_lock);
+    if (lost != NULL) {
+        SDL_SetAudioStreamGetCallback(lost, NULL, NULL); /* returns once the audio thread has left the mixer */
+        start_pacer();
+        SDL_DestroyAudioStream(lost);
+    }
+    if (!SDL_RunOnMainThread(restart_sdl_audio, &restarted, true) || !restarted) {
+        return -1;
+    }
+    if (open_stream(0) != 0) {
+        fprintf(stderr, "p4snd: no audio device: %s\n", SDL_GetError());
+        return -1;
+    }
+    return 0;
+}
+
+static int SDLCALL reopen_main(void *arg)
+{
+    uint64_t opened_at = 0;
+    int tries = 0;
+
+    (void)arg;
+    for (;;) {
+        bool lost = true;
+
+        SDL_WaitSemaphore(sOutputLost);
+        if (SDL_GetTicks() - opened_at >= REOPEN_HEALTHY_MS) {
+            tries = 0;
+        }
+        while (lost && tries < REOPEN_TRIES) {
+            if (tries > 0) {
+                SDL_Delay(REOPEN_WAIT_MS);
+            }
+            tries++;
+            lost = reopen_output() != 0;
+            fprintf(stderr, "p4snd: the audio device was lost: try %d of %d: %s\n", tries, REOPEN_TRIES, lost ? "it does not open" : "open again");
+        }
+        opened_at = SDL_GetTicks();
+        if (lost) {
+            fprintf(stderr, "p4snd: the audio device stays lost: no sound until the game is started again\n");
+        }
+    }
+    return 0;
+}
+
+/* Runs where SDL posts the event: in the game thread's event pump. */
+static bool SDLCALL output_event_watch(void *userdata, SDL_Event *event)
+{
+    (void)userdata;
+    if (event->type != SDL_EVENT_AUDIO_DEVICE_REMOVED || event->adevice.recording) {
+        return true;
+    }
+    if (sOutputLost == NULL) {
+        SDL_Thread *thread = NULL;
+
+        sOutputLost = SDL_CreateSemaphore(0);
+        if (sOutputLost != NULL) {
+            thread = SDL_CreateThread(reopen_main, "p4snd-reopen", NULL);
+        }
+        if (thread == NULL) {
+            fprintf(stderr, "p4snd: the audio device was lost, and no thread can open it again: %s\n", SDL_GetError());
+        }
+        SDL_DetachThread(thread);
+    }
+    SDL_SignalSemaphore(sOutputLost);
+    return true;
+}
+#endif
+
 int p4snd_open(void)
 {
-    SDL_AudioSpec spec;
     int safe_path = sLatencyMode == P4SND_LATENCY_SAFE;
 
     if (g.opened) {
@@ -1872,6 +2025,9 @@ int p4snd_open(void)
     }
     g.opened = 1;
     ensure_lock();
+    if (g.stream_lock == NULL) {
+        g.stream_lock = SDL_CreateMutex();
+    }
     if (p4_os_virtual_clock()) {
         /* A virtual-clock run (kernel_thread.c) must not see audio consumed in real time: the stream producers and the sequencers that
          * run off the mixer's clock would make the game's frame at which things happen depend on the host's speed. */
@@ -1921,13 +2077,7 @@ retry_output:
         if (!g.virtual_clock) start_pacer();
         return -1;
     }
-    spec.format = SDL_AUDIO_F32;
-    spec.channels = 2;
-    spec.freq = P4SND_RATE;
-    /* A live deterministic session feeds samples from virtual_tick. The SDL
-     * consumer must never render or advance game-visible voice/sequence time. */
-    g.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, g.virtual_clock ? NULL : audio_cb, NULL);
-    if (g.stream == NULL) {
+    if (open_stream(safe_path) != 0) {
         fprintf(stderr, "p4snd: no audio device (%s); %s\n", SDL_GetError(),
                 safe_path ? "trying the default output path" : g.virtual_clock ? "retaining virtual audio clock" : "pacing without a device");
         if (safe_path) {
@@ -1938,27 +2088,11 @@ retry_output:
         if (!g.virtual_clock) start_pacer();
         return -1;
     }
-    SDL_SetAudioStreamGain(g.stream, g.user_gain);
-    {
-        /* What the device really is, for a bug report: SDL converts our 48 kHz stereo float to it. The buffer is what the callback must fill each time. */
-        const SDL_AudioDeviceID id = SDL_GetAudioStreamDevice(g.stream);
-        SDL_AudioSpec device;
-        int buffer = 0;
-        const char *name = id != 0 ? SDL_GetAudioDeviceName(id) : NULL;
-
-        if (id != 0 && SDL_GetAudioDeviceFormat(id, &device, &buffer) && device.freq > 0 && buffer > 0) {
-            dg.period_ns = (uint64_t)buffer * 1000000000ull / (uint64_t)device.freq;
-            fprintf(stderr, "p4snd: output \"%s\" via %s: device %d Hz, %d ch, %s, buffer %d frames (%.1f ms); mixer %d Hz stereo float\n",
-                    name != NULL ? name : "?", SDL_GetCurrentAudioDriver() != NULL ? SDL_GetCurrentAudioDriver() : "?", device.freq, device.channels,
-                    SDL_GetAudioFormatName(device.format), buffer, (double)dg.period_ns / 1e6, P4SND_RATE);
-            fprintf(stderr, "p4snd: audio.latency=%s: the platform's low-latency path %s%s\n",
-                    sLatencyMode == P4SND_LATENCY_LOW ? "low" : sLatencyMode == P4SND_LATENCY_SAFE ? "safe" : "normal", sLatencyMode == P4SND_LATENCY_LOW ? "requested" : "not requested",
-                    sLatencyMode == P4SND_LATENCY_SAFE && !safe_path ? " (the OpenSL ES output did not open or is not available here)" : "");
-        } else {
-            fprintf(stderr, "p4snd: output \"%s\": the device format is not known (%s)\n", name != NULL ? name : "?", SDL_GetError());
-        }
+#ifdef P4SND_REOPENS_OUTPUT
+    if (!g.virtual_clock) {
+        SDL_AddEventWatch(output_event_watch, NULL);
     }
-    SDL_ResumeAudioStreamDevice(g.stream);
+#endif
     return 0;
 }
 #else
@@ -1974,11 +2108,7 @@ void p4snd_shutdown(void)
     int i;
 
 #ifndef P4SND_HEADLESS
-    if (g.pacer != NULL) {
-        atomic_store(&g.pacer_run, 0);
-        SDL_WaitThread(g.pacer, NULL);
-        g.pacer = NULL;
-    }
+    stop_pacer();
     if (g.stream != NULL) {
         SDL_DestroyAudioStream(g.stream);
         g.stream = NULL;
