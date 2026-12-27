@@ -4820,7 +4820,8 @@ static void display_callback(const void *data)
     if (d->step >= 0) {
         static GxmPace pace;
         const int show = gxm_pace_show(&pace, (uint32_t)d->step, sceDisplayGetVcount() + 1);
-        while (sceDisplayGetVcount() + 1 < show) sceDisplayWaitVblankStart();
+        /* Counted: were the vblank count to start again at a wake of the console, `show` would be hours away. */
+        for (int left = GXM_PACE_REACH + 1; left > 0 && sceDisplayGetVcount() + 1 < show; left--) sceDisplayWaitVblankStart();
     }
     SceDisplayFrameBuf fb = {sizeof fb, d->address, WIDTH, SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, WIDTH, HEIGHT};
     sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
