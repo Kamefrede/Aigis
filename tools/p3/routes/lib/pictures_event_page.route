@@ -1,0 +1,8 @@
+# The next page or question of an event scene, with the picture $NAME. A question gets its first answer. When the event is over: `goto ^over`.
+wait msg_ready or choice_ready or event_over timeout=3000
+goto ^over if event_over
+sleep 12
+shot $NAME
+sleep 3
+press cross
+sleep 20

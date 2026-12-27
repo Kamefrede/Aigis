@@ -1,0 +1,12 @@
+# The first pages of the running scene of a broken Social Link, to its end.
+include pictures_event_page.route NAME=broken-01
+include pictures_event_page.route NAME=broken-02
+include pictures_event_page.route NAME=broken-03
+include pictures_event_page.route NAME=broken-04
+include pictures_event_page.route NAME=broken-05
+include pictures_event_page.route NAME=broken-06
+include pictures_event_page.route NAME=broken-07
+include pictures_event_page.route NAME=broken-08
+label over
+talk idle=30 until event_over timeout=9000
+sleep 30

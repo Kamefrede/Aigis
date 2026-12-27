@@ -1,0 +1,22 @@
+# Pictures of the scene of a reversed Social Link and of the scene of a broken one, for the comparison with the original (tools/p3vita/pcsx2): the first pages of each.
+# The card's first save is the Tartarus Entrance of 1/31. The events are those that comuTable.bin names for the Priestess (link 7): E570_200 when reversed, E570_201 when broken.
+include lib/load_slot1.route
+wait field=f032_002 control timeout=3000
+flag 2311 1                                              # the Priestess, reversed
+event E570_200 date=9/11 time=5 link=7 timeout=2500
+include lib/pictures_event_page.route NAME=reversed-01
+include lib/pictures_event_page.route NAME=reversed-02
+include lib/pictures_event_page.route NAME=reversed-03
+include lib/pictures_event_page.route NAME=reversed-04
+include lib/pictures_event_page.route NAME=reversed-05
+include lib/pictures_event_page.route NAME=reversed-06
+include lib/pictures_event_page.route NAME=reversed-07
+include lib/pictures_event_page.route NAME=reversed-08
+label over
+log links reversed
+talk idle=30 until event_over timeout=9000
+flag 2311 0
+flag 2375 1                                              # and broken
+event E570_201 date=9/12 time=5 link=7 timeout=2500
+include lib/pictures_link_broken.route
+exit 0
