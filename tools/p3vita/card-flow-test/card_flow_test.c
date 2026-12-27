@@ -385,6 +385,13 @@ static void damaged_saves(void)
     unlink(slot_path(0, ""));
     if (load(0) != NOT_FOUND || scan() != DONE || slots.used[0] != 0 || !loads(1, other_save)) bad("it is not an empty slot");
     if (save(0, new_save) != DONE || !loads(0, new_save)) bad("it cannot be saved to");
+    doing = "a save with a damaged summary and end mark, which the original loads";
+    prepare(1);
+    memcpy(bytes, new_save, SAVE_BYTES);
+    bytes[10] ^= 1;
+    bytes[SAVE_BYTES - 1] = 0;
+    put(0, bytes, SAVE_BYTES);
+    if (!loads(0, bytes)) bad("it does not load");
     doing = "a save without its icons";
     prepare(1);
     if (!loads(0, old_save) || scan() != DONE || slots.used[0] != 1) bad("it does not load"); /* put() makes none */

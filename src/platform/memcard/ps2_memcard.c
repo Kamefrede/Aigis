@@ -66,7 +66,6 @@
 #define P4PC_MC_STATUS_FREE_MAX 0x1000
 
 #define P4PC_MC_GAME_BUFFER 0x20000u /* McSaveBuffer.storage (mc.c): the game asks for the length the card reports, whatever it is */
-#define P4PC_MC_SAVE_TYPE 3 /* the first word of each save the game writes */
 
 typedef struct {
     int open;
@@ -529,8 +528,7 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
     }
     p4_save_transaction_abort(&transaction);
     /* The game's own check takes a file of zeros (a cut write of another tool, a bad card) for a save of an old type, and then never finds its end. */
-    if(res>0&&!offset&&size>=4100&&isSaveData(name)&&
-       (*(const uint8_t *)buf!=P4PC_MC_SAVE_TYPE||p4save_image_validate(buf,got,error,sizeof error))){
+    if(res>0&&!offset&&size>=4100&&isSaveData(name)&&!p4save_image_loads(buf,got)){
         fprintf(stderr,"p4pc: mc load of '%s' refused: the save is damaged\n",name);
         res=P4PC_MC_FAIL(EIO);
     }

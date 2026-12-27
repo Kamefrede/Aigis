@@ -34,3 +34,32 @@ int p4save_image_validate(const void *data, size_t size, char *error, size_t cap
     }
     return invalid(error,cap,"Invalid Persona 3 FES save record stream");
 }
+
+int p4save_image_loads(const void *data, size_t size)
+{
+    const unsigned char *b = data;
+    unsigned sum = 0;
+
+    if (size < 4100) {
+        return 0;
+    }
+    const uint32_t type = word(b);
+    size_t off = type >= 2 ? 56 : 4;
+    while (size - off >= 8) {
+        const uint32_t tag = word(b + off), len = word(b + off + 4);
+        if (tag == UINT32_MAX) {
+            return type < 3;
+        }
+        if (tag == 0x2000u) {
+            return type < 3 || (size - off >= 9 && b[off + 8] == sum);
+        }
+        if (len == 0 || len > size - off - 8) {
+            return 0;
+        }
+        for (size_t i = 0; i < (size_t)len + 8; i++) {
+            sum = (sum + b[off + i]) & 255u;
+        }
+        off += (size_t)len + 8;
+    }
+    return 0;
+}
