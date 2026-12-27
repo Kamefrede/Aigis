@@ -79,18 +79,18 @@ P4PC_ISO=/path/to/disc.iso "$cache/build-linux"/p3pc
 ## Windows
 
 The build is a cross build on Linux with llvm-mingw 20261006 and `cmake/toolchain-win64.cmake`. `ci/win32/build_deps.sh` makes its SDL3 and FFmpeg.
-This fork does not test it. Follow [Orpheus's guide](https://github.com/Raikaru/Orpheus/blob/v0.3.10/BUILDING.md#windows-x64-and-i386-cross-built-on-linux).
+This fork does not test it. Follow [Orpheus's guide](https://github.com/Raikaru/Orpheus/blob/v0.3.12/BUILDING.md#windows-x64-and-i386-cross-built-on-linux).
 
 ## Android
 
 The APK is built in the container of `ci/android/Dockerfile`, with `ci/android/build_deps.sh` and `tools/p3/android_apk.sh`.
-This fork does not test it. Follow [Orpheus's guide](https://github.com/Raikaru/Orpheus/blob/v0.3.10/BUILDING.md#android-arm64-v8a).
+This fork does not test it. Follow [Orpheus's guide](https://github.com/Raikaru/Orpheus/blob/v0.3.12/BUILDING.md#android-arm64-v8a).
 
 ## Taking a new upstream release
 
-This fork is based on Orpheus v0.3.10 (commit `09db39f1`). If a comment names a document that is not under `docs/`, look
-for it in Orpheus at that version. To take the next release, for example v0.3.11:
+This fork is based on Orpheus v0.3.12 (commit `f0f6dc00`), with the changes on its main branch up to `09a20fd7`. If a comment names a document that is not under `docs/`, look
+for it in Orpheus at that version. To take the next release, for example v0.3.13:
 
 1. `git remote add upstream https://github.com/Raikaru/Orpheus.git && git fetch upstream --tags`
-2. `git cherry-pick v0.3.10..v0.3.11`. When it stops, `git rm` the files that this fork has deleted, and resolve the other conflicts.
+2. `git cherry-pick 09a20fd7..v0.3.13`. When it stops, `git rm` the files that this fork has deleted, and resolve the other conflicts.
 3. `git submodule update --init`, build for the Vita and for Linux, and run the tests. Then write the new version here.

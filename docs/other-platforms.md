@@ -2,11 +2,11 @@
 
 To play on Windows, Linux or Android, take a [release of Orpheus](https://github.com/Raikaru/Orpheus/releases), the PC port that this fork comes from.
 This fork does not test or support those versions. Each needs your own USA disc as a plain `.iso` of 4,594,302,976 bytes.
-To build one, follow [Orpheus's build guide](https://github.com/Raikaru/Orpheus/blob/v0.3.10/BUILDING.md).
+To build one, follow [Orpheus's build guide](https://github.com/Raikaru/Orpheus/blob/v0.3.12/BUILDING.md).
 
 ## Windows
 
-- Needs Windows 10 or 11 and a graphics driver with OpenGL ES 3.0 or OpenGL 3.3.
+- Needs 64-bit Windows 10 or 11 and a graphics driver with OpenGL ES 3.0 or OpenGL 3.3.
 - Keep the DLLs beside `p3pc.exe`.
 - Start `p3pc.exe` and choose the disc image. Do not move the image later.
 - Settings (`orpheus.ini`), logs and saves (`save\mc0`) are in `%APPDATA%\Orpheus\Persona3FES\`.
