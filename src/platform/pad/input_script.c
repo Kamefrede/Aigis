@@ -1458,7 +1458,6 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
-            st->n3 = nt > 2 && st->n2 == 0x150 ? atoi(tok[2]) : nt > 2 && strcmp(tok[2], "keep") == 0;   /* partyhp N ID: that member alone; foehp N keep: again at each flip, until the next foehp or the end of the fight */
             st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
             st->units = st->n3 ? UNITS_ALL : unitsOf(tok, nt, line);
         } else if (strcmp(tok[0], "foebad") == 0 || strcmp(tok[0], "partybad") == 0) {
@@ -3257,8 +3256,6 @@ static const char *movieStep(Step *st, const State *s)
 
 static int sFoeHpKept;   /* `foehp N keep`: 0 for none */
 
-/* Sets the HP of each unit of one of the battle's two lists, or of party member `member` alone, but a fallen member stays down. */
-static int setUnitsHp(uint32_t list, int hp, int member)
 /* Sets the HP of each unit of one of the battle's two lists, but a fallen member stays down. */
 static int setUnitsHp(uint32_t list, int hp, int units)
 {
@@ -3268,7 +3265,6 @@ static int setUnitsHp(uint32_t list, int hp, int units)
     for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
         const uint32_t d = rd32(u + 0xa2cu);
 
-        if (d != 0 && (member == 0 || member == rd16s(u + 0xa4u)) && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
         if (d != 0 && unitMeant(u, units) && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
             wr32(d + 8u, (rd32(d + 8u) & 0xffff0000u) | ((uint32_t)hp & 0xffffu));
             n++;
@@ -3424,7 +3420,6 @@ static void run(const State *s)
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = 0;
     } else if (sFoeHpKept != 0) {
-        setUnitsHp(0x158, sFoeHpKept, 0);
         setUnitsHp(0x158, sFoeHpKept, UNITS_ALL);
     }
 
@@ -3780,7 +3775,6 @@ static void run(const State *s)
             if (rd32(A_BTL) == 0) {
                 return;   /* waits for a battle */
             }
-            fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->n2 == 0x150 ? st->n3 : 0), flip);
             fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->units), flip);
             if (st->n2 == 0x158) {
                 sFoeHpKept = st->n3 ? st->n1 : 0;
