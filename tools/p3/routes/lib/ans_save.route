@@ -1,0 +1,19 @@
+# lib/ans_save.route CARD=new|old: from The Answer's lounge (f004_010) with control: the save point (hit box 3401), slot 1, and out. CARD=old overwrites slot 1. On a new card slot 1 is empty.
+# The save point opens the card's screens at once, with no question before them as in the Journey's lounge.
+assert field=f004_010 control
+hold up 6
+sleep 10
+include face_hit.route HIT=3401
+press cross
+sleep 150                                                  # "Checking memory card (8MB)": the card screens are no message windows, they run on flips
+press cross                                                # slot 1
+goto card_$CARD
+label card_old
+sleep 80
+press left                                                 # "Save file already exists. Overwrite?": the cursor starts on No
+press cross
+label card_new
+sleep 200
+press cross                                                # "Save successful."
+wait control timeout=600
+exit 0

@@ -1,0 +1,6 @@
+# The Answer from the save after the third duel to the title after its credits: the last battle. It leaves no save.
+include lib/load_slot1_answer.route
+include lib/ans_story.route UNTIL=733
+label title
+log ANSWER ending-title
+exit 0

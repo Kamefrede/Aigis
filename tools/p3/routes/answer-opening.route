@@ -1,0 +1,7 @@
+# The Answer from its new game on a fresh card to its first save: the opening, the fight against Metis, the lounge. The next chapter is answer-chapter.route.
+include lib/boot_answer.route
+include lib/ans_story.route UNTIL=720
+include lib/ans_save.route CARD=new
+label title
+log ANSWER title-too-early
+exit 3

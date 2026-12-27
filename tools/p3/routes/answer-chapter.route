@@ -1,0 +1,7 @@
+# The Answer from a save in the lounge to the next one there: until the story step of flag $UNTIL has ended (lib/ans_story.route lists the flags).
+include lib/load_slot1_answer.route
+include lib/ans_story.route UNTIL=$UNTIL
+include lib/ans_save.route CARD=old
+label title
+log ANSWER title-too-early
+exit 3
