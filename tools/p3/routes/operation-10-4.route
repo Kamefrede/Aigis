@@ -1,6 +1,7 @@
 # 10/4's operation (Fortune and Strength at the station) from a loaded October day. DEBUG-ASSISTED fights (lib/op_fight.route), then the day loop to the first place it
 # cannot take home (`log W4 stop`).
 default N 40
+default END exit
 include lib/load_slot1_any.route
 zero 0
 include lib/w4_days.route N=40
@@ -65,7 +66,7 @@ goto step
 label over8
 log OPERATION-OVER
 include lib/op_days.route N=$N
-exit 0
+include lib/end_$END.route
 label end
 log STUCK
 exit 3

@@ -1,5 +1,13 @@
 include lib/load_slot1_any.route
 default N 40
+default END exit
+zero 1
+goto step if !field=f007_002
+# a save in the lounge before the trip: the days to the beach first
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
 zero 1
 label step
 inc 1
@@ -35,7 +43,7 @@ goto step
 label out
 log BEACH-OVER
 include lib/op_days.route N=$N
-exit 0
+include lib/end_$END.route
 label end
 log STUCK
 exit 3

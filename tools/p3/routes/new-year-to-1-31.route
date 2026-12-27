@@ -1,4 +1,6 @@
 # From December's last day through New Year's Day at the shrine and the day loop to the briefing of 1/31 (81,438 flips). DEBUG-ASSISTED fights (lib/op_fight.route).
+default N 40
+default END exit
 include lib/load_slot1_any.route
 include lib/op_days.route N=40
 log SHRINE
@@ -20,7 +22,6 @@ hold left 11
 hold up 42
 talk idle=60 until control or battle timeout=30000
 label days
-include lib/op_days.route N=40
-label end
+include lib/op_days.route N=$N
 log at-stop
-exit 0
+include lib/end_$END.route

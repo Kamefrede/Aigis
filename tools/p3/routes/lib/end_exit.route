@@ -1,0 +1,2 @@
+# How a route ends when nobody asks for more: leave the game. ROUTE_PARAMS="END=save" takes lib/end_save.route instead.
+exit 0

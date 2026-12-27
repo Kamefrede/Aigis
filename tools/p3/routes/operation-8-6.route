@@ -1,6 +1,7 @@
 # From a loaded August day (or dorm days before 8/6) through 8/6's operation (the bunker: the Justice and the Chariot) and on by the day loop to the first place it cannot take home (`log W4 stop`).
 # DEBUG-ASSISTED fights, as operation-7-7.route.
 default N 40
+default END exit
 include lib/load_slot1_any.route
 zero 0
 include lib/w4_days.route N=40
@@ -36,7 +37,7 @@ goto step
 label over8
 log OPERATION-OVER
 include lib/op_days.route N=$N
-exit 0
+include lib/end_$END.route
 label end
 log STUCK
 exit 3

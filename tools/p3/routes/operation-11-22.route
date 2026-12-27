@@ -1,0 +1,16 @@
+# 11/22's operation (Strega at Tartarus) from the lounge after the school trip, $N evenings more, then lib/end_$END.route. kyoto-to-new-year.route plays the same night from the inn.
+default N 40
+default END exit
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+include lib/op_11_22.route
+label back
+log BACK
+include lib/op_days.route N=$N
+include lib/end_$END.route
+label end
+log STUCK
+exit 3

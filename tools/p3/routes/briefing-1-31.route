@@ -1,0 +1,37 @@
+# From the lounge late in January through the briefing of 1/31 to the Tartarus Entrance, and its save point: the save last-battle-to-ending.route starts from.
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+# the briefing room's people, where the other operations had them: a place with nobody is only logged
+include lib/w4_talk_npc.route X=-189 Z=-452
+include lib/w4_talk_npc.route X=-518 Z=-229
+include lib/w4_talk_npc.route X=-43 Z=-289
+include lib/w4_talk_npc.route X=26 Z=-578
+include lib/w4_talk_npc.route X=225 Z=633
+include lib/w4_talk_npc.route X=105 Z=315
+zero 1
+label step
+goto entrance if field=f032_002 control
+inc 1
+goto end if ctr1>=14
+log STEP
+sleep 10
+hold up 6
+sleep 10
+goto door if field=f007_006
+include lib/op_any.route HIT=3400
+goto step
+label door
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until control or battle timeout=20000 else=end
+goto step if !battle
+include lib/op_fight.route
+goto step
+label entrance
+include lib/save_entrance.route
+exit 0
+label end
+log STUCK
+exit 3

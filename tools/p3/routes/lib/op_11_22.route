@@ -1,0 +1,46 @@
+# 11/22's operation, from the briefing room to the control it ends with: `goto ^back` in the dorm or at school, `goto ^end` when it is stuck. DEBUG-ASSISTED fights (lib/op_fight.route).
+log at-stop
+hold up 6
+sleep 10
+include w4_talk_npc.route X=225 Z=633
+include w4_talk_npc.route X=6 Z=617
+include w4_talk_npc.route X=105 Z=315
+include w4_talk_npc.route X=13 Z=131
+include w4_talk_npc.route X=-146 Z=873
+include w4_talk_npc.route X=105 Z=315 D=60
+include w4_talk_npc.route X=225 Z=633 D=60
+teleport hit 3400 nudge=down post=3 press=cross
+talk idle=60 until control or battle timeout=20000 else=^end
+zero 1
+label op
+goto fight if battle
+inc 1
+goto ^end if ctr1>=14
+log OP
+goto ^back if field=f007_002 control or field=f007_001 control or field=f006_003 control
+sleep 10
+hold up 6
+sleep 10
+include op_any.route HIT=3400
+goto fight if battle
+goto op if !field=f032_002
+include op_any.route HIT=3401
+goto fight if battle
+goto op if !field=f032_002
+include op_any.route HIT=3402
+goto fight if battle
+goto op if !field=f032_002
+include op_any.route HIT=3403
+goto fight if battle
+goto op if !field=f032_002
+include op_any.route HIT=3404
+goto fight if battle
+goto op if !field=f032_002
+include op_any.route HIT=3405
+goto fight if battle
+goto op if !field=f032_002
+goto op
+label fight
+log FIGHT
+include op_fight.route
+goto op

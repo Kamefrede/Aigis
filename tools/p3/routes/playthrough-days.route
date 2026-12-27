@@ -1,0 +1,12 @@
+# The day loop from a save in the lounge to its next save there (tools/p3vita/playthrough.py): up to $N evenings, or to the date $UNTIL. On a day off that has no evening in the lounge, $UNTIL
+# takes him down there by day. exit 5: the story took him to a place the day loop does not know (`log W4 stop`), so a chapter for it is missing before this one.
+default N 6
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route
+label done
+log W4 days-done
+include lib/end_save.route
+label stop
+log W4 stop
+exit 5

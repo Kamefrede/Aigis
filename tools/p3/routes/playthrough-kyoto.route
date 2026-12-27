@@ -1,0 +1,48 @@
+# The school trip from the lounge of 11/16 to the dorm of 11/20: the three nights at the inn (up to 2F, the door of our room), the hot spring of 11/19 (caught, as kyoto-hotspring.route), the way home.
+# $N evenings more, then lib/end_$END.route.
+default N 0
+default END exit
+include lib/load_slot1_any.route
+zero 0
+include lib/w4_days.route N=40
+label done
+label stop
+zero 1
+label step
+inc 1
+goto end if ctr1>=60
+log STEP
+goto out if field=f007_002 control or field=f007_001 control or field=f006_003 control
+goto bath if field=f014_005 control
+goto k3 if field=f014_004 control
+goto k2 if field=f014_003 control
+goto k1 if field=f014_002 control
+goto end if control
+talk idle=60 until control timeout=40000 else=end
+goto step
+label k1
+include lib/op_any.route HIT=3400
+goto step
+label k2
+include lib/op_any.route HIT=3402
+goto step
+label k3
+include lib/op_any.route HIT=3400
+goto step
+label bath
+hold left 40
+sleep 200
+hold up 40
+sleep 200
+hold right 40
+sleep 200
+hold down 40
+sleep 200
+goto step
+label out
+log KYOTO-OVER
+include lib/op_days.route N=$N
+include lib/end_$END.route
+label end
+log STUCK
+exit 3

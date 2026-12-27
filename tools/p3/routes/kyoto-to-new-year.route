@@ -39,51 +39,7 @@ goto step
 label out
 log KYOTO-OVER
 include lib/op_days.route N=40
-log at-stop
-hold up 6
-sleep 10
-include lib/w4_talk_npc.route X=225 Z=633
-include lib/w4_talk_npc.route X=6 Z=617
-include lib/w4_talk_npc.route X=105 Z=315
-include lib/w4_talk_npc.route X=13 Z=131
-include lib/w4_talk_npc.route X=-146 Z=873
-include lib/w4_talk_npc.route X=105 Z=315 D=60
-include lib/w4_talk_npc.route X=225 Z=633 D=60
-teleport hit 3400 nudge=down post=3 press=cross
-talk idle=60 until control or battle timeout=20000 else=end
-zero 1
-label op
-goto fight if battle
-inc 1
-goto end if ctr1>=14
-log OP
-goto back if field=f007_002 control or field=f007_001 control or field=f006_003 control
-sleep 10
-hold up 6
-sleep 10
-include lib/op_any.route HIT=3400
-goto fight if battle
-goto op if !field=f032_002
-include lib/op_any.route HIT=3401
-goto fight if battle
-goto op if !field=f032_002
-include lib/op_any.route HIT=3402
-goto fight if battle
-goto op if !field=f032_002
-include lib/op_any.route HIT=3403
-goto fight if battle
-goto op if !field=f032_002
-include lib/op_any.route HIT=3404
-goto fight if battle
-goto op if !field=f032_002
-include lib/op_any.route HIT=3405
-goto fight if battle
-goto op if !field=f032_002
-goto op
-label fight
-log FIGHT
-include lib/op_fight.route
-goto op
+include lib/op_11_22.route
 label back
 log BACK
 include lib/op_days.route N=40

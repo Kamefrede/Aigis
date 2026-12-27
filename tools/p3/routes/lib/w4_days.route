@@ -23,6 +23,7 @@ goto ^stop if ctr2>=40
 goto fight if battle
 goto home if field=f007_002 control
 goto downstairs if field=f007_001 control time=6
+goto downstairs if field=f007_001 control date=$UNTIL
 goto freeday if field=f007_001 control
 goto school if field=f006_003 control flag=3680
 goto school if field=f006_003 control

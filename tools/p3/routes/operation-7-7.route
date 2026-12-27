@@ -1,6 +1,7 @@
 # dorm-7-6-evening through 7/7's operation (the love hotel: the Hierophant, the Lovers' voice, the mirrors of rooms 305 and 404, the Lovers) and on by the day loop up to $N days or the first place it cannot take home
 # (`log W4 stop`). DEBUG-ASSISTED (foehp 1, partyhp): it shows that the story goes through, not how hard its fights are. ROUTE_PARAMS="N=40".
 default N 40
+default END exit
 include lib/load_slot1_any.route
 zero 0
 include lib/w4_days.route N=1
@@ -150,4 +151,4 @@ log END
 exit 0
 label after
 include lib/op_days.route N=$N
-exit 0
+include lib/end_$END.route
