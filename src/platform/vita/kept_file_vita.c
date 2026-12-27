@@ -1,4 +1,5 @@
 /* See kept_file_vita.h. tools/p3vita/kept-file-test compiles this file on the host against a file layer that fails on demand. */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@ typedef struct {
     SceOff offset;
     SceIoStat *stat; /* set: a stat; NULL: a read */
 } Call;
+
+static atomic_int sRetrying; /* calls */
 
 static int run(SceUID fd, const Call *call)
 {
@@ -56,13 +59,16 @@ static int call_until_it_works(P3VitaKeptFile *file, const Call *call)
 
         if (result >= 0) {
             if (attempt > 0) {
+                atomic_fetch_sub(&sRetrying, 1);
                 fprintf(stderr, "p3vita: %s: failed with 0x%08x, works again after %d tries\n", file->path, (unsigned)first_error, attempt);
             }
             return result;
         }
         if (attempt == 0) {
             first_error = result;
+            atomic_fetch_add(&sRetrying, 1);
         } else if (attempt > P3VITA_KEPT_FILE_WAITS) {
+            atomic_fetch_sub(&sRetrying, 1);
             fprintf(stderr, "p3vita: %s: failed with 0x%08x and still does (0x%08x) after %d tries\n", file->path, (unsigned)first_error, (unsigned)result, attempt);
             return result;
         } else {
@@ -107,4 +113,9 @@ int p3vita_kept_file_pread(P3VitaKeptFile *file, void *out, SceSize size, SceOff
 int p3vita_kept_file_stat(P3VitaKeptFile *file, SceIoStat *out)
 {
     return call_until_it_works(file, &(Call){.stat = out});
+}
+
+int p3vita_kept_file_card_is_away(void)
+{
+    return atomic_load(&sRetrying) > 0;
 }

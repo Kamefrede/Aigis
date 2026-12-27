@@ -27,5 +27,7 @@ int p3vita_kept_file_close(P3VitaKeptFile *file);
 /* As sceIoPread and sceIoGetstatByFd. A negative result means the call kept failing for P3VITA_KEPT_FILE_WAITS waits. */
 int p3vita_kept_file_pread(P3VitaKeptFile *file, void *out, SceSize size, SceOff offset);
 int p3vita_kept_file_stat(P3VitaKeptFile *file, SceIoStat *out);
+/* 1 while a call on any kept file has failed and is being tried again. From any thread. */
+int p3vita_kept_file_card_is_away(void);
 
 #endif

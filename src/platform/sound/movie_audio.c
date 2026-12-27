@@ -9,6 +9,8 @@
  *     its queue is dry; nothing is padded: the voice just has no data and plays silence);
  *   - reports the frames the mixer has played of that movie (p4pc_movie_audio_played), from the
  *     moment the movie appears, so the video follows the audio.
+ * On the Vita the voice is held while the memory card is away after a wake: the game thread then waits for the disc and shows no
+ * picture, and the sound already queued would run ahead of it.
  * A movie that ends keeps its voice until the buffered tail has played. The hook registers
  * itself when the program starts (a constructor), so linking this file is all it takes; the
  * device is opened by sceSdInit (ps2_sndcom.c). */
@@ -18,6 +20,9 @@
 #include "mwply.h"
 #include "p4snd.h"
 #include "p4pc/game_mode.h"
+#ifdef __vita__
+#include "../vita/kept_file_vita.h"
+#endif
 
 #define MOVIE_RING_FRAMES 0x8000
 #define PULL_FRAMES 2048
@@ -71,11 +76,26 @@ static void pump(void)
     }
 }
 
+#ifdef __vita__
+/* Before anything that can return early: a voice left held would never drain. */
+static void hold_while_card_is_away(void)
+{
+    const int play = !p3vita_kept_file_card_is_away();
+
+    if (M.voice != NULL && p4snd_voice_playing(M.voice) != play) {
+        p4snd_voice_play(M.voice, play);
+    }
+}
+#endif
+
 static void movie_tick(double seconds)
 {
     void *h = p4pc_movie_audio_current();
 
     (void)seconds;
+#ifdef __vita__
+    hold_while_card_is_away();
+#endif
     if (p4_game_mode() == P4_GAME_MODE_GOLDEN) {
         if (h != M.h) {
             /* Skip/destroy cuts queued Golden audio immediately. Reusing a
