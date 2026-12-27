@@ -205,15 +205,22 @@ static void vsyncAdjust(int direction, void *unused)
     if (gRestart[B_VSYNC]) p4_settings_message("Saved. Applies after a restart.");
 }
 
+static int userVolume(void)
+{
+    const int volume = p4cfg_int("audio.volume", 100);
+
+    return volume < 0 ? 0 : volume > 100 ? 100 : volume;
+}
+
 static void volumeFormat(char *out, size_t cap, void *unused)
 {
     (void)unused;
-    snprintf(out, cap, "%d%%", p4cfg_int("audio.volume", 100));
+    snprintf(out, cap, "%d%%", userVolume());
 }
 
 static void volumeAdjust(int direction, void *unused)
 {
-    int volume = p4cfg_int("audio.volume", 100);
+    int volume = userVolume();
     char text[16];
 
     (void)unused;

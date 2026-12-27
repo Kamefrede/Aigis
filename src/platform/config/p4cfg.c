@@ -262,6 +262,12 @@ static const char *inlineComment(const char *value, const char *end)
     return end;
 }
 
+/* Windows editors may start a file with a byte order mark. */
+static const char *skipByteOrderMark(const char *text)
+{
+    return strncmp(text, "\xef\xbb\xbf", 3) == 0 ? text + 3 : text;
+}
+
 static void put(const char *key, const char *val)
 {
     int i;
@@ -347,7 +353,7 @@ static void dropRetiredMods(const char *key)
 void p4cfg_parse_text(const char *text)
 {
     char section[KEY_LEN] = "";
-    const char *p = text;
+    const char *p = skipByteOrderMark(text);
 
     sCount = 0;
     sLoaded = 1;
@@ -426,6 +432,20 @@ int p4cfg_player_run(void)
 }
 
 #endif
+#ifndef P4CFG_CONSOLE
+/* A save writes orpheus.ini.tmp and renames it over orpheus.ini. The Vita's rename removes the old file first, so a power cut can leave the new one alone
+ * under its temporary name. */
+static void finishCutSave(void)
+{
+    char tmp[1100];
+
+    snprintf(tmp, sizeof tmp, "%s.tmp", sPath);
+    if (!SDL_GetPathInfo(sPath, NULL) && SDL_GetPathInfo(tmp, NULL) && SDL_RenamePath(tmp, sPath)) {
+        fprintf(stderr, "p4pc: finished a cut save of %s\n", sPath);
+    }
+}
+#endif
+
 static int sNoCreate; /* p4cfg_load_readonly: an inspection never writes the file */
 
 void p4cfg_load_readonly(void)
@@ -464,6 +484,9 @@ void p4cfg_load(void)
         return; /* The console entry point owns explicit configuration selection. */
 #endif
     }
+#ifndef P4CFG_CONSOLE
+    if (!sNoCreate) finishCutSave();
+#endif
     f = p4_host_fopen(sPath, "rb");
     if (f != NULL) {
         char *text = (char *)malloc(1u << 16);
@@ -934,7 +957,7 @@ static int setBatchOnce(const P4CfgChange *changes, size_t count, char *why, siz
     }
     for (const char *p = text; *p && !failed;) {
         size_t n = strcspn(p, "\n"), bytes = n + (p[n] == '\n');
-        const char *s = p, *end = p + n, *eq;
+        const char *s = p == text ? skipByteOrderMark(p) : p, *end = p + n, *eq;
         while (s < end && isspace((unsigned char)*s))
             s++;
         int replacement = -1;

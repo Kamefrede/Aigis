@@ -1,9 +1,11 @@
 /* The PC rows of the Config screen, their texts and the crash report, as the Vita and the desktop have them: p4settings.c, p4cfg.c and p4report.c are the port's own, the pad, the
  * sound, the renderer and the update check are stand-ins. Built twice by config_rows_test.sh, once with -D__vita__. */
 #include <SDL3/SDL.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -158,6 +160,108 @@ static int only_zip(const char *dir, char *out, size_t cap)
     return count;
 }
 
+/* ---- the settings file as a player's card can leave it ---- */
+
+static const char VERSION_1_0_0[] =
+    "# Persona 3 FES settings. Delete a line to get its default.\n\n[game]\n# iso = ux0:data/Orpheus/Persona3FES/p3fes.iso\nparty_control = 1\n\n"
+    "[audio]\n# 0 to 100.\nvolume = 35\n\n[input]\ndeadzone = 10\naxis_scale = 1.33\n\n[mods]\nfolder =\n";
+
+static void load_settings(const char *ini)
+{
+    p4cfg_clear();
+    p4cfg_load();
+    p3cfg_begin();
+    check(p4cfg_path() != NULL && !strcmp(p4cfg_path(), ini), "the settings file is in use", ini);
+}
+
+static void check_row(const char *file, const char *label, const char *want)
+{
+    char what[96], got[96];
+    P3CfgRow row;
+
+    p3cfg_row(row_named(label), &row);
+    snprintf(got, sizeof got, "%s", row.kind == P3CFG_ROW_TOGGLE ? (row.on ? "On" : "Off") : row.value);
+    snprintf(what, sizeof what, "%s: %s is %s", file, label, want);
+    check(!strcmp(got, want), what, got);
+}
+
+/* Loads the file, checks the two settings, changes both and loads it again: both changes must be there. */
+static void check_file(const char *ini, const char *name, const char *text, size_t size, const char *volume_row, const char *party_row)
+{
+    FILE *f = fopen(ini, "wb");
+    char want[16];
+
+    if (f == NULL) { perror(ini); exit(2); }
+    fwrite(text, 1, size, f);
+    fclose(f);
+    load_settings(ini);
+    check_row(name, "VOLUME", volume_row);
+    check_row(name, "PARTY CONTROL", party_row);
+    p3cfg_activate(row_named("VOLUME"), -1);
+    snprintf(want, sizeof want, "%d%%", atoi(volume_row) - 5);
+    p3cfg_activate(row_named("PARTY CONTROL"), 0);
+    load_settings(ini);
+    check_row(name, "VOLUME", want);
+    check_row(name, "PARTY CONTROL", !strcmp(party_row, "On") ? "Off" : "On");
+}
+
+static void check_settings_files(const char *root)
+{
+    char ini[64], tmp[72], many[1024], help[160];
+    struct rlimit room, full;
+    size_t used, length;
+    char *data;
+
+    snprintf(ini, sizeof ini, "%s/orpheus.ini", root);
+    snprintf(tmp, sizeof tmp, "%s.tmp", ini);
+#define FILE_CASE(name, text, volume_row, party_row) check_file(ini, name, text, sizeof(text) - 1, volume_row, party_row)
+    FILE_CASE("an empty file", "", "100%", "Off");
+    FILE_CASE("a file of zeros", "\0\0\0\0\0\0\0\0", "100%", "Off");
+    FILE_CASE("noise", "\x01\xff[\x80=\n]]]\n=\n[\n\xfe\xfe = \x07\n[]\n", "100%", "Off");
+    FILE_CASE("a file cut in a key", "[game]\nparty_control = 1\n[audio]\nvol", "100%", "On");
+    FILE_CASE("a file cut in a value", "[game]\nparty_control = 1\n[audio]\nvolume =", "100%", "On");
+    FILE_CASE("zeros after the first settings", "[audio]\nvolume = 40\n\0\0\0\0", "40%", "Off");
+    FILE_CASE("Windows line ends", "[game]\r\nparty_control = 1\r\n[audio]\r\nvolume = 40\r\n", "40%", "On");
+    FILE_CASE("a byte order mark", "\xef\xbb\xbf[audio]\nvolume = 40\n[game]\nparty_control = 1\n", "40%", "On");
+    FILE_CASE("words for numbers", "[game]\nparty_control = yes please\n[audio]\nvolume = loud\n", "100%", "Off");
+    FILE_CASE("a volume above the range", "[audio]\nvolume = 900\n", "100%", "Off");
+    FILE_CASE("no sections", "volume = 40\nparty_control = 1\n", "100%", "Off");
+    FILE_CASE("version 1.0.0", VERSION_1_0_0, "35%", "On");
+    data = read_file(ini, &length);
+    check(contains(data, length, "deadzone = 10") && contains(data, length, "# 0 to 100."), "a save keeps the other lines", data);
+
+    used = (size_t)snprintf(many, sizeof many, "[later]\n");
+    for (int i = 0; i < 40; i++) used += (size_t)snprintf(many + used, sizeof many - used, "key%d = %d\n", i, i);
+    used += (size_t)snprintf(many + used, sizeof many - used, "[audio]\nvolume = 40\n[game]\nparty_control = 1\n");
+    check_file(ini, "40 unknown keys", many, used, "40%", "On");
+    data = read_file(ini, &length);
+    check(contains(data, length, "key39 = 39"), "a save keeps the unknown keys", data);
+
+    /* the card is full: the new file gets 8 bytes */
+    write_file(ini, "[audio]\nvolume = 40\n");
+    load_settings(ini);
+    getrlimit(RLIMIT_FSIZE, &room);
+    full = room;
+    full.rlim_cur = 8;
+    signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &full);
+    p3cfg_activate(row_named("VOLUME"), -1);
+    setrlimit(RLIMIT_FSIZE, &room);
+    p3cfg_help(row_named("VOLUME"), help, sizeof help);
+    check(!strcmp(help, "Save failed. Nothing changed."), "a full card is reported", help);
+    check_row("a full card", "VOLUME", "40%");
+    data = read_file(ini, &length);
+    check(!strcmp(data, "[audio]\nvolume = 40\n"), "a full card keeps the old file", data);
+    check(access(tmp, F_OK) != 0, "a full card leaves no part of a file", tmp);
+
+    /* the Vita's rename removes the old file first: a cut there leaves the new file under its temporary name */
+    write_file(tmp, "[audio]\nvolume = 25\n");
+    unlink(ini);
+    load_settings(ini);
+    check_row("a cut in a save", "VOLUME", "25%");
+    check(access(ini, F_OK) == 0 && access(tmp, F_OK) != 0, "a cut in a save is finished", ini);
+}
+
 int main(void)
 {
     char root[] = "/tmp/config_rows_XXXXXX", ini[64], path[128], zip[256] = "", help[160];
@@ -239,6 +343,8 @@ int main(void)
 
     check(p3cfg_back() == 1 && p3cfg_view() == P3CFG_VIEW_ROOT, "Back leaves SUPPORT", "still in it");
     check(p3cfg_back() == 0, "Back at the root is the screen's", "taken");
+
+    check_settings_files(root);
 
     if (failures == 0) printf("config_rows_test (%s): ok (%d checks)\n", PLATFORM, checks);
     else printf("config_rows_test (%s): %d of %d checks failed, files in %s\n", PLATFORM, failures, checks, root);
