@@ -1,0 +1,90 @@
+# Pictures of the COMMAND menu's Item and Equip pages, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31.
+include lib/load_slot1.route
+sleep 60
+include lib/w5_camp_open.route
+include lib/w5_camp_root_to.route N=1
+wait task=H_CampNewItem timeout=900
+sleep 200
+shot item-use
+sleep 3
+press down
+sleep 40
+shot item-use-second
+sleep 3
+press cross
+sleep 80
+shot item-target
+sleep 3
+press circle
+sleep 60
+press r2
+sleep 40
+shot item-use-page
+sleep 3
+press right
+sleep 100
+shot item-equip
+sleep 3
+press down
+sleep 40
+shot item-equip-second
+sleep 3
+press square
+sleep 100
+shot item-discard
+sleep 3
+include lib/choice_to.route N=1                          # Circle does not close this question
+press cross
+sleep 100
+press right
+sleep 100
+shot item-key
+sleep 3
+press down
+sleep 40
+shot item-key-second
+sleep 3
+include lib/camp_root.route
+include lib/w5_camp_root_to.route N=3
+wait task=H_CampSoubi1Draw timeout=900
+sleep 250
+shot equip-slots
+sleep 3
+press cross
+sleep 150
+shot equip-weapon
+sleep 3
+press down
+sleep 50
+shot equip-weapon-second
+sleep 3
+press cross
+sleep 150
+shot equip-weapon-changed
+sleep 3
+press circle                                             # the list stays open after a change
+sleep 100
+press down
+sleep 60
+press cross
+sleep 150
+shot equip-body
+sleep 3
+press circle
+sleep 100
+press down
+sleep 60
+press cross
+sleep 150
+shot equip-feet
+sleep 3
+press circle
+sleep 100
+press down
+sleep 60
+press cross
+sleep 150
+shot equip-accessory
+sleep 9
+exit 0
