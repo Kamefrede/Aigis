@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays one of the port's input scripts (tools/p3/routes, docs/input-scripts.md) on the original game in PCSX2, headless.
 
-    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide] [--sound]
+    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl|null] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide] [--sound]
 
 OUT gets shot_NAME.png (640x448, straight from PCSX2's GS output) and NAME.p2s (a savestate) for each `shot NAME` of the route.
 SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encounter makes each Shadow of a floor that encounter, as the port's
@@ -10,7 +10,7 @@ P4PC_TEST_ENCOUNTER does. --casts turns each action of the hero into the next on
 --wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
 no other layout. The picture is still 640x448, to be shown 16:9.
 --sound leaves OUT/sound.wav (the output of PCSX2's SPU2, 48 kHz stereo) and OUT/sound.tsv (see SoundLog) for tools/p3vita/sound-cmp.py.
-Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
+`--renderer null` draws nothing, for a route without pictures. Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
 The conditions `proc=` and `log=` never hold here: PCSX2's log has none of the game's own lines. Use `task=`.
 
 How: a pnach patch replaces the game's scePadRead with a stub that counts a game frame and stands still until the player answers with
@@ -82,7 +82,7 @@ SOUND_CALLS = {  # name: (the game's function, its number of arguments, the regi
     "stop": (0x00548678, 1, None, (0x27BDFFF0, 0xFFB00000)),   # ADXT_Stop(player)
     "volume": (0x00549480, 2, None, (0x27BDFFE0, 0xFFB00000)),   # ADXT_SetOutVol(player, tenths of a dB)
 }
-RENDERERS = {"software": 13, "opengl": 12, "vulkan": 14}
+RENDERERS = {"null": 11, "software": 13, "opengl": 12, "vulkan": 14}
 PINE_SAVE_STATE = 9
 STATE_SLOT = 1
 NO_CAST = 0xFFFFFFFF

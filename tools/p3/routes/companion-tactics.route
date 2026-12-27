@@ -1,0 +1,17 @@
+# A fight in which the companions have the tactic $TACTIC for ten turns of the hero and the hero lets his turns pass, on the port and on the original with the same turns (`rngkeep`). `actlog` writes each
+# action: tools/p3vita/companion-tactics.py plays every tactic on both and compares those lines. The fight is P4PC_TEST_ENCOUNTER (play.py --encounter).
+# Parameters: TACTIC, and PARTY, the companions' numbers. FROM=j, a or state, STEP, AT and SEED as in sweep-fight.route. HURT and DYING: hit points below 40 % and below 20 % of a companion's. ILL: the companion who gets an ailment.
+# What the procedures ask for, by turn: 2 and 3 all well, 4 HURT, 5 DYING, 6 poison, 7 fear, 8 the hero strikes (Same Target follows his choice), 9 charm, 10 a foe the next blow kills.
+# Exit codes: 0 ten turns, 3 the place was not reached, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not act, 14 the fight ended early.
+default FROM j
+default STEP floor
+default AT 3
+default SEED 1
+default HURT 120
+default DYING 40
+default ILL 2
+include lib/sweep_start_$FROM.route
+party $PARTY
+include lib/tactics_fight.route
+label nofloor
+exit 3

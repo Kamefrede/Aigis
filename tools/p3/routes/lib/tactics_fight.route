@@ -1,0 +1,81 @@
+# lib/tactics_fight.route (companion-tactics.route): from control anywhere to the end of the fight.
+rngkeep $SEED
+actlog 1
+zero 0
+label enter
+goto nofight if ctr0>=5
+inc 0
+$STEP $AT timeout=2500 else=^nofloor
+talk idle=60 nomenu until control stable=4 timeout=2500 else=^nofloor
+hold up 6
+wait enemy timeout=150 else=enter
+reach 400
+include sweep_touch.route OFF=100,0
+include sweep_touch.route OFF=0,100
+include sweep_touch.route OFF=-100,0
+include sweep_touch.route OFF=0,-100
+goto enter
+label fight
+foehp 30000 keep
+wait btlcam=2 stable=1 timeout=600 else=nowheel          # the units are there
+wait !btlcam=2 stable=1 timeout=600 else=nowheel
+tactic $TACTIC
+zero 1                                                   # turns of the hero
+label turn
+talk idle=60 nomenu until acting=hero:5 or battle=allout or btlcam=32 or acting=hero:33 or nobattle timeout=6000 else=nowheel
+goto over if btlcam=32 or acting=hero:33 or nobattle
+goto refuse if battle=allout
+wait wheel_ready stable=3 timeout=600 else=nowheel
+inc 1
+partyhp 999
+partybad 0
+tactic $TACTIC                                           # who was down and stands again
+goto done if ctr1>=11
+goto kill if ctr1>=10
+goto charm if ctr1>=9
+goto strike if ctr1>=8
+goto fear if ctr1>=7
+goto poison if ctr1>=6
+goto dying if ctr1>=5
+goto hurt if ctr1>=4
+goto pass
+label hurt
+partyhp $HURT allies
+goto pass
+label dying
+partyhp $DYING allies
+goto pass
+label poison
+partybad 80 $ILL
+goto pass
+label fear
+partybad 8 $ILL
+goto pass
+label charm
+partybad 1 $ILL
+goto pass
+label kill
+foehp 30
+label pass
+include sweep_wait.route
+goto turn
+label strike
+include bt_attack.route
+include bt_first.route
+goto turn
+label refuse
+press circle
+sleep 20
+goto turn
+label done
+exit 0
+label fail
+label nohit
+exit 12
+label nofight
+exit 10
+label nowheel
+exit 11
+label over
+goto done if ctr1>=10                                    # the last foes fell in the turn that lets them
+exit 14

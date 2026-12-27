@@ -28,7 +28,10 @@
  *   poke ADDR VALUE                            DEV ONLY: writes 16 bits of the game's memory (ADDR hexadecimal, even)
  *   partymember SLOT ID                       DEV ONLY: the hero's companion in SLOT (0 to 2) becomes the party member ID in the next fight, 0 none
  *   partyskill SKILL [ID]                     DEV ONLY: in a fight, the last skill of the Persona of every party member, or of member ID, becomes SKILL (0x1d2 repels slash)
- *   foebad MASK | partybad MASK               DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
+ *   foebad MASK | partybad MASK [allies|ID]   DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
+ *   tactic N                                  DEV ONLY: every living companion in a fight gets the tactic N (enum AiTactic)
+ *   party ID[,ID[,ID]]                        DEV ONLY: the companions from the next scene on, by their numbers, as the save has them
+ *   actlog 0|1                                DEV ONLY: a line for each action of a fight (see logActions)
  *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
  *   talk pick=N until COND...                 each question gets its entry N (the last one when it has fewer), the next one each time it comes back
  *   log TEXT...                               a line "[input_script] log: TEXT" on stderr
@@ -97,6 +100,7 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_HEROPERSONA 0x00836ba8u     /* gGlobalWork.heroPersona (DatHeroPersona): equippedPersona s16 +0 (0..11), personas[12] of 0x34 bytes at +4 (DatPersonaWork: flags u16 +0, id u16 +2, level u8 +4) */
 #define A_PCS 0x00833948u            /* gPcs: DatPc[] of 0x364 bytes, the unit at +4 (party member id N: gPcs[N]) */
 #define A_OPROOT 0x007ce388u         /* sOpRoot (op_root.c, the title): mode +4, selected item +0x4520, stage +0x4528 */
+#define A_PARTY 0x0083a6e0u          /* gGlobalWork.partyIds: three companions, s16, 0 for none */
 #define A_FLAGS 0x0083a21cu          /* the game's flags, one bit each */
 #define A_PARTYIDS 0x0083a6e0u       /* gGlobalWork.partyIds: s16[3], the companions, 0 for none */
 #define PC_PERSONA 0xdcu             /* DatPc.persona, a DatPersonaWork */
@@ -175,7 +179,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -192,6 +196,7 @@ typedef struct {
     uint16_t button;
     int n4;                /* talk: the button of the last press */
     int n1, n2, n3;        /* press: hold, gap; spam: hold, every; sleep: n1; goto: the step index */
+    int units;             /* foehp, partybad ...: whom, see unitsOf */
     int timeout, stable;
     float f[3];
     int maxgrp;            /* teleport enemy maxgroup=N: only a Shadow whose encounter group has at most N members (0: any) */
@@ -492,11 +497,17 @@ static void rngLoadFile(const char *path, unsigned flip)
 #define BTL_TURN 0x24cu
 #define BTL_ORDER_NEXT 0x254u
 #define ACTION_STANDBY 1
+#define ACTION_READY 12
+#define ACTION_END 31
 #define ACTION_END_HOME 32
 #define ACTION_STATE 0x0cu
 #define ACTION_IDLE_WEAPON 0x24u   /* s32, counts down to an idle animation */
 #define ACTION_UNIT 0x30u
 #define ACTION_IDLE_MOVE 0x36u     /* u16, counts down to a side step */
+#define ACTION_TARGETS 0x38u       /* BtlTarget: twelve actions, their number, the command, its skill and its item */
+#define ACTION_TARGET_COUNT 0x6au
+#define ACTION_COMMAND 0x6cu
+#define ACTION_TARGET_UID 0xb8u    /* BtlTargetSelection.targetUid, the uid (+0) of another action */
 #define ACTION_PREV 0x4a8u
 #define MAX_ACTIONS 48
 #define IDLE_NEVER 300u
@@ -658,6 +669,33 @@ static float parseNum(const char **pp)
 }
 
 static int parseCond1(const char *tok, Cond *c, int line);
+
+#define UNITS_ALL 0
+#define UNITS_ALLIES (-1)   /* the party without the hero */
+
+/* `foehp N`, `partybad MASK` and their like: the units they mean, a character's number or UNITS_*. */
+static int unitsOf(char **tok, int nt, int line)
+{
+    if (nt < 3) {
+        return UNITS_ALL;
+    }
+    if (strcmp(tok[2], "allies") != 0 && atoi(tok[2]) <= 0) {
+        die("line %d: %s: '%s' is neither `allies` nor a character's number", line, tok[0], tok[2]);
+    }
+    return strcmp(tok[2], "allies") == 0 ? UNITS_ALLIES : atoi(tok[2]);
+}
+
+static int isCompanion(int id)
+{
+    return id >= 2 && id <= 10 && id != 6;
+}
+
+static int unitMeant(uint32_t unit, int units)
+{
+    const int id = rd16s(unit + 0xa4u);
+
+    return units == UNITS_ALL || (units == UNITS_ALLIES ? id != 1 : id == units);
+}
 
 /* 1 when a parsed step has a `proc=`, `proc_end=` or `log=` condition: only then do the printf callers format a line for the ring (p4pc_input_script_wants_game_lines). */
 static int sWantsGameLines;
@@ -1402,10 +1440,13 @@ static void parseScript(const char *text)
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
             st->n3 = nt > 2 && st->n2 == 0x150 ? atoi(tok[2]) : nt > 2 && strcmp(tok[2], "keep") == 0;   /* partyhp N ID: that member alone; foehp N keep: again at each flip, until the next foehp or the end of the fight */
+            st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
+            st->units = st->n3 ? UNITS_ALL : unitsOf(tok, nt, line);
         } else if (strcmp(tok[0], "foebad") == 0 || strcmp(tok[0], "partybad") == 0) {
             st->kind = S_AILMENT;
-            st->n1 = nt == 2 ? (int)strtoul(tok[1], NULL, 16) : -1;
+            st->n1 = nt >= 2 ? (int)strtoul(tok[1], NULL, 16) : -1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
+            st->units = unitsOf(tok, nt, line);
             if (st->n1 < 0 || st->n1 > 0x7ff) {
                 die("line %d: %s wants a mask of ailments below 800 (hexadecimal)", line, tok[0]);
             }
@@ -1430,6 +1471,21 @@ static void parseScript(const char *text)
             if (st->n1 <= 0 || st->n1 > 0xffff || st->n2 < 0 || st->n2 >= PARTY_IDS) {
                 die("line %d: partyskill wants the number of a skill, and that of a party member or nothing", line);
             }
+        } else if (strcmp(tok[0], "tactic") == 0) {
+            st->kind = S_TACTIC;
+            st->n1 = nt == 2 ? atoi(tok[1]) : 0;
+            if (st->n1 < 1 || st->n1 > 10) {
+                die("line %d: tactic wants a number from 1 to 10", line);
+            }
+        } else if (strcmp(tok[0], "party") == 0) {
+            st->kind = S_PARTY;
+            if (nt != 2 || sscanf(tok[1], "%d,%d,%d", &st->n1, &st->n2, &st->n3) < 1 || !isCompanion(st->n1) ||
+                (st->n2 != 0 && !isCompanion(st->n2)) || (st->n3 != 0 && !isCompanion(st->n3))) {
+                die("line %d: party wants one to three of 2 to 5 and 7 to 10, with commas", line);
+            }
+        } else if (strcmp(tok[0], "actlog") == 0) {
+            st->kind = S_ACTLOG;
+            st->n1 = nt > 1 ? atoi(tok[1]) : 1;
         } else if (strcmp(tok[0], "reach") == 0) {
             st->kind = S_REACH;
             st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
@@ -3184,6 +3240,8 @@ static int sFoeHpKept;   /* `foehp N keep`: 0 for none */
 
 /* Sets the HP of each unit of one of the battle's two lists, or of party member `member` alone, but a fallen member stays down. */
 static int setUnitsHp(uint32_t list, int hp, int member)
+/* Sets the HP of each unit of one of the battle's two lists, but a fallen member stays down. */
+static int setUnitsHp(uint32_t list, int hp, int units)
 {
     uint32_t u = rd32(rd32(A_BTL) + list);
     int i, n = 0;
@@ -3192,6 +3250,7 @@ static int setUnitsHp(uint32_t list, int hp, int member)
         const uint32_t d = rd32(u + 0xa2cu);
 
         if (d != 0 && (member == 0 || member == rd16s(u + 0xa4u)) && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
+        if (d != 0 && unitMeant(u, units) && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
             wr32(d + 8u, (rd32(d + 8u) & 0xffff0000u) | ((uint32_t)hp & 0xffffu));
             n++;
         }
@@ -3200,7 +3259,7 @@ static int setUnitsHp(uint32_t list, int hp, int member)
 }
 
 /* The ailments of the units of a list become `mask` (UNIT_BADSTATUS_*), as datCalcSetBadStatus sets them. */
-static int setUnitsAilment(uint32_t list, uint32_t mask)
+static int setUnitsAilment(uint32_t list, uint32_t mask, int units)
 {
     uint32_t u = rd32(rd32(A_BTL) + list);
     int i, n = 0;
@@ -3208,7 +3267,7 @@ static int setUnitsAilment(uint32_t list, uint32_t mask)
     for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
         const uint32_t d = rd32(u + 0xa2cu);
 
-        if (d != 0 && (rd32(d + 0xcu) & 0x80000u) == 0) {
+        if (d != 0 && unitMeant(u, units) && (rd32(d + 0xcu) & 0x80000u) == 0) {
             wr32(d + 0xcu, (rd32(d + 0xcu) & 0xfff00000u) | mask);
             n++;
         }
@@ -3236,6 +3295,101 @@ static int setPartySkill(int member, int skill)
     return n;
 }
 
+/* `tactic N`: the choice of the battle menu for every living companion. For Assign Target (7) the menu also stores whom: here the enemy that stands first. */
+static int setTactics(int tactic)
+{
+    uint32_t actions[MAX_ACTIONS], foe = 0;
+    const int n = listActions(actions);
+    int i, set = 0;
+
+    for (i = 0; i < n; i++) {
+        const uint32_t unit = rd32(actions[i] + ACTION_UNIT), d = unit != 0 ? rd32(unit + 0xa2cu) : 0;
+
+        if (d != 0 && whoActs(actions[i]) == WHO_FOE && (rd32(d + 0xcu) & 0x80000u) == 0) {
+            foe = actions[i];   /* the list starts with the newest */
+        }
+    }
+    for (i = 0; i < n; i++) {
+        const uint32_t unit = rd32(actions[i] + ACTION_UNIT), d = unit != 0 ? rd32(unit + 0xa2cu) : 0;
+
+        if (d == 0 || whoActs(actions[i]) != WHO_ALLY || (rd32(d + 0xcu) & 0x80000u) != 0) {
+            continue;
+        }
+        wr8(d + 0x10u, tactic);
+        if (tactic == 7 && foe != 0) {
+            memcpy(P4_G2H(actions[i] + ACTION_TARGET_UID), P4_G2H(foe), 8);
+        }
+        set++;
+    }
+    return set;
+}
+
+/* `actlog 1`: when a unit's action ends, a line with its turn, the unit, its tactic, the command (BtlCommandId, skill, item), the targets, and then every unit of
+ * the fight: HP/SP/ailments. A unit is its character's number and its place in the fight (f12:4), so a line is the same text on the port and on the original. */
+static int sActLog;
+static struct { uint32_t action; int command, skill, item, targets[12], n; } sActing[MAX_ACTIONS];
+
+static void printUnit(uint32_t action, int place)
+{
+    fprintf(stderr, " %c%d:%d", whoActs(action) == WHO_FOE ? 'f' : 'p', rd16s(rd32(action + ACTION_UNIT) + 0xa4u), place);
+}
+
+static void logActions(void)
+{
+    uint32_t actions[MAX_ACTIONS];
+    const int n = listActions(actions);
+    int i, k, m;
+
+    for (i = 0; i < n; i++) {
+        const uint32_t a = actions[i], unit = rd32(a + ACTION_UNIT);
+        const int place = n - 1 - i, state = rd16s(a + ACTION_STATE);
+
+        if (unit == 0) {
+            continue;
+        }
+        if (state > ACTION_STANDBY && state < ACTION_END) {
+            if (sActing[place].action != a) {
+                memset(&sActing[place], 0, sizeof sActing[place]);
+                sActing[place].action = a;
+            }
+            if (state >= ACTION_READY) {
+                sActing[place].command = rd16s(a + ACTION_COMMAND);
+                sActing[place].skill = rd16s(a + ACTION_COMMAND + 2u) & 0xffff;
+                sActing[place].item = rd16s(a + ACTION_COMMAND + 4u) & 0xffff;
+                sActing[place].n = 0;
+                for (k = 0; k < rd16s(a + ACTION_TARGET_COUNT) && k < 12; k++) {
+                    for (m = 0; m < n; m++) {
+                        if (actions[m] == rd32(a + ACTION_TARGETS + 4u * (unsigned)k)) {
+                            sActing[place].targets[sActing[place].n++] = m;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if (sActing[place].action != a) {
+            continue;
+        }
+        sActing[place].action = 0;
+        fprintf(stderr, "[input_script] act %u", rd32(rd32(A_BTL) + BTL_TURN));
+        printUnit(a, place);
+        fprintf(stderr, " tactic %d command %d skill %x item %x to", rd8s(rd32(unit + 0xa2cu) + 0x10u), sActing[place].command, sActing[place].skill, sActing[place].item);
+        for (k = 0; k < sActing[place].n; k++) {
+            printUnit(actions[sActing[place].targets[k]], n - 1 - sActing[place].targets[k]);
+        }
+        fprintf(stderr, " |");
+        for (m = n - 1; m >= 0; m--) {
+            const uint32_t u = rd32(actions[m] + ACTION_UNIT), d = u != 0 ? rd32(u + 0xa2cu) : 0;
+
+            if (d != 0) {
+                printUnit(actions[m], n - 1 - m);
+                fprintf(stderr, "=%d/%d/%x", rd16s(d + 8u), rd16s(d + 0xau), rd32(d + 0xcu));
+            }
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
 static void run(const State *s)
 {
     int guard;
@@ -3245,10 +3399,14 @@ static void run(const State *s)
         keepRng();
     }
     followMovie(flip);
+    if (sActLog) {
+        logActions();
+    }
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = 0;
     } else if (sFoeHpKept != 0) {
         setUnitsHp(0x158, sFoeHpKept, 0);
+        setUnitsHp(0x158, sFoeHpKept, UNITS_ALL);
     }
 
     for (guard = 0; guard < 256 && sPc < sNSteps; guard++) {
@@ -3604,6 +3762,7 @@ static void run(const State *s)
                 return;   /* waits for a battle */
             }
             fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->n2 == 0x150 ? st->n3 : 0), flip);
+            fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->units), flip);
             if (st->n2 == 0x158) {
                 sFoeHpKept = st->n3 ? st->n1 : 0;
             }
@@ -3615,7 +3774,27 @@ static void run(const State *s)
                 return;   /* waits for a battle */
             }
             fprintf(stderr, "[input_script] debug %s %x: %d units at flip=%u\n", st->n2 == 0x158 ? "foebad" : "partybad", (unsigned)st->n1,
-                    setUnitsAilment((uint32_t)st->n2, (uint32_t)st->n1), flip);
+                    setUnitsAilment((uint32_t)st->n2, (uint32_t)st->n1, st->units), flip);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_TACTIC:
+            if (rd32(A_BTL) == 0) {
+                return;   /* waits for a battle */
+            }
+            fprintf(stderr, "[input_script] debug tactic %d: %d units at flip=%u\n", st->n1, setTactics(st->n1), flip);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_PARTY:
+            wr16(A_PARTY, st->n1);
+            wr16(A_PARTY + 2u, st->n2);
+            wr16(A_PARTY + 4u, st->n3);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_ACTLOG:
+            sActLog = st->n1;
             stepOk(st, s, 0);
             sPc++;
             continue;
