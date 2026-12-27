@@ -177,6 +177,22 @@ void sound_levels(const int16_t *s, long frames, long at, float *levels)
     }
 }
 
+/* PCSX2 takes a constant offset out of its SPU2's output with a high-pass, y = x - x1 + 0x7f5c / 0x8000 * y1: 3 dB less at 38 Hz, 1 dB at 75 Hz. */
+void sound_pcsx2_filter(int16_t *s, long frames)
+{
+    for (int c = 0; c < 2; c++) {
+        double before = 0, out = 0;
+
+        for (long i = 0; i < frames; i++) {
+            const double in = s[2 * i + c];
+
+            out = in - before + 0x7f5c / 32768.0 * out;
+            before = in;
+            s[2 * i + c] = (int16_t)lrint(fmax(-32768, fmin(32767, out)));
+        }
+    }
+}
+
 /* The louder side of the window at `at`, in dB below full scale. */
 double sound_loudness(const int16_t *s, long frames, long at)
 {

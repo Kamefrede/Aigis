@@ -265,6 +265,7 @@ class Arithmetic:
         self.c.sound_levels.restype, self.c.sound_levels.argtypes = None, [p, n, n, p]
         self.c.sound_adx.restype, self.c.sound_adx.argtypes = None, [ctypes.c_char_p, n, ctypes.c_int, ctypes.c_int, ctypes.c_int, p]
         self.c.sound_resample.restype, self.c.sound_resample.argtypes = None, [p, n, ctypes.c_int, ctypes.c_int, p, n]
+        self.c.sound_pcsx2_filter.restype, self.c.sound_pcsx2_filter.argtypes = None, [p, n]
         self.c.sound_loudness.restype, self.c.sound_loudness.argtypes = ctypes.c_double, [p, n, n]
         self.bands = self.c.sound_bands()
 

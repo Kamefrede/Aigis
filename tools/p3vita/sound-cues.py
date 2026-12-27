@@ -11,7 +11,8 @@ line for each cue. OUT holds the game's sound and data: keep it out of git. Exit
 How: a route plays the cues of a batch one after another with the step `sound`, on a loaded save whose music is off, with silence between two. A cue's
 window comes from its length on the disc. The original's recording starts up to a second off its log, by the same time for the whole batch: the median over its
 cues. A cue is laid on the other side's by its waveform (sound-cmp.c). A cue whose waveform does not fit is judged by its bands: units with a random wave (the
-module's sample and hold) sound different each time. --spoil changes the port's recording first: gain:DB, swap, or cut:ID.
+module's sample and hold) sound different each time. PCSX2 filters the lowest bass out of its output, the port's recording goes through the same filter first
+(sound_pcsx2_filter). --spoil changes the port's recording first: gain:DB, swap, or cut:ID.
 """
 import argparse
 import array
@@ -508,9 +509,10 @@ def spoil(port, what):
 def compare(folder, what=None):
     """The verdict lines of a batch"""
     original, port = Recording(cmp.Original(folder / "original")), Recording(cmp.Port(folder / "port"))
+    calc = cmp.Arithmetic(original.side, port.side)
+    calc.c.sound_pcsx2_filter(port.side.pointer, port.side.frames)
     if what:
         spoil(port, what)
-    calc = cmp.Arithmetic(original.side, port.side)
     return [judge(calc, original, port, row) for row in read_rows(folder / "cues.tsv")]
 
 
