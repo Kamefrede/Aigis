@@ -1,0 +1,52 @@
+# Pictures of a summon from the Persona Compendium, for the comparison with the original (tools/p3vita/pcsx2): the record, the price, the summon and the list after it.
+# The card's first save is the Tartarus Entrance of 1/31 with a free place in the stock, money, and Legion registered but not in the stock.
+include lib/load_slot1.route
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include lib/choice_to.route N=1
+press cross
+sleep 150
+press down
+sleep 30
+press down
+sleep 30
+press cross
+sleep 150
+press down
+sleep 30
+press down
+sleep 30
+press down
+sleep 30
+press down
+sleep 30
+press down
+sleep 30
+shot summon-list
+sleep 3
+press cross
+sleep 150
+include lib/shot3.route NAME=summon-status
+press cross
+sleep 60
+shot summon-price
+sleep 3
+talk idle=40 until choice_ready timeout=800
+sleep 20
+shot summon-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 60
+wait msg_ready timeout=900
+sleep 20
+shot summon-done
+sleep 3
+press cross
+sleep 150
+shot summon-list-after
+sleep 9
+exit 0
