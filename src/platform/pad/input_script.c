@@ -61,6 +61,7 @@
 #include "p4pc/pace.h"
 #include "p4pc/script_run.h"
 #include "p4pc/settings.h"
+#include "p4pc/sound_call.h"
 #include "pad_sdl.h"
 
 extern uint32_t datGetFlag(int32_t bit);
@@ -179,7 +180,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY, S_TRACE, S_STATE };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY, S_TRACE, S_STATE, S_SOUND };
 enum { STATE_KEEP = 1, STATE_BACK, STATE_WRITE };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
@@ -214,6 +215,8 @@ typedef struct {
     int camera;            /* the battle camera's state when the step began: the `cut` condition */
     uint64_t ms0;          /* SDL_GetTicks() when the step began: the `ms=N` condition */
     SceneRequest scene;
+    int sound, phase;       /* sound: SOUND_*, and how far it is */
+    uint32_t work;          /* sound: the file or the task that it waits for */
     int pick;               /* talk pick=N: N + 1, 0 without it */
     int navsig, navready;   /* nav: the menu's signature at the last press, flips the UI has been ready */
 } Step;
@@ -1146,6 +1149,40 @@ static int tokenize(char *line, char **tok, int max)
 /* event [E]338_3 [sub=N] [link=L] [date=M/D] [time=N]
  * area [f]007_002 [at=N] [date=M/D] [time=N]
  * floor N [at=N] [date=M/D] [time=N] */
+/* `sound`: what it starts, its numbers in n1 to n3 and its file in text */
+enum { SOUND_BGM, SOUND_AMBIENCE, SOUND_FILE, SOUND_ARCHIVE, SOUND_VOICE, SOUND_BANK, SOUND_CUE, SOUND_PACK, SOUND_LINE, SOUND_STOP };
+#define SOUND_PARTITION 2u           /* HSND_AFS_PARTITION_EVENT_FIELD */
+#define SOUND_CHANNEL_VOICE 2u       /* HsndChannelIndex */
+#define SOUND_CHANNEL_EVENT 3u
+#define SOUND_CHANNEL_BATTLE 4u
+#define SOUND_BANK_SLOT 2u           /* HSND_BANK_DYNAMIC */
+#define SOUND_CUE_SLOT 4u
+#define FILE_STATE 0xcu              /* HCdvd.request: readState, fileMemory, fileSize */
+#define FILE_LOADED 4u
+#define FILE_MEMORY 0x110u
+#define FILE_SIZE 0x118u
+#define PACK_HEADER 0x100u           /* before each file of a pack: its name, and its size in the last word */
+
+static void parseSound(Step *st, char **tok, int nt, int line)
+{
+    static const struct { const char *name; int words; } kinds[] = { { "bgm", 1 }, { "ambience", 1 }, { "file", 1 }, { "archive", 2 }, { "voice", 1 }, { "bank", 1 },
+                                                                     { "cue", 3 }, { "pack", 1 }, { "line", 1 }, { "stop", 1 } };
+    const int count = (int)(sizeof kinds / sizeof kinds[0]);
+    int kind = 0;
+
+    while (kind < count && (nt < 2 || strcmp(tok[1], kinds[kind].name) != 0)) {
+        kind++;
+    }
+    if (kind == count || nt != 2 + kinds[kind].words) {
+        die("line %d: sound wants bgm N, ambience FILE, file FILE, archive MAJOR MINOR, voice N, bank FILE, cue BANK SET SEQUENCE, pack FILE, line N or stop CHANNEL", line);
+    }
+    st->sound = kind;
+    st->n1 = atoi(tok[2]);
+    st->n2 = nt > 3 ? atoi(tok[3]) : 0;
+    st->n3 = nt > 4 ? atoi(tok[4]) : 0;
+    snprintf(st->text, sizeof st->text, "%s", tok[2]);
+}
+
 static void parseScene(Step *st, char **tok, int nt, int line)
 {
     SceneRequest *r = &st->scene;
@@ -1542,6 +1579,9 @@ static void parseScript(const char *text)
                 die("line %d: state wants keep, back or write TAG", line);
             }
             snprintf(st->text, sizeof st->text, "%s", nt == 3 ? tok[2] : "");
+        } else if (strcmp(tok[0], "sound") == 0) {
+            st->kind = S_SOUND;
+            parseSound(st, tok, nt, line);
         } else if (strcmp(tok[0], "movie") == 0) {
             char after;
 
@@ -3260,6 +3300,140 @@ static const char *movieStep(Step *st, const State *s)
     return (int)rd32(w + MOVIE_FRAME) >= 0 ? NULL : "TIMEOUT: the movie has no picture yet: it waits for the fade, or for the disc";
 }
 
+static uint32_t sSoundPack;   /* the HCdvd of the last `pack`: its lines play from its memory */
+
+/* The first file of a loaded pack whose name ends in `suffix`, or 0. A file without a pack around it is one itself. */
+static uint32_t findInPack(uint32_t request, const char *suffix)
+{
+    const uint32_t memory = rd32(request + FILE_MEMORY), end = memory + rd32(request + FILE_SIZE);
+    const size_t k = strlen(suffix);
+    uint32_t at = memory;
+
+    while (at + PACK_HEADER <= end) {
+        const char *name = (const char *)P4_G2H(at);
+        const size_t n = strnlen(name, PACK_HEADER - 4u);
+
+        if (n == 0) {
+            return 0;
+        }
+        if (n > k && strcasecmp(name + n - k, suffix) == 0) {
+            return at + PACK_HEADER;
+        }
+        at += PACK_HEADER + (rd32(at + PACK_HEADER - 4u) + 63u) / 64u * 64u;
+    }
+    return 0;
+}
+
+/* The HD, BD and SQ of a skill's or an enemy's sounds go to the bank slot of a fight (mdlCueOwnerSetData). */
+static int loadBank(uint32_t request)
+{
+    uint32_t at = findInPack(request, ".se"), a[SOUND_CALL_ARGS] = { SOUND_BANK_SLOT };
+    int i;
+
+    at = at != 0 ? at : rd32(request + FILE_MEMORY);
+    for (i = 0; i < 3; i++) {
+        const uint32_t size = rd32(at + PACK_HEADER - 4u);
+
+        a[1 + 2 * i] = at + PACK_HEADER;
+        a[2 + 2 * i] = size;
+        at += PACK_HEADER + (size + 63u) / 64u * 64u;
+    }
+    if (strstr((const char *)P4_G2H(a[1] - PACK_HEADER), ".hd") == NULL) {
+        return 0;
+    }
+    p4pc_sound_call(SOUND_CALL_BANK, a, "");
+    return 1;
+}
+
+#define SOUND_ASKED 9                /* a phase: the last call is out. The original takes one call a flip */
+#define CALL(function, ...) p4pc_sound_call(function, (const uint32_t[SOUND_CALL_ARGS]){ __VA_ARGS__ }, st->text)
+
+/* `sound bank` and `sound pack`: a file comes in, and a bank goes on to the sound memory. */
+static const char *loadSounds(Step *st)
+{
+    if (st->phase == 0) {
+        if (st->sound == SOUND_PACK && sSoundPack != 0) {
+            CALL(SOUND_CALL_FREE, sSoundPack);
+            sSoundPack = 0;
+            return "";
+        }
+        CALL(SOUND_CALL_LOAD, SOUND_CALL_TEXT);
+        st->phase = 1;
+    } else if (st->phase == 1) {
+        st->work = p4pc_sound_result();
+        st->phase = 2;
+    } else if (st->phase == 2) {
+        if (rd32(st->work + FILE_STATE) == FILE_LOADED) {
+            if (st->sound == SOUND_PACK) {
+                sSoundPack = st->work;
+                return NULL;
+            }
+            if (!loadBank(st->work)) {
+                return "TIMEOUT: the file has no bank";
+            }
+            st->phase = 3;
+        }
+    } else if (st->phase == 3) {
+        CALL(SOUND_CALL_BANK_DONE, SOUND_BANK_SLOT);
+        st->phase = 4;
+    } else if (p4pc_sound_result() != 0) {
+        CALL(SOUND_CALL_FREE, st->work);
+        st->phase = SOUND_ASKED;
+    } else {
+        st->phase = 3;
+    }
+    return "TIMEOUT: the file is not loaded";
+}
+
+/* One flip of `sound`: NULL when the sound has been asked for, or what is loaded is there; else what it waits for. */
+static const char *soundStep(Step *st, const State *s)
+{
+    const uint32_t one = (uint32_t)st->n1, two = (uint32_t)st->n2, three = (uint32_t)st->n3;
+
+    if (s->flip == st->t0) {
+        st->phase = 0;
+    }
+    if (st->phase == SOUND_ASKED) {
+        return NULL;
+    }
+    switch (st->sound) {
+    case SOUND_BGM: CALL(SOUND_CALL_BGM, one); break;
+    case SOUND_AMBIENCE: CALL(SOUND_CALL_BGM_FILE, SOUND_CHANNEL_BATTLE, SOUND_CALL_TEXT); break;
+    case SOUND_FILE: CALL(SOUND_CALL_FILE, SOUND_CHANNEL_EVENT, SOUND_CALL_TEXT); break;
+    case SOUND_VOICE: CALL(SOUND_CALL_MEMBER, SOUND_PARTITION, SOUND_CHANNEL_VOICE, one); break;
+    case SOUND_CUE: CALL(SOUND_CALL_CUE, one, SOUND_CUE_SLOT, two, three); break;
+    case SOUND_STOP: CALL(SOUND_CALL_STOP, one); break;
+    case SOUND_LINE: {
+        const uint32_t lines = sSoundPack != 0 ? findInPack(sSoundPack, ".acx") : 0;
+
+        if (lines == 0) {
+            return "TIMEOUT: no pack with lines is loaded";
+        }
+        CALL(SOUND_CALL_MEMORY, SOUND_CHANNEL_BATTLE, lines, one);
+        break;
+    }
+    case SOUND_ARCHIVE:
+        if (st->phase == 0) {
+            CALL(SOUND_CALL_ARCHIVE, 0, SOUND_PARTITION, 0, 2, one, two);
+            st->phase = 1;
+            return "TIMEOUT: the archive is not loaded";
+        }
+        if (st->phase == 1) {
+            st->work = p4pc_sound_result();
+            st->phase = 2;
+        } else if (p4pc_sound_result() != 0) {
+            return NULL;
+        }
+        CALL(SOUND_CALL_ARCHIVE_DONE, st->work);
+        return "TIMEOUT: the archive is not loaded";
+    default:
+        return loadSounds(st);
+    }
+    st->phase = SOUND_ASKED;
+    return "";
+}
+#undef CALL
+
 /* a timeout (or a false assert) of a step with `else=LABEL` goes there instead of failing: an adaptive route (retry a fight, try the next facing) */
 #define TIMEOUT_ELSE(why) {                                                                                                  \
         if (st->elsepc >= 0) {                                                                                               \
@@ -3741,6 +3915,19 @@ static void run(const State *s)
             if (waits == NULL) {
                 stepOk(st, s, flip - st->t0);
                 sMark = sSeq;
+                sPc++;
+                continue;
+            }
+            if (st->timeout > 0 && flip - st->t0 > (unsigned)st->timeout) {
+                TIMEOUT_ELSE(waits);
+            }
+            return;
+        }
+        case S_SOUND: {
+            const char *waits = soundStep(st, s);
+
+            if (waits == NULL) {
+                stepOk(st, s, flip - st->t0);
                 sPc++;
                 continue;
             }

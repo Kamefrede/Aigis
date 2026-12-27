@@ -61,6 +61,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
 | `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
 | `movie N` | Plays movie N (0 to 43, `HSfdId` in `decomp/include/h_sfdply.h`) as the game's script command does, and ends when its first picture is out |
+| `sound KIND ...` | Calls the game's own sound functions: `bgm N`, `ambience FILE`, `file FILE`, `archive MAJOR MINOR` then `voice N`, `bank FILE` then `cue 2 SET SEQUENCE`, `pack FILE` then `line N`, `stop CHANNEL` |
 | `flag N V` | Sets flag N of the game to V (0 or 1) |
 | `script FILE PROCEDURE [timeout=N]` | Starts a procedure of a game script as a hit box would, when the hero has control, and ends when it has started. See below for FILE |
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |

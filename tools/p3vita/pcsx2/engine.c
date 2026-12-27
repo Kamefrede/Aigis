@@ -31,6 +31,22 @@ void p4gl_context_capture_next(const char *path) { snprintf(shot_path, sizeof sh
 int p4gl_context_capture_written(void) { return shot_path[0] == '\0'; }
 void p4gl_context_draw_between(unsigned delay, unsigned count) { (void)delay; (void)count; }
 void p4diag_restart_window(void) {}
+/* The step `sound`: play.py's CALL_STUB calls the function at the end of the game's pad read. */
+#define CALL_MAIL 0x000fe000u    /* the function, its result, then at +0x10 eight arguments and at +0x40 the text */
+void p4pc_sound_call(int function, const uint32_t arguments[SOUND_CALL_ARGS], const char *text)
+{
+    static const uint32_t functions[] = { 0x001099d0, 0x0010a370, 0x0010a410, 0x0010a2e0, 0x0010a240, 0x0010a4e0, 0x00109e30, 0x0010a770, 0x0010a720,
+                                          0x00100d80, 0x00109ae0, 0x00109df0, 0x00100ec0 };
+    uint32_t *mail = (uint32_t *)P4_G2H(CALL_MAIL);
+
+    snprintf((char *)P4_G2H(CALL_MAIL + 0x40u), 128, "%s", text);
+    for (int i = 0; i < SOUND_CALL_ARGS; i++) {
+        mail[4 + i] = arguments[i] == SOUND_CALL_TEXT ? CALL_MAIL + 0x40u : arguments[i];
+    }
+    mail[0] = functions[function];
+}
+uint32_t p4pc_sound_result(void) { return ((uint32_t *)P4_G2H(CALL_MAIL))[1]; }
+
 void p4pc_rng_log_set(int on) { (void)on; }
 void p4pc_state_dump_request(unsigned flip) { (void)flip; }
 void p4pc_pace_from_measure(void) {}

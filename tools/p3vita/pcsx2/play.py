@@ -38,7 +38,7 @@ STUB = [  # scePadRead(port $4, slot $5, data $6)
     0x8D09FF80, 0x25290001, 0xAD09FF80,  # the frame number goes up
     0x8D0AFF84, 0x1549FFFE, 0x00000000,  # wait until it is answered
     0xDD0AFFA0, 0xFCCA0000, 0xDD0AFFA8, 0xFCCA0008, 0xDD0AFFB0, 0xFCCA0010, 0xDD0AFFB8, 0xFCCA0018,
-    0x03E00008, 0x24020020,              # return 32
+    0x0803F000, 0x00000000,              # j CALL_STUB
     0x03E00008, 0x00001025,              # other port: return 0
 ]
 CALLING_STUB = [  # the same, and while it waits it calls the game's function that the word at MAIL + 0x0c names (script_stub.s)
@@ -65,6 +65,14 @@ SCRIPT_WORDS = [  # script_stub.s
 ]
 SCRIPT_PATCHES = [  # CodeFunc_Comm, before and after the call of a command
     (0x0035CFC4, 0x08000000 | SCRIPT_BEGIN >> 2), (0x0035CFC8, 0), (0x0035CFE8, 0x08000000 | SCRIPT_DONE >> 2), (0x0035CFEC, 0),
+]
+CALL_STUB = 0x000FC000
+CALL_WORDS = [  # calls the function that engine.c left at 0xFE000 with its eight arguments, and leaves the result behind it
+    0x3C030010, 0x8C62E000, 0x10400012, 0x00000000,              # none: return 32
+    0x27BDFFE0, 0xFFBF0000, *(0x8C60E010 + (4 + i << 16) + 4 * i for i in range(8)),
+    0x0040F809, 0x00000000,
+    0x3C030010, 0xAC62E004, 0xAC60E000, 0xDFBF0000, 0x27BD0020,
+    0x03E00008, 0x24020020,
 ]
 BATTLE = 0x007CE3EC     # gBtl, 0 outside a fight
 CAST_NEXT = 0x000FFF00  # the hero's next action, for the stub
@@ -165,7 +173,7 @@ def write_config(root, bin_dir, a):
     card = "card.ps2"
     if a.card:
         runhook.stage_card(os.path.join(a.card, "mc0"), os.path.join(data, "memcards", card))
-    words = [(PAD_READ + 4 * i, w) for i, w in enumerate(CALLING_STUB if a.scripts else STUB)]
+    words = [(PAD_READ + 4 * i, w) for i, w in enumerate(CALLING_STUB if a.scripts else STUB)] + [(CALL_STUB + 4 * i, w) for i, w in enumerate(CALL_WORDS)]
     if a.scripts:
         words += [(SCRIPT_STUB + 4 * i, w) for i, w in enumerate(SCRIPT_WORDS)] + SCRIPT_PATCHES
     if a.encounter:
