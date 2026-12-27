@@ -1,4 +1,4 @@
-# Pictures of a lost fight and the game over, for the comparison with the original (tools/p3vita/pcsx2).
+# Pictures of a lost fight, the game over and the way back to the title, for the comparison with the original (tools/p3vita/pcsx2).
 # The card's first save is the Tartarus Entrance (4/30). Every Shadow must be encounter 1: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
 include lib/load_slot1.route
 assert field=f032_002 control
@@ -25,13 +25,15 @@ teleport enemy off=0,120 nudge=up post=3 press=cross
 talk idle=60 until battle timeout=300 else=next
 label turn
 talk idle=60 nomenu until battle=command or herohp<1 or nobattle timeout=3000
-goto lost if herohp<1 or nobattle
+goto lost if herohp<1
+goto fail if nobattle
 goto fail if ctr2>=20
 inc 2
-foehp 30000
+foehp 30000 keep                                         # a won fight shows no game over
 partyhp 1
 include lib/bt_attack.route
 include lib/bt_first.route
+partyhp 1
 goto turn
 label lost
 include lib/shot3.route NAME=lost
@@ -41,6 +43,16 @@ sleep 90
 shot gameover-loading
 sleep 266
 include lib/shot3.route NAME=gameover-later
+sleep 300
+shot gameover-poem-end
+sleep 300
+shot gameover-logo
+sleep 3
+press cross
+sleep 200
+shot gameover-logo-sofdec
+sleep 300
+shot gameover-opening-movie
 sleep 9
 exit 0
 label fail
