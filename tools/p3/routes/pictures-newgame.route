@@ -1,0 +1,114 @@
+# Pictures of New Game's questions, the difficulty list and the name entry, for the comparison with the original (tools/p3vita/pcsx2). Any card will do.
+# The list of an old save's data is taken too: on a card without a save of the first Persona 3 all its files are empty.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+sleep 20
+shot newgame-mode-journey
+sleep 3
+press down
+wait title=17 title_cursor=1 stable=3
+sleep 20
+shot newgame-mode-answer
+sleep 3
+press up
+wait title=17 title_cursor=0 stable=3
+press cross
+wait title=9 title_ready title_cursor=0 stable=3
+press down
+wait title=9 title_cursor=1 stable=3
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-added
+sleep 3
+include lib/choice_to.route N=1
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-continue
+sleep 3
+include lib/choice_to.route N=0
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-transfer
+sleep 3
+include lib/choice_to.route N=0
+press cross
+wait task=mcProc timeout=1500
+sleep 300
+shot newgame-transfer-list
+sleep 3
+press circle
+sleep 200
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-without
+sleep 3
+include lib/choice_to.route N=0
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-difficulty-1
+sleep 3
+press down
+sleep 30
+shot newgame-difficulty-2
+sleep 3
+press down
+sleep 30
+shot newgame-difficulty-3
+sleep 3
+press up
+sleep 30
+press up
+sleep 30
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot newgame-difficulty-sure
+sleep 3
+include lib/choice_to.route N=0
+press cross
+talk idle=60 until task=M_Name_KeyProc timeout=9000
+wait task=M_Name_KeyProc stable=90
+shot name-empty
+sleep 3
+press cross
+sleep 20
+press right
+sleep 14
+press cross
+sleep 20
+shot name-first
+sleep 3
+press down
+sleep 14
+press down
+sleep 14
+press cross
+sleep 20
+press circle
+sleep 20
+shot name-deleted
+sleep 3
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press cross
+sleep 20
+shot name-second
+sleep 3
+press start
+talk until choice_ready timeout=3000
+sleep 20
+shot name-sure
+sleep 3
+sleep 9
+exit 0

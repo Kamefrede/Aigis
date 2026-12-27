@@ -1,0 +1,80 @@
+# Pictures of a Shuffle Time with cursed cards and of Last Chance, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance (4/30). Every Shadow must be encounter 1, one foe: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
+# A state of zeros makes RpRandom answer 0 until the state changes, so each roll of the card screen succeeds: the curse, and Last Chance for a cursed card.
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0
+wait prompt timeout=60 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=3000
+hold up 6
+zero 1
+label look
+goto fight if enemy
+label next
+goto fail if ctr1>=6
+inc 1
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000
+hold up 6
+goto look
+label fight
+teleport enemy off=0,120 nudge=up post=3 press=cross
+talk idle=60 until battle timeout=300 else=next
+label turn
+talk idle=60 nomenu until battle=command or nobattle or task="shuffle root" timeout=3000
+goto cards if task="shuffle root"
+goto again if nobattle
+partyhp 300
+foehp 1
+rng rp 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+rng rpj 3
+rng rpk 0
+rngload
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label again
+talk idle=60 until control timeout=3000
+hold up 6
+goto look
+label cards
+wait tw="shuffle root:8:3" timeout=1500 stable=1
+sleep 30
+include lib/shot3.route NAME=cursed-up
+press cross
+wait tw="shuffle root:8:11" timeout=3000 stable=1
+sleep 12
+include lib/shot3.route NAME=cursed-choice
+press right
+sleep 12
+rng rp 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+rng rpj 3
+rng rpk 0
+rngload
+press cross
+wait tw="shuffle root:8:14" timeout=600 stable=1 else=picked
+sleep 20
+include lib/shot3.route NAME=last-chance
+talk until choice_ready timeout=900
+sleep 10
+shot last-chance-choice
+sleep 3
+include lib/choice_to.route N=0
+press cross
+wait tw="shuffle root:8:16" timeout=300 stable=1
+sleep 10
+include lib/shot3.route NAME=last-chance-spin
+label picked
+wait tw="shuffle root:8:17" timeout=900 stable=1
+sleep 30
+include lib/shot3.route NAME=cursed-picked
+talk idle=60 until tw="shuffle root:8:22" or notask="shuffle root" timeout=900
+sleep 12
+shot cursed-reward
+sleep 9
+exit 0
+label fail
+exit 6
