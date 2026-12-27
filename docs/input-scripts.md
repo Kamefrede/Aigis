@@ -65,6 +65,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `script FILE PROCEDURE [timeout=N]` | Starts a procedure of a game script as a hit box would, when the hero has control, and ends when it has started. See below for FILE |
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
+| `foebad MASK`, `partybad MASK` | Gives all enemies, or the living party, these ailments in a fight. The mask is hexadecimal: 1 charm, 2 distress, 4 panic, 8 fear, 10 rage, 20 freeze, 40 shock, 80 poison. 0 cures them |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 | `rngkeep SEED` | From here on, the random numbers of a fight depend only on its turn and on what each unit does, so that the port and a PS2 play the same turns. `rngkeep 0` ends it |
 

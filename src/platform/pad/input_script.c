@@ -25,6 +25,7 @@
  *   rnglog 0|1                                DEV ONLY: the RpRandom / effMiscRand draw log on / off (`RngDraw n value flip=f`, `EffRng n value flip=f`; P4PC_LOG_RNG=1 from the start)
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
+ *   foebad MASK | partybad MASK               DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
  *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
  *   talk pick=N until COND...                 each question gets its entry N (the last one when it has fewer), the next one each time it comes back
  *   log TEXT...                               a line "[input_script] log: TEXT" on stderr
@@ -167,7 +168,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1394,6 +1395,13 @@ static void parseScript(const char *text)
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
             st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
+        } else if (strcmp(tok[0], "foebad") == 0 || strcmp(tok[0], "partybad") == 0) {
+            st->kind = S_AILMENT;
+            st->n1 = nt == 2 ? (int)strtoul(tok[1], NULL, 16) : -1;
+            st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
+            if (st->n1 < 0 || st->n1 > 0x7ff) {
+                die("line %d: %s wants a mask of ailments below 800 (hexadecimal)", line, tok[0]);
+            }
         } else if (strcmp(tok[0], "reach") == 0) {
             st->kind = S_REACH;
             st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
@@ -3163,6 +3171,23 @@ static int setUnitsHp(uint32_t list, int hp)
     return n;
 }
 
+/* The ailments of the units of a list become `mask` (UNIT_BADSTATUS_*), as datCalcSetBadStatus sets them. */
+static int setUnitsAilment(uint32_t list, uint32_t mask)
+{
+    uint32_t u = rd32(rd32(A_BTL) + list);
+    int i, n = 0;
+
+    for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
+        const uint32_t d = rd32(u + 0xa2cu);
+
+        if (d != 0 && (rd32(d + 0xcu) & 0x80000u) == 0) {
+            wr32(d + 0xcu, (rd32(d + 0xcu) & 0xfff00000u) | mask);
+            n++;
+        }
+    }
+    return n;
+}
+
 static void run(const State *s)
 {
     int guard;
@@ -3534,6 +3559,15 @@ static void run(const State *s)
             if (st->n2 == 0x158) {
                 sFoeHpKept = st->n3 ? st->n1 : 0;
             }
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_AILMENT:
+            if (rd32(A_BTL) == 0) {
+                return;   /* waits for a battle */
+            }
+            fprintf(stderr, "[input_script] debug %s %x: %d units at flip=%u\n", st->n2 == 0x158 ? "foebad" : "partybad", (unsigned)st->n1,
+                    setUnitsAilment((uint32_t)st->n2, (uint32_t)st->n1), flip);
             stepOk(st, s, 0);
             sPc++;
             continue;
