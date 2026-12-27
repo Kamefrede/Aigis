@@ -48,7 +48,7 @@ static void check(const char *what, uint32_t filter, int projection, float nearP
 static void check_room(const char *what, float k, int levels, const uint32_t *want)
 {
     check(what, 6, P4_CAMERA_PERSPECTIVE, 100.0f, -4.0f, levels, last);
-    if (func_004d8320(texture, k) != texture || p4rw_mesh_raster(texture) != P4_H2G(want)) {
+    if (p4rw_texture_set_mip_k(texture, k) != texture || p4rw_mesh_raster(texture) != P4_H2G(want)) {
         fprintf(stderr, "mesh_level_test: FAIL %s, K %g\n", what, k);
         fails++;
     }

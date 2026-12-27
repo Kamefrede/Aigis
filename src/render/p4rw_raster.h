@@ -41,7 +41,7 @@ typedef struct P4RwSlot {
     uint8_t state;
     uint8_t borrowed; /* pixels point into a parent's shadow (SUBRASTER); destroy must not free */
     uint8_t frame;    /* 1 draw raster, 2 display raster: the texture is a copy of the framebuffer */
-    int16_t mipK;       /* TEX1.K as the file or the game set it (func_004d8320): 1/16 units, -2048..2047 */
+    int16_t mipK;       /* TEX1.K as the file or the game set it (p4rw_texture_set_mip_k): 1/16 units, -2048..2047 */
     uint8_t mipL;       /* TEX1.L (p4only_func_003f68a0): 0..3 */
     uint8_t lastLevelNumber; /* TEX1.MXL of a raster with a lastLevel */
     uint32_t lastLevel;      /* the raster of the smallest mip level (guest address), destroyed with this one; 0 without levels */

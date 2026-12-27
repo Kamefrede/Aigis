@@ -182,7 +182,7 @@ int p4rw_draws_effect_passes(const void *atomic);
 /* The guest address of an RwTexture's raster, 0 for none. */
 uint32_t p4rw_raster_guest_of(const void *texture);
 uint32_t p4rw_mesh_raster(const void *texture);
-void *func_004d8320(void *texture, float k);
+void *p4rw_texture_set_mip_k(void *texture, float k);
 /* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. effectPasses: p4rw_draws_effect_passes of its atomic. */
 void p4rw_packet_material(const void *mat, int effectPasses);
 

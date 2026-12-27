@@ -309,9 +309,9 @@ uint32_t p4rw_raster_guest_of(const void *texture)
     return raster != NULL ? P4_H2G(raster) : 0u;
 }
 
-/* Retail 004d8320 (RpSkyTextureSetMipmapK): TEX1.K of the texture's raster, in 1/16. The game calls it when it loads a room that is a world, with a K
+/* RpSkyTextureSetMipmapK (overrides/004d8320.c): TEX1.K of the texture's raster, in 1/16. The game calls it when it loads a room that is a world, with a K
  * from the texel density of the room's triangles (func_004bcbf0). Returns the texture, or NULL for one without a raster. */
-void *func_004d8320(void *texture, float k)
+void *p4rw_texture_set_mip_k(void *texture, float k)
 {
     const uint32_t raster = p4rw_raster_guest_of(texture);
 
