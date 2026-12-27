@@ -31,6 +31,7 @@
 #include "message_vita.h"
 #include "p4pc/os.h"
 #include "power_vita.h"
+#include "sleep_clock.h"
 #include "pmu_diag_vita.h"
 #include "unported.h"
 
@@ -88,7 +89,19 @@ int p4_os_setenv(const char *name, const char *value, int overwrite) { return SD
 void p4_os_headless_env(void) {}
 void p4_os_console_attach(void) {}
 
-uint64_t p4_os_now_ns(void) { return (uint64_t)sceKernelGetProcessTimeWide() * 1000u; }
+static uint64_t process_time_us(void) { return sceKernelGetProcessTimeWide(); }
+
+uint64_t p4_os_now_ns(void)
+{
+    static SleepClock clock = {.lock = PTHREAD_MUTEX_INITIALIZER};
+    uint64_t gap;
+    const uint64_t now = sleep_clock_us(&clock, process_time_us, &gap);
+
+    if (gap != 0) {
+        fprintf(stderr, "p3vita: clock: no thread ran for %llu ms (the console slept?): left out\n", (unsigned long long)(gap / 1000u));
+    }
+    return now * 1000u;
+}
 int p4_os_thread_cycles(uint64_t *cycles, uint64_t *tsc) { (void)cycles; (void)tsc; return -1; }
 /* The kernel's runClocks of a thread are microseconds of CPU time (heartbeat_vita.c reads them the same way). */
 int p4_os_thread_cpu_ns(uint64_t *out)
