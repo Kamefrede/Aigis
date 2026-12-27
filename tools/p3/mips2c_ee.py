@@ -21,7 +21,7 @@ The translation is instruction for instruction (include/p4pc/ee_game.h has the h
 Spec lines (`#` starts a comment):
     func <addr> [name=<c name>] [ret=i|f|v] [args=<letters>] [end=<addr>] [unmarked=1]    a function to translate (end defaults to its size in tools/p3/data/function_state.tsv; unmarked: the decomp's marker is a draft that is not compiled);
                                                                               args: one letter per argument, i integer, p pointer, f float (ints then floats)
-    sig <addr> <ret> <args|->                                                 the signature of a callee (ret i p f v)
+    sig <addr> <ret> <args|->                                                 the signature of a callee (ret i p f v; args also l, a 64-bit integer)
     jt <jr addr> <table addr> <count>                                         the jump table of a `jr` that is not a return
     icall <jalr addr> <ret> <letters>                                         the signature of an indirect call (i int, p pointer, f float; ints take a0.., floats f12.. in order):
                                                                               the translator types a `jalr` from every argument register that is defined on the way, which adds
@@ -655,7 +655,7 @@ class Translator:
             if not cp:
                 continue
             st = out_states[k + 1] or {}
-            cint = [c for c in cp if c in "ip"]
+            cint = [c for c in cp if c in "ipl"]
             for idx in range(min(len(cint), 4)):      # a4..a7 (t0..t3) hold temporaries at entry far more often than arguments
                 if -1 in st.get(ARG_INT[idx], ()):
                     while len(kinds) <= idx:
@@ -978,7 +978,7 @@ class Translator:
                 if len(kinds) > len(cur[1]):
                     cur[1] = kinds + ""
                 elif len(kinds) == len(cur[1]):
-                    cur[1] = "".join("p" if "p" in (a, b) else "i" for a, b in zip(cur[1], kinds))
+                    cur[1] = "".join("p" if "p" in (a, b) else "l" if "l" in (a, b) else "i" for a, b in zip(cur[1], kinds))
                 cur[2] = max(cur[2], nf)
             return callee_decl[addr_]
 
@@ -991,7 +991,7 @@ class Translator:
                     out.append(f"P4_G2H({w})" if k == "p" else f"(int32_t){w}")
                     continue
                 r = ARG_INT[idx]
-                out.append(f"P4_G2H(R[{r}])" if k == "p" else f"(int32_t)R[{r}]")
+                out.append(f"P4_G2H(R[{r}])" if k == "p" else f"(int64_t)R[{r}]" if k == "l" else f"(int32_t)R[{r}]")
             for x in range(nf):
                 out.append(f"F[{ARG_F[x]}]")
             return ", ".join(out)
@@ -1159,7 +1159,7 @@ class Translator:
 
 
 def ctype(k):
-    return {"i": "int32_t", "p": "void *", "f": "float"}[k]
+    return {"i": "int32_t", "l": "int64_t", "p": "void *", "f": "float"}[k]
 
 
 def read_narrow_results():

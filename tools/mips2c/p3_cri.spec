@@ -17,8 +17,10 @@ func 0056c918 end=0056c930  # a ROFS interface slot: a 24-byte thunk
 func 0055a8e8
 func 0055a1f0
 func 00530da0
+sig 00531870 i iiil  # the fraction of a double
 func 00558138
 func 00558320
+sig 00558b68 i ili  # the seek: a 64-bit offset
 func 00559660
 func 0055a8d0
 jt 00558180 007c4750 10

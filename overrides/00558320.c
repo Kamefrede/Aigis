@@ -6,7 +6,7 @@
 
 extern int32_t p3c_00557d80(int32_t) __asm__("func_00557d80");
 extern void p3c_00558988(int32_t) __asm__("func_00558988");
-extern int32_t p3c_00558b68(int32_t, int32_t, int32_t) __asm__("func_00558b68");
+extern int32_t p3c_00558b68(int32_t, int64_t, int32_t) __asm__("func_00558b68");
 extern int32_t p3c_00558c20(int32_t, int32_t, int32_t) __asm__("func_00558c20");
 extern int32_t p3c_00558d58(int32_t, int32_t, int32_t) __asm__("func_00558d58");
 
@@ -70,7 +70,7 @@ L_55839c:;
     R[4] = EE_LW(EE_ADDR(R[17], 48));
     R[6] = 0 + 0;
     R[5] = R[5] << 11;
-    R[2] = EE_S32(p3c_00558b68((int32_t)R[4], (int32_t)R[5], (int32_t)R[6]));
+    R[2] = EE_S32(p3c_00558b68((int32_t)R[4], (int64_t)R[5], (int32_t)R[6]));
     R[4] = EE_S32((uint32_t)0 + 8193);
     R[16] = R[2] + 0;
     p3c_00558988((int32_t)R[4]);

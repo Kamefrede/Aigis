@@ -5,7 +5,7 @@
 #include "p4pc/ee_game.h"
 
 extern void p3c_00530d18(void *, int32_t, float) __asm__("func_00530d18");
-extern int32_t p3c_00531870(int32_t, int32_t, int32_t, int32_t) __asm__("func_00531870");
+extern int32_t p3c_00531870(int32_t, int32_t, int32_t, int64_t) __asm__("func_00531870");
 
 /* retail 0x00530da0 (64 bytes) */
 int32_t func_00530da0(float farg0)
@@ -31,7 +31,7 @@ int32_t func_00530da0(float farg0)
     R[5] = EE_LW(EE_ADDR(R[29], 4));
     R[7] = R[7] << 30;
     R[6] = EE_LW(EE_ADDR(R[29], 8));
-    R[2] = EE_S32(p3c_00531870((int32_t)R[4], (int32_t)R[5], (int32_t)R[6], (int32_t)R[7]));
+    R[2] = EE_S32(p3c_00531870((int32_t)R[4], (int32_t)R[5], (int32_t)R[6], (int64_t)R[7]));
     R[31] = EE_LD(EE_ADDR(R[29], 32));
     R[29] = EE_S32((uint32_t)R[29] + 48);
     return (int32_t)R[2];
