@@ -22,8 +22,10 @@
  *     first block end after t(c) + 6.2525. So the report's start lands 6 or 7 blocks after
  *     key-on, by phase, and a voice of a given length can end a pass apart: collision 900's
  *     cue 0x116 (39989 samples) ended 53 passes after key-on at count 8811 and 54 at count 13600.
- *     Here the mixer plays at once. Each pass reports whole blocks counted from that start, never
- *     more than was pushed. So ADXT's start test
+ *     The sound starts with that first block, 5.25 to 6.25 blocks (56 to 67 ms) after key-on: the
+ *     driver's output never stops, and it fills one half of a loop of two blocks while the other
+ *     plays (CRI_ADXI.IRX 0x52e8, 0x5a68). The mixer waits as long. Each pass reports whole blocks
+ *     counted from that boundary, never more than was pushed. So ADXT's start test
  *     (`ndata >= min(maxdecsmpl * 2, 0x4000)` or `nroom <= blksmpl`), PLAYEND_WAIT -> PLAYEND
  *     (joint data + `ndata` - flush_nsmpl <= 0) and ADXT_GetTime see what retail's EE sees, given
  *     the same pass count (lockstep transplants it at the anchor).
@@ -53,6 +55,7 @@
 #define AXRNA_IOP_FRAMES 0x2000   /* PS2RNA's IOP buffer: 0x4000 bytes of 16-bit samples per channel */
 #define ADXT_VSYNC_CNT 0x00787568u /* adxt_vsync_cnt: ADXM_ExecVint counts each server pass */
 #define AXRNA_TICKS_PER_VBLANK (93.75 / 59.94) /* IOP blocks (512 SPU2 output samples) per PCSX2 VBLANK */
+#define AXRNA_BLOCK_FRAMES 512    /* SPU2 output samples of an IOP block */
 #define AXRNA_TICK_PHASE 0.93675  /* where retail's block ends fall (measured) */
 #define AXRNA_START_TICKS 6.2525  /* key-on to the first block end heard (measured) */
 #define AXRNA_PASS_JUMP 64        /* more passes than this between reports is a clock change, not a lag */
@@ -136,11 +139,14 @@ static void axrna_sync(AXRNA_OBJ *rna)
 }
 
 /* Play starts (key-on or resume) in the pass with count `cnt`: blocks are heard from the first
- * block end after t(cnt) + AXRNA_START_TICKS. */
+ * block end after t(cnt) + AXRNA_START_TICKS, and that block sounds from its own start. */
 static void axrna_start_run(AXRNA_OBJ *rna, uint32_t cnt)
 {
+    const double now = axrna_tick_time(cnt);
+
     rna->heard_start = rna->heard;
-    rna->start_tick = (int64_t)floor(axrna_tick_time(cnt) + AXRNA_START_TICKS);
+    rna->start_tick = (int64_t)floor(now + AXRNA_START_TICKS);
+    p4snd_stream_set_delay(rna->voice, (uint32_t)(((double)rna->start_tick - now) * AXRNA_BLOCK_FRAMES));
 }
 
 /* The pass's report: whole blocks since the run's start, at the stream's rate (512 SPU2 output
@@ -154,7 +160,7 @@ static void axrna_report(AXRNA_OBJ *rna, uint32_t cnt)
     if (!rna->play_sw || blocks <= 0) {
         return;
     }
-    heard = rna->heard_start + (uint32_t)((uint64_t)blocks * (uint32_t)rna->sfreq * 512u / 48000u);
+    heard = rna->heard_start + (uint32_t)((uint64_t)blocks * (uint32_t)rna->sfreq * AXRNA_BLOCK_FRAMES / P4SND_RATE);
     if ((int32_t)(heard - written) > 0) {
         heard = written;
     }
@@ -445,13 +451,14 @@ void AXRNA_SetPlaySw(AXRNA_OBJ *rna, int32_t sw)
     int32_t was = rna->play_sw;
 
     rna->play_sw = sw != 0;
+    if (rna->play_sw && !was) {
+        rna->last_cnt = axrna_pass_count();
+        axrna_start_run(rna, rna->last_cnt);
+    }
     p4snd_voice_play(rna->voice, rna->play_sw);
     if (!rna->play_sw && !rna->trans_sw) {
         p4snd_stream_flush(rna->voice);
         axrna_sync(rna);
-    } else if (rna->play_sw && !was) {
-        rna->last_cnt = axrna_pass_count();
-        axrna_start_run(rna, rna->last_cnt);
     }
 }
 
