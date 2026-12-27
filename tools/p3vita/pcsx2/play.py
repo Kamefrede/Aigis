@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays one of the port's input scripts (tools/p3/routes, docs/input-scripts.md) on the original game in PCSX2, headless.
 
-    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl|null] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide] [--sound]
+    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl|null] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide] [--sound | --scripts]
 
 OUT gets shot_NAME.png (640x448, straight from PCSX2's GS output) and NAME.p2s (a savestate) for each `shot NAME` of the route.
 SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encounter makes each Shadow of a floor that encounter, as the port's
@@ -10,6 +10,7 @@ P4PC_TEST_ENCOUNTER does. --casts turns each action of the hero into the next on
 --wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
 no other layout. The picture is still 640x448, to be shown 16:9.
 --sound leaves OUT/sound.wav (the output of PCSX2's SPU2, 48 kHz stereo) and OUT/sound.tsv (see SoundLog) for tools/p3vita/sound-cmp.py.
+--scripts lets the route use the steps `script` and `trace`.
 `--renderer null` draws nothing, for a route without pictures. Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
 The conditions `proc=` and `log=` never hold here: PCSX2's log has none of the game's own lines. Use `task=`.
 
@@ -39,6 +40,31 @@ STUB = [  # scePadRead(port $4, slot $5, data $6)
     0xDD0AFFA0, 0xFCCA0000, 0xDD0AFFA8, 0xFCCA0008, 0xDD0AFFB0, 0xFCCA0010, 0xDD0AFFB8, 0xFCCA0018,
     0x03E00008, 0x24020020,              # return 32
     0x03E00008, 0x00001025,              # other port: return 0
+]
+CALLING_STUB = [  # the same, and while it waits it calls the game's function that the word at MAIL + 0x0c names (script_stub.s)
+    0x14800016, 0x3C080010, 0x40094800, 0xAD09FF88, 0x8D09FF80, 0x25290001, 0xAD09FF80,
+    0x8D0BFF8C, 0x8D0AFF84, 0x1560000F, 0x00000000, 0x1549FFFB, 0x00000000,
+    0xDD0AFFA0, 0xFCCA0000, 0xDD0AFFA8, 0xFCCA0008, 0xDD0AFFB0, 0xFCCA0010, 0xDD0AFFB8, 0xFCCA0018,
+    0x03E00008, 0x24020020, 0x03E00008, 0x00001025,
+    0x0803E400, 0x00000000,              # j SCRIPT_STUB
+]
+SCRIPT_STUB, SCRIPT_BEGIN, SCRIPT_DONE = 0x000F9000, 0x000F9044, 0x000F90DC
+SCRIPT_WORDS = [  # script_stub.s
+    0x27BDFFE0, 0xFFBF0000, 0xFFA60008, 0x3C080010, 0x8D04FFC0, 0x8D05FFC4, 0x8D06FFC8, 0x0160F809,
+    0x8D07FFCC, 0x3C080010, 0xAD02FFD0, 0xAD00FF8C, 0xDFBF0000, 0xDFA60008, 0x27BD0020, 0x0814467F,
+    0x8D09FF80, 0x8E500018, 0xAF92B8B8, 0x3C08000F, 0x8D090004, 0x1120001F, 0x8D0A0008, 0x3C0B9E37,
+    0x356B79B1, 0x014B0019, 0x00005012, 0x012A4826, 0x3C0A007D, 0x8D4AE778, 0x3C0B0096, 0x256B0070,
+    0x016A5821, 0x8D6C0000, 0x11800012, 0x258D000C, 0xAD6D0004, 0xAD6C0008, 0x258D007C, 0x3C0E41C6,
+    0x35CE4E6D, 0x012E0019, 0x00004812, 0x25293039, 0x00097C02, 0x01E97826, 0xAD8F0000, 0x258C0004,
+    0x158DFFF8, 0x00000000, 0x240903E8, 0x3C0A007D, 0xAD49E510, 0x080D73F3, 0x00000000, 0x3C08000F,
+    0x8D090000, 0x252A0001, 0xAD0A0000, 0x8D0A0008, 0x254A0001, 0xAD0A0008, 0x312901FF, 0x00094980,
+    0x01284821, 0x8E4A00B0, 0x8D4A0028, 0xAD2A0100, 0xAD300104, 0x001150C2, 0xAD2A0108, 0x8E4A00A8,
+    0xAD2A010C, 0x8E4A001C, 0xAD2A0118, 0xAD32011C, 0x024A6021, 0x000A6880, 0x01B26821, 0x01205825,
+    0x240E0008, 0x918F001F, 0xA16F0110, 0x8DAF0038, 0xAD2F0120, 0x258CFFFF, 0x25ADFFFC, 0x256B0001,
+    0x25290004, 0x25CEFFFF, 0x15C0FFF6, 0x00000000, 0x3C02007C, 0x080D73FC, 0x244292B4,
+]
+SCRIPT_PATCHES = [  # CodeFunc_Comm, before and after the call of a command
+    (0x0035CFC4, 0x08000000 | SCRIPT_BEGIN >> 2), (0x0035CFC8, 0), (0x0035CFE8, 0x08000000 | SCRIPT_DONE >> 2), (0x0035CFEC, 0),
 ]
 BATTLE = 0x007CE3EC     # gBtl, 0 outside a fight
 CAST_NEXT = 0x000FFF00  # the hero's next action, for the stub
@@ -139,7 +165,9 @@ def write_config(root, bin_dir, a):
     card = "card.ps2"
     if a.card:
         runhook.stage_card(os.path.join(a.card, "mc0"), os.path.join(data, "memcards", card))
-    words = [(PAD_READ + 4 * i, w) for i, w in enumerate(STUB)]
+    words = [(PAD_READ + 4 * i, w) for i, w in enumerate(CALLING_STUB if a.scripts else STUB)]
+    if a.scripts:
+        words += [(SCRIPT_STUB + 4 * i, w) for i, w in enumerate(SCRIPT_WORDS)] + SCRIPT_PATCHES
     if a.encounter:
         words += [(PICK_ENCOUNTER + 4 * i, w) for i, w in enumerate((0x3C020001, 0x03E00008, 0x34420000 | a.encounter))]
     if a.casts:
@@ -372,7 +400,8 @@ def build_engine(root):
     library = os.path.join(root, "engine.so")
     source = os.path.join(HERE, "engine.c")
     flags = ["-shared", "-fPIC", "-O1", "-w", "-DP4_GUEST64"] + [f"-I{os.path.join(REPO, d)}" for d in ("include", "src/platform", "src/platform/pad")]
-    subprocess.run(["cc", *flags, source, "-o", library, "-lm"], check=True)
+    scripts = os.path.join(REPO, "src/platform/p3_script_run.c")
+    subprocess.run(["cc", *flags, source, scripts, "-o", library, "-lm"], check=True)
     engine = ctypes.CDLL(library)
     engine.engine_map.restype, engine.engine_map.argtypes = ctypes.c_uint64, [ctypes.c_char_p, ctypes.c_long]
     engine.engine_wait.argtypes = [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint]
@@ -383,6 +412,7 @@ def build_engine(root):
 def play(game, a):
     game.map_ram()
     engine, mail = game.engine, game.ram + MAIL
+    engine.engine_can_call(int(a.scripts))
     frame, answer = game.word(MAIL), game.word(MAIL + 4)
     flip_limit, started, shots, code = 60000, time.time(), [], None
     first_flip = None
@@ -459,7 +489,9 @@ def main():
     p.add_argument("--fps", type=float, default=0)
     p.add_argument("--no-states", action="store_true")
     p.add_argument("--wide", action="store_true")
-    p.add_argument("--sound", action="store_true")
+    own_words = p.add_mutually_exclusive_group()     # both keep a ring at the same place
+    own_words.add_argument("--sound", action="store_true")
+    own_words.add_argument("--scripts", action="store_true")
     p.add_argument("--poke", type=poke, action="append", default=[])
     a = p.parse_args()
     a.iso, a.out = os.environ["P3VITA_ISO"], os.path.abspath(a.out)

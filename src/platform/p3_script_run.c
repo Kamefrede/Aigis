@@ -8,7 +8,8 @@
  *   [script] choice SCRIPT:PC MESSAGE ENTRY   an answer to a question, every time
  * The interpreter calls the hooks (config/mirror_fixes_late.txt, scrTraceCode.c).
  *
- * p4pc_script_start is the step `script` of input_script.c. */
+ * p4pc_script_start is the step `script` of input_script.c, p4pc_script_trace the step `trace`, p4pc_script_state_* the step `state`. The library that
+ * plays the routes on the original (tools/p3vita/pcsx2/engine.c) is built with this file too, so both sides write the same lines. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,191 @@ void p4pc_script_enter(const void *host, int procedure)
             (const char *)P4_G2H(rd(scr + SCR_PROCEDURES) + PROCEDURE_SIZE * (uint32_t)procedure));
 }
 
+/* ---- the trace: each command that finishes, once for each place and arguments, as a loop that waits runs as often as the frames allow */
+
+#define A_COMMANDS 0x007b92b0u     /* gScrCmdTable.cmds: function, number of arguments */
+#define A_RW_GLOBALS 0x00960070u   /* the random numbers: as in input_script.c */
+#define A_RANDOM_OFFSET 0x007ce778u
+#define A_PREVIOUS_PERCENT 0x007ce510u
+#define RANDOM_WORDS 31u
+#define TAG_FLOAT 1
+#define TAG_STRING 5
+#define TRACE_SEEN 8192u           /* a power of two */
+
+P4ScriptTrace p4pc_script_trace_state;
+static uint32_t traceSeen[TRACE_SEEN];
+
+static void wr(uint32_t a, uint32_t v) { memcpy(P4_G2H(a), &v, 4); }
+
+void p4pc_script_trace(uint32_t seed)
+{
+    p4pc_script_trace_state.seed = seed;
+    p4pc_script_trace_state.count = 0;
+    p4pc_script_trace_state.begun++;
+    memset(traceSeen, 0, sizeof traceSeen);
+}
+
+/* A command's rolls depend only on the seed and on how many commands have finished: how many numbers the effects of a scene take depends on the frames. */
+static void seedRandom(void)
+{
+    const uint32_t g = A_RW_GLOBALS + rd(A_RANDOM_OFFSET), words = rd(g);
+    uint32_t x = p4pc_script_trace_state.seed ^ p4pc_script_trace_state.count * 0x9e3779b1u, i;
+
+    if (words == 0) {
+        return;
+    }
+    wr(g + 4u, words + 12u);
+    wr(g + 8u, words);
+    for (i = 0; i < RANDOM_WORDS; i++) {
+        x = x * 1103515245u + 12345u;
+        wr(words + 4u * i, x ^ (x >> 16));
+    }
+    wr(A_PREVIOUS_PERCENT, 1000);
+}
+
+static int isNew(const char *text)
+{
+    const uint32_t key = checksum((const uint8_t *)text, (uint32_t)strlen(text)) | 1u;
+    uint32_t i;
+
+    for (i = 0; i < TRACE_SEEN; i++) {
+        uint32_t *slot = &traceSeen[(key / 2u + i) % TRACE_SEEN];
+
+        if (*slot == key) {
+            return 0;
+        }
+        if (*slot == 0) {
+            *slot = key;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void p4pc_script_trace_row(const P4ScriptRow *row)
+{
+    const uint32_t count = rd(A_COMMANDS + 8u * row->command + 4u);
+    char text[200];
+    int n = snprintf(text, sizeof text, "%u:%u %u", (unsigned)row->instructions, (unsigned)row->pc, (unsigned)row->command);
+    uint32_t i;
+
+    for (i = count < P4_SCRIPT_ARGUMENTS ? count : P4_SCRIPT_ARGUMENTS; i-- != 0;) {
+        float number;
+
+        memcpy(&number, &row->values[i], 4);
+        if (row->tags[i] == TAG_FLOAT) {
+            n += snprintf(text + n, sizeof text - (size_t)n, " %.6g", (double)number);
+        } else if (row->tags[i] == TAG_STRING) {
+            n += snprintf(text + n, sizeof text - (size_t)n, " text");   /* its address is not the same on both sides */
+        } else {
+            n += snprintf(text + n, sizeof text - (size_t)n, " %d", (int)row->values[i]);
+        }
+    }
+    if (isNew(text)) {
+        fprintf(stderr, "[script] ran %s = %d\n", text, (int)row->result);
+    }
+}
+
+static void traceCommand(uint32_t scr, uint32_t command, int done)
+{
+    static uint32_t pc;
+    P4ScriptRow row = { 0 };
+    int32_t sp;
+    int i;
+
+    if (!done) {
+        pc = rd(scr + SCR_PC);
+        seedRandom();
+        return;
+    }
+    p4pc_script_trace_state.count++;
+    sp = (int32_t)rd(scr + 0x1cu);
+    row.instructions = scriptId(scr).instructions;
+    row.pc = pc;
+    row.command = command;
+    row.result = rd(scr + SCR_RETURN_VALUE);
+    for (i = 0; i < P4_SCRIPT_ARGUMENTS && i < sp; i++) {
+        row.tags[i] = *(const uint8_t *)P4_G2H(scr + 0x20u + (uint32_t)(sp - 1 - i));
+        row.values[i] = rd(scr + 0x3cu + 4u * (uint32_t)(sp - 1 - i));
+    }
+    p4pc_script_trace_row(&row);
+}
+
+/* ---- the lasting state: what datBuildSaveImage (decomp/src/Main/g_data_2.c) saves, and the scripts' own variables, which no save keeps */
+
+#define STATE_BYTES 0xa000u
+static const struct { const char *name; uint32_t at, size; int pointed; } kState[] = {
+    { "game", 0x00833948u, 0x00836794u - 0x00833948u, 0 },   /* gPcs and gGlobalWork, up to its two pointers */
+    { "gear", 0x00836794u, 0x1770u, 1 },
+    { "items", 0x00836798u, 0x258u, 1 },
+    { "more", 0x0083679cu, 0x0083aa9cu - 0x0083679cu, 0 },   /* the rest of gGlobalWork, and gNewGameCycleCount */
+    { "vars", 0x007cca5cu, 0x800u, 1 },                      /* gScrMemory */
+};
+#define STATE_PARTS (sizeof kState / sizeof kState[0])
+static uint8_t keptState[STATE_BYTES];
+static int isKept;
+
+static uint8_t *statePart(size_t part) { return P4_G2H(kState[part].pointed ? rd(kState[part].at) : kState[part].at); }
+
+static void printState(const char *tag, size_t part, uint32_t from, uint32_t to)
+{
+    const uint8_t *now = statePart(part);
+
+    fprintf(stderr, "[state] %s %s %x ", tag, kState[part].name, (unsigned)from);
+    for (; from < to; from++) {
+        fprintf(stderr, "%02x", now[from]);
+    }
+    fputc('\n', stderr);
+}
+
+void p4pc_script_state_keep(void)
+{
+    uint8_t *kept = keptState;
+    uint32_t from;
+    size_t part;
+
+    for (part = 0; part < STATE_PARTS; kept += kState[part++].size) {
+        memcpy(kept, statePart(part), kState[part].size);
+        for (from = 0; from < kState[part].size; from += 64u) {
+            printState("kept", part, from, from + 64u < kState[part].size ? from + 64u : kState[part].size);
+        }
+    }
+    isKept = 1;
+}
+
+int p4pc_script_state_back(void)
+{
+    const uint8_t *kept = keptState;
+    size_t part;
+
+    for (part = 0; isKept && part < STATE_PARTS; kept += kState[part++].size) {
+        memcpy(statePart(part), kept, kState[part].size);
+    }
+    return isKept;
+}
+
+/* Each run of words that differ from the kept state. */
+int p4pc_script_state_write(const char *tag)
+{
+    const uint8_t *kept = keptState;
+    size_t part;
+
+    for (part = 0; isKept && part < STATE_PARTS; kept += kState[part++].size) {
+        const uint8_t *now = statePart(part);
+        uint32_t from = 0, to;
+
+        for (; from < kState[part].size; from = to + 4u) {
+            for (to = from; to < kState[part].size && memcmp(now + to, kept + to, 4) != 0; to += 4u) {
+            }
+            if (to > from) {
+                printState(tag, part, from, to);
+            }
+        }
+    }
+    fprintf(stderr, "[state] %s end\n", tag);
+    return isKept;
+}
+
 void p4pc_script_command(const void *host, int command, int done)
 {
     static uint8_t seen[2][COMMANDS];
@@ -160,6 +346,9 @@ void p4pc_script_command(const void *host, int command, int done)
     uint32_t scr;
     ScriptId id;
 
+    if (p4pc_script_trace_state.seed != 0 && command >= 0 && (unsigned)command < COMMANDS) {
+        traceCommand(P4_H2G(host), (uint32_t)command, done);
+    }
     if (!logging() || command < 0 || (unsigned)command >= COMMANDS) {
         return;
     }

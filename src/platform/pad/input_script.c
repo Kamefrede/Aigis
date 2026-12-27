@@ -179,7 +179,8 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY, S_TRACE, S_STATE };
+enum { STATE_KEEP = 1, STATE_BACK, STATE_WRITE };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1527,6 +1528,20 @@ static void parseScript(const char *text)
             }
             snprintf(st->text, sizeof st->text, "%s", tok[1]);
             snprintf(st->cond[0].text, sizeof st->cond[0].text, "%s", tok[2]);
+        } else if (strcmp(tok[0], "trace") == 0) {
+            st->kind = S_TRACE;
+            if (nt != 2) {
+                die("line %d: trace wants a seed, or 0", line);
+            }
+            st->n1 = atoi(tok[1]);
+        } else if (strcmp(tok[0], "state") == 0) {
+            st->kind = S_STATE;
+            st->n1 = nt == 2 && strcmp(tok[1], "keep") == 0 ? STATE_KEEP : nt == 2 && strcmp(tok[1], "back") == 0 ? STATE_BACK
+                   : nt == 3 && strcmp(tok[1], "write") == 0 ? STATE_WRITE : 0;
+            if (st->n1 == 0) {
+                die("line %d: state wants keep, back or write TAG", line);
+            }
+            snprintf(st->text, sizeof st->text, "%s", nt == 3 ? tok[2] : "");
         } else if (strcmp(tok[0], "movie") == 0) {
             char after;
 
@@ -3753,6 +3768,20 @@ static void run(const State *s)
             }
             return;
         }
+        case S_TRACE:
+            p4pc_script_trace((uint32_t)st->n1);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_STATE:
+            if (st->n1 == STATE_KEEP) {
+                p4pc_script_state_keep();
+            } else if (!(st->n1 == STATE_BACK ? p4pc_script_state_back() : p4pc_script_state_write(st->text))) {
+                die("line %d: no state is kept", st->line);
+            }
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
         case S_LOG:
             fprintf(stderr, "[input_script] log: flip=%u %s", flip, st->text);
             if (st->n1) {

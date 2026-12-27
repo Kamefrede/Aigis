@@ -1134,3 +1134,13 @@ src/platform/files/program_variant.c	0015a27c	p3	manual: the instruction program
 src/platform/p3_script_run.c	007ce228	p3	manual: gFldScrMemory (decomp/config/symbols_recovered.txt)
 src/platform/p3_script_run.c	007ce23c	p3	manual: gFldObjScrMemory (decomp/config/symbols_recovered.txt)
 src/platform/p3_script_run.c	0095b074	p3	manual: gComuTable (0x0095b070) + 4, scriptHeader (decomp/include/comuTable.h)
+src/platform/p3_script_run.c	007b92b0	p3	manual: gScrCmdTable.cmds (CodeFunc_Comm 0x0035cf20 reads it)
+src/platform/p3_script_run.c	007cca5c	p3	manual: gScrMemory (scrTraceCode.c)
+src/platform/p3_script_run.c	007ce510	p3	manual: sPrevPercentRand, as in input_script.c
+src/platform/p3_script_run.c	007ce778	p3	manual: offset of RpRandomGlobals (RpRandom 0x00488f30), as in input_script.c
+src/platform/p3_script_run.c	00833948	p3	manual: gPcs (g_data.c)
+src/platform/p3_script_run.c	00836794	p3	manual: gGlobalWork.heroEquip.equipments (g_data.h)
+src/platform/p3_script_run.c	00836798	p3	manual: gGlobalWork.heroEquip.itemCounts (g_data.h)
+src/platform/p3_script_run.c	0083679c	p3	manual: gGlobalWork.calendarWork (g_data.h)
+src/platform/p3_script_run.c	0083aa9c	p3	manual: the end of gNewGameCycleCount 0x0083aa98 (symbols_recovered.txt)
+src/platform/p3_script_run.c	00960070	p3	manual: RwGlobals, as in input_script.c

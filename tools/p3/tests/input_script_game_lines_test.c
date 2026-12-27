@@ -21,6 +21,10 @@ uint32_t K_FldDungeon_GetCurrentFloor(void) { return 0; }
 uint32_t datGetFlag(int32_t bit) { (void)bit; return 0; }
 void datSetFlag(int32_t bit, int32_t on) { (void)bit; (void)on; }
 const char *p4pc_script_start(const char *file, const char *procedure) { (void)file; (void)procedure; return NULL; }
+void p4pc_script_trace(uint32_t seed) { (void)seed; }
+void p4pc_script_state_keep(void) {}
+int p4pc_script_state_back(void) { return 1; }
+int p4pc_script_state_write(const char *tag) { (void)tag; return 1; }
 int16_t datGetDaysSinceApr5(void) { return 0; }
 uint8_t datGetTime(void) { return 0; }
 uint16_t datGetItemCount(int16_t pcId, int16_t index) { (void)pcId; (void)index; return 0; }
