@@ -1,0 +1,70 @@
+# Pictures of the credits of The Journey and of the clear save after them, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the lounge on the evening of 3/3. The route goes to the evening of 3/4 at once, sleeps, and plays the scenes of 3/5.
+# The task `edsr` runs with the credits, and `GameClearDraw` with the questions. On the original, `credits-way` leaves a savestate every 1,500 frames to go on from.
+include lib/load_slot1.route
+area f007_002 date=3/4 time=6
+talk idle=60 until field=f007_002 control stable=10 timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+sleep 60
+label day
+goto credits if task=edsr
+goto lost if control
+talk idle=60 until control or task=edsr timeout=1500 else=way
+goto day
+label way
+shot credits-way
+sleep 3
+press start                                              # ends a movie
+goto day
+label lost
+shot credits-lost
+exit 6
+label credits
+shot credits-start
+sleep 1500
+shot credits-1
+sleep 2000
+shot credits-2
+sleep 2000
+shot credits-3
+sleep 2000
+shot credits-4
+sleep 2000
+shot credits-5
+sleep 3
+wait task=GameClearDraw timeout=20000
+sleep 90
+shot clear-question
+sleep 3
+press left                                               # the cursor starts on No
+sleep 20
+shot clear-question-yes
+sleep 3
+press cross
+sleep 60
+shot clear-carried-over
+sleep 3
+press cross
+sleep 150                                                # "Checking memory card (8MB)"
+shot clear-slots
+sleep 3
+press cross                                              # slot 1
+sleep 80
+shot clear-overwrite
+sleep 3
+press left                                               # the cursor starts on No
+sleep 20
+press cross
+sleep 200
+shot clear-saved
+sleep 3
+press cross
+wait title=8 timeout=20000
+sleep 240                                                # the logo and PRESS ANY BUTTON come later
+shot clear-title
+sleep 9
+exit 0
