@@ -21,6 +21,7 @@
 #include "../platform/pad/pad_sdl.h"
 #include "../platform/config/p4cfg.h"
 #include "p4gl.h"
+#include "p4gl_im2d_solid.h"
 #include "packet/p4pkt.h"
 #include "p4rw_im.h"
 #include "p4gl_ring.h"
@@ -2107,7 +2108,7 @@ static int im2d_canvas(const P4Sky2Vertex *vertices, int32_t count, int width, i
     float sx = 1.0f, sy = 1.0f, dx = 0.0f;
     int layout = layout_force(sLayoutKey, sLayout);
     const uint32_t raster = p4gl_render_state(P4GL_RS_TEXTURERASTER);
-    int clip = 0;
+    int clip = 0, fullWidthSolid = 0;
 
     /* The 16:9 layout of Persona 3 (docs/p3/WIDESCREEN.md): the game lays its interface out for a 16:9 frame itself (the rows of config/widescreen_sites.tsv:
      * x constants, 0.75 scales, a 16:9 view window), the 640x448 canvas covers the whole wide target as on the PS2 behind the patch, so no 4:3 layout rule applies. */
@@ -2169,7 +2170,6 @@ static int im2d_canvas(const P4Sky2Vertex *vertices, int32_t count, int width, i
         } else if (raster != 0 && p4gl_raster_is_frame(P4_G2H(raster))) {
             layout = P4GL_LAYOUT_FILL;
         } else {
-            int fullWidthSolid = 0;
             if (raster == 0 && sMovieFit < 0) {
                 float left = vertices[0].x, right = left;
                 for (int32_t i = 1; i < count; i++) {
@@ -2192,16 +2192,11 @@ static int im2d_canvas(const P4Sky2Vertex *vertices, int32_t count, int width, i
             sy = ratio < 1.0f ? ratio : 1.0f;
         }
         if (raster == 0 && layout == P4GL_LAYOUT_FILL && !clip && sTargetOverrideW == 0) {
-            const uint32_t nativeWidth = p4gl_aspect_native_width();
-            static uint32_t previousWidth;
-            static float solidOffset;
-            if (nativeWidth != previousWidth) {
-                previousWidth = nativeWidth;
-                solidOffset = 1.0f / (float)nativeWidth - 1.0f / 640.0f;
-            }
+            const int usesFrameAlpha = p4gl_im2d_uses_frame_alpha(p4gl_frame_mask_get(), p4gl_render_state_or(P4GL_RS_VERTEXALPHAENABLE, 0u) != 0u,
+                                                                  p4gl_sky_alpha_raw(), p4gl_sky_date() != 0);
             /* Expand geometry, not the GS half-cell bias. Otherwise x=0
              * moves past native cell zero at wider aspects. No UV changes. */
-            dx = solidOffset;
+            dx = p4gl_im2d_solid_shift(p4gl_aspect_native_width(), usesFrameAlpha, fullWidthSolid);
         }
     }
     sLastLayout = layout;
