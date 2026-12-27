@@ -1,30 +1,7 @@
 # Smoke test of a New Game+ community-save fixture (the 4/7 "new cycle" saves, docs/p3/SAVE-IMPORT.md): LOAD GAME slot 1 starts the New Game+ sequence ("You may begin the story of Persona 3
 # from here with new features."), the difficulty (the first entry, NORMAL), the opening event, the name entry (first name "A", last name "A": lib/boot_newgame.route's keys) and ends in the dorm
-# lobby (f007_002, Yukari) with the carried-over hero. Run: ROUTE_PARAMS="LOAD=any" P4PC_INPUT_SCRIPT=tools/p3/routes/smoke-newgameplus.route
-include lib/load_slot1_$LOAD.route
-log SMOKE loaded
-talk until choice_ready timeout=6000                     # the difficulty question(s): the first entry
-press cross
-talk until choice_ready timeout=3000                     # "Once you have begun, this setting cannot be changed... Continue?"
-press cross
-talk idle=60 until task=M_Name_KeyProc timeout=9000
-log SMOKE name-entry
-wait task=M_Name_KeyProc stable=90
-press cross
-sleep 20
-press r1 gap=12
-press r1 gap=12
-press r1 gap=12
-press r1 gap=12
-press r1 gap=12
-press r1 gap=12
-press r1 gap=12
-press cross
-sleep 20
-press start
-talk until choice_ready timeout=1500                     # Proceed?
-press cross
-talk idle=60 until field=f007_002 timeout=9000
+# lobby (f007_002, Yukari) with the carried-over hero. Run: P4PC_INPUT_SCRIPT=tools/p3/routes/smoke-newgameplus.route
+include lib/boot_newgameplus.route
 log SMOKE lobby
 talk idle=60 until control timeout=3000 else=fin
 log SMOKE control

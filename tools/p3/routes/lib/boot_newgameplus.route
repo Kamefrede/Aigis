@@ -1,0 +1,24 @@
+# Boot to the title and start New Game+ from the clear save in slot 1: LOAD GAME, the difficulty (the first entry, NORMAL), the opening event and the name entry (first name "A", last name "A").
+# Ends where lib/boot_newgame.route does: the first scene (the dorm lobby, Yukari) is running.
+include load_slot1_any.route
+talk until choice_ready timeout=6000                     # the difficulty question(s): the first entry
+press cross
+talk until choice_ready timeout=3000                     # "Once you have begun, this setting cannot be changed... Continue?"
+press cross
+talk idle=60 until task=M_Name_KeyProc timeout=9000
+wait task=M_Name_KeyProc stable=90
+press cross
+sleep 20
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press r1 gap=12
+press cross
+sleep 20
+press start
+talk until choice_ready timeout=1500                     # Proceed?
+press cross
+talk idle=60 until field=f007_002 timeout=9000

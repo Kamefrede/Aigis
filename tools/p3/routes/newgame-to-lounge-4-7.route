@@ -1,5 +1,6 @@
-# From the title (a fresh card) to the 1F Lounge on 4/7 (Tu) Evening with control, then the sign-in sheet's menu: the first 4 days of docs/p3/M3-REPORT.md's route (flip script ap_d4.txt).
-include lib/boot_newgame.route
+# From the title (a fresh card, or a clear save with BOOT=boot_newgameplus) to the 1F Lounge on 4/7 (Tu) Evening with control, then the sign-in sheet's menu: the first 4 days of docs/p3/M3-REPORT.md's route (flip script ap_d4.txt).
+default BOOT boot_newgame
+include lib/$BOOT.route
 # Yukari's scenes (the lobby, the 2nd floor, the gate) take the first choice each; the school lobby is the first free scene
 talk idle=60 until field=f006_001 control timeout=20000
 shot ng-school-lobby
