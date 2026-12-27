@@ -42,7 +42,7 @@ static const struct {
     {"lockstep.directory", "P4PC_LOCKSTEP_DIR"}, {"lockstep.hotkey", "P4PC_LOCKSTEP_HOTKEY"}, {"lockstep.interval", "P4PC_LOCKSTEP_INTERVAL"},
     {"game.mode", "P4PC_MODE"}, {"game.party_control", "P4PC_PARTY_CONTROL"},
     {"movie.hwdecode", "P4PC_MOVIE_HWDECODE"}, {"movie.hwverify", "P4PC_MOVIE_HWVERIFY"}, {"movie.gpuscale", "P4PC_MOVIE_GPUSCALE"},
-    {"movie.gpu", "P4PC_MOVIE_GPU"}, {"movie.thread", "P4PC_MOVIE_THREAD"}, {"movie.skip", "P4PC_MOVIE_SKIP"},
+    {"movie.gpu", "P4PC_MOVIE_GPU"}, {"movie.thread", "P4PC_MOVIE_THREAD"}, {"movie.comb", "P4PC_MOVIE_COMB"}, {"movie.skip", "P4PC_MOVIE_SKIP"},
     {"updates.check", "P4PC_UPDATE_CHECK"},
     {"mods.folder", "P4PC_MODS_DIR"}, {"mods.reloaded", "P4PC_RELOADED"}, {"mods.reloaded_app", "P4PC_RELOADED_APP"},
     {"textures.pack", "P4PC_TEXTURE_PACK"}, {"textures.convert", "P4PC_TEXTURE_CONVERT"},

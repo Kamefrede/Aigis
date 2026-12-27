@@ -11,7 +11,7 @@
  * port VFS below), so the tool never needs the disc image or the game.
  *
  * Build (tools/p3/test/movie_hash.sh does it for each target): cc -O2 -Isrc/movie -Iinclude -Isrc/platform/files tools/p3/test/movie_hash.c
- *   src/movie/sfd_demux.c src/movie/mpeg2_dec.c src/movie/adx_dec.c -lavcodec -lswscale -lavutil -lpthread -lm */
+ *   src/movie/sfd_demux.c src/movie/mpeg2_dec.c src/movie/comb.c src/movie/adx_dec.c -lavcodec -lswscale -lavutil -lpthread -lm */
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>

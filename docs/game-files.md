@@ -124,6 +124,9 @@ film task still starts, skips and ends each film.
 ### On the Vita
 
 - A thread of its own decodes, at most 8 pictures ahead (`P4PC_MOVIE_THREAD`). The pictures and their order stay the same.
+- Most films are 24 pictures a second brought to 30 for TV, so two pictures of five hold two moments, one on the even and one on the odd lines. The screen
+  shows both at once, and edges that move turn into stripes. `src/movie/comb.c` takes the odd lines of the picture before instead, which gives the film's
+  own picture. `P4PC_MOVIE_COMB=0` turns it off. Other platforms leave it off (`P4PC_MOVIE_COMB=1` turns it on).
 - The file is read 1 MiB ahead on the disc thread.
 - The GPU turns YUV into RGB: the picture goes to it as three planes, in one of four textures.
 - FFmpeg is built by `tools/p3vita/build-ffmpeg.sh`. Its patch makes the NEON code give the same pixels as the ARMv6 code.

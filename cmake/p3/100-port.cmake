@@ -118,7 +118,7 @@ add_library(p3port OBJECT
   "${P4_OS_SRC}"
   src/platform/os/restart.c
   # the CRI middleware functions with no decomp C
-  src/movie/sfmpvp.c src/movie/mpeg2_dec.c src/movie/movie_upload.c src/movie/mwply.c src/movie/sfd_demux.c src/movie/adx_dec.c
+  src/movie/sfmpvp.c src/movie/mpeg2_dec.c src/movie/comb.c src/movie/movie_upload.c src/movie/mwply.c src/movie/sfd_demux.c src/movie/adx_dec.c
   src/platform/sfd_condition_guard.c
   src/platform/dt.c
   # renderer

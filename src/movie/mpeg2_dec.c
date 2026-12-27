@@ -18,6 +18,7 @@
 
 #include "p4pc/os.h"
 #include "../platform/config/p4cfg.h"
+#include "comb.h"
 #ifdef __vita__
 #include <psp2/kernel/sysmem.h>
 #include "../platform/vita/memory_vita.h"
@@ -40,6 +41,10 @@ struct P4Mpeg2 {
     AVCodecParserContext *parser;
     AVPacket *pkt;
     AVFrame *scratch;
+    int comb;               /* movie.comb: take the combs out of the pictures (comb.h) */
+    AVFrame *before;        /* the last picture decoded, as it was decoded */
+    P4CombKind before_kind;
+    int nweave, nfill;      /* pictures cleaned, for the log at close */
     AVFrame **queue;        /* decoded frames waiting for receive, oldest first */
     int qlen, qcap;
     struct SwsContext *sws;
@@ -68,12 +73,12 @@ struct P4Mpeg2 {
  * A movie used to take its pictures from FFmpeg's own buffer pool in newlib's heap: about 4.8 MiB that came and went with each movie and
  * pushed the heap to 19.9 of 20 MiB on rooftop's 4/9 movie. With the decode thread the pictures alive at once are bounded: AHEAD queued,
  * the one p4mpeg2_receive handed out, the one mwply.c holds on screen, the decoder's three (forward and backward reference, the picture
- * being decoded), and one more for a picture that completes two (wait_for_room asks before each). So the pool is POOL_SLOTS slots of the largest picture the game
+ * being decoded), one more for a picture that completes two (wait_for_room asks before each), and the picture before that comb.c compares with. So the pool is POOL_SLOTS slots of the largest picture the game
  * plays (640x448, docs/platform/movies.md), taken once at the first movie and kept: one block, no churn, no fragmentation. A picture that
  * does not fit, or a full pool, is a bug in that count: the line says so and the movie stops (the game goes on, as with a broken movie). */
 #define POOL_W 640
 #define POOL_H 448
-#define POOL_SLOTS (AHEAD + 6)
+#define POOL_SLOTS (AHEAD + 7)
 #define POOL_ALIGN 64   /* plane and row alignment: libavcodec asks for at most 64 (STRIDE_ALIGN with AVX-512) */
 #define POOL_PAD 64     /* bytes after each plane that SIMD loops may read past the last row */
 
@@ -206,12 +211,54 @@ static int queue_picture(P4Mpeg2 *d, AVFrame *f) {
     return r;
 }
 
+static P4CombPicture comb_picture(const AVFrame *f) {
+    return (P4CombPicture){f->width, f->height, {f->data[0], f->data[1], f->data[2]}, {f->linesize[0], f->linesize[1], f->linesize[2]}};
+}
+
+/* A picture for the cleaned copy of f: later pictures are predicted from f itself, so it stays as it was decoded. NULL when out of memory. */
+static AVFrame *comb_copy(P4Mpeg2 *d, const AVFrame *f) {
+    AVFrame *c = av_frame_alloc();
+    if (!c) return NULL;
+    c->format = f->format;
+    c->width = f->width;
+    c->height = f->height;
+    if (av_frame_copy_props(c, f) < 0 || d->ctx->get_buffer2(d->ctx, c, 0) < 0) av_frame_free(&c);
+    return c;
+}
+
+/* Takes the combs out of the picture in d->scratch. A picture without combs is not touched. */
+static int clean_combs(P4Mpeg2 *d) {
+    AVFrame *f = d->scratch, *const before = d->before;
+    P4CombKind kind = P4COMB_NONE;
+
+    if (f->format != AV_PIX_FMT_YUV420P) return 0;
+    const P4CombPicture now = comb_picture(f), last = comb_picture(before);
+    AVFrame *cleaned = NULL;
+    if (before->buf[0] && last.width == now.width && last.height == now.height) kind = p4comb_test(&now, &last);
+    if (kind != P4COMB_NONE) {
+        cleaned = comb_copy(d, f);
+        if (!cleaned) return -1;
+        const P4CombPicture out = comb_picture(cleaned);
+        p4comb_clean(&now, &last, d->before_kind != P4COMB_NONE, kind, &out);
+        d->nweave += kind == P4COMB_WEAVE;
+        d->nfill += kind == P4COMB_FILL;
+    }
+    d->before_kind = kind;
+    av_frame_unref(before);
+    if (!cleaned) return av_frame_ref(before, f);
+    av_frame_move_ref(before, f);
+    av_frame_move_ref(f, cleaned);
+    av_frame_free(&cleaned);
+    return 0;
+}
+
 /* Pulls every ready frame out of the decoder into the queue. */
 static int drain(P4Mpeg2 *d) {
     for (;;) {
         int r = avcodec_receive_frame(d->ctx, d->scratch);
         if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return 0;
         if (r < 0) return -1;
+        if (d->comb && clean_combs(d) < 0) return -1;
         if (queue_picture(d, d->scratch) < 0) return -1;
     }
 }
@@ -406,14 +453,18 @@ P4Mpeg2 *p4mpeg2_open(void) {
     d->parser = av_parser_init(AV_CODEC_ID_MPEG2VIDEO);
     d->pkt = av_packet_alloc();
     d->scratch = av_frame_alloc();
-    if (!d->ctx || !d->parser || !d->pkt || !d->scratch) goto fail;
+    d->before = av_frame_alloc();
+    if (!d->ctx || !d->parser || !d->pkt || !d->scratch || !d->before) goto fail;
     d->ctx->thread_count = 1;
     d->ctx->pkt_timebase = (AVRational){1, 90000};
 #ifdef __vita__
+    const int comb_default = 1;     /* the panel shows both fields of a picture at once */
     const int thread_default = 1;   /* the Vita decodes slower than a frame on the game thread; it has three cores */
 #else
+    const int comb_default = 0;     /* pictures stay byte for byte what the film holds */
     const int thread_default = 0;
 #endif
+    d->comb = p4cfg_int("movie.comb", comb_default);
     const int threaded = p4cfg_int("movie.thread", thread_default);
     /* Only the decode thread bounds the pictures alive at once (AHEAD); the caller's-thread path keeps FFmpeg's own buffers. */
     if (threaded) {
@@ -472,7 +523,9 @@ void p4mpeg2_close(P4Mpeg2 *d) {
     av_frame_free(&d->held);
     sws_freeContext(d->sws);
     free(d->lin);
+    if (d->comb) fprintf(stderr, "p4mpeg2: combed pictures: %d completed by the picture before, %d filled\n", d->nweave, d->nfill);
     av_frame_free(&d->scratch);
+    av_frame_free(&d->before);
     av_packet_free(&d->pkt);
     if (d->parser) av_parser_close(d->parser);
     avcodec_free_context(&d->ctx);
@@ -578,6 +631,7 @@ int p4mpeg2_end_sequence(P4Mpeg2 *d) {
     avcodec_send_packet(d->ctx, NULL);
     int r = drain(d);
     avcodec_flush_buffers(d->ctx);
+    av_frame_unref(d->before);
     release_codec(d);
     return r;
 }
@@ -591,6 +645,7 @@ void p4mpeg2_reset(P4Mpeg2 *d) {
     if (d->threaded) SDL_UnlockMutex(d->lock);
     av_frame_free(&d->held);
     avcodec_flush_buffers(d->ctx);
+    av_frame_unref(d->before);
     release_codec(d);
 }
 

@@ -7,7 +7,8 @@
  * movie.thread / P4PC_MOVIE_THREAD=1 (the default on the Vita only) decodes on a thread of the decoder's own: p4mpeg2_feed and
  * p4mpeg2_flush queue the bytes and return, the thread decodes them in order up to a few pictures ahead, and p4mpeg2_receive and
  * p4mpeg2_pending wait for it until it has a picture or nothing left to decode. Every picture still comes out, in the same order. The
- * decoder logs the decode time per picture (median, p95) when it closes. movie.skip / P4PC_MOVIE_SKIP=1 makes p4mpeg2_open fail, which
+ * decoder logs the decode time per picture (median, p95) when it closes. movie.comb / P4PC_MOVIE_COMB=1 (the default on the Vita only)
+ * takes the combs out of the pictures that hold two moments (comb.h). movie.skip / P4PC_MOVIE_SKIP=1 makes p4mpeg2_open fail, which
  * the players take as a movie that cannot play: the game goes on without it. */
 #ifndef P4PC_MOVIE_MPEG2_DEC_H
 #define P4PC_MOVIE_MPEG2_DEC_H
