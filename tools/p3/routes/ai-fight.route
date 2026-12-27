@@ -2,8 +2,12 @@
 # The party gets the passive skill $PASSIVE, so that the enemy meets one who repels or absorbs an element. The hero has $TURNS turns.
 # Parameters: FROM=j or a (the save, with control), STEP and AT (the place, as in sweep-fight.route), SEED (other seeds give other branches of the script).
 #   PASSIVE  the skill (0x1de repels fire, 0x1df absorbs it). WHO: the member who gets it, 0 all
-#   ACT      what the hero does: strike, or cast the skill CAST (225 is Makarakarn), which he gets in place of PASSIVE
+#   ACT      what the hero does: strike, or cast the skill CAST (225 is Makarakarn), which he gets in place of PASSIVE.
+#            He strikes when the skill has no one to help
 #   FOEHP    the enemies' HP at each flip: 30000 is full, a small one starts the part of the script for a weak boss
+#   KILL     every KILL turns the enemies have 1 HP for a turn, so that a boss with several forms takes the next one, KILLS times at most
+#   PARTY    keep, or mitsuru: she takes the place of the first companion
+#   ALLYHP   the HP that the others get at each turn: 1, and the hero soon stands alone
 # With P4PC_INPUT_STATE_LOG=1 both sides log each action: `unit:state(command kind/skill at target: hit, hp)`. Exit codes: 0 the turns are over or the fight is, 3 no fight, 4 it hangs.
 default STEP floor
 default AT 3
@@ -13,8 +17,16 @@ default WHO 0
 default ACT strike
 default CAST 225
 default FOEHP 30000
+default KILL 999
+default KILLS 99
+default ALLYHP 999
+default PARTY keep
 default TURNS 8
 include lib/sweep_start_$FROM.route
+goto $PARTY
+label mitsuru
+partymember 0 4
+label keep
 rngkeep $SEED
 zero 0
 label enter
@@ -32,9 +44,10 @@ include lib/sweep_touch.route OFF=0,-100
 goto enter
 label fight
 foehp $FOEHP keep
-partyskill $PASSIVE $WHO
 zero 0
 zero 1
+zero 2
+zero 3
 label turn
 goto over if ctr0>=$TURNS
 talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
@@ -42,7 +55,16 @@ goto over if nobattle
 goto refuse if battle=allout
 wait wheel_ready stable=3 timeout=1500 else=turn
 inc 0
-partyhp 999
+partyhp $ALLYHP
+partyhp 999 1
+partyskill $PASSIVE $WHO
+inc 2
+foehp $FOEHP keep
+goto $ACT if !ctr2>=$KILL
+goto $ACT if ctr3>=$KILLS
+zero 2
+inc 3
+foehp 1 keep
 goto $ACT
 label cast
 partyskill $CAST 1
@@ -53,8 +75,11 @@ nav down until skill=$CAST timeout=600 else=fail
 press cross
 wait battle=target timeout=400 else=fail
 wait ui_ready stable=3 timeout=300 else=fail
-include lib/bt_first.route
+press cross
+wait !battle=target !battle=command stable=2 timeout=90 else=again
 goto turn
+label again
+include lib/bt_backout.route
 label strike
 include lib/bt_attack.route
 include lib/bt_first.route

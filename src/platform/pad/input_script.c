@@ -26,6 +26,7 @@
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
  *   poke ADDR VALUE                            DEV ONLY: writes 16 bits of the game's memory (ADDR hexadecimal, even)
+ *   partymember SLOT ID                       DEV ONLY: the hero's companion in SLOT (0 to 2) becomes the party member ID in the next fight, 0 none
  *   partyskill SKILL [ID]                     DEV ONLY: in a fight, the last skill of the Persona of every party member, or of member ID, becomes SKILL (0x1d2 repels slash)
  *   foebad MASK | partybad MASK               DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
  *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
@@ -97,6 +98,7 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_PCS 0x00833948u            /* gPcs: DatPc[] of 0x364 bytes, the unit at +4 (party member id N: gPcs[N]) */
 #define A_OPROOT 0x007ce388u         /* sOpRoot (op_root.c, the title): mode +4, selected item +0x4520, stage +0x4528 */
 #define A_FLAGS 0x0083a21cu          /* the game's flags, one bit each */
+#define A_PARTYIDS 0x0083a6e0u       /* gGlobalWork.partyIds: s16[3], the companions, 0 for none */
 #define PC_PERSONA 0xdcu             /* DatPc.persona, a DatPersonaWork */
 #define PERSONA_LAST_SKILL 0x1au     /* DatPersonaWork.skills[7], u16 */
 #define PARTY_IDS 12                 /* party members have the numbers 1 (the protagonist) to 11 */
@@ -173,7 +175,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1399,7 +1401,7 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
-            st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
+            st->n3 = nt > 2 && st->n2 == 0x150 ? atoi(tok[2]) : nt > 2 && strcmp(tok[2], "keep") == 0;   /* partyhp N ID: that member alone; foehp N keep: again at each flip, until the next foehp or the end of the fight */
         } else if (strcmp(tok[0], "foebad") == 0 || strcmp(tok[0], "partybad") == 0) {
             st->kind = S_AILMENT;
             st->n1 = nt == 2 ? (int)strtoul(tok[1], NULL, 16) : -1;
@@ -1414,6 +1416,13 @@ static void parseScript(const char *text)
             }
             st->n1 = (int)strtoul(tok[1], NULL, 16);
             st->n2 = atoi(tok[2]);
+        } else if (strcmp(tok[0], "partymember") == 0) {
+            st->kind = S_PARTYMEMBER;
+            st->n1 = nt > 1 ? atoi(tok[1]) : -1;
+            st->n2 = nt > 2 ? atoi(tok[2]) : -1;
+            if (st->n1 < 0 || st->n1 > 2 || st->n2 < 0 || st->n2 == 1 || st->n2 >= PARTY_IDS) {
+                die("line %d: partymember wants a place (0 to 2) and the number of a companion", line);
+            }
         } else if (strcmp(tok[0], "partyskill") == 0) {
             st->kind = S_PARTYSKILL;
             st->n1 = nt > 1 ? (int)strtoul(tok[1], NULL, 0) : 0;
@@ -3173,8 +3182,8 @@ static const char *movieStep(Step *st, const State *s)
 
 static int sFoeHpKept;   /* `foehp N keep`: 0 for none */
 
-/* Sets the HP of each unit of one of the battle's two lists, but a fallen member stays down. */
-static int setUnitsHp(uint32_t list, int hp)
+/* Sets the HP of each unit of one of the battle's two lists, or of party member `member` alone, but a fallen member stays down. */
+static int setUnitsHp(uint32_t list, int hp, int member)
 {
     uint32_t u = rd32(rd32(A_BTL) + list);
     int i, n = 0;
@@ -3182,7 +3191,7 @@ static int setUnitsHp(uint32_t list, int hp)
     for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
         const uint32_t d = rd32(u + 0xa2cu);
 
-        if (d != 0 && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
+        if (d != 0 && (member == 0 || member == rd16s(u + 0xa4u)) && (list == 0x158 || (rd32(d + 0xcu) & 0x80000u) == 0)) {
             wr32(d + 8u, (rd32(d + 8u) & 0xffff0000u) | ((uint32_t)hp & 0xffffu));
             n++;
         }
@@ -3239,7 +3248,7 @@ static void run(const State *s)
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = 0;
     } else if (sFoeHpKept != 0) {
-        setUnitsHp(0x158, sFoeHpKept);
+        setUnitsHp(0x158, sFoeHpKept, 0);
     }
 
     for (guard = 0; guard < 256 && sPc < sNSteps; guard++) {
@@ -3594,7 +3603,7 @@ static void run(const State *s)
             if (rd32(A_BTL) == 0) {
                 return;   /* waits for a battle */
             }
-            fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1), flip);
+            fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->n2 == 0x150 ? st->n3 : 0), flip);
             if (st->n2 == 0x158) {
                 sFoeHpKept = st->n3 ? st->n1 : 0;
             }
@@ -3614,6 +3623,14 @@ static void run(const State *s)
             const uint32_t word = rd32((uint32_t)st->n1 & ~3u), shift = ((uint32_t)st->n1 & 2u) * 8u;
 
             wr32((uint32_t)st->n1 & ~3u, (word & ~(0xffffu << shift)) | (((uint32_t)st->n2 & 0xffffu) << shift));
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        }
+        case S_PARTYMEMBER: {
+            const int16_t id = (int16_t)st->n2;
+
+            memcpy(P4_G2H(A_PARTYIDS + 2u * (uint32_t)st->n1), &id, 2);
             stepOk(st, s, 0);
             sPc++;
             continue;

@@ -1064,6 +1064,7 @@ src/platform/pad/input_script.c	00836274	p3	symbol:gGlobalWork (0x00836200, deco
 src/platform/pad/input_script.c	0083a5a8	p3	manual:gGlobalWork (0x00836200) + 0x43a8 = auxData[0x33], the command wheel's remembered command (bcm_main.c; orpheus an earlier batch measured it: lib/monorail.route reads it as word=0x83a5a8)
 src/platform/pad/input_script.c	00836ba8	p3	symbol:gGlobalWork (0x00836200, decomp symbols_recovered) + 0x9a8 = heroPersona (g_data.h: `DatHeroPersona heroPersona; // 00836ba8`: equippedPersona s16 +0, personas[12] of 0x34 bytes at +4, id at +2 of each)
 src/platform/pad/input_script.c	00833948	p3	symbol:gPcs (decomp symbols_recovered; DatPc[PC_MAX], 0x364 bytes each, `DatUnit unit` at +4)
+src/platform/pad/input_script.c	0083a6e0	p3	symbol:gGlobalWork (0x00836200, decomp symbols_recovered) + 0x44e0 = partyIds (g_data.h: `s16 partyIds[4]; // 0083a6e0`)
 src/platform/pad/input_script.c	00960070	p3	symbol:rwGlobals (decomp symbols_recovered; RpRandomGlobals = rwGlobals + *iGpffffba88: decomp/src/rw/rprandom.c RANDOMGLOBALS)
 src/platform/pad/input_script.c	007ce778	p3	symbol:iGpffffba88 (decomp config/symbol_addrs.txt; the offset of RpRandomGlobals inside rwGlobals, decomp/src/rw/rprandom.c)
 src/platform/pad/input_script.c	0095d410	p3	manual:`extern RwUInt32 D_0095D410[];` of decomp/src/rw/rprandom.c (RpRandomSeedMT's 624 words)
