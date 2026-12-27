@@ -125,7 +125,7 @@ class Port(Side):
     """The port's log has the sample in the lines of the mixer and the frame in the others. A call gets the sample of the mixer's answer to it."""
 
     LINE = re.compile(r"\[(snd|sdr) t=(\d+)\] (stream_play .*on=1|note_on)?|\[(open|member) flip=(\d+)\] (\S+)(?: (\d+))?|"
-                      r"\[sound\] id=4 sub=2 args=\d+,0,10,(\d+),(\d+)|\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed)")
+                      r"\[sound\] id=4 sub=2 args=\d+,0,10,(\d+),(\d+)|\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed)|play adx se (\d+)")
 
     def read_logs(self):
         starts, marks, at, flip = [], [], 0, 0
@@ -150,6 +150,9 @@ class Port(Side):
             elif m[8]:
                 tone = len(starts)
                 starts.append(Start("tone", "%s/%s" % (m[8], m[9]), flip, at))
+            elif m[13]:
+                stream = len(starts)
+                starts.append(Start("music", "VOL:EVE_%03d.ADX" % int(m[13]), flip, at))
             elif m[11]:
                 marks.append((flip, at, m[11], m[12]))
         return starts, scenes_from(marks)

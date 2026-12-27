@@ -31,6 +31,7 @@ void p4gl_context_capture_next(const char *path) { snprintf(shot_path, sizeof sh
 int p4gl_context_capture_written(void) { return shot_path[0] == '\0'; }
 void p4gl_context_draw_between(unsigned delay, unsigned count) { (void)delay; (void)count; }
 void p4diag_restart_window(void) {}
+const char *p4pc_script_start(const char *file, const char *procedure) { (void)file, (void)procedure; return "only the port starts a script by its name"; }
 void p4pc_rng_log_set(int on) { (void)on; }
 void p4pc_state_dump_request(unsigned flip) { (void)flip; }
 void p4pc_pace_from_measure(void) {}
@@ -40,8 +41,14 @@ SDL_Scancode SDL_GetScancodeFromName(const char *name) { (void)name; return SDL_
 SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode code, SDL_Keymod mod, bool event) { (void)code; (void)mod; (void)event; return 0; }
 bool SDL_PushEvent(SDL_Event *event) { (void)event; return false; }
 
-/* The five readers of the game's data that input_script.c calls (decomp/src/Main/g_data.c), on the original's memory. */
+/* The readers and the one writer of the game's data that input_script.c calls (decomp/src/Main/g_data.c), on the original's memory. */
 uint32_t datGetFlag(int32_t bit) { return rd32(0x0083a21cu + 4u * (uint32_t)(bit / 32)) >> (bit % 32) & 1u; }
+void datSetFlag(int32_t bit, int32_t on)
+{
+    uint32_t *word = (uint32_t *)P4_G2H(0x0083a21cu + 4u * (uint32_t)(bit / 32));
+
+    *word = on ? *word | 1u << (bit % 32) : *word & ~(1u << (bit % 32));
+}
 int16_t datGetDaysSinceApr5(void) { return (int16_t)rd16s(0x0083679cu); }
 uint8_t datGetTime(void) { return (uint8_t)rd8s(0x0083679eu); }
 uint32_t K_FldDungeon_GetCurrentFloor(void)
