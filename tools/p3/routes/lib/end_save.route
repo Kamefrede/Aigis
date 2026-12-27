@@ -2,7 +2,13 @@
 # Any other place fails with the state dump, so a run never goes on from a save it did not make.
 assert field=f007_002 control
 sleep 10
+hold down 10                                               # the walk home ends beside the desk
+hold right 3
+wait prompt stable=5 timeout=20 else=save_far
+goto save_near
+label save_far
 include face_desk.route
+label save_near
 spam cross every=40 until choice_ready timeout=1500        # "What will you do?" Save / Go back to your room / Do nothing
 press cross
 sleep 150                                                  # "Checking memory card (8MB)": the card screens are no message windows, they run on flips

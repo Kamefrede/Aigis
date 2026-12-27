@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays one of the port's input scripts (tools/p3/routes, docs/input-scripts.md) on the original game in PCSX2, headless.
 
-    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide]
+    play.py ROUTE OUT [--card SAVE] [--state FILE.p2s] [--renderer software|opengl] [--encounter N] [--casts LIST] [--fps N] [--no-states] [--poke ADDR=VALUE] [--wide] [--sound]
 
 OUT gets shot_NAME.png (640x448, straight from PCSX2's GS output) and NAME.p2s (a savestate) for each `shot NAME` of the route.
 SAVE is a directory with mc0/BASLUS-21621Save*/, as the port writes it. --encounter makes each Shadow of a floor that encounter, as the port's
@@ -9,6 +9,7 @@ P4PC_TEST_ENCOUNTER does. --casts turns each action of the hero into the next on
 --fps limits the speed, default none. --poke writes a word at each game frame.
 --wide lays the game out for 16:9 with the community patch in PCSX2's own patches.zip, which config/widescreen_sites.tsv follows: the Vita build has
 no other layout. The picture is still 640x448, to be shown 16:9.
+--sound leaves OUT/sound.wav (the output of PCSX2's SPU2, 48 kHz stereo) and OUT/sound.tsv (see SoundLog) for tools/p3vita/sound-cmp.py.
 Use the software renderer for a scene: OpenGL on Mesa's llvmpipe loses parts of the rooms (the lounge's counter, the entrance's floor). It draws the menus right.
 The conditions `proc=` and `log=` never hold here: PCSX2's log has none of the game's own lines. Use `task=`.
 
@@ -29,9 +30,10 @@ import runhook
 CRC = "94A82AAA"
 PAD_READ = 0x005119E0
 PICK_ENCOUNTER = 0x001D7300
-MAIL = 0x000FFF80  # below the game, above the kernel: frame number, answered frame number, and the 32 bytes of the pad packet at +0x20
+MAIL = 0x000FFF80  # below the game, above the kernel: frame number, answered frame number, the cycle count at the frame, and the 32 bytes of the pad packet at +0x20
 STUB = [  # scePadRead(port $4, slot $5, data $6)
-    0x14800011, 0x3C080010,              # bnez $4, other port; lui $8, 0x10
+    0x14800013, 0x3C080010,              # bnez $4, other port; lui $8, 0x10
+    0x40094800, 0xAD09FF88,              # the EE's cycle count
     0x8D09FF80, 0x25290001, 0xAD09FF80,  # the frame number goes up
     0x8D0AFF84, 0x1549FFFE, 0x00000000,  # wait until it is answered
     0xDD0AFFA0, 0xFCCA0000, 0xDD0AFFA8, 0xFCCA0008, 0xDD0AFFB0, 0xFCCA0010, 0xDD0AFFB8, 0xFCCA0018,
@@ -62,6 +64,24 @@ CAST_PATCHES = [  # the rest of the port's P4PC_TEST_SKILLS
     (0x002D70F4, 0xA6000000), (0x002D70F8, 0x10000004),      # sh $0, 0($16), then past the All-Out flag: no special result
     (0x002975A4, 0x00000000),                                # no datPersonaEquipHeroPersonaById: the hero need not own the persona
 ]
+CYCLES_PER_SAMPLE = 294912000 // 48000
+SOUND_NEXT, SOUND_RING, SOUND_STUBS = 0x000F0000, 0x000F0100, 0x000F8000
+RING_ROWS, ROW_BYTES, NAME_BYTES = 256, 64, 28
+SOUND_CALLS = {  # name: (the game's function, its number of arguments, the register of a file name or None, its first two instructions)
+    "control": (0x0051DB00, 5, None, (0x27BDFF40, 0xFFB10010)),
+    "bank": (0x0051DC70, 6, None, (0x27BDFF30, 0xFFB20020)),
+    "bankfree": (0x0051DD48, 2, None, (0x27BDFF30, 0xFFB20020)),
+    "seq": (0x0051DDF0, 4, None, (0x27BDFF30, 0xFFB20020)),
+    "seqfree": (0x0051DEB0, 2, None, (0x27BDFF30, 0xFFB20020)),
+    "play": (0x0051DF58, 5, None, (0x27BDFF30, 0xFFB20020)),
+    "query": (0x0051E028, 3, None, (0x27BDFF30, 0xFFB20020)),
+    "open": (0x0053CAE0, 0, 4, (0x27BDFFD0, 0x2408FFFF)),
+    "archive": (0x0053B868, 1, 5, (0x27BDFFD0, 0xFFB00000)),     # ADXF_LoadPartitionNw(archive, name)
+    "stream": (0x0054B230, 1, 5, (0x27BDFFD0, 0xFFB00000)),      # ADXT_StartFname(player, name)
+    "member": (0x0054B0D8, 3, None, (0x27BDFFC0, 0xFFB00020)),   # ADXT_StartAfs(player, archive, member)
+    "stop": (0x00548678, 1, None, (0x27BDFFF0, 0xFFB00000)),   # ADXT_Stop(player)
+    "volume": (0x00549480, 2, None, (0x27BDFFE0, 0xFFB00000)),   # ADXT_SetOutVol(player, tenths of a dB)
+}
 RENDERERS = {"software": 13, "opengl": 12, "vulkan": 14}
 PINE_SAVE_STATE = 9
 STATE_SLOT = 1
@@ -76,11 +96,31 @@ def wide_rows(bin_dir):
     return [line.strip() + "\n" for line in section.splitlines() if line.startswith("patch=")]
 
 
+def sound_words():
+    """A stub for each of SOUND_CALLS: it writes a row to the ring (call, frame, cycle count, six arguments, 28 bytes of a file name), then goes on."""
+    words, at = [], SOUND_STUBS
+    for number, (function, _, file_name, displaced) in enumerate(SOUND_CALLS.values()):
+        row = SOUND_RING & 0xFFFF
+        code = [0x3C180000 | SOUND_RING >> 16, 0x8F190000 | SOUND_NEXT & 0xFFFF, 0x272F0001, 0xAF0F0000 | SOUND_NEXT & 0xFFFF,  # the next row is ours
+                0x33390000 | RING_ROWS - 1, 0x0019C980, 0x0319C021,
+                0x240F0000 | number, 0xAF0F0000 | row,
+                0x3C0F0010, 0x8DEFFF80, 0xAF0F0000 | row + 4,
+                0x400F4800, 0xAF0F0000 | row + 8]
+        code += [0xAF000000 | register << 16 | row + 12 + 4 * i for i, register in enumerate(range(4, 10))]
+        if file_name:
+            for i in range(NAME_BYTES):
+                code += [0x900F0000 | file_name << 21 | i, 0xA30F0000 | row + 36 + i]
+        code += [displaced[0], 0x08000000 | function + 8 >> 2, displaced[1]]
+        words += [(at + 4 * i, w) for i, w in enumerate(code)] + [(function, 0x08000000 | at >> 2), (function + 4, 0)]
+        at += 4 * len(code)
+    return words
+
+
 def write_config(root, bin_dir, a):
     data = os.path.join(root, "run")
-    for d in ("inis", "logs", "memcards", "snaps", "sstates", "cache", "cheats"):
+    for d in ("inis", "logs", "memcards", "snaps", "sstates", "cache", "cheats", "videos"):
         path = os.path.join(data, d)
-        if d in ("snaps", "sstates", "memcards", "cheats"):
+        if d in ("snaps", "sstates", "memcards", "cheats", "videos"):
             shutil.rmtree(path, ignore_errors=True)
         os.makedirs(path, exist_ok=True)
         link = os.path.join(bin_dir, d)
@@ -104,6 +144,8 @@ def write_config(root, bin_dir, a):
         words += [(PICK_ENCOUNTER + 4 * i, w) for i, w in enumerate((0x3C020001, 0x03E00008, 0x34420000 | a.encounter))]
     if a.casts:
         words += [(CAST_STUB + 4 * i, w) for i, w in enumerate(CAST_WORDS)] + CAST_PATCHES
+    if a.sound:
+        words += sound_words()
     with open(os.path.join(data, "cheats", f"SLUS-21621_{CRC}.pnach"), "w") as f:
         f.writelines(f"patch=1,EE,{at:08X},word,{word:08X}\n" for at, word in words)
         if a.wide:
@@ -117,6 +159,7 @@ ConfirmShutdown = false
 CheckAtStartup = false
 [Folders]
 Bios = {bios}
+Videos = {data}/videos
 [Filenames]
 BIOS = {bios_file}
 [EmuCore]
@@ -141,6 +184,10 @@ ScreenshotSize = 2
 ScreenshotFormat = 0
 OsdMessagesPos = 0
 OsdPerformancePos = 0
+EnableVideoCapture = false
+EnableAudioCapture = true
+CaptureContainer = wav
+AudioCaptureCodec = pcm_s16le
 [SPU2/Output]
 Backend = Null
 OutputModule = nullout
@@ -156,6 +203,7 @@ EnableIOPConsole = true
 Keyboard = true
 [Hotkeys]
 Screenshot = Keyboard/F8
+ToggleVideoCapture = Keyboard/F9
 [Pad1]
 Type = DualShock2
 """)
@@ -241,6 +289,20 @@ class Original:
                     return
         raise SystemExit("play.py: PCSX2 took no screenshot")
 
+    def key(self, name):
+        window = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Persona 3 FES"], env=self.env, capture_output=True, text=True).stdout.split()
+        if window:
+            subprocess.run(["xdotool", "windowfocus", "--sync", window[0]], env=self.env)
+        subprocess.run(["xdotool", "key", "--delay", "60", name], env=self.env)
+
+    def start_sound(self):
+        for _ in range(5):
+            if glob.glob(os.path.join(self.data, "videos/*.wav")):
+                return
+            self.key("F9")
+            time.sleep(1)
+        raise SystemExit("play.py: PCSX2 started no audio capture")
+
     def state(self, path):
         folder = os.path.join(self.data, "sstates")
         self.pine(PINE_SAVE_STATE, bytes([STATE_SLOT]))
@@ -271,6 +333,39 @@ class Original:
                     process.wait()
 
 
+class SoundLog:
+    """OUT/sound.tsv: `frame N SAMPLE` for each game frame, `call N SAMPLE NAME ARGUMENTS` for each call of the sound driver and each file opened.
+    SAMPLE counts 48 kHz samples of the console's own time from the first frame logged. The recording starts at about the same time (within a second)."""
+
+    def __init__(self, game, out):
+        self.game, self.file = game, open(os.path.join(out, "sound.tsv"), "w")
+        self.names = list(SOUND_CALLS)
+        self.read = game.word(SOUND_NEXT).value
+        self.cycles, self.last = 0, game.word(MAIL + 8).value
+
+    def sample(self, count):
+        return (self.cycles + ((count - self.last + (1 << 31)) % (1 << 32) - (1 << 31))) // CYCLES_PER_SAMPLE
+
+    def frame(self, flip):
+        written = self.game.word(SOUND_NEXT).value
+        if written - self.read > RING_ROWS:
+            print(f"play.py: {written - self.read - RING_ROWS} sound calls lost at frame {flip}", file=sys.stderr)
+            self.read = written - RING_ROWS
+        for number in range(self.read, written):
+            row = ctypes.string_at(self.game.ram + SOUND_RING + number % RING_ROWS * ROW_BYTES, ROW_BYTES)
+            call, _, count, *arguments = struct.unpack("<3I6i", row[:36])
+            name = self.names[call]
+            text = [str(argument) for argument in arguments[:SOUND_CALLS[name][1]]]
+            if SOUND_CALLS[name][2]:
+                text.append(row[36:].split(b"\0")[0].decode("latin-1"))
+            self.file.write(f"call\t{flip - 1}\t{self.sample(count)}\t{name}\t{",".join(text)}\n")
+        self.read = written
+        count = self.game.word(MAIL + 8).value
+        self.cycles += (count - self.last) % (1 << 32)
+        self.last = count
+        self.file.write(f"frame\t{flip}\t{self.sample(count)}\n")
+
+
 def build_engine(root):
     library = os.path.join(root, "engine.so")
     source = os.path.join(HERE, "engine.c")
@@ -290,6 +385,7 @@ def play(game, a):
     flip_limit, started, shots, code = 60000, time.time(), [], None
     first_flip = None
     cast = game.word(CAST_NEXT)
+    sound = None
     casts = iter(a.casts)
     next_cast = next(casts, NO_CAST)
     while code is None or shots:
@@ -310,6 +406,11 @@ def play(game, a):
         if engine.engine_flips() % 8 == 0:
             game.feed_log()
             game.check_alive()
+        if a.sound and sound is None:
+            game.start_sound()
+            sound = SoundLog(game, a.out)
+        if sound:
+            sound.frame(engine.engine_flips() + 1)
         for address, value in a.poke:
             game.word(address).value = value
         if cast.value == NO_CAST and game.word(BATTLE).value != 0:  # a savestate can hold any word here
@@ -325,6 +426,9 @@ def play(game, a):
         packet = struct.pack("<BBH4B", 0, 0x79, ~buttons & 0xFFFF, 0x7F, 0x7F, 0x7F, 0x7F)
         ctypes.memmove(mail + 0x20, packet.ljust(32, b"\0"), 32)
         answer.value = frame.value
+    if sound:
+        game.key("F9")
+        sound.file.close()
     spent = time.time() - (first_flip or started)
     flips = engine.engine_flips()
     print(f"play.py: {flips} game frames in {spent:.1f} s, {flips / spent / 30:.2f} times real time", file=sys.stderr)
@@ -353,6 +457,7 @@ def main():
     p.add_argument("--fps", type=float, default=0)
     p.add_argument("--no-states", action="store_true")
     p.add_argument("--wide", action="store_true")
+    p.add_argument("--sound", action="store_true")
     p.add_argument("--poke", type=poke, action="append", default=[])
     a = p.parse_args()
     a.iso, a.out = os.environ["P3VITA_ISO"], os.path.abspath(a.out)
@@ -366,6 +471,8 @@ def main():
         code = play(game, a)
     finally:
         game.stop()
+        for recording in glob.glob(os.path.join(game.data, "videos/*.wav")):
+            shutil.move(recording, os.path.join(a.out, "sound.wav"))
     sys.exit(code)
 
 

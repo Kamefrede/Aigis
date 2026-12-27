@@ -1,0 +1,8 @@
+# An area for tools/p3vita/sound-cmp.py: its music and people alone for five seconds, then the hero's steps in four directions.
+wait control timeout=600
+sleep 150
+hold up 40
+hold down 40
+hold left 40
+hold right 40
+sleep 60

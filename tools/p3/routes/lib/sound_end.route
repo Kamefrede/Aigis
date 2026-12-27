@@ -1,0 +1,3 @@
+# The end of a route of tools/p3vita/sound-cmp.py: the last sounds die away.
+sleep 9
+exit 0
