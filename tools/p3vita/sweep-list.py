@@ -241,6 +241,33 @@ def procedure_names(data, index):
     return [flw_dis.cstr(data[o + 32 * j:o + 32 * j + 24]) for j in range(count)]
 
 
+def procedure_jumps(data, index):
+    """{procedure: the procedures it calls, jumps to or runs beside itself}"""
+    sections = flw_dis.load(data, index)
+    procs, po = sections[0]
+    starts = {struct.unpack_from("<I", data, po + 32 * j + 24)[0]: j for j in range(procs)}
+    count, o = sections[2]
+    out, pc, proc = collections.defaultdict(set), 0, 0
+    while pc < count:
+        proc = starts.get(pc, proc)
+        op, short = struct.unpack_from("<Hh", data, o + 4 * pc)
+        name = flw_dis.OPN[op]
+        if name in ("JUMP", "CALL", "RUN"):
+            out[proc].add(short)
+        pc += 2 if name in ("PUSHI", "PUSHF") else 1
+    return dict(out)
+
+
+def answer_counts(data, index):
+    """{message: number of answers} of a script's questions"""
+    count, base = flw_dis.load(data, index).get(3, (0, 0))
+    if not count:
+        return {}
+    messages = struct.unpack_from("<I", data, base + 0x18)[0]
+    entries = [struct.unpack_from("<II", data, base + 0x20 + 8 * k) for k in range(messages)]
+    return {k: struct.unpack_from("<H", data, base + 0x20 + at + 26)[0] for k, (kind, at) in enumerate(entries) if kind != 0}
+
+
 def script_id(data, index):
     """The name that P4PC_SCRIPT_LOG gives a script: the CRC-32 of its procedure table and its number of instructions"""
     sections = flw_dis.load(data, index)
@@ -272,6 +299,8 @@ class Script:
         self.choices = choices
         self.copies = 0
         self.id = ""
+        self.jumps, self.answers = {}, {}
+        self.files = set()
         self.portraits = set()
         self.answer = False
         self.journey = False
@@ -282,7 +311,7 @@ def read_scripts(game):
     found = {}
     total = collections.Counter()
 
-    def add(name, data, answer):
+    def add(name, data, answer, path):
         at = index = 0
         while (at := data.find(b"FLW0", at)) >= 0:
             total[name.split(":")[0]] += 1
@@ -290,7 +319,9 @@ def read_scripts(game):
             key = hashlib.sha1(data[at - 8:at - 8 + size]).digest()
             if key not in found:
                 found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index), choice_texts(data, index))
+                found[key].jumps, found[key].answers = procedure_jumps(data, index), answer_counts(data, index)
             found[key].id = script_id(data, index)
+            found[key].files.add(path)
             found[key].copies += 1
             found[key].portraits |= portraits(data)
             found[key].answer |= answer is not False
@@ -302,14 +333,14 @@ def read_scripts(game):
         major = int(path[1:4])
         for name, data in entries.items():
             if name.endswith(".BF"):
-                add("FIELD/PACK %s:%s" % (path[-3:], name), data, major in ANSWER_MAJORS)
+                add("FIELD/PACK %s:%s" % (path[-3:], name), data, major in ANSWER_MAJORS, path)
     for path in game.data_files:
         if path.endswith(".BF"):
             answer = True if path.endswith("_AEGIS.BF") else False if path[:-3] + "_AEGIS.BF" in game.data_files else None
-            add(":".join(path.rsplit("/", 1)), game.data.read(path), answer)
-    add("COMUPACK:SITEIBIEVENT.BF", game.comu["SITEIBIEVENT.BF"], None)
-    add("AICALC:AICALC.TBL", game.btl.read("BATTLE/AICALC.TBL"), False)
-    add("AICALC:AICALC_F.TBL", game.btl.read("BATTLE/AICALC_F.TBL"), True)
+            add(":".join(path.rsplit("/", 1)), game.data.read(path), answer, path)
+    add("COMUPACK:SITEIBIEVENT.BF", game.comu["SITEIBIEVENT.BF"], None, "EVENT/COMUPACK.PAK")
+    add("AICALC:AICALC.TBL", game.btl.read("BATTLE/AICALC.TBL"), False, "BATTLE/AICALC.TBL")
+    add("AICALC:AICALC_F.TBL", game.btl.read("BATTLE/AICALC_F.TBL"), True, "BATTLE/AICALC_F.TBL")
     print("scripts: %d read, %d different (%s)" % (sum(total.values()), len(found), ", ".join("%s %d" % k for k in sorted(total.items()))), file=sys.stderr)
     return list(found.values())
 

@@ -72,8 +72,8 @@ def day_number(date):
     return calendar.day_number(*map(int, date.split("/")))
 
 
-def brightest(path):
-    """The highest colour value of an 8-bit RGBA PNG."""
+def brightest(path, enough=255):
+    """The highest colour value of an 8-bit RGBA PNG. It stops at the first row that has `enough`."""
     data = Path(path).read_bytes()
     at, packed, width, height = 8, b"", 0, 0
     while at < len(data):
@@ -99,6 +99,8 @@ def brightest(path):
                 near = min((left, up, corner), key=lambda v: abs(guess - v))
                 row[x] = row[x] + (0, left, up, (left + up) // 2, near)[method] & 255
         top = max(top, max(row[0::4]), max(row[1::4]), max(row[2::4]))
+        if top >= enough:
+            break
         above = row
     return top
 
