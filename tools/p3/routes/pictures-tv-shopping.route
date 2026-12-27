@@ -1,0 +1,58 @@
+# Pictures of the shopping show on the TV of the hero's room with an order, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is a day after 5/3 with money (8/4). The room is entered on Sunday 9/27, by day.
+include lib/load_slot1.route
+hold up 6
+area f007_001 date=9/27 time=4
+talk idle=60 until field=f007_001 control timeout=3000
+hold up 6
+shot tv-room
+sleep 3
+teleport -205 3 189 nudge=up post=2
+spam cross every=40 until task=check_tv timeout=200 else=left
+goto open
+label left
+teleport -205 3 189 nudge=left post=2
+spam cross every=40 until task=check_tv timeout=200 else=down
+goto open
+label down
+teleport -205 3 189 nudge=down post=2
+spam cross every=40 until task=check_tv timeout=200 else=right
+goto open
+label right
+teleport -205 3 189 nudge=right post=2
+spam cross every=40 until task=check_tv timeout=200
+label open
+zero 2
+include lib/pictures_tv_page.route NAME=tv-page-01
+include lib/pictures_tv_page.route NAME=tv-page-02
+include lib/pictures_tv_page.route NAME=tv-page-03
+include lib/pictures_tv_page.route NAME=tv-page-04
+include lib/pictures_tv_page.route NAME=tv-page-05
+include lib/pictures_tv_page.route NAME=tv-page-06
+include lib/pictures_tv_page.route NAME=tv-page-07
+include lib/pictures_tv_page.route NAME=tv-page-08
+include lib/pictures_tv_page.route NAME=tv-page-09
+include lib/pictures_tv_page.route NAME=tv-page-10
+include lib/pictures_tv_page.route NAME=tv-page-11
+include lib/pictures_tv_page.route NAME=tv-page-12
+include lib/pictures_tv_page.route NAME=tv-page-13
+include lib/pictures_tv_page.route NAME=tv-page-14
+include lib/pictures_tv_page.route NAME=tv-page-15
+include lib/pictures_tv_page.route NAME=tv-page-16
+include lib/pictures_tv_page.route NAME=tv-page-17
+include lib/pictures_tv_page.route NAME=tv-page-18
+exit 6
+label order
+sleep 20
+include lib/shot3.route NAME=tv-order
+include lib/choice_to.route N=0
+press cross
+wait msg_ready timeout=900
+sleep 20
+shot tv-ordered
+sleep 3
+talk idle=60 until control timeout=1500
+sleep 20
+shot tv-done
+sleep 9
+exit 0

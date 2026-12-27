@@ -1,0 +1,8 @@
+# The next page of the shopping show, with the picture $NAME. When it asks whether to order: `goto ^order`.
+wait msg_ready or choice_ready timeout=900
+goto ^order if choice_ready
+sleep 20
+shot $NAME
+sleep 3
+press cross
+sleep 20
