@@ -1,0 +1,68 @@
+# Pictures of the monorail's time limit, its clock in the fight and the game over when it runs out, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the 1F Lounge on the evening of 5/8. The route enters the carriage of `eve_151` and sets the flags that `eve_147` sets.
+# Its second fight has a limit of 480 seconds of 30 flips. word=0x7ce6f8>0x3c>0x50 is what is left. Nobody acts until it is over.
+include lib/load_slot1.route
+area f031_004 date=5/9 time=8
+flag 3632 1
+flag 3633 1
+flag 3635 1
+flag 3636 1
+flag 3637 1
+flag 3638 1
+flag 3639 1
+flag 3641 1
+flag 3642 1
+flag 3643 1
+flag 3645 1
+flag 3648 1
+talk idle=60 until control timeout=3000
+shot limit-carriage
+sleep 3
+hold up 6
+talk idle=90 hold=up until battle timeout=9000           # eve_151 begins with a scene
+foehp 1 keep
+label turn                                               # its first fight has no clock
+talk idle=60 nomenu until wheel_ready or battle=allout or nobattle timeout=3000
+goto over if nobattle
+partyhp 999
+goto allout if battle=allout
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label allout
+press cross
+sleep 30
+goto turn
+label over
+shot limit-fight-1-won
+sleep 3
+talk idle=60 until battle timeout=9000
+foehp 999 keep
+talk idle=60 nomenu until wheel_ready timeout=3000
+partyhp 999
+include lib/shot3.route NAME=limit-clock
+wait word=0x7ce6f8>0x3c>0x50:420 timeout=4000
+shot limit-clock-7-00
+sleep 3
+wait word=0x7ce6f8>0x3c>0x50:240 timeout=9000
+shot limit-clock-4-00
+sleep 3
+wait word=0x7ce6f8>0x3c>0x50:59 timeout=9000
+shot limit-clock-0-59
+sleep 3
+wait word=0x7ce6f8>0x3c>0x50:5 timeout=4000
+shot limit-clock-0-05
+sleep 3
+wait word=0x7ce6f8>0x3c>0x50:0 timeout=900
+shot limit-clock-0-00
+sleep 3
+include lib/bt_attack.route                              # the fight ends after the next action
+press cross
+sleep 60
+include lib/pictures_series.route NAME=limit-over EVERY=60
+sleep 9
+exit 0
+label fail
+shot zz-fail
+sleep 9
+exit 6

@@ -1,0 +1,19 @@
+# Pictures of a skill that changes into another one at a level-up, for the comparison with the original (tools/p3vita/pcsx2). From the hero's level 11, each level-up of
+# a Persona rolls for it: 12 in 100. With zeros the roll succeeds on both sides.
+# Save, encounter and fight are those of pictures-persona-gift: P4PC_TEST_ENCOUNTER=0x1a9 for the port, --encounter 0x1a9 for play.py.
+include lib/pictures_persona_level.route TAG=change RNG=1
+press cross
+wait choice_ready stable=3 timeout=900 else=fail
+sleep 20
+shot change-question
+sleep 3
+include lib/choice_to.route N=0
+include lib/pictures_result_page.route NAME=change-done-1
+include lib/pictures_result_page.route NAME=change-done-2
+label done
+sleep 9
+exit 0
+label fail
+shot zz-fail
+sleep 9
+exit 6
