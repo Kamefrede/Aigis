@@ -271,7 +271,7 @@ def batches(rows):
     """[(name, rows)]: whole banks and packs. The name holds the hash of the route, so another list or another window is another batch."""
     groups, size = [], BATCH * FLIPS
     for row in rows:
-        same_file = groups and (groups[-1][-1]["kind"], groups[-1][-1]["file"]) == (row["kind"], row["file"])
+        same_file = groups and row["kind"] != "shared" and (groups[-1][-1]["kind"], groups[-1][-1]["file"]) == (row["kind"], row["file"])
         if size >= BATCH * FLIPS and not same_file:
             groups.append([])
             size = 0
@@ -288,6 +288,15 @@ def make_root(original, root):
     for part in ("app", "portable"):
         subprocess.run(["cp", "-a", original / part, root / part], check=True)
     (root / "ready").touch()
+
+
+players = set()
+
+
+def interrupted(number, _):
+    for process in list(players):
+        end_group(process)
+    os._exit(128 + number)
 
 
 def end_group(process):
@@ -316,12 +325,14 @@ def record(a, folder, side, root, display):
     began = time.time()
     with open(out / "play.log", "wb") as log:
         process = subprocess.Popen(command, stdout=log, stderr=log, env=env, start_new_session=True)
+        players.add(process)
         try:
             code = process.wait(TIMEOUT + 30)
         except subprocess.TimeoutExpired:
             code = 124
         finally:
             end_group(process)
+            players.discard(process)
     if code == 0:
         (out / "finished").write_text("%.1f\n" % (time.time() - began))
     return code
@@ -337,9 +348,11 @@ BAND_FLOOR = 25             # dB below the loudest band: too little to compare
 LENGTH_FAULT, LENGTH_PART = 0.10, 0.10   # s, and of the length: the longer of the two, for the end of a slow fade hangs on a fraction of a dB
 DELAY_FAULT = {"line": cmp.DELAY_FAULT}  # s: a stream is decoded first
 CUE_DELAY_FAULT = 0.05
+BALANCE_FAULT = 3.0         # dB of left less right, in one window; few cues have sides at all, and over a whole cue they can cancel out
+UNBALANCED = 2              # windows
 HOLE = 8                    # blocks of silence on one side alone
 ALIKE = 0.9
-REACH = RATE // 20
+REACH = BLOCK               # a steady tone fits in many places, and the starts are known to a block
 DRIFT_FAULT = 0.02          # s
 CUT = RATE // 2
 Heard = collections.namedtuple("Heard", "start end dirty")
@@ -414,9 +427,18 @@ def decibels(power):
     return 10 * math.log10(power + 1e-10)
 
 
-def levels(calc, side, start, end):
+def windows(calc, side, start, end):
+    return [calc.levels(side, at) for at in range(start, max(end, start + 1), cmp.WINDOW)]
+
+
+def unbalanced(original, port, floor):
+    """The number of windows in which the sides stand to each other in another way"""
+    return sum(max(o[0][0], o[1][0]) > floor and max(p[0][0], p[1][0]) > floor and abs((o[0][0] - o[1][0]) - (p[0][0] - p[1][0])) > BALANCE_FAULT
+               for o, p in zip(original, port))
+
+
+def mean_levels(calc, rows):
     """For the left, then the right side: the mean level of the whole and of each band, in dB"""
-    rows = [calc.levels(side, at) for at in range(start, max(end, start + 1), cmp.WINDOW)]
     return [[decibels(statistics.fmean(10 ** (row[c][band] / 10) for row in rows)) for band in range(1 + calc.bands)] for c in (0, 1)]
 
 
@@ -439,7 +461,8 @@ def judge(calc, original, port, row):
         delay = (start - port.at(row) - (o.start - original.at(row))) / RATE
         lengths = [(heard.end - heard.start) / RATE for heard in (o, p)]
         longest = max(o.end - o.start, p.end - start)
-        a, b = levels(calc, original.side, o.start, o.start + longest), levels(calc, port.side, start, start + longest)
+        rows = windows(calc, original.side, o.start, o.start + longest), windows(calc, port.side, start, start + longest)
+        a, b = (mean_levels(calc, side) for side in rows)
         whole = [[side[0] for side in sides] for sides in (a, b)]
         floor = max(map(max, whole)) - BAND_FLOOR
         level = differences(*whole, floor)
@@ -451,6 +474,8 @@ def judge(calc, original, port, row):
             faults.append("a band differs by %+.1f dB" % max(worst, key=abs))
         if abs(lengths[1] - lengths[0]) > max(LENGTH_FAULT, LENGTH_PART * lengths[0]):
             faults.append("length %+.2f s" % (lengths[1] - lengths[0]))
+        if (count := unbalanced(*rows, floor)) >= UNBALANCED:
+            faults.append("left and right stand differently in %d windows" % count)
         peaks = [loudest(recording.side, first, first + longest) for recording, first in ((original, o.start), (port, start))]
         for name, silent in (("original", hole(*peaks)), ("port", hole(*reversed(peaks)))):
             if silent >= HOLE:
@@ -522,6 +547,8 @@ def run(a):
             return record(a, folder, name, *place)
         finally:
             places.put(place)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, interrupted)
     jobs, began = {}, time.time()
     for folder, group in work:
         if (folder / "verdicts.tsv").exists():
