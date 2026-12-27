@@ -56,7 +56,7 @@ CHAPTERS = (
     after_operation("new-year", "new-year-to-1-31", "1/1", "the save of 1/1 is new. 12/31's choice is the entry under the cursor"),
     days("1/30"),
     Chapter("briefing-1-31", "briefing-1-31", "1/31", note=UNPROVEN + ": nobody listed the people of that briefing"),
-    after_operation("last-battle", "last-battle-to-ending", "3/3", "the save of 3/3 is new, not run yet"),
+    Chapter("last-battle", "last-battle-to-ending", "3/3", tuple("END=save N=0" + t for t in ("", " SEED=1", " SEED=2", " WEAPON=0 SEED=3", " SEED=4")), note="the save of 3/3 is new, not run yet"),
     Chapter("ending", "story-ending", "3/5", needs="W4 ending-title", note="its clear save starts New Game+, not checked yet"),
 )
 

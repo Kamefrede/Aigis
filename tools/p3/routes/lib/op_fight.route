@@ -3,6 +3,8 @@
 # WEAPON: the turns with the weapon before the skills. SEED: other rolls, 0 the game's own.
 default WEAPON 5
 default SEED 0
+# HOLD: keep holds the foes at 1 HP through the turns of the others too.
+default HOLD once
 rngkeep $SEED
 zero 3
 zero 4
@@ -23,7 +25,7 @@ goto over if nobattle
 goto allout if battle=allout
 wait wheel_ready stable=3 timeout=300 else=words
 partyhp 999
-foehp 1
+foehp 1 $HOLD
 inc 3
 goto skill if ctr3>=$WEAPON
 label weapon

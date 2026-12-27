@@ -2,6 +2,11 @@
 default N 40
 default END exit
 include lib/encounter_to_adamah.route
+goto adamah if floor=262 or battle
+log NOT-CLIMBED                                            # a save that has not climbed Tartarus has no warp to the top
+floor 262 timeout=2500
+wait control or battle timeout=2500
+label adamah
 zero 0
 zero 1
 label up
@@ -32,13 +37,17 @@ hold up 10
 goto up
 label fight
 log FIGHT
-include lib/op_fight.route
+foehp 1 keep
+include lib/op_fight.route HOLD=keep
+goto LOST if title=8 or date=4/7 or field=f008_003
 goto up
 label won
 log WORLD-SAVED
 include lib/op_days.route N=$N
 log at-stop
 include lib/end_$END.route
+label LOST
+exit 3
 label nofight
 label end
 log at-stop
