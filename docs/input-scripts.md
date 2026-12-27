@@ -39,6 +39,7 @@ One step a line. `#` starts a comment. Times are in flips.
 | `label NAME`, `goto NAME [if COND...]` | Jumps |
 | `inc K`, `zero K` | Counts in counter 0 to 7. The condition is `ctrK>=N` |
 | `assert COND...` | Fails at once when a condition is false |
+| `where TEXT` | Writes a log line with the scene and the place where the hero stands |
 | `log TEXT`, `shot NAME` | Writes a log line, or a screenshot `shot_NAME.png` beside the path in `P4PC_CAPTURE_PNG` |
 | `measure` | Draws each frame from here on and starts a new performance window |
 | `exit [CODE]` | Leaves the game after a pending screenshot. Without it the game plays on |

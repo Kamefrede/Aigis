@@ -1429,8 +1429,9 @@ static void parseScript(const char *text)
                 }
                 st->timeout = atoi(tok[i] + 8);
             }
-        } else if (strcmp(tok[0], "log") == 0) {
+        } else if (strcmp(tok[0], "log") == 0 || strcmp(tok[0], "where") == 0) {
             st->kind = S_LOG;
+            st->n1 = tok[0][0] == 'w';   /* with the place where the hero stands */
             st->text[0] = '\0';
             for (i = 1; i < nt; i++) {
                 size_t k = strlen(st->text);
@@ -3502,7 +3503,11 @@ static void run(const State *s)
             return;
         }
         case S_LOG:
-            fprintf(stderr, "[input_script] log: flip=%u %s\n", flip, st->text);
+            fprintf(stderr, "[input_script] log: flip=%u %s", flip, st->text);
+            if (st->n1) {
+                fprintf(stderr, " f%03d_%03d %.1f %.1f %.1f%s", s->major, s->minor, (double)sHero[0], (double)sHero[1], (double)sHero[2], hero_alive(s) ? "" : " (stale)");
+            }
+            fputc('\n', stderr);
             sPc++;
             continue;
         case S_REACH: {
