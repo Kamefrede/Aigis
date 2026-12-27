@@ -68,6 +68,7 @@ extern uint32_t datGetFlag(int32_t bit);
 extern void datSetFlag(int32_t bit, int32_t on);
 extern int16_t datGetDaysSinceApr5(void);   /* the calendar: 0 = 4/5 (g_data.c) */
 extern uint8_t datGetTime(void);            /* the time of day: 1 early morning .. 5 after school, 6 evening, 7 late night, 8 dark hour (datCalendar.h) */
+extern void *K_Field_Get(void);              /* the Field (decomp/include/Kosaka/Field/k_field.h) */
 extern uint32_t K_FldDungeon_GetCurrentFloor(void);   /* the Tartarus floor (0 outside a dungeon) */
 extern uint16_t datGetItemCount(int16_t pcId, int16_t index);   /* g_data.c: the equipment / item counts of pc 1 (the bag): index 4000 + n is consumable n of sDatConsumableNames */
 extern void p4gl_context_capture_next(const char *path);
@@ -80,6 +81,11 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 
 /* ---- the game's words (guest addresses of the retail image) ---- */
 #define A_MTSCENE 0x007cd540u        /* gMtScene: major +0, minor +4, manager +8 */
+#define RESRC_MODELCHAR 1u           /* Resrc (decomp/include/Scene/resrcManager.h): the manager's lists by type, and the words of an entry */
+#define RESRC_MODELNPC 3u
+#define RESRC_FLAGS 0x28u
+#define RESRC_VISIBLE 2u
+#define RESRC_NEXT 0xf8u
 #define A_TASK_RUNNING 0x007ce07cu   /* kwlnTask lists (kwlnTask.c): running head, staged head; next at +0x40 */
 #define A_TASK_STAGED 0x007ce064u
 #define A_ITFMES_USED 0x00959ed0u    /* gItfMesManager.pool.usedHead (0x959ec0 + 0x10); entry: next +4, object +0xc */
@@ -115,6 +121,8 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define SEQ_FIELD 2                  /* AdminiSeqId (decomp/include/Main/admini.h) */
 #define SEQ_EVENT 3
 #define SEQ_DUNGEON 5
+#define ROOT_START_FIELD_SCRIPT 11  /* FldRootState (decomp/include/Kosaka/Field/k_field.h) */
+#define FIELD_SCRIPT_COPY 0x1048u    /* Field.fieldBuffer */
 #define DUNGEON_REQUEST_SIZE 8u    /* SeqDungeon: the floor and the marker he arrives at */
 #define EVENT_VIEWER "(ZikkiPlayMode)EventViewer"
 #define MOVIES 44                    /* gSfdMovieTable */
@@ -180,7 +188,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY, S_TRACE, S_STATE, S_SOUND };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL, S_PARTYMEMBER, S_TACTIC, S_ACTLOG, S_PARTY, S_TRACE, S_STATE, S_SOUND, S_PEOPLE };
 enum { STATE_KEEP = 1, STATE_BACK, STATE_WRITE };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
@@ -189,6 +197,7 @@ typedef struct {
     int major, minor, sub; /* the event, its variant and sub-variant; the area's two numbers and the marker he arrives at; or the floor, 0 and the marker */
     int link;              /* event: the active social link */
     int day, time;         /* -1: as they are */
+    int silent;            /* area: without what its script plays when the hero has arrived */
     int phase;
 } SceneRequest;
 
@@ -1213,6 +1222,8 @@ static void parseScene(Step *st, char **tok, int nt, int line)
             r->link = atoi(v);
         } else if (!event && strncmp(tok[i], "at=", 3) == 0) {
             r->sub = atoi(v);
+        } else if (!event && !floor && strcmp(tok[i], "silent") == 0) {
+            r->silent = 1;
         } else if (strncmp(tok[i], "date=", 5) == 0 && sscanf(v, "%d/%d", &month, &day) == 2 && is_calendar_day(month, day)) {
             r->day = calendar_day_of(month, day);
         } else if (strncmp(tok[i], "time=", 5) == 0 && v[0] >= '0' && v[0] <= '8' && v[1] == '\0') {
@@ -1543,6 +1554,11 @@ static void parseScript(const char *text)
         } else if (strcmp(tok[0], "actlog") == 0) {
             st->kind = S_ACTLOG;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
+        } else if (strcmp(tok[0], "people") == 0) {
+            st->kind = S_PEOPLE;
+            if (nt != 2 || strcmp(tok[1], "off") != 0) {
+                die("line %d: people wants off", line);
+            }
         } else if (strcmp(tok[0], "reach") == 0) {
             st->kind = S_REACH;
             st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
@@ -3184,6 +3200,24 @@ static const char *sceneWaits(const SceneRequest *r, int state)
     return why;
 }
 
+/* The field root starts the area's script four times (k_field.c). The last time, when the fade-in has ended, is the one that starts events: with no
+ * script to be found then, it goes on to the hero's control. The game frees the script later, so it comes back. */
+static void silenceArea(int state)
+{
+    static uint32_t script;
+    const uint32_t at = P4_H2G(K_Field_Get()) + FIELD_SCRIPT_COPY;
+
+    if (state == ROOT_START_FIELD_SCRIPT) {
+        if (rd32(at) != 0) {
+            script = rd32(at);
+            wr32(at, 0);
+        }
+    } else if (script != 0) {
+        wr32(at, script);
+        script = 0;
+    }
+}
+
 /* One flip of `event`, `area` or `floor`: NULL when the scene has started, else what it waits for. */
 static const char *sceneStep(Step *st, const State *s)
 {
@@ -3222,6 +3256,9 @@ static const char *sceneStep(Step *st, const State *s)
     }
     root = findTask("field root");
     state = root != 0 ? (int)rd32(rd32(root + 0x3cu)) : -1;   /* FldRootWork.state */
+    if (r->silent) {
+        silenceArea(state);
+    }
     if (r->seq == SEQ_EVENT ? state == 14 && findTask(EVENT_VIEWER) != 0
         : r->seq == SEQ_DUNGEON ? state >= 12 && state <= 13 && (int)K_FldDungeon_GetCurrentFloor() == r->major
                                 : state >= 12 && state <= 13 && (int)s->major == r->major && (int)s->minor == r->minor) {
@@ -3595,6 +3632,23 @@ static void logActions(void)
     }
 }
 
+/* The game's own gate of a model and of its shadow (k_sceneDraw.c, k_shadow.c). Each flip, as every new scene makes its models visible. */
+static int sPeopleHidden;
+static void hidePeople(void)
+{
+    static const uint32_t types[] = { RESRC_MODELCHAR, RESRC_MODELNPC };
+    const uint32_t scene = rd32(A_MTSCENE), manager = scene != 0 ? rd32(scene + 8u) : 0;
+
+    if (manager == 0) {
+        return;
+    }
+    for (unsigned i = 0; i < sizeof types / sizeof types[0]; i++) {
+        for (uint32_t model = rd32(manager + 4u * types[i]); model != 0; model = rd32(model + RESRC_NEXT)) {
+            wr32(model + RESRC_FLAGS, rd32(model + RESRC_FLAGS) & ~RESRC_VISIBLE);
+        }
+    }
+}
+
 static void run(const State *s)
 {
     int guard;
@@ -3606,6 +3660,9 @@ static void run(const State *s)
     followMovie(flip);
     if (sActLog) {
         logActions();
+    }
+    if (sPeopleHidden) {
+        hidePeople();
     }
     if (rd32(A_BTL) == 0) {
         sFoeHpKept = sPartyHpKept = 0;
@@ -4028,6 +4085,12 @@ static void run(const State *s)
             continue;
         case S_ACTLOG:
             sActLog = st->n1;
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        case S_PEOPLE:
+            sPeopleHidden = 1;
+            hidePeople();
             stepOk(st, s, 0);
             sPc++;
             continue;

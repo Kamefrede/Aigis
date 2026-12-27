@@ -40,7 +40,8 @@ def test_choice():
     rows = [area("F006_001", "t0; default light, no file"), area("F006_002", "t5; light=102"), area("F014_005", group="h"), area("F021_001", "piece 1", group="i"),
             area("F004_003", "after the story flag; light=303", group="j")]
     check(ss.first_of_groups(rows[:2]), {"F006_002"}, "a unit with a light of its own leads its group")
-    check([bool(ss.left_out(r)) for r in rows], [False, False, True, True, True], "units left out")
+    check([bool(ss.left_out(r)) for r in rows], [False, False, False, True, True], "units left out")
+    check(ss.left_out(event("E302_002", place="14,5,2")) is not None, True, "an event of a bathing room is left out")
 
 
 def test_moments():
@@ -126,6 +127,21 @@ def test_run():
         check(len(ss.Side("port", units, side.options).pending), 0, "nothing is played twice")
 
 
+def test_bathing_rooms():
+    """They are played without people and without their own scene, never in one run with other units."""
+    units = [ss.make_unit(area(name)) for name in ("F006_001", "F014_005", "F006_002")]
+    with tempfile.TemporaryDirectory() as folder:
+        side = ss.Side("port", units, types.SimpleNamespace(out=Path(folder), batch=9, retry_failed=False))
+        batches = [side.take(), side.take()]
+        check([[u.id for u in batch] for batch in batches], [["F006_001", "F006_002"], ["F014_005"]], "runs")
+        texts = []
+        for batch in batches:
+            ss.write_route(Path(folder) / "a.route", batch)
+            texts.append((Path(folder) / "a.route").read_text())
+    check(["people off" in t for t in texts], [False, True], "people")
+    check("area f014_005 silent" in texts[1] and "F014_005.busy" not in texts[1], True, "no scene and no picture of one")
+
+
 def test_spoiled_run():
     """An event that leaves the picture changed ends the run: what the log says after the check does not count."""
     def said(text):
@@ -143,7 +159,7 @@ def test_spoiled_run():
         check([u.id for u in side.take()], ["E001_002"], "the unit after a spoiled picture waits for a new run")
 
 
-for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_spoiled_run):
+for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_bathing_rooms, test_spoiled_run):
     test()
 print("sweep_scenes_test: %s" % ("FAILED" if FAILS else "ok"))
 sys.exit(bool(FAILS))

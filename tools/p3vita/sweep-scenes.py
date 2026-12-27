@@ -19,7 +19,8 @@ give --retry-failed. Some events leave a screen effect on that the scene after t
 hallway is pictured at the start of a run and after each event. When it has changed, the rest of the batch goes to a new run. Stop with Ctrl-C or SIGTERM: the emulators end, their roots are deleted, and the same command goes on later.
 
 Dates and times come from the list. An event without a date plays on 5/11 (in The Answer on 3/31), at the hour that suits its place. Story flags,
-party and ranks stay those of the save. P3VITA_VITA3K_SEED and VITA3K_APPRUN are read by vita3k-headless.sh.
+party and ranks stay those of the save. The hot spring and the beach (BATHING_ROOMS) are pictured without people, in runs of their own: their events
+are left out, and an area there that still starts a scene fails without a picture. P3VITA_VITA3K_SEED and VITA3K_APPRUN are read by vita3k-headless.sh.
 """
 import argparse
 import collections
@@ -44,6 +45,7 @@ DARK_HOUR_MAJORS = {*range(20, 29), 31, 32, *range(41, 49), *range(51, 59), *ran
 GENERATED_MAJORS = {*range(21, 29), *range(41, 49)}
 DORM_MAJOR, ANSWER_DORM_MAJOR = 7, 4
 SEASON_DATES = {"3/1": "4/20", "4/27": "6/10", "9/23": "10/20", "12/4": "1/20"}   # a day inside each of sweep-list.py's SEASONS
+BEACH_MAJOR, BEACH_DATE = 33, "7/20"   # the first day of the trip
 TIME_ORDER = (5, 6, 4, 2, 8, 7, 1, 0, 3)
 BEFORE_THE_CALENDAR = {"4/1", "4/2", "4/3", "4/4"}   # days of The Answer that the `date=` of input_script.c refuses
 BATHING_ROOMS = {(14, 5): "hot spring", (33, 1): "beach, swimwear", (33, 2): "beach, swimwear", (33, 3): "beach, swimwear"}
@@ -62,7 +64,7 @@ CHECK_AREA = "f007_004 date=5/11 time=4"    # a hallway without people or moving
 SPOILED = 0.08          # the hallway's difference from the start of the run, root mean square, 1 for black against white
 MOST_UNITS_A_RUN = 50   # input_script.c keeps 512 `rng` lines, a unit has 8
 
-Unit = collections.namedtuple("Unit", "id kind book steps seconds")
+Unit = collections.namedtuple("Unit", "id kind book empty steps seconds")   # empty: played with `people off`
 
 
 # ---- the list
@@ -82,7 +84,7 @@ def room(row):
 
 def left_out(row):
     """Why no picture is taken of this unit, or None."""
-    if room(row) in BATHING_ROOMS:
+    if row["kind"] == "event" and room(row) in BATHING_ROOMS:
         return "left out on request: " + BATHING_ROOMS[room(row)]
     if row["differs"].startswith("piece"):
         return "a part of the generated floors of its block: it cannot be entered alone"
@@ -113,13 +115,14 @@ def first_of_groups(rows):
 def area_moment(row, major):
     """(date, time) from a text such as `t1-4 4/27-9/22; light=501`."""
     found = re.match(r"t([\d,t-]+)(?: (\d+/\d+)-)?", row["differs"])
+    usual = BEACH_DATE if major == BEACH_MAJOR else "5/11"
     if not found:
-        return "5/11", 8 if major in DARK_HOUR_MAJORS else 6
+        return usual, 8 if major in DARK_HOUR_MAJORS else 6
     times = set()
     for span in found[1].replace("t", "").split(","):
         low, _, high = span.partition("-")
         times.update(range(int(low), int(high or low) + 1))
-    return SEASON_DATES.get(found[2], "5/11"), next(t for t in TIME_ORDER if t in times)
+    return SEASON_DATES.get(found[2], usual), next(t for t in TIME_ORDER if t in times)
 
 
 def event_moment(row, major, answer):
@@ -164,9 +167,13 @@ def area_steps(row, major, minor):
     unit = row["id"]
     date, hour = area_moment(row, major)
     at = "at=0 " if major in DARK_HOUR_MAJORS or major == ANSWER_DORM_MAJOR else ""   # their origin has no floor, and marker 1 can start a boss
-    return ["area f%03d_%03d %sdate=%s time=%d timeout=%d else=%s_dead" % (major, minor, at, date, hour, START_FLIPS, unit), RANDOM,
+    busy = [*series(unit, "busy", 1, 6), "talk idle=40 until control timeout=3000 else=%s_dead" % unit]
+    silent = "silent " if (major, minor) in BATHING_ROOMS else ""
+    if silent:
+        busy = ["log unit %s failed the area starts a scene of its own" % unit, "exit 5"]
+    return ["area f%03d_%03d %s%sdate=%s time=%d timeout=%d else=%s_dead" % (major, minor, at, silent, date, hour, START_FLIPS, unit), RANDOM,
             "wait control timeout=240 else=%s_busy" % unit, "goto %s_look" % unit,
-            "label %s_busy" % unit, *series(unit, "busy", 1, 6), "talk idle=40 until control timeout=3000 else=%s_dead" % unit,
+            "label %s_busy" % unit, *busy,
             "label %s_look" % unit, "assert field=f%03d_%03d else=%s_left" % (major, minor, unit),
             "sleep 60", *series(unit, "stand", 3, 8),
             "hold l1 30", "sleep 20", *series(unit, "left", 2, 8),
@@ -210,12 +217,14 @@ def make_unit(row):
              "label %s_done" % unit, "log unit %s done" % unit, "goto %s_check" % unit,
              "label %s_dead" % unit, "sleep 4", "shot %s.failed-0" % unit, "sleep 6", "log unit %s failed" % unit, "exit 5",
              "label %s_check" % unit, *(check_steps(unit) if row["kind"] in ("event", "movie") else ["label %s_next" % unit])]
-    return Unit(unit, row["kind"], "answer" if answer else "journey", steps, seconds)
+    return Unit(unit, row["kind"], "answer" if answer else "journey", place in BATHING_ROOMS, steps, seconds)
 
 
 def write_route(path, units):
     load = "load_slot1_answer.route" if units[0].book == "answer" else "load_slot1_any.route"
     lines = ["include %s" % (ROUTES / "lib" / load)]
+    if units[0].empty:
+        lines.append("people off")
     lines += check_steps("start")
     for unit in units:
         lines += unit.steps
@@ -335,8 +344,8 @@ class Side:
         with self.lock:
             if not self.pending:
                 return [self.again.popleft()] if self.again else []
-            book = self.pending[0].book
-            batch = [u for u in self.pending if u.book == book][:self.options.batch]
+            head = self.pending[0]
+            batch = [u for u in self.pending if (u.book, u.empty) == (head.book, head.empty)][:self.options.batch]
             for unit in batch:
                 self.pending.remove(unit)
             return batch

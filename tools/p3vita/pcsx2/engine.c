@@ -101,6 +101,10 @@ static uint32_t call(uint32_t function, uint32_t a, uint32_t b, uint32_t c, uint
     const uint32_t arguments[4] = { a, b, c, d };
     const time_t from = time(NULL);
 
+    if (!can_call) {
+        fprintf(stderr, "[input_script] INPUT_SCRIPT FAIL: this step calls a function of the game: play.py needs --scripts\n");
+        engine_exit(4);
+    }
     memcpy(P4_G2H(CALL_ARGUMENTS), arguments, sizeof arguments);
     __atomic_store_n((uint32_t *)P4_G2H(CALL), function, __ATOMIC_SEQ_CST);
     while (mailbox(CALL) != 0) {
@@ -120,7 +124,7 @@ static uint32_t text(const char *s)
     return CALL_TEXT;
 }
 
-void *K_Field_Get(void) { return can_call ? pointer(call(0x001b9120u, 0, 0, 0, 0)) : NULL; }
+void *K_Field_Get(void) { return P4_G2H(0x00869f60u); }
 void *scrCreateTaskFromScriptMemory(uint32_t priority, void *memory, uint32_t size, uint32_t procedure) { return pointer(call(0x0035bc00u, priority, P4_H2G(memory), size, procedure)); }
 void *scrCreateTaskFromHeader(uint32_t priority, void *header, uint32_t procedure) { return pointer(call(0x0035bb40u, priority, P4_H2G(header), procedure, 0)); }
 void K_Encount_SetPaused(uint32_t paused) { call(0x001d8c60u, paused, 0, 0, 0); }

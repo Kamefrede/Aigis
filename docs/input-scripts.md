@@ -58,7 +58,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `teleport hit ID` | Moves the party onto a hit box of the scene (a hexadecimal number). In Tartarus, 3400 is the stairs up |
 | `teleport ap` | Moves the party onto the Access Point of the floor |
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
-| `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
+| `area f007_002 [at=N] [silent]` | Enters an area at the marker N, and ends when it is on screen. `silent` leaves out the scene that the area's own script plays on arrival |
 | `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
 | `movie N` | Plays movie N (0 to 43, `HSfdId` in `decomp/include/h_sfdply.h`) as the game's script command does, and ends when its first picture is out |
 | `sound KIND ...` | Calls the game's own sound functions: `bgm N`, `ambience FILE`, `file FILE`, `archive MAJOR MINOR` then `voice N`, `bank FILE` then `cue 2 SET SEQUENCE`, `pack FILE` then `line N`, `stop CHANNEL` |
@@ -72,6 +72,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `partyskill SKILL [ID]` | The last skill of the Persona of all party members, or of member ID, becomes SKILL in a fight. `0x1de` repels fire, `0x1df` absorbs it (`skillIds.h`) |
 | `tactic N` | Gives every living companion in a fight this tactic: 1 Act Freely, 2 Knock Down, 3 Attack Fallen, 4 Full Assault, 5 Heal/Support, 6 Conserve SP, 7 Assign Target (the first enemy), 8 Same Target, 9 Stand By, 10 Orgia Mode |
 | `party 2,4,5` | Makes these characters the companions from the next scene on, as the save has them. Characters 2 to 5 and 7 to 10 |
+| `people off` | From here to the end of the route, the field draws no character, the hero included, and no shadow of one. They still stand and walk there |
 | `actlog 1` | From here on, writes a line for each action of a fight. See below. `actlog 0` ends it |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 | `rngkeep SEED` | From here on, the random numbers of a fight depend only on its turn and on what each unit does, so that the port and a PS2 play the same turns. `rngkeep 0` ends it |
