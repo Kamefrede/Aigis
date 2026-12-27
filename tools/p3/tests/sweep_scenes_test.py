@@ -142,18 +142,56 @@ def test_bathing_rooms():
     check("area f014_005 silent" in texts[1] and "F014_005.busy" not in texts[1], True, "no scene and no picture of one")
 
 
+def test_order():
+    """Both sides play the kinds in turn, the bathing rooms at the end, without what failed on both sides before."""
+    rows = [area("F006_001", group="a"), area("F006_002", group="b"), area("F014_005", group="c"), area("F008_001", group="d"), event("E001_001", group="e")]
+    check([r["id"] for r in ss.varied(rows)], ["F006_001", "F008_001", "E001_001", "F006_002", "F014_005"], "the kinds in turn")
+    with tempfile.TemporaryDirectory() as folder:
+        table = Path(folder) / "rank.tsv"
+        table.write_text("unit\tscore\treason\nE1\t\tfailed on original and port: x\nE2\t\tfailed on original and port: x\nE2\t4.0\ttile\nE3\t\tfailed on port: x\n")
+        check(ss.failed_everywhere([table]), {"E1"}, "what cannot start on either side")
+
+
+def test_checks():
+    """A unit is compared once both sides are done with it, and a moment without a fault keeps one picture a side."""
+    for thin, want in ((2, [1, 2]), (1000, [1, 1])):
+        checked_sweep(thin, want)
+
+
+def checked_sweep(thin, want):
+    unit = ss.make_unit(area("F006_001"))
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        options = types.SimpleNamespace(out=folder / "out", check=folder / "check", thin=thin, check_jobs=1, batch=9, retry_failed=False)
+        checks = ss.Checks(options)
+        for name in ss.SIDES:
+            shots = folder / name
+            shots.mkdir()
+            for moment in ("stand-0", "stand-1", "left-0", "left-1"):
+                fault = ["-fill", "red", "-draw", "rectangle 300,170 330,200"] if (name, moment[:4]) == ("port", "left") else []
+                subprocess.run(["magick", "-size", ss.SIZE, "gradient:navy-gray", *fault, shots / ("shot_F006_001.%s.png" % moment)], check=True)
+            side = ss.Side(name, [unit], options, checks.unit_settled)
+            ss.Run(side, FakeGame(shots, ["[input_script] log: flip=1 unit F006_001 begins\n[input_script] log: flip=9 unit F006_001 done\n"]), side.take(), threading.Event()).play()
+        checks.finish()
+        kept = [len(list((folder / "out/F006_001/port").glob(moment + "*"))) for moment in ("stand", "left")]
+        check(kept, want, "pictures kept")
+        check((folder / "check/close-01.jpg").exists(), True, "a sheet")
+        named = [r[side] for r in ss.read_list(folder / "check/tiles.tsv") for side in ss.SIDES if r.get(side)]
+        check(bool(named) and all(Path(path).exists() for path in named), True, "the pictures that the table names")
+
+
 def test_colours():
     """A picture keeps its colours: a palette of its own for each side turned a small orange envelope yellow on one of them."""
     unit = ss.make_unit(area("F006_001"))
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        shot, kept = folder / "shot_F006_001.stand-0.png", folder / "out/F006_001/original/stand-0.png"
+        shot, kept = folder / "shot_F006_001.stand-0.png", folder / "out/F006_001/original/stand-0.jpg"
         subprocess.run(["magick", "-size", ss.SIZE, "gradient:navy-red", "-fill", "rgb(190,128,61)", "-draw", "rectangle 300,170 304,172", "PNG24:%s" % shot], check=True)
-        taken = subprocess.run(["magick", shot, "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout
         side = ss.Side("original", [unit], types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
         game = FakeGame(folder, ["[input_script] log: flip=1 unit F006_001 begins\n[input_script] log: flip=9 unit F006_001 done\n"])
         ss.Run(side, game, side.take(), threading.Event()).play()
-        check(subprocess.run(["magick", kept, "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout == taken, True, "colours of a picture")
+        colour = subprocess.run(["magick", kept, "-crop", "3x1+301+171", "-scale", "1x1!", "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout
+        check(max(abs(a - b) for a, b in zip(colour, (190, 128, 61))) < 12, True, "colours of a picture")
 
 
 def test_spoiled_run():
@@ -173,7 +211,7 @@ def test_spoiled_run():
         check([u.id for u in side.take()], ["E001_002"], "the unit after a spoiled picture waits for a new run")
 
 
-for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_bathing_rooms, test_colours, test_spoiled_run):
+for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_bathing_rooms, test_order, test_checks, test_colours, test_spoiled_run):
     test()
 print("sweep_scenes_test: %s" % ("FAILED" if FAILS else "ok"))
 sys.exit(bool(FAILS))

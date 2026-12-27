@@ -3,8 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CELL = 6, REACH = 3, NEAR = 2, REGIONS_X = 5, REGIONS_Y = 3 };
-enum { EDGE, COLOUR, LOST, EXTRA, LIGHT, MEASURES };
+enum { CELL = 6, TINT = 2, RING = 4, REACH = 3, NEAR = 2, REGIONS_X = 5, REGIONS_Y = 3 };
+static const float FLAT = 4;       // a pattern weaker than this has no place that could be told
+enum { EDGE, COLOUR, LOST, EXTRA, LIGHT, SHIFT, STAIN, SOFT, GREY, MEASURES };
+// Two are no faults of their own. SOFT: the port's gradients against the original's. GREY: how much brighter the port is.
 typedef struct { float *c[3], *l, *gx, *gy, *high, *top, *low; } Picture;
 
 static int clamp(int v, int most) { return v < 0 ? 0 : v > most ? most : v; }
@@ -108,15 +110,19 @@ static int ascending(const void *a, const void *b) { return (*(const float *)a >
 // For each tile of 2x2 cells its measures between two pictures, and the largest in units of `scale`.
 static void compare(const Picture *a, const Picture *b, int w, int h, const float *scale, float *score, float *measures) {
     int cw = w / CELL, ch = h / CELL, n = cw * ch;
-    enum { DG, SG, R, G, B, LA, LB, SUMS };
-    float *s = calloc(n * SUMS, sizeof(float)), *greys = malloc(sizeof(float) * n);
+    enum { DG, SA, SB, R, G, B, LA, LB, XX, XY, YY, XD, YD, DD, SUMS };
+    float *s = calloc(n * SUMS, sizeof(float)), *greys = malloc(sizeof(float) * n), tint[3], *hue = malloc(sizeof(float) * n * 3);
     float *row = malloc(sizeof(float) * w * SUMS);
     for (int y = 0; y < ch * CELL; y++) {
         for (int x = 0; x < w; x++) {
             int i = y * w + x;
             float ha = a->high[i], hb = b->high[i];
             row[DG * w + x] = length(a->gx[i] - b->gx[i], a->gy[i] - b->gy[i]);
-            row[SG * w + x] = length(a->gx[i], a->gy[i]) + length(b->gx[i], b->gy[i]);
+            row[SA * w + x] = length(a->gx[i], a->gy[i]);
+            row[SB * w + x] = length(b->gx[i], b->gy[i]);
+            float gx = (a->gx[i] + b->gx[i]) / 4, gy = (a->gy[i] + b->gy[i]) / 4, d = ha - hb;
+            row[XX * w + x] = gx * gx, row[XY * w + x] = gx * gy, row[YY * w + x] = gy * gy;
+            row[XD * w + x] = gx * d, row[YD * w + x] = gy * d, row[DD * w + x] = d * d;
             row[R * w + x] = b->c[0][i] - a->c[0][i];
             row[G * w + x] = b->c[1][i] - a->c[1][i];
             row[B * w + x] = b->c[2][i] - a->c[2][i];
@@ -130,28 +136,55 @@ static void compare(const Picture *a, const Picture *b, int w, int h, const floa
     for (int i = 0; i < n; i++) greys[i] = (s[i * SUMS + R] + s[i * SUMS + G] + s[i * SUMS + B]) / (3 * CELL * CELL);
     qsort(greys, n, sizeof(float), ascending);
     float brighter = greys[n / 2], area = 4 * CELL * CELL;
+    for (int i = 0; i < n; i++) {
+        const float *cell = s + i * SUMS + R;
+        for (int c = 0; c < 3; c++) hue[i * 3 + c] = (cell[c] - (cell[0] + cell[1] + cell[2]) / 3) / (CELL * CELL);
+    }
+    for (int c = 0; c < 3; c++) {      // a slight tint of the whole picture is no fault of a place
+        for (int i = 0; i < n; i++) greys[i] = hue[i * 3 + c];
+        qsort(greys, n, sizeof(float), ascending);
+        tint[c] = fmaxf(-TINT, fminf(TINT, greys[n / 2]));
+    }
     for (int y = 0; y < ch - 1; y++)
         for (int x = 0; x < cw - 1; x++) {
             float t[SUMS], *m = measures + (y * cw + x) * MEASURES;
             for (int k = 0; k < SUMS; k++)
                 t[k] = (s[(y * cw + x) * SUMS + k] + s[(y * cw + x + 1) * SUMS + k] + s[((y + 1) * cw + x) * SUMS + k] + s[((y + 1) * cw + x + 1) * SUMS + k]) / area;
             float grey = (t[R] + t[G] + t[B]) / 3;
-            m[EDGE] = t[DG] * t[DG] / (t[SG] + 2);
-            m[COLOUR] = fmaxf(fabsf(t[R] - grey), fmaxf(fabsf(t[G] - grey), fabsf(t[B] - grey)));
+            m[EDGE] = t[DG] * t[DG] / (t[SA] + t[SB] + 2);
+            m[COLOUR] = fmaxf(fabsf(t[R] - grey - tint[0]), fmaxf(fabsf(t[G] - grey - tint[1]), fabsf(t[B] - grey - tint[2])));
             m[LOST] = t[LA], m[EXTRA] = t[LB];
             m[LIGHT] = fabsf(grey - brighter);
+            // How far the tile's pattern has moved, times the share of the difference which that explains.
+            float xx = t[XX] + FLAT, yy = t[YY] + FLAT, det = xx * yy - t[XY] * t[XY];
+            float dx = (yy * t[XD] - t[XY] * t[YD]) / det, dy = (xx * t[YD] - t[XY] * t[XD]) / det;
+            float explained = (2 * (dx * t[XD] + dy * t[YD]) - dx * dx * t[XX] - 2 * dx * dy * t[XY] - dy * dy * t[YY]) / (t[DD] + 1);
+            m[SHIFT] = fminf(3, length(dx, dy)) * fmaxf(0, explained);
+            // How far the colour moves away from that of the places around, which a light of another colour moves as well.
+            float ring[3] = {0}, stain = 0, inside[3] = {t[R] - grey, t[G] - grey, t[B] - grey};
+            int count = 0;
+            for (int j = y - RING; j <= y + RING + 1; j++)
+                for (int i = x - RING; i <= x + RING + 1; i++) {
+                    if (j < 0 || j >= ch || i < 0 || i >= cw || (j >= y - 1 && j <= y + 2 && i >= x - 1 && i <= x + 2)) continue;
+                    for (int c = 0; c < 3; c++) ring[c] += hue[(j * cw + i) * 3 + c];
+                    count++;
+                }
+            for (int c = 0; c < 3; c++) stain = fmaxf(stain, fabsf(inside[c] - ring[c] / count));
+            m[STAIN] = stain;
+            m[SOFT] = (t[SB] + 1) / (t[SA] + 1), m[GREY] = grey;
             float most = 0;
-            for (int k = 0; k < MEASURES; k++) most = fmaxf(most, m[k] / scale[k]);
+            for (int k = 0; k < SOFT; k++) most = fmaxf(most, m[k] / scale[k]);
             score[y * cw + x] = most;
         }
-    free(s), free(greys), free(row);
+    free(s), free(greys), free(row), free(hue);
 }
 
-// best: the score of each tile in the pair where it is least, minus half of what the most alike neighbours of one side differ. pair: that pair, i * n1 + j.
-void judge(const unsigned char *rgb, int w, int h, int n0, int n1, const float *scale, float *best, float *measures, int *pair) {
+// measures: those of each tile in the pair where its score is least, each minus half of what the most alike neighbours of one side differ by it.
+// best: the largest, in units of its scale. moves: the largest difference of such neighbours, likewise. pair: that pair, i * n1 + j.
+void judge(const unsigned char *rgb, int w, int h, int n0, int n1, const float *scale, float *best, float *measures, int *pair, float *moves) {
     int cells = (w / CELL) * (h / CELL), n = n0 + n1;
     Picture *p = malloc(sizeof(Picture) * n), moved = fresh(w, h);
-    float *score = calloc(cells, sizeof(float)), *m = calloc(cells * MEASURES, sizeof(float)), *own = malloc(2 * cells * sizeof(float)), *raw = malloc(sizeof(float) * w * h);
+    float *score = calloc(cells, sizeof(float)), *m = calloc(cells * MEASURES, sizeof(float)), *own = malloc(2 * cells * SOFT * sizeof(float)), *raw = malloc(sizeof(float) * w * h);
     for (int k = 0; k < n; k++) {
         p[k] = fresh(w, h);
         for (int c = 0; c < 3; c++) {
@@ -168,29 +201,80 @@ void judge(const unsigned char *rgb, int w, int h, int n0, int n1, const float *
             for (int k = 0; k < cells; k++)
                 if (score[k] < best[k]) best[k] = score[k], pair[k] = i * n1 + j, memcpy(measures + k * MEASURES, m + k * MEASURES, sizeof(float) * MEASURES);
         }
-    for (int i = 0; i < 2 * cells; i++) own[i] = 1e9f;
+    for (int i = 0; i < 2 * cells * SOFT; i++) own[i] = 1e9f;
     for (int k = 0; k + 1 < n; k++) {
         if (k + 1 == n0) continue;
         align(&p[k], &p[k + 1], &moved, w, h);
         compare(&p[k], &moved, w, h, scale, score, m);
-        float *side = own + (k < n0 ? 0 : cells);
-        for (int i = 0; i < cells; i++) side[i] = fminf(side[i], score[i]);
+        float *side = own + (k < n0 ? 0 : cells * SOFT);
+        for (int i = 0; i < cells; i++)
+            for (int q = 0; q < SOFT; q++) side[i * SOFT + q] = fminf(side[i * SOFT + q], m[i * MEASURES + q]);
     }
-    for (int i = 0; i < cells; i++) best[i] -= fmaxf(n0 > 1 ? own[i] : 0, n1 > 1 ? own[cells + i] : 0) / 2;
+    for (int i = 0; i < cells; i++) {
+        moves[i] = best[i] = 0;
+        for (int q = 0; q < SOFT; q++) {
+            float mine = fmaxf(n0 > 1 ? own[i * SOFT + q] : 0, n1 > 1 ? own[(cells + i) * SOFT + q] : 0), *at = measures + i * MEASURES + q;
+            *at = fmaxf(0, *at - mine / 2);
+            moves[i] = fmaxf(moves[i], mine / scale[q]), best[i] = fmaxf(best[i], *at / scale[q]);
+        }
+    }
     for (int k = 0; k < n; k++) free(p[k].c[0]);
     free(p), free(moved.c[0]), free(score), free(m), free(own), free(raw);
+}
+
+// How much of the pattern about x, y in `a` is left when the best place of the same line in `b` is taken away, there `narrow` times as wide. 0: the same, 1: nothing like it.
+static float left(const float *a, const float *b, int w, int h, int x, int y, float narrow) {
+    enum { WIDE = 30, HIGH = 14 };
+    float best = 1e30f, whole = 0;
+    int x0 = clamp(x - WIDE / 2, w - WIDE), y0 = clamp(y - HIGH / 2, h - HIGH - 1);
+    if (y0 < 1) y0 = 1;
+    for (int j = 0; j < HIGH; j++)
+        for (int i = 0; i < WIDE; i++) whole += fabsf(a[(y0 + j) * w + x0 + i]);
+    for (int dy = -1; dy <= 1; dy++)
+        for (float from = fmaxf(0, x0 - w / 3); from < fminf(w - WIDE * narrow - 1, x0 + w / 3); from += .5f) {
+            float d = 0;
+            for (int i = 0; i < WIDE && d < best; i++) {
+                int at = from + i * narrow;
+                float part = from + i * narrow - at;
+                for (int j = 0; j < HIGH; j++) {
+                    const float *q = b + (y0 + j + dy) * w + at;
+                    d += fabsf(a[(y0 + j) * w + x0 + i] - (1 - part) * q[0] - part * q[1]);
+                }
+            }
+            best = fminf(best, d);
+        }
+    return best / (whole + 2 * WIDE * HIGH);
+}
+
+// Whether the place differs only by letters that are narrower in the port: the worse of both ways to look for it.
+float narrower(const unsigned char *rgb, int w, int h, int i, int j, int x, int y, float narrow) {
+    Picture p[2];
+    float *raw = malloc(sizeof(float) * w * h);
+    for (int k = 0; k < 2; k++) {
+        p[k] = fresh(w, h);
+        for (int c = 0; c < 3; c++) {
+            for (int n = 0; n < w * h; n++) raw[n] = rgb[(size_t)(k ? j : i) * w * h * 3 + n * 3 + c];
+            around(raw, p[k].c[c], w, h, 1, TENT);
+        }
+        finish(&p[k], w, h);
+    }
+    float worse = fmaxf(left(p[0].high, p[1].high, w, h, x, y, narrow), left(p[1].high, p[0].high, w, h, x, y, 1 / narrow));
+    free(p[0].c[0]), free(p[1].c[0]), free(raw);
+    return worse;
 }
 
 // Puts each item, the best first, into the first group whose first item is at the same place of the same scene or looks alike on both sides.
 int group(int n, int size, const unsigned char *looks, const int *scene, const int *x, const int *y, int near, float alike, int *label) {
     int *first = malloc(sizeof(int) * n), groups = 0;
     for (int i = 0; i < n; i++) {
-        int g = 0;
+        int g = 0, bright = 0;
+        for (int k = 0; k < size; k++) bright += looks[i * size + k];
+        float most = fminf(alike * size, bright / 5.f);     // dark places are all alike in levels
         for (; g < groups; g++) {
             int f = first[g], d = 0;
             if (scene[f] == scene[i] && abs(x[f] - x[i]) <= near && abs(y[f] - y[i]) <= near) break;
             for (int k = 0; k < size; k++) d += abs(looks[i * size + k] - looks[f * size + k]);
-            if (d < alike * size) break;
+            if (d < most) break;
         }
         if (g == groups) first[groups++] = i;
         label[i] = g;

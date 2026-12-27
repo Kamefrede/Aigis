@@ -5,7 +5,8 @@
     P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-scenes.py units.tsv OUT --first --original 3 --port 2 \\
         --vpk GAME.vpk --pcsx2 PCSX2_ROOT --card SAVE --answer-card ANSWER_SAVE
 
-    OUT/UNIT/SIDE/MOMENT-N.png   SIDE is original or port. Both are 640x360 in full colour, so a pair can be compared pixel by pixel
+    OUT/UNIT/SIDE/MOMENT-N.jpg   SIDE is original or port. Both are 640x360 in full colour, so a pair can be compared pixel by pixel. A JPEG of this
+                                 quality takes half of a PNG, and closeups.py finds the same faults in it. Older sweeps have PNGs
     OUT/UNIT/SIDE/status         one line, tab separated: done or failed, seconds, game frames, pictures, the reason of a failure
     OUT/not-pictured.tsv         the units left out by a rule, each with its reason
 
@@ -18,12 +19,16 @@ is tried once more at the head of its own run, as an earlier unit can be the cau
 give --retry-failed. Some events leave a screen effect on that the scene after them in the story ends, and it would cover all later pictures. So a
 hallway is pictured at the start of a run and after each event. When it has changed, the rest of the batch goes to a new run. Stop with Ctrl-C or SIGTERM: the emulators end, their roots are deleted, and the same command goes on later.
 
+With --check DIR each unit is compared as soon as both sides are done with it, and DIR/close-NN.jpg show the small faults at the end (closeups.py).
+--thin 1.5 then deletes the neighbouring pictures of moments without a fault. --varied --without RANK.tsv... --plan FILE writes a list for a full run.
+
 Dates and times come from the list. An event without a date plays on 5/11 (in The Answer on 3/31), at the hour that suits its place. Story flags,
 party and ranks stay those of the save. The hot spring and the beach (BATHING_ROOMS) are pictured without people, in runs of their own: their events
 are left out, and an area there that still starts a scene fails without a picture. P3VITA_VITA3K_SEED and VITA3K_APPRUN are read by vita3k-headless.sh.
 """
 import argparse
 import collections
+import concurrent.futures
 import fcntl
 import os
 import re
@@ -39,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 ROUTES = HERE.parent / "p3" / "routes"
 SIDES = ("original", "port")
 SIZE = "640x360"
+FORM = ("-quality", "96", "-sampling-factor", "1x1")   # colour for each pixel: no mean of 12x12 pixels moved by more than 1.6 levels in 20 pictures
 
 ANSWER_MAJORS = {4, 5, 39, *range(41, 49), *range(71, 79)}   # as in sweep-list.py
 DARK_HOUR_MAJORS = {*range(20, 29), 31, 32, *range(41, 49), *range(51, 59), *range(71, 79)}
@@ -325,11 +331,45 @@ class Port(Emulator):
 
 # ---- the sweep
 
+class Checks:
+    """Has closeups.py compare each unit when its second side is done, one unit after the other, and draw the sheets at the end."""
+
+    def __init__(self, options):
+        self.options, self.queue = options, concurrent.futures.ThreadPoolExecutor(1)
+
+    def call(self, *args):
+        made = subprocess.run(["nice", sys.executable, HERE / "closeups.py", *args, "--jobs", str(self.options.check_jobs)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, start_new_session=True)
+        if made.returncode != 0:
+            print("closeups.py %s failed: %s" % (args[0], made.stderr[-300:]), file=sys.stderr, flush=True)
+        return made.stdout.strip()
+
+    def scan(self, units):
+        return self.call("scan", self.options.check, self.options.out, "--thin", str(self.options.thin), "--units", *units)
+
+    def ready(self, unit):
+        results = [self.options.out / unit / side / "status" for side in SIDES]
+        return all(status.exists() and status.read_text().startswith("done") for status in results)
+
+    def unit_settled(self, unit):
+        if self.options.check and self.ready(unit.id):
+            self.queue.submit(self.scan, [unit.id])
+
+    def catch_up(self, units):
+        if ready := [u.id for u in units if self.options.check and self.ready(u.id)]:
+            self.queue.submit(self.scan, ready)
+
+    def finish(self):
+        self.queue.shutdown()
+        if self.options.check and (self.options.check / "tiles.tsv").exists():
+            print("%s: %s" % (self.options.check, self.call("show", self.options.check, "--least", "2")), flush=True)
+
+
 class Side:
     """The units one side still has to play."""
 
-    def __init__(self, name, units, options):
-        self.name, self.options, self.lock = name, options, threading.Lock()
+    def __init__(self, name, units, options, when_settled=lambda unit: None):
+        self.name, self.options, self.when_settled, self.lock = name, options, when_settled, threading.Lock()
         self.pending = collections.deque(u for u in units if not self.settled(u))
         self.again = collections.deque()
         self.total = len(self.pending)
@@ -362,8 +402,9 @@ class Side:
 
     def settle(self, unit, result, seconds, frames, reason):
         folder = self.folder(unit)
-        pictures = len(list(folder.glob("*.png")))
+        pictures = len(list(folder.glob("*.jpg")))
         (folder / "status").write_text("%s\t%.1f\t%d\t%d\t%s\n" % (result, seconds, frames, pictures, reason))
+        self.when_settled(unit)
         with self.lock:
             self.settled_now += 1
             print("%s %s %d/%d %s: %s, %.0f s, %d pictures %s" % (time.strftime("%H:%M:%S"), self.name, self.settled_now, self.total, unit.id, result,
@@ -402,8 +443,8 @@ class Run:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         for shot in sorted(self.emulator.shots.glob("shot_%s.*.png" % unit.id)):
-            picture = folder / shot.name[len("shot_%s." % unit.id):]
-            made = subprocess.run(["magick", shot, "-resize", SIZE + "!", "PNG24:%s" % picture], capture_output=True)
+            picture = folder / (shot.stem[len("shot_%s." % unit.id):] + ".jpg")
+            made = subprocess.run(["magick", shot, "-resize", SIZE + "!", *FORM, picture], capture_output=True)
             if made.returncode != 0:
                 picture.unlink(missing_ok=True)
             shot.unlink()
@@ -414,7 +455,7 @@ class Run:
         seconds, self.changed = time.time() - self.changed, time.time()
         self.stop.wait(1)   # the last picture may still be on its way to the disk
         self.collect(unit)
-        if result == "done" and not list(self.side.folder(unit).glob("*.png")):
+        if result == "done" and not list(self.side.folder(unit).glob("*.jpg")):
             result, reason = "failed", "it ended before its first picture"
         if result == "failed" and unit.id != self.head:
             print("%s %s: failed, %s, once more later" % (self.side.name, unit.id, reason), flush=True)
@@ -506,6 +547,12 @@ def options():
     part.add_argument("--first", action="store_true", help="one unit of each group")
     part.add_argument("--rest", action="store_true", help="all the others")
     part.add_argument("--only", help="these units, with commas, in this order")
+    p.add_argument("--varied", action="store_true", help="the most different units first, not in the order of the list")
+    p.add_argument("--without", nargs="+", type=Path, default=[], metavar="RANK.tsv", help="leave out what failed on both sides in these tables of sweep-rank-scenes.py")
+    p.add_argument("--plan", type=Path, metavar="FILE", help="only write the chosen units to FILE, a list for another call")
+    p.add_argument("--check", type=Path, metavar="DIR", help="compare each unit with closeups.py as soon as both sides have it; its table and sheets go here")
+    p.add_argument("--thin", type=float, default=0, metavar="SCORE", help="with --check: keep one picture a side of a moment without a place of this score")
+    p.add_argument("--check-jobs", type=int, default=2)
     p.add_argument("--kind", choices=("event", "area", "movie"))
     p.add_argument("--original", type=int, default=0, metavar="N", help="PCSX2 runs at once")
     p.add_argument("--port", type=int, default=0, metavar="N", help="Vita3K runs at once")
@@ -531,6 +578,29 @@ def options():
     return a
 
 
+def failed_everywhere(tables):
+    """The units that failed on both sides in one of these tables of sweep-rank-scenes.py and gave a pair in none"""
+    failed, seen = set(), set()
+    for row in (row for path in tables for row in read_list(path)):
+        if row["reason"].startswith("failed on %s and %s" % SIDES):
+            failed.add(row["unit"])
+        elif row["score"]:
+            seen.add(row["unit"])
+    return failed - seen
+
+
+def varied(rows):
+    """The most different kinds first: in turn one unit of each block of areas and of events, those with a light of their own before the others.
+    The bathing rooms come last, as they have runs of their own."""
+    first, turns, order = first_of_groups(rows), collections.Counter(), []
+    for row in sorted(rows, key=lambda r: r["id"] not in first):
+        place = room(row)
+        kind = row["kind"], place[0] if place else None
+        turns[kind] += 1
+        order.append((place in BATHING_ROOMS, turns[kind], row))
+    return [row for *_, row in sorted(order, key=lambda o: o[:2])]
+
+
 def choose(rows, a):
     """(the rows to play, [(id, reason)] of those left out)"""
     rows = [r for r in rows if r["kind"] in ((a.kind,) if a.kind else ("event", "area", "movie"))]
@@ -546,12 +616,20 @@ def choose(rows, a):
     elif a.first or a.rest:
         first = first_of_groups(rows)
         rows = [r for r in rows if (r["id"] in first) == a.first]
+    failed = failed_everywhere(a.without)
+    rows = [r for r in rows if r["id"] not in failed]
+    if a.varied:
+        rows = varied(rows)
     return rows, out
 
 
 def main():
     a = options()
     rows, out = choose(read_list(a.list), a)
+    if a.plan:
+        a.plan.write_text("".join("\t".join(line) + "\n" for line in (rows[0], *(row.values() for row in rows))))
+        print("%d units, %d left out by a rule" % (len(rows), len(out)))
+        return
     units = [make_unit(r) for r in rows]
     missing = sorted({u.book for u in units if not a.cards[u.book]})
     if (a.original or a.port) and missing:
@@ -564,11 +642,13 @@ def main():
         raise SystemExit("another sweep writes to %s" % a.out)
     (a.out / "not-pictured.tsv").write_text("".join("%s\t%s\n" % row for row in out))
 
+    checks = Checks(a)
+    checks.catch_up(units)
     stop, threads = threading.Event(), []
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stop.set())
     for name, make, count in ((SIDES[0], Original, a.original), (SIDES[1], Port, a.port)):
-        side = Side(name, units, a)
+        side = Side(name, units, a, checks.unit_settled)
         print("%s: %d units, %d to play, %d left out" % (name, len(units), side.total, len(out)), flush=True)
         threads += [threading.Thread(target=work, args=(side, make, i, stop)) for i in range(count)]
     for thread in threads:
@@ -576,6 +656,7 @@ def main():
     for thread in threads:
         while thread.is_alive():
             thread.join(1)
+    checks.finish()
     sys.exit(1 if stop.is_set() else 0)
 
 

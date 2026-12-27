@@ -99,6 +99,7 @@ A scene that reads those shows what the save has: after 3/3, for instance, a fla
 
 Both steps have run on the original and on the port. `tools/p3vita/sweep-scenes.py` uses them to take pictures of all scenes, areas and movies,
 and `tools/p3vita/sweep-rank-scenes.py` lists those pictures with the most suspicious pairs first.
+With `--check` it also compares each unit at full resolution while it runs, and `tools/p3vita/closeups.py` draws the small faults as close-ups.
 Without `at`, the hero stands at the room's origin. In Tartarus no floor is there: `at=0` is the entrance, and `at=1` can start a boss. A generated floor
 (`f021_000` and the like) stays black. Some events leave a screen effect on that only the story's next scene ends, on both sides: `E990_003` is one.
 `event` ends as the scene begins, while the screen can still be white. Wait for `event_frame=N` before a picture. Then `talk until event_over` plays it to

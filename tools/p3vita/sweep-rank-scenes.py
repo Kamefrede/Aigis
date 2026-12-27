@@ -127,7 +127,7 @@ def judge(job):
 def moments(folder):
     found = collections.defaultdict(list)
     for name in sorted(os.listdir(folder)):
-        if match := re.fullmatch(r"(\w+)-\d+\.png", name):
+        if match := re.fullmatch(r"(\w+)-\d+\.(?:png|jpg)", name):
             found[match[1]].append(os.path.join(folder, name))
     return found
 
