@@ -1,5 +1,7 @@
 # lib/face_desk.route: to the save point on the front desk of the 1F Lounge (the Journey's f007_002, The Answer's f004_010), until its prompt stays. The middle of its hit box is in the desk,
 # which pushes him out of the prompt again, so he stands beside the desk.
+teleport 0 0 700 nudge=up post=4                            # the camera of the room, by which the pad turns him
+sleep 6
 teleport -240 0 523 nudge=right post=2
 wait prompt stable=5 timeout=30 else=desk_near
 goto desk_faced
