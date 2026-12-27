@@ -1,0 +1,65 @@
+# Pictures of the start, a load and a new game without a memory card, for the comparison with the original (tools/p3vita/pcsx2).
+# No card may be in the slot: P4PC_MC_NO_CARD=1 for the port, no --card for play.py.
+wait task=BootupCheckMemcard timeout=1500
+sleep 100
+shot nocard-boot
+sleep 3
+press cross                                              # No: it looks again
+sleep 250
+shot nocard-boot-again
+sleep 3
+press left
+sleep 30
+shot nocard-boot-yes
+sleep 3
+press cross
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+press cross
+wait title=9 title_ready stable=3
+sleep 20
+shot nocard-title
+sleep 3
+press cross
+sleep 200
+shot nocard-load
+sleep 3
+press cross
+sleep 200
+wait title=9 title_ready title_cursor=0 stable=3
+press down
+wait title=9 title_cursor=1 stable=3
+press cross
+talk until choice_ready timeout=3000                     # what was added
+press cross
+talk until choice_ready timeout=3000                     # continue
+sleep 20
+shot nocard-newgame-continue
+sleep 3
+press cross
+talk until choice_ready timeout=3000                     # Transfer your data? It is asked without a card too
+sleep 20
+shot nocard-transfer
+sleep 3
+press cross
+sleep 300
+shot nocard-transfer-yes
+sleep 3
+press cross                                              # closes the window of the card
+talk until choice_ready timeout=3000                     # continue without transferring?
+sleep 20
+shot nocard-transfer-without
+sleep 3
+press cross
+talk until choice_ready timeout=3000                     # the difficulty
+press cross
+talk until choice_ready timeout=3000
+press cross
+talk idle=60 until task=M_Name_KeyProc timeout=9000
+wait task=M_Name_KeyProc stable=90
+shot nocard-name
+sleep 9
+exit 0
