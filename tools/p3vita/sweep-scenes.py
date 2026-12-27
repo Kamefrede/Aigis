@@ -85,6 +85,8 @@ def left_out(row):
         return "left out on request: " + BATHING_ROOMS[room(row)]
     if row["differs"].startswith("piece"):
         return "a part of the generated floors of its block: it cannot be entered alone"
+    if row["kind"] == "area" and room(row)[0] == 0:
+        return "nothing leads to block 0, and the step `area` does not take it"
     if row["kind"] == "area" and room(row)[0] in GENERATED_MAJORS and room(row)[1] == 0:
         return "a generated floor: entered alone it has no rooms and stays black, so it needs a route through the dungeon"
     if row["differs"].startswith("after the story flag"):
