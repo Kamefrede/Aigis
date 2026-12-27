@@ -10,6 +10,11 @@ variants=(
   "no view offset@if (cam->viewOffset[0] == 0.0f && cam->viewOffset[1] == 0.0f) return;@return;"
   "the offset from the eye, not depth 1@(col == 3 ? 1.0f : 0.0f);@0.0f;"
   "the offset's axes swapped@cam->viewOffset[0] / cam->viewWindow[0]@cam->viewOffset[1] / cam->viewWindow[0]"
+  "a parallel camera's pixels not at their centres@        gxm_gs_centre(rows, width, height);@"
+  "a perspective camera's pixels not at their centres@    gxm_gs_centre(rows, width, height);
+    if (@    if ("
+  "pixel centres moved left@rows[col] += rows[12 + col] / width@rows[col] -= rows[12 + col] / width"
+  "pixel centres moved up@rows[4 + col] -= rows[12 + col] / height@rows[4 + col] += rows[12 + col] / height"
   "a clear joins the pass before@if (c->inPass) return 1;@return 1;"
   "a clear kept after its pass@c->held = NULL;@"
   "no surface for a cut's crossfade@r->depth == 16 || @"
@@ -21,7 +26,7 @@ variants=(
 )
 check() {
     local dir="$work/$1" name from to
-    IFS=@ read -r name from to <<<"$2"
+    IFS=@ read -r -d '' name from to < <(printf '%s@\0' "$2")
     mkdir -p "$dir/src/render/gxm" "$dir/tools/p3/tests"
     cp src/render/gxm/camera.h "$dir/src/render/gxm/"
     cp tools/p3/tests/gxm_camera_test.c "$dir/tools/p3/tests/"

@@ -4659,10 +4659,13 @@ static int read_capture(const uint8_t *data, size_t size)
             asset_free(slot);
             break;
         }
-        case P4PKT_CAMERA:
+        case P4PKT_CAMERA: {
+            const int onTarget = sPass > 0 && sPass < MAX_PASSES;
             memcpy(&camera, body, sizeof camera);
-            gxm_camera_matrix(&camera, clip);
+            gxm_camera_matrix(&camera, onTarget ? (float)sTargetW[sPassSlot[sPass]] : (float)file->canvasWidth,
+                              onTarget ? (float)sTargetH[sPassSlot[sPass]] : (float)file->canvasHeight, clip);
             break;
+        }
         case P4PKT_TARGET_BEGIN: {
             /* A camera-texture target: its draws become their own scene on the raster's surface. One the back half has no surface for
              * (gxm_target_kind, not resident) keeps its draws off the main target: they are dropped, said once per asset. */

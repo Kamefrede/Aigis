@@ -9,6 +9,9 @@
 
 static int failures;
 
+#define WIDTH 640.0f
+#define HEIGHT 448.0f
+
 static void near_to(const char *what, float got, float want)
 {
     if (fabsf(got - want) <= 1e-4f * (1.0f + fabsf(want))) return;
@@ -30,7 +33,7 @@ static void place(const P4PktCamera *cam, float x, float y, float z, float out[4
 {
     float rows[16];
     const float world[3] = {10.0f - z, 20.0f + y, 30.0f + x};
-    gxm_camera_matrix(cam, rows);
+    gxm_camera_matrix(cam, WIDTH, HEIGHT, rows);
     for (int r = 0; r < 4; r++) out[r] = rows[r * 4] * world[0] + rows[r * 4 + 1] * world[1] + rows[r * 4 + 2] * world[2] + rows[r * 4 + 3];
 }
 
@@ -45,8 +48,8 @@ static void parallel(void)
         const float *p = kPoints[i];
         float c[4];
         place(&cam, p[0], p[1], p[2], c);
-        near_to("parallel x", c[0], -p[0] / 2.0f);
-        near_to("parallel y", c[1], p[1] / 4.0f);
+        near_to("parallel x", c[0], -p[0] / 2.0f + 1.0f / WIDTH);
+        near_to("parallel y", c[1], p[1] / 4.0f - 1.0f / HEIGHT);
         near_to("parallel z", c[2], 2.0f * (p[2] - 1.0f) / 100.0f - 1.0f);
         near_to("parallel w", c[3], 1.0f);
     }
@@ -61,10 +64,43 @@ static void perspective(float offsetX, float offsetY)
         const float *p = kPoints[i];
         float c[4];
         place(&cam, p[0], p[1], p[2], c);
-        near_to("perspective x", c[0], (-p[0] + offsetX * (p[2] - 1.0f)) / 2.0f);
-        near_to("perspective y", c[1], (p[1] + offsetY * (p[2] - 1.0f)) / 4.0f);
+        near_to("perspective x", c[0], (-p[0] + offsetX * (p[2] - 1.0f)) / 2.0f + p[2] / WIDTH);
+        near_to("perspective y", c[1], (p[1] + offsetY * (p[2] - 1.0f)) / 4.0f - p[2] / HEIGHT);
         near_to("perspective z", c[2], (102.0f * p[2] - 202.0f) / 100.0f);
         near_to("perspective w", c[3], p[2]);
+    }
+}
+
+/* The depth at the height ndcY of the picture's middle column of a level plane `below` the camera, which looks down 3 in 5. A point z ahead
+ * and y up on it: 0.8 y - 0.6 z = -below. */
+static float plane_depth(const float rows[16], const P4PktCamera *cam, float below, float ndcY)
+{
+    float near = cam->nearPlane, far = cam->farPlane;
+    for (int i = 0; i < 60; i++) { /* farther along the plane is higher in the picture */
+        const float z = (near + far) / 2.0f, y = (0.6f * z - below) / 0.8f;
+        const float up = (rows[4] * 0.0f + rows[5] * y + rows[6] * z + rows[7]) / (rows[13] * y + rows[14] * z + rows[15]);
+        if (up < ndcY) near = z;
+        else far = z;
+    }
+    return (rows[10] * near + rows[11]) / near;
+}
+
+/* A shadow just over a floor's upper layer is an Im3D plane, whose recorded vertices p4gl_camera_object_matrix places (written out here), and
+ * the layer a mesh. Seen at a slant, half a pixel between the two is more depth than lies between them. The numbers are the dorm hallway's. */
+static void shadow_over_mesh(void)
+{
+    P4PktCamera cam = {.projection = 1u, .viewWindow = {0.7f, 0.5f}, .nearPlane = 150.0f, .farPlane = 9000.0f};
+    const float ltm[16] = {1, 0, 0, NAN, 0, 1, 0, NAN, 0, 0, 1, NAN, 0, 0, 0, NAN};
+    memcpy(cam.frameLtm, ltm, sizeof ltm);
+    const float n = cam.nearPlane, f = cam.farPlane;
+    const float recorded[16] = {-1.0f / 0.7f, 0, 1.0f / WIDTH, 0, 0, 1.0f / 0.5f, -1.0f / HEIGHT, 0, 0, 0, (f + n) / (f - n), -2.0f * f * n / (f - n), 0, 0, 1, 0};
+    float mesh[16];
+    gxm_camera_matrix(&cam, WIDTH, HEIGHT, mesh);
+    for (float ndcY = -0.6f; ndcY < 0.3f; ndcY += 0.1f) {
+        const float shadow = plane_depth(recorded, &cam, 600.0f, ndcY), carpet = plane_depth(mesh, &cam, 601.0f, ndcY);
+        if (shadow < carpet) continue;
+        printf("a shadow over a mesh at height %g: depth %.7f, behind the mesh's %.7f\n", ndcY, shadow, carpet);
+        failures++;
     }
 }
 
@@ -110,6 +146,7 @@ int main(void)
     parallel();
     perspective(0.0f, 0.0f);
     perspective(0.5f, -0.25f);
+    shadow_over_mesh();
     clears();
     targets();
     printf(failures ? "gxm_camera_test: %d failed\n" : "gxm_camera_test: ok\n", failures);

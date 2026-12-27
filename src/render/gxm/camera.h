@@ -24,9 +24,20 @@ static inline GxmTargetKind gxm_target_kind(const P4PktRaster *r, int32_t mostWi
     return GXM_TARGET_NONE;
 }
 
-/* World to clip, as p4gl_camera_object_matrix builds it (GL clip depth; camera +x is the screen's left). The layout model scale and the
- * half-pixel GS-centre shift are left out. Rows of a column-vector matrix. */
-static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
+/* The GS samples a pixel at its integer coordinates, GXM at its centre: everything lands half a pixel of the width x height canvas further right
+ * and down. The recorded Im3D vertices hold this shift already. A mesh without it is out of place under them, and on a floor seen at a slant
+ * that is a depth: the hero's shadow lay behind the dorm's carpet. */
+static inline void gxm_gs_centre(float rows[16], float width, float height)
+{
+    for (int col = 0; col < 4; col++) {
+        rows[col] += rows[12 + col] / width;
+        rows[4 + col] -= rows[12 + col] / height;
+    }
+}
+
+/* World to clip on a width x height canvas, as p4gl_camera_object_matrix builds it (GL clip depth; camera +x is the screen's left). The layout
+ * model scale is left out. Rows of a column-vector matrix. */
+static inline void gxm_camera_matrix(const P4PktCamera *cam, float width, float height, float rows[16])
 {
     const float *l = cam->frameLtm;
     const float n = cam->nearPlane, f = cam->farPlane;
@@ -48,6 +59,7 @@ static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
             rows[8 + col] = scale * view[2][col] + (col == 3 ? shift : 0.0f);
             rows[12 + col] = col == 3 ? 1.0f : 0.0f;
         }
+        gxm_gs_centre(rows, width, height);
         return;
     }
     const float bigA = (f + n) / (f - n), bigB = -2.0f * f * n / (f - n);
@@ -55,6 +67,7 @@ static inline void gxm_camera_matrix(const P4PktCamera *cam, float rows[16])
         rows[8 + col] = bigA * view[2][col] + (col == 3 ? bigB : 0.0f);
         rows[12 + col] = view[2][col];
     }
+    gxm_gs_centre(rows, width, height);
     if (cam->viewOffset[0] == 0.0f && cam->viewOffset[1] == 0.0f) return;
     /* The eye stands beside the window's middle by the offset at depth 1 (the Persona model beside the Compendium's text box). */
     const float kx = cam->viewOffset[0] / cam->viewWindow[0], ky = cam->viewOffset[1] / cam->viewWindow[1];

@@ -418,8 +418,13 @@ def fog_bend_levels(bend, rows, clip, start, end, light, material):
     return max(m * c for m, c in zip(material, changes)) * (255.0 / 4.0) * 1.01
 
 
-def camera_matrix(cam):
-    """camera.h gxm_camera_matrix: world to clip rows."""
+def camera_matrix(cam, canvas):
+    """camera.h gxm_camera_matrix: world to clip rows, half a pixel of the canvas right and down (gxm_gs_centre)."""
+    x, y, z, w = unshifted_camera_matrix(cam)
+    return [[x[c] + w[c] / canvas[0] for c in range(4)], [y[c] - w[c] / canvas[1] for c in range(4)], z, w]
+
+
+def unshifted_camera_matrix(cam):
     l, (vw0, vw1), n, f = cam["ltm"], cam["viewWindow"], cam["near"], cam["far"]
     a, b = -1.0 / vw0, 1.0 / vw1
     view = [[l[j * 4 + i] for i in range(3)] + [-(l[12] * l[j * 4] + l[13] * l[j * 4 + 1] + l[14] * l[j * 4 + 2])] for j in range(3)]
@@ -650,7 +655,7 @@ class Capture:
             elif tag == 6:
                 v = struct.unpack_from("<2I16f2f2f3f", data, body)
                 cam = {"projection": v[1], "ltm": v[2:18], "viewWindow": v[18:20], "viewOffset": v[20:22], "near": v[22], "far": v[23], "fogPlane": v[24]}
-                clip = camera_matrix(cam)
+                clip = camera_matrix(cam, self.targets[cur] if cur > 0 else (self.canvasW, self.canvasH))
             elif tag == 3:
                 raster = struct.unpack_from("<I", data, body)[0]
                 flags, held, in_pass, begun = held, None, True, begun + 1
