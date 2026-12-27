@@ -176,3 +176,64 @@ void sound_levels(const int16_t *s, long frames, long at, float *levels)
         }
     }
 }
+
+/* The louder side of the window at `at`, in dB below full scale. */
+double sound_loudness(const int16_t *s, long frames, long at)
+{
+    double sums[2] = {0};
+
+    for (long i = at < 0 ? -at : 0; i < WINDOW && at + i < frames; i++) {
+        for (int c = 0; c < 2; c++) {
+            sums[c] += (double)s[2 * (at + i) + c] * s[2 * (at + i) + c];
+        }
+    }
+    return 10 * log10(fmax(sums[0], sums[1]) / (32768.0 * 32768.0) / WINDOW + 1e-10);
+}
+
+/* CRI ADX, 4 bits a sample: `blocks` of 18 bytes a channel from `data`, to 16-bit samples with the channels in turn. History starts at 0. */
+void sound_adx(const uint8_t *data, long blocks, int channels, int rate, int cutoff, int16_t *out)
+{
+    const double a = sqrt(2) - cos(2 * M_PI * cutoff / rate), b = sqrt(2) - 1, c = (a - sqrt((a + b) * (a - b))) / b;
+    const int first = (int)floor(c * 8192), second = (int)floor(c * c * -4096);
+    int before[2][2] = {{0}};
+
+    for (long block = 0; block < blocks; block++) {
+        for (int ch = 0; ch < channels; ch++, data += 18) {
+            const int scale = (data[0] << 8 | data[1]) + 1;
+
+            for (int i = 0; i < 32; i++) {
+                const int nibble = i % 2 ? data[2 + i / 2] & 15 : data[2 + i / 2] >> 4;
+                int v = (nibble ^ 8) - 8;
+
+                v = v * scale + ((first * before[ch][0] + second * before[ch][1]) >> 12);
+                v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+                before[ch][1] = before[ch][0];
+                before[ch][0] = v;
+                out[(block * 32 + i) * channels + ch] = (int16_t)v;
+            }
+        }
+    }
+}
+
+/* Samples at `rate` to `length` stereo frames at 48 kHz, through a cubic. */
+void sound_resample(const int16_t *in, long frames, int channels, int rate, int16_t *out, long length)
+{
+    for (long i = 0; i < length; i++) {
+        const double at = (double)i * rate / 48000;
+        const long whole = (long)at;
+        const double t = at - (double)whole;
+
+        for (int c = 0; c < 2; c++) {
+            double s[4];
+
+            for (int k = 0; k < 4; k++) {
+                const long j = whole - 1 + k;
+
+                s[k] = j < 0 || j >= frames ? 0 : in[j * channels + (channels == 2 ? c : 0)];
+            }
+            const double v = s[1] + t * (s[2] - s[0] + t * (2 * s[0] - 5 * s[1] + 4 * s[2] - s[3] + t * (3 * (s[1] - s[2]) + s[3] - s[0]))) / 2;
+
+            out[2 * i + c] = (int16_t)lrint(fmax(-32768, fmin(32767, v)));
+        }
+    }
+}
