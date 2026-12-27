@@ -8,7 +8,7 @@ label enter
 goto nofight if ctr0>=5
 inc 0
 $STEP $AT timeout=2500 else=^nofloor
-wait control timeout=2500 else=^nofloor
+talk idle=60 nomenu until control stable=4 timeout=2500 else=^nofloor
 hold up 6
 wait enemy timeout=150 else=enter
 reach 400
@@ -29,8 +29,8 @@ zero 2                                                   # tries of the hero's b
 zero 3                                                   # 1: he strikes to end the fight
 zero 4                                                   # turns he let pass
 label turn
-talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=3000 else=nowheel
-goto over if nobattle
+talk idle=60 nomenu until acting=hero:5 or battle=allout or btlcam=32 or acting=hero:33 or nobattle timeout=3000 else=nowheel
+goto over if btlcam=32 or acting=hero:33 or nobattle
 goto refuse if battle=allout
 wait wheel_ready stable=3 timeout=600 else=nowheel
 goto nohit if ctr2>=8
@@ -48,13 +48,13 @@ sleep 6
 label aim
 include bt_attack.route
 include bt_first.route
-wait acting=hero:15 stable=1 timeout=600 else=turn
+wait acting=hero:15 or acting=hero:30 stable=1 timeout=600 else=turn
 include sweep_series.route NAME=hit EVERY=8
 include sweep_series.route NAME=hit FIRST=5 EVERY=8
 label others
-talk idle=60 nomenu until acting=foe:30 or battle=command or battle=allout or nobattle stable=1 timeout=3000 else=nowheel
+talk idle=60 nomenu until acting=foe:30 or acting=hero:5 or battle=allout or btlcam=32 or acting=hero:33 or nobattle stable=1 timeout=3000 else=nowheel
 goto foe if acting=foe:30
-goto over if nobattle
+goto over if btlcam=32 or acting=hero:33 or nobattle
 goto refuse if battle=allout
 wait wheel_ready stable=3 timeout=600 else=nowheel
 goto someone if ctr4>=3
@@ -83,7 +83,7 @@ label last
 foehp 1
 include bt_attack.route
 include bt_first.route
-wait acting=hero:15 stable=1 timeout=600 else=turn
+wait acting=hero:15 or acting=hero:30 stable=1 timeout=600 else=turn
 include sweep_series.route NAME=fall EVERY=8
 include sweep_series.route NAME=fall FIRST=5 EVERY=12
 exit 0
@@ -102,4 +102,10 @@ exit 12
 label noone
 exit 13
 label over
+goto fled if acting=foe:31 or acting=foe:32
+goto beaten if acting=hero:33
 exit 14
+label fled
+exit 15
+label beaten
+exit 16
