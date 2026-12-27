@@ -496,6 +496,7 @@ static void rngLoadFile(const char *path, unsigned flip)
 #define BTL_ORDER_FLAGS 0x248u   /* 2: roll the order again before an enemy's turn, 4: before one of the party */
 #define BTL_TURN 0x24cu
 #define BTL_ORDER_NEXT 0x254u
+#define BTL_ORDER_SIZE 12
 #define ACTION_STANDBY 1
 #define ACTION_READY 12
 #define ACTION_END 31
@@ -610,6 +611,22 @@ static void rerollFirstOrder(void)
     const uint32_t battle = rd32(A_BTL), first = rd32(battle + BTL_ORDER_NEXT);
 
     if (battle != 0 && first != 0 && rd32(battle + BTL_TURN) == 1) {
+        uint32_t line[BTL_ORDER_SIZE];
+        int i, k;
+
+        /* the new roll starts from the old order, which the load decided: the units behind the first stand by their uid */
+        for (i = 0; i < BTL_ORDER_SIZE; i++) {
+            line[i] = rd32(battle + BTL_ORDER_NEXT + 4u * (uint32_t)i);
+            for (k = i; k > 1 && line[k] != 0 && rd32(line[k]) < rd32(line[k - 1]); k--) {
+                const uint32_t later = line[k - 1];
+
+                line[k - 1] = line[k];
+                line[k] = later;
+            }
+        }
+        for (i = 1; i < BTL_ORDER_SIZE && rd16s(first + ACTION_STATE) != ACTION_STANDBY; i++) {
+            wr32(battle + BTL_ORDER_NEXT + 4u * (uint32_t)i, line[i]);
+        }
         /* a turn can end and the next one start within a flip: while the first unit acts, the flag is for the one after it */
         const uint32_t next = rd16s(first + ACTION_STATE) == ACTION_STANDBY ? first : rd32(battle + BTL_ORDER_NEXT + 4u);
         const uint16_t reroll = next != 0 && whoActs(next) == WHO_FOE ? 2u : 4u;
