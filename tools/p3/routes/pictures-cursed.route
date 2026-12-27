@@ -1,6 +1,7 @@
 # Pictures of a Shuffle Time with cursed cards and of Last Chance, for the comparison with the original (tools/p3vita/pcsx2).
 # The card's first save is the Tartarus Entrance (4/30). Every Shadow must be encounter 1, one foe: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
 # A state of zeros makes RpRandom answer 0 until the state changes, so each roll of the card screen succeeds: the curse, and Last Chance for a cursed card.
+# With zeros the cards are a Persona and a cursed one, and the cursor starts on the cursed one.
 include lib/load_slot1.route
 assert field=f032_002 control
 teleport -3 628 -663 nudge=up post=0
@@ -48,14 +49,12 @@ press cross
 wait tw="shuffle root:8:11" timeout=3000 stable=1
 sleep 12
 include lib/shot3.route NAME=cursed-choice
-press right
-sleep 12
 rng rp 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 rng rpj 3
 rng rpk 0
 rngload
 press cross
-wait tw="shuffle root:8:14" timeout=600 stable=1 else=picked
+wait tw="shuffle root:8:14" timeout=600 stable=1 else=fail
 sleep 20
 include lib/shot3.route NAME=last-chance
 talk until choice_ready timeout=900
@@ -67,7 +66,6 @@ press cross
 wait tw="shuffle root:8:16" timeout=300 stable=1
 sleep 10
 include lib/shot3.route NAME=last-chance-spin
-label picked
 wait tw="shuffle root:8:17" timeout=900 stable=1
 sleep 30
 include lib/shot3.route NAME=cursed-picked
