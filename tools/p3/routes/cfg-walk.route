@@ -1,0 +1,56 @@
+# Every setting of System > Config as the player changes it (save dorm-5-11-evening, P4PC_SETTINGS_TEST=1): each of the seven options of the game to both values, VOLUME, PARTY CONTROL. After each
+# visit the game's flags are asserted and Config is opened again for a picture. Ends with a save in slot 1: cfg-walk-restart.route loads it. tools/p3vita/settings-test.sh runs both.
+# With P4PC_TURBO=2 (settings-test.sh linux, which draws in software) the first two visits have no pictures.
+# ROUTE_PARAMS="TO_VOLUME=5 TO_PARTY=2 TO_CONFIRM=4" for the Linux desktop's rows.
+default TO_VOLUME 0
+default TO_PARTY 1
+default TO_CONFIRM 2
+include lib/load_slot1.route
+hold up 12
+sleep 60
+assert field=f007_002 control
+# 1. Changed and left with Circle: nothing of the game's own options is kept.
+include lib/cfg_open.route
+shot walk-1-first
+sleep 3
+include lib/cfg_seven.route VIB=right VOICE=right AUTO=right CURSOR=right TACTICS=left MENU=left CAMERA=left
+include lib/cfg_close.route BY=circle
+assert flag=387:1 flag=388:1 flag=389:0 flag=390:1 flag=391:0 flag=392:0 flag=393:0
+log walk Circle dropped the changes
+# 2. VOICE off takes AUTO-ADVANCE with it.
+include lib/cfg_open.route
+include lib/cfg_seven.route VIB=left VOICE=right AUTO=left CURSOR=left TACTICS=right MENU=right CAMERA=right
+shot walk-2-voice-off
+sleep 3
+include lib/cfg_down.route N={$TO_VOLUME+$TO_PARTY}
+include lib/cfg_down.route N=$TO_CONFIRM
+include lib/cfg_close.route BY=cross
+assert flag=387:1 flag=388:0 flag=389:0 flag=390:1 flag=391:0 flag=392:0 flag=393:0
+log walk VOICE off
+measure
+# 3. Every option on the other side of its first value; VOLUME 100 to 85; PARTY CONTROL on.
+include lib/cfg_open.route
+shot walk-3-voice-off-again
+sleep 3
+include lib/cfg_seven.route VIB=right VOICE=left AUTO=left CURSOR=right TACTICS=left MENU=left CAMERA=left
+include lib/cfg_down.route N=$TO_VOLUME
+press left
+sleep 14
+press left
+sleep 14
+press left
+sleep 14
+include lib/cfg_down.route N=$TO_PARTY
+press left
+sleep 14
+shot walk-4-changed
+sleep 3
+include lib/cfg_down.route N=$TO_CONFIRM
+include lib/cfg_close.route BY=cross
+assert flag=387:0 flag=388:1 flag=389:1 flag=390:0 flag=391:1 flag=392:1 flag=393:1
+log walk every option changed
+include lib/cfg_open.route
+shot walk-5-changed-again
+sleep 3
+include lib/cfg_close.route BY=circle
+include lib/end_save.route

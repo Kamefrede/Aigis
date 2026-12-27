@@ -1,0 +1,16 @@
+# The start after cfg-walk.route, with its save and its orpheus.ini: every option is where the player left it. Pictures of the first and the last rows of Config.
+# ROUTE_PARAMS="TO_VOLUME=5 TO_PARTY=2" for the Linux desktop's rows.
+default TO_VOLUME 0
+default TO_PARTY 1
+include lib/load_slot1.route
+hold up 12
+sleep 60
+measure
+assert flag=387:0 flag=388:1 flag=389:1 flag=390:0 flag=391:1 flag=392:1 flag=393:1
+include lib/cfg_open.route
+shot restart-1-first
+sleep 3
+include lib/cfg_down.route N={$TO_VOLUME+$TO_PARTY+7}
+shot restart-2-party
+sleep 3
+exit 0

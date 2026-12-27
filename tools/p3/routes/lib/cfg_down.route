@@ -1,0 +1,9 @@
+# lib/cfg_down.route N=: `down` N times on a Config page. Uses the counter 7.
+zero 7
+label row
+goto there if ctr7>=$N
+press down
+sleep 14
+inc 7
+goto row
+label there

@@ -1,0 +1,66 @@
+# What the options of Config do in play (save gf-15756-Save0-1-31, P4PC_SETTINGS_TEST=1, P4PC_TEST_ENCOUNTER=0x2ce: three giants. DEBUG-ASSISTED: HP, teleports): run it twice and compare the two.
+#   the first values:  no ROUTE_PARAMS
+#   the other values:  ROUTE_PARAMS="VOICE=right CURSOR=right MENU=left CAMERA=left RIGHT=1 AGAIN=0"
+# CAMERA REVERSE: the pictures effects-camera-1 and -2, before and after L1 is held: the camera turns the other way. MENU REVERSE: `right` on the wheel goes from Attack to $RIGHT.
+# CURSOR MEMORY: after Wait the wheel opens on $AGAIN. VOICE: with P4PC_SOUND_LOG=1 the log of the fight has the lines of the voice archives, or none.
+default VOICE left
+default CURSOR left
+default MENU right
+default CAMERA right
+default RIGHT 6
+default AGAIN 6
+include lib/encounter_to_thebel.route
+hold up 12
+sleep 60
+include lib/cfg_open.route
+include lib/cfg_seven.route VIB=left VOICE=$VOICE AUTO=right CURSOR=$CURSOR TACTICS=right MENU=$MENU CAMERA=$CAMERA
+spam up every=24 hold=2 until tw=H_CampSystemMenuDraw:0x154:0 timeout=600
+press up                                                 # from the first row to CONFIRM
+sleep 14
+include lib/cfg_close.route BY=cross
+measure
+sleep 30
+shot effects-camera-1
+sleep 3
+hold l1 12
+sleep 20
+shot effects-camera-2
+sleep 3
+zero 0
+label find
+goto touch if enemy
+goto nofight if ctr0>=10
+inc 0
+teleport hit 3400 nudge=up post=3 press=cross
+talk idle=60 until control timeout=3000 else=nofight
+hold up 6
+goto find
+label touch
+goto nofight if ctr0>=10
+inc 0
+teleport enemy off=0,120 nudge=up post=3 press=cross
+wait battle timeout=90 else=touch
+log effects the fight starts
+talk idle=60 until battle=command timeout=3000
+wait wheel_ready stable=3 timeout=1500
+assert wheel=0
+press right
+sleep 20
+shot effects-wheel-right
+sleep 3
+assert wheel=$RIGHT
+log effects MENU REVERSE
+nav down until wheel=6 timeout=900
+press cross
+wait !battle=command stable=2 timeout=900
+partyhp 999
+talk idle=60 nomenu until battle=command or nobattle timeout=6000
+wait wheel_ready stable=3 timeout=1500
+shot effects-wheel-again
+sleep 3
+assert wheel=$AGAIN
+log effects CURSOR MEMORY
+exit 0
+label nofight
+log effects no fight
+exit 3

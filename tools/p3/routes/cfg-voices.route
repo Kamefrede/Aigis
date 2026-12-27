@@ -1,0 +1,49 @@
+# AUTO-ADVANCE and the voices in an event scene, with PARTY CONTROL as orpheus.ini has it (save dorm-5-11-evening, P4PC_SETTINGS_TEST=1): the option is set in Config, the voiced scene $EVENT
+# starts, and at each of its first pages nobody presses anything for 900 flips. AUTO=left (on): a page must turn by itself. AUTO=right (off): none may. Then the scene is played to its end.
+# Exits: 0 as expected, 5 a page turned with the option off, 6 no page turned with it on.
+default AUTO left
+default EVENT E142_001
+default DATE 5/1
+include lib/load_slot1.route
+hold up 12
+sleep 60
+include lib/cfg_open.route
+include lib/cfg_seven.route VIB=left VOICE=left AUTO=$AUTO CURSOR=left TACTICS=right MENU=right CAMERA=right
+spam up every=24 hold=2 until tw=H_CampSystemMenuDraw:0x154:0 timeout=600
+press up                                                 # from the first row to CONFIRM
+sleep 14
+include lib/cfg_close.route BY=cross
+event $EVENT date=$DATE time=5 timeout=2500
+measure
+zero 0
+label page
+wait msg_ready or event_over timeout=3000
+goto still if event_over
+shot voices-page
+sleep 3
+wait !msg_ready or event_over timeout=900 else=waits
+goto $AUTO-turned
+label waits
+inc 0
+goto still if ctr0>=4
+press cross
+sleep 10
+goto page
+label left-turned
+log voices a page turned by itself
+goto play
+label right-turned
+goto play if event_over
+log voices a page turned with AUTO-ADVANCE off
+exit 5
+label still
+goto $AUTO-still
+label left-still
+log voices no page turned with AUTO-ADVANCE on
+exit 6
+label right-still
+log voices the pages wait
+label play
+talk idle=30 until event_over timeout=9000
+log voices the scene is over
+exit 0

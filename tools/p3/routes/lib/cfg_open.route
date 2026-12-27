@@ -1,0 +1,6 @@
+# lib/cfg_open.route: from a field with control, System > Config, with the cursor on its first row.
+include w5_camp_open.route
+include w5_camp_root_to.route N=6
+include w5_sys_to.route N=4
+wait tw=H_CampSystemMenuDraw:0:8 tw=H_CampSystemMenuDraw:0x30:1 timeout=900
+sleep 20

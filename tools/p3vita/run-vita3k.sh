@@ -3,11 +3,11 @@
 #
 #   run-vita3k.sh -b VPK -o OUT -r ROUTE [-s CARD] [-t SECONDS] [-d DISPLAY] [VAR=VAL...]
 #
-# OUT gets route.flat, save/ (the memory card after the run), orpheus.log (a link to the live log while the game runs), shots/, vita3k.log and rc. The VPK
+# OUT gets route.flat, save/ (the memory card after the run), orpheus.log (a link to the live log while the game runs), shots/, orpheus.ini, vita3k.log and rc. The VPK
 # is installed when it is newer than the last one this script installed. rc is the N of the route's `exit N`, 124 when the run took SECONDS (default
 # 7200), 1 when the game ended without an `exit`.
 #
-# Environment: P3VITA_ISO (required), P3VITA_VITA3K (the root of vita3k-headless.sh, default ~/.cache/p3vita/vita3k), VITA3K_APPRUN.
+# Environment: P3VITA_ISO (required), P3VITA_INI (a file that becomes the game's orpheus.ini), P3VITA_VITA3K (the root of vita3k-headless.sh, default ~/.cache/p3vita/vita3k), VITA3K_APPRUN.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -35,6 +35,7 @@ fi
 mkdir -p "$P3VITA_VITA3K/pref/ur0/data" "$data"
 ln -sf "$iso" "$data/p3fes.iso"
 printf '[game]\niso = %s/p3fes.iso\n' "$device" >"$data/orpheus.ini"
+[[ -z "${P3VITA_INI:-}" ]] || cp "$P3VITA_INI" "$data/orpheus.ini"
 rm -rf "$data/shots" "$data/save" "$data/orpheus.log" "$data/heartbeat.log"
 mkdir -p "$data/shots" "$data/save/mc0"
 [[ -z "$card" ]] || cp -r "$card/." "$data/save/"
@@ -47,7 +48,7 @@ keep() {
     rm -rf "$out/orpheus.log" "$out/shots" "$out/save"
     cp "$data/orpheus.log" "$out/" 2>/dev/null || touch "$out/orpheus.log"
     cp -r "$data/shots" "$data/save" "$out/"
-    cp "$P3VITA_VITA3K/vita3k.log" "$out/" 2>/dev/null || true
+    cp "$data/orpheus.ini" "$P3VITA_VITA3K/vita3k.log" "$out/" 2>/dev/null || true
 }
 ln -sfn "$data/orpheus.log" "$out/orpheus.log"
 rm -rf "$out/shots"

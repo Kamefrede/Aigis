@@ -1,0 +1,7 @@
+# lib/cfg_close.route BY=: leaves Config with the button BY (cross on CONFIRM keeps the game's own seven options, circle drops them) and goes back to the field.
+press $BY
+wait tw=H_CampSystemMenuDraw:0:3 timeout=900
+sleep 40
+include w5_camp_back.route
+spam circle every=40 until control timeout=1200
+sleep 20
