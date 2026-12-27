@@ -50,7 +50,8 @@ SEED = 77
 AREA_FLIPS, CONTROL_FLIPS, START_FLIPS = 2500, 1500, 300
 CIRCLE_FLIPS = 900
 QUIET_FLIPS = 45            # a script can end some flips before the scene it asked for begins
-BOOT_SECONDS, SILENT_SECONDS = 150, 150
+BOOT_SECONDS = 150
+SILENT_SECONDS = {"port": 150, "original": 400}      # the original needs up to 200 s for the flips of a hang when all sessions are busy
 FREE_BYTES = 1 << 30
 ADDRESSES = range(0x100000, 0x4000000)      # a number like this is a place in memory, not the same on both sides
 
@@ -65,10 +66,22 @@ def tool(name):
 
 # ---- routes
 
+BOSS_FLOORS = (*range(51, 59), *range(71, 79))      # K_Scene_IsBossFloor
+
+
+def leave_steps(sweep, unit, name):
+    """A boss floor that is entered from itself registers the model of its Access Point twice: the second one is NULL, which only the PS2 can read."""
+    if unit.room[0] not in BOSS_FLOORS:
+        return []
+    lounge = sweep.ANSWER_LOUNGE if unit.book == "answer" else sweep.LOUNGE
+    return ["area f%03d_%03d date=%s time=6 timeout=%d else=%s_away" % (*lounge, unit.date, AREA_FLIPS, name),
+            "talk idle=40 until control timeout=%d else=%s_away" % (CONTROL_FLIPS, name)]
+
+
 def round_steps(sweep, unit, number, pick, options):
     name, tag = "u%d_%d" % (number, pick), "%d.%d" % (number, pick)
     dark = unit.room[0] in sweep.scenes.DARK_HOUR_MAJORS or unit.room[0] == sweep.scenes.ANSWER_DORM_MAJOR
-    steps = ["label %s" % name, "log round %s begins" % tag, "trace 0", "state back",
+    steps = ["label %s" % name, "log round %s begins" % tag, "trace 0", "state back", *leave_steps(sweep, unit, name),
              "area f%03d_%03d %sdate=%s time=%d timeout=%d else=%s_away" % (*unit.room, "at=0 " if dark else "", unit.date, unit.time, AREA_FLIPS, name),
              "talk idle=40 until control timeout=%d else=%s_away" % (CONTROL_FLIPS, name)]
     steps += ["flag %d %d" % (flag, options.flags == "set") for flag in unit.flags] if options.flags != "save" else []
@@ -163,6 +176,7 @@ class Session:
         else:
             env.update(P3VITA_PCSX2_ROOT=str(own_root(self.options, self.folder)), P3VITA_DISPLAY=":%d" % (self.options.display + 40 + self.index))
             command = [sys.executable, HERE / "pcsx2/play.py", route, self.folder / "out", "--state", self.options.out / ("start-%s.p2s" % book),
+                       "--card", self.options.cards[book],
                        "--scripts", "--no-states", "--renderer", "null"]
             out = open(self.log, "w")
         with out:
@@ -230,7 +244,7 @@ class Session:
                     self.feed(line)
                 if ended:
                     break
-                silent = time.monotonic() - self.heard > (SILENT_SECONDS if self.round or self.settled else BOOT_SECONDS)
+                silent = time.monotonic() - self.heard > (SILENT_SECONDS[self.side.name] if self.round or self.settled else BOOT_SECONDS)
                 self.stop.wait(0.2)
         finally:
             playthrough.stop(self.process)
@@ -239,7 +253,7 @@ class Session:
         if not self.stop.is_set() and (self.round or self.rounds):
             if self.round:
                 self.end_round("crash")
-                self.rounds[-1]["note"] = "no answer for %d s" % SILENT_SECONDS if silent else "exit code %s" % self.process.returncode
+                self.rounds[-1]["note"] = "no answer for %d s" % SILENT_SECONDS[self.side.name] if silent else "exit code %s" % self.process.returncode
             self.close(min(self.waiting))      # after a hang or a crash, its other answers are not played: the end is what counts
         self.side.give_back(list(self.waiting.values()))
         return self.settled > 0
@@ -415,6 +429,8 @@ def table():
 
 
 TABLE = table()
+STATS_OF_GEAR = ((1000, ("attack", "accuracy")), (2000, ("defence",)), (3000, ("evasion",)), (4000, ()))     # the ids below a number: weapons, armour, footwear, accessories
+HIDE_DATE = "flag 5127"
 FLAG_WORDS = 0x83A21C, 0x83A4DC
 
 
@@ -439,6 +455,15 @@ def name_of(part, offset):
             index = (at - first) // step
             return name and (name % (start + index) if "%d" in name else name), first + index * step - base, size
     return None, offset, 1
+
+
+def unset_stat(name, port, original):
+    """True for a number of the hero's gear that gear of this kind does not have: datCreateEquipmentRolled leaves it as its caller's stack had it."""
+    if not (found := re.fullmatch(r"hero: gear (\d+): (attack|accuracy|defence|evasion)", name)):
+        return False
+    at = int(found[1]) * 0x14
+    mine, other = (int.from_bytes(data[at:at + 2], "little") for data in (port, original))
+    return mine == other and found[2] not in next((stats for end, stats in STATS_OF_GEAR if mine < end), (found[2],))
 
 
 def ignored(name):
@@ -485,7 +510,10 @@ def differences(port, original):
                 continue
             name, first, size = name_of(part, i)
             done = first + size
-            if reason := ignored(name):
+            reason = ignored(name)
+            if name and part == "gear" and unset_stat(name, mine, other):
+                name, reason = "hero: gear: a stat that its kind does not have", "the game stores what its stack held (datCreateEquipmentRolled), and nothing shows it"
+            if reason:
                 skipped[name or "%s+%x" % (part, first)] = reason
             else:
                 found[name] = "port %s, original %s" % (number(mine[first:done]), number(other[first:done]))
@@ -554,6 +582,9 @@ def compared(out):
                 continue
             book = pair[0]["book"]
             found, left = differences(image(kept["port", book], port["state"]), image(kept["original", book], original["state"]))
+            if port["end"] == "hang" and HIDE_DATE in found:
+                del found[HIDE_DATE]
+                left[HIDE_DATE] = "in a menu at the time limit: the menu sets it when it opens and clears it when it closes, and Circle closes it again and again"
             for name, reason in left.items():
                 skipped.setdefault(name, [reason, 0])[1] += 1
             notes += ["%s%s: %s" % (pick, name, values) for name, values in found.items()]

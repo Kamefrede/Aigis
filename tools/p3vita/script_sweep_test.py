@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -81,6 +82,7 @@ for line in route:
         step(line[4:])
 say("[input_script] exit 0 at flip=100")
 '''
+compare = sweep.tool("compare-scripts")
 NAMES = ("plain", "asks", "rare", "trap", "crash", "npc_crash", "frozen", "endless", "black", "refused", "other_version", "fragile")
 FAILS = []
 
@@ -91,8 +93,8 @@ def check(name, value, wanted):
         print("FAIL %s: %r, not %r" % (name, value, wanted))
 
 
-def script(name, procedures, calls=(), files=("F007_002.PAC",), jumps=None, answers=None, journey=True):
-    return SimpleNamespace(name=name, id="aa/1", procedures=list(procedures), calls=list(calls), files=set(files), jumps=jumps or {}, answers=answers or {},
+def script(name, procedures, calls=(), files=("F007_002.PAC",), jumps=None, answers=None, journey=True, markers=None):
+    return SimpleNamespace(name=name, id="aa/1", procedures=list(procedures), calls=list(calls), files=set(files), jumps=jumps or {}, answers=answers or {}, markers=markers or {},
                            journey=journey, answer=not journey)
 
 
@@ -180,6 +182,25 @@ def check_coverage():
     check("questions", (rows["question", "F007.BF:4"], rows["question", "F007.BF:5"][0]), (("ran", "entries 0,1"), "missing"))
 
 
+def check_places():
+    calls = [call(312, 0, None, 17), call(312, 1, None, 99)]
+    units, _ = sweep.make_units([script("F006.BF", ("toilet", "nowhere", "plain"), calls, ("F006_001.PAC", "F006_002.PAC"), markers={(6, 1): {5}, (6, 2): {5, 17}})], set())
+    check("a room with the markers that the script puts people on", [u.room for u in units], [(6, 2), (6, 1), (6, 1)])
+    head = struct.pack("<6I16x", 0x45678901, 0x10000, 1, 0x20, 2, 0x14)
+    check("the markers of a room", sweep.sweep_list.markers(head + bytes(0x20) + struct.pack("<H18x", 0x3811) + struct.pack("<H18x", 5)), {17, 5})
+
+
+def check_comparison():
+    """What the game leaves to chance is no difference, and the same field of other gear is one."""
+    def gear(evasion, item):
+        return {"gear": bytearray(struct.pack("<2Hi2B5H", item, 0, 0, 2, 0, 100, 100, 0, evasion, 0))}
+
+    for item, wanted in ((0, 0), (130, 0), (1130, 0), (2130, 1), (3130, 0)):
+        found, skipped = compare.differences(gear(0, item), gear(48960, item))
+        check("evasion of gear %d" % item, (len(found), len(skipped)), (wanted, 1 - wanted))
+    check("other gear on each side", len(compare.differences(gear(0, 130), gear(48960, 131))[0]), 2)
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="script_sweep_test."))
     (work / "stub").write_text(STUB)
@@ -192,6 +213,8 @@ def main():
     os.environ.update(STUB_BLACK=str(work / "black.png"), STUB_LIGHT=str(work / "light.png"), STUB_STARTS=str(work / "starts"), STUB_NAMES=",".join(NAMES))
     check_list()
     check_coverage()
+    check_places()
+    check_comparison()
     check_runs(work)
     print("script_sweep_test: %s" % ("FAIL" if FAILS else "ok"))
     return bool(FAILS)

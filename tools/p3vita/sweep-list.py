@@ -301,9 +301,21 @@ class Script:
         self.id = ""
         self.jumps, self.answers = {}, {}
         self.files = set()
+        self.markers = {}       # {room: the places it has for people}
         self.portraits = set()
         self.answer = False
         self.journey = False
+
+
+HBN_HEADERS = {0x10000: 0x28, 0x10001: 0x30, 0x10002: 0x38}
+
+
+def markers(data):
+    """The ids of the places in a room's HBN file that a script can put someone on (K_VPad_CreateHbnResources)."""
+    version, lights = struct.unpack_from("<2I", data, 4)
+    count = struct.unpack_from("<I", data, 16)[0]
+    at = HBN_HEADERS.get(version, 0x48) + 0x20 * lights
+    return {struct.unpack_from("<H", data, at + 0x14 * i)[0] & 0x3ff for i in range(count)}
 
 
 def read_scripts(game):
@@ -311,7 +323,7 @@ def read_scripts(game):
     found = {}
     total = collections.Counter()
 
-    def add(name, data, answer, path):
+    def add(name, data, answer, path, room=None, places=frozenset()):
         at = index = 0
         while (at := data.find(b"FLW0", at)) >= 0:
             total[name.split(":")[0]] += 1
@@ -322,6 +334,8 @@ def read_scripts(game):
                 found[key].jumps, found[key].answers = procedure_jumps(data, index), answer_counts(data, index)
             found[key].id = script_id(data, index)
             found[key].files.add(path)
+            if room:
+                found[key].markers[room] = places
             found[key].copies += 1
             found[key].portraits |= portraits(data)
             found[key].answer |= answer is not False
@@ -330,10 +344,12 @@ def read_scripts(game):
             index += 1
 
     for path, entries in game.packs():
-        major = int(path[1:4])
+        major, minor = int(path[1:4]), int(path[5:8])
+        hbn = entries.get("F%03d_%03d.HBN" % (major, minor))
+        places = markers(hbn) if hbn else frozenset()
         for name, data in entries.items():
             if name.endswith(".BF"):
-                add("FIELD/PACK %s:%s" % (path[-3:], name), data, major in ANSWER_MAJORS, path)
+                add("FIELD/PACK %s:%s" % (path[-3:], name), data, major in ANSWER_MAJORS, path, (major, minor), places)
     for path in game.data_files:
         if path.endswith(".BF"):
             answer = True if path.endswith("_AEGIS.BF") else False if path[:-3] + "_AEGIS.BF" in game.data_files else None

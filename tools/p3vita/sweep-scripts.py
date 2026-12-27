@@ -64,7 +64,7 @@ sweep_list, coverage, scenes = tool("sweep-list"), tool("script-coverage"), tool
 
 COLUMNS = ("id", "result", "next", "needs", "answers", "not_taken", "seconds", "note")
 PASSES = ("save", "set", "clear")       # the flags a procedure reads
-CMD_CHOOSE, CMD_IS_FLAG_SET, CMD_RUN = 3, 7, 23
+CMD_CHOOSE, CMD_IS_FLAG_SET, CMD_RUN, CMD_PLACE = 3, 7, 23, 312
 FLAGS = 0x1600                          # as in input_script.c
 FLAG_CALENDAR_BUSY = 5136               # set, it keeps the player from walking
 LAST_OF_A_RUN = {148, 468, 480, 488, 499}       # a fight, the credits, the clear screen, a game over, the import of a save
@@ -114,14 +114,15 @@ def rooms_of(script):
     return sorted({(int(f[1:4]), int(f[5:8])) for f in script.files if re.match(r"F\d{3}_\d{3}\.", f)})
 
 
-def place(script, procedure):
-    """(room, FILE of the step `script`)"""
+def place(script, procedure, needed=frozenset()):
+    """(room, FILE of the step `script`). needed: the markers that the procedure puts someone on; the game reads through NULL in a room without them."""
     rooms = rooms_of(script)
     if not rooms:
         return LOUNGE if script.journey else ANSWER_LOUNGE, LOADED.get(script.name.split("#")[0]) or min(script.files).lower()
     named = re.match(r"f(\d{3})_(\d{3})", procedure)
     wanted = (int(named[1]), int(named[2])) if named else None
     entered = [r for r in rooms if r[1] != 0 and not is_bathing(r)] or rooms
+    entered = [r for r in entered if needed <= script.markers.get(r, set())] or entered
     return wanted if wanted in rooms else entered[0], "room" if script.name.startswith("NS") else "area"
 
 
@@ -194,8 +195,8 @@ def make_units(scripts, events):
             if script.procedures.index(procedure) != index:
                 out.append((unit, "an earlier procedure of the script has the same name"))
                 continue
-            room, file = place(script, procedure)
             mine = [call for at in reach(script, index, calls) for call in calls[at]]
+            room, file = place(script, procedure, {c.args[1] for c in mine if c.command == CMD_PLACE and c.args[1] is not None})
             if is_bathing(room) or leads_to_bath(mine, events):
                 out.append((unit, "left out on request: bath or beach"))
                 continue

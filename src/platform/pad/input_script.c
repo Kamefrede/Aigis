@@ -2689,39 +2689,50 @@ static int condTrue1(const Cond *c, const State *s)
     }
 }
 
-/* talk pick=N: the button that brings the open question to its answer. A question that comes back gets the next entry, so a menu ends. */
-static uint16_t pickButton(const Step *st, int begins)
+/* The questions that `talk pick=N` has met since the step began. The open one counts as answered when it goes away after the press: the game can miss a press. */
+static struct { int row, count, times; } sAsked[64];
+static int sAskedCount, sAskedOpen = -1;
+
+static void forgetQuestions(void)
 {
-    static struct { int row, count, times; } asked[64];
-    static int nasked, open = -1;
+    sAskedCount = 0;
+    sAskedOpen = -1;
+}
+
+static void closeQuestion(void)
+{
+    if (sAskedOpen >= 0) {
+        sAsked[sAskedOpen].times++;
+        sAskedOpen = -1;
+    }
+}
+
+/* talk pick=N: the button that brings the open question to its answer. A question that comes back gets the next entry, so a menu ends. */
+static uint16_t pickButton(const Step *st)
+{
     int i, k, want;
 
-    if (begins) {
-        nasked = 0;
-        open = -1;
-    }
     for (i = 0; i < 16 && sMes[i].sel != 2; i++) {
     }
     if (i == 16 || sMes[i].cnt <= 0) {
         return st->button;
     }
-    for (k = 0; k < nasked && (asked[k].row != sMes[i].box0 || asked[k].count != sMes[i].cnt); k++) {
+    for (k = 0; k < sAskedCount && (sAsked[k].row != sMes[i].box0 || sAsked[k].count != sMes[i].cnt); k++) {
     }
-    if (k == nasked && nasked < 64) {
-        asked[nasked].row = sMes[i].box0;
-        asked[nasked].count = sMes[i].cnt;
-        asked[nasked++].times = 0;
+    if (k == sAskedCount && sAskedCount < 64) {
+        sAsked[sAskedCount].row = sMes[i].box0;
+        sAsked[sAskedCount].count = sMes[i].cnt;
+        sAsked[sAskedCount++].times = 0;
     }
     if (k == 64) {
         return st->button;
     }
-    open = k;
     want = st->pick - 1 < sMes[i].cnt ? st->pick - 1 : sMes[i].cnt - 1;
-    want = (want + asked[open].times) % sMes[i].cnt;
+    want = (want + sAsked[k].times) % sMes[i].cnt;
     if (sMes[i].cur != want) {
         return P4PC_PAD_DOWN;
     }
-    asked[open].times++;
+    sAskedOpen = k;
     return st->button;
 }
 
@@ -3816,6 +3827,11 @@ static void run(const State *s)
             const unsigned t = flip - st->t0;
             const int ok = condsTrue(st, s);
 
+            if (t == 0) {
+                forgetQuestions();
+            } else if (!s->choice_ready) {
+                closeQuestion();
+            }
             st->stable_count = ok ? st->stable_count + 1 : 0;
             if (st->stable_count >= (unsigned)st->stable) {
                 stepOk(st, s, t);
@@ -3841,7 +3857,7 @@ static void run(const State *s)
                 return;
             }
             if ((s->msg_ready || s->choice_ready || ((st->n3 & 0xffff) != 0 && s->control && s->prompt)) && (st->last_press == 0 || flip - st->last_press >= 8u)) {
-                st->n4 = st->pick != 0 && s->choice_ready ? pickButton(st, st->last_press == 0) : st->button;
+                st->n4 = st->pick != 0 && s->choice_ready ? pickButton(st) : st->button;
                 st->last_press = flip;
                 sOut |= (uint16_t)st->n4;
             } else if (flip - (st->last_press != 0 ? st->last_press : st->t0) >= (unsigned)st->n2) {
