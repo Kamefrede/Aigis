@@ -172,6 +172,8 @@ EnableWideScreenPatches = false
 EnableNoInterlacingPatches = false
 SaveStateOnShutdown = false
 BackupSavestate = false
+[EmuCore/Speedhacks]
+vuThread = {'true' if a.renderer == 'null' else 'false'}
 [Framerate]
 NominalScalar = {a.fps / 30 if a.fps else 0}
 [EmuCore/GS]

@@ -65,12 +65,27 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `script FILE PROCEDURE [timeout=N]` | Starts a procedure of a game script as a hit box would, when the hero has control, and ends when it has started. See below for FILE |
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp`. `partyhp N ID` sets those of member ID alone |
+| `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp`. See below for one unit |
 | `foebad MASK`, `partybad MASK` | Gives all enemies, or the living party, these ailments in a fight. The mask is hexadecimal: 1 charm, 2 distress, 4 panic, 8 fear, 10 rage, 20 freeze, 40 shock, 80 poison. 0 cures them |
 | `poke ADDR VALUE` | Writes 16 bits of the game's memory at an even hexadecimal address, for a state that no other step gives |
 | `partymember SLOT ID` | The companion in SLOT (0 to 2) becomes the party member ID from the next fight on. 0 empties the place |
 | `partyskill SKILL [ID]` | The last skill of the Persona of all party members, or of member ID, becomes SKILL in a fight. `0x1de` repels fire, `0x1df` absorbs it (`skillIds.h`) |
+| `tactic N` | Gives every living companion in a fight this tactic: 1 Act Freely, 2 Knock Down, 3 Attack Fallen, 4 Full Assault, 5 Heal/Support, 6 Conserve SP, 7 Assign Target (the first enemy), 8 Same Target, 9 Stand By, 10 Orgia Mode |
+| `party 2,4,5` | Makes these characters the companions from the next scene on, as the save has them. Characters 2 to 5 and 7 to 10 |
+| `actlog 1` | From here on, writes a line for each action of a fight. See below. `actlog 0` ends it |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 | `rngkeep SEED` | From here on, the random numbers of a fight depend only on its turn and on what each unit does, so that the port and a PS2 play the same turns. `rngkeep 0` ends it |
+
+A third word limits `foehp`, `partyhp`, `foebad` and `partybad` to some units: `allies` is the party without the hero, and a number is one character or enemy.
+So `partyhp 40 allies` hurts the companions, and `partybad 8 2` frightens character 2.
+
+A line of `actlog` is the same text on the port and on a PS2, so `diff` or `tools/p3vita/companion-tactics.py` compares two runs:
+
+    act 19 p4:1 tactic 1 command 2 skill c2 item 0 to p3:2 | p1:0=999/999/0 p4:1=120/254/0 ...
+
+It has the turn, the unit, its tactic, the command (`BtlCommandId`: 1 attack, 2 skill, 6 escape, 7 wait), the skill and the item in hexadecimal, and the targets. After the bar
+stand the HP, the SP and the ailments (`UNIT_BADSTATUS_*`) of each unit after the action. `p4:1` is character 4 of the party at place 1 of the fight, and `f` an enemy.
+A place counts the units that are there, so it changes when one leaves. `companion-tactics.route` plays each tactic this way.
 
 `teleport` takes `off=X,Z` (a distance from the target), `nudge=BTN`, `post=N` and `press=BTN`. The game updates the hero only while he walks, so the step
 holds `nudge` (up) until he has moved, and for `post` (4) flips more. He then faces that way.
