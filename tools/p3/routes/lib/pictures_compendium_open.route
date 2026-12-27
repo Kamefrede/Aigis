@@ -1,0 +1,12 @@
+# From Igor's first question in the Velvet Room to the list of the Persona Compendium that summons.
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include choice_to.route N=1
+press cross
+sleep 150
+press down
+sleep 30
+press down
+sleep 30
+press cross
+sleep 150

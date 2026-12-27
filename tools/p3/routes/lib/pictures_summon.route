@@ -1,0 +1,21 @@
+# In the list of the Persona Compendium: $N presses of $DIR (down or up), then the summon of that Persona. The list is up again at the end, with the cursor on it.
+default DIR down
+zero 5
+label row
+goto there if ctr5>=$N
+press $DIR
+sleep 12
+inc 5
+goto row
+label there
+sleep 20
+press cross
+sleep 120
+press cross
+talk idle=40 until choice_ready timeout=800
+include choice_to.route N=0
+press cross
+sleep 60
+wait msg_ready timeout=900
+press cross
+sleep 120
