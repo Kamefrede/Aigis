@@ -1524,6 +1524,9 @@ void p4pc_pad_sdl_read(P4PadSnapshot *out)
     if (sVitaPad != 0) {
         readVitaPad(out);
         logVitaPad(out);
+        /* No stick from the d-pad: the game gives the d-pad and the stick one repeat timer (h_pad.c), and with both a menu's cursor ran twice as fast as on the PS2.
+         * Scripted runs still get it below: their routes were timed with it. */
+        return;
     }
 #endif
     if (sInputMode == 0) p4pc_pad_touch_stick_apply(out, sStickDead, sSettingsMenuActive && sSettingsMenuActive());

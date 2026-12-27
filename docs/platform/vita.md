@@ -40,7 +40,8 @@ Measured on a retail PCH-1000 through vitaGL (OpenGL on GXM), before the present
 ## Controls
 
 - A short tap on the left or right half of the rear touch pad presses L2 or R2 once, and a resting finger does nothing (`rear_tap.h`).
-- A scripted run does not read the Vita's own controls. `tools/p3/tests/rear_tap_test.sh` is their only test.
+- A scripted run does not read the Vita's own controls. `tools/p3/tests/vita_pad_test.sh` compares them with a DualShock 2, through the game's own pad code. `rear_tap_test.sh` tests the rear pad.
+- The d-pad must not move the left stick as well. The game repeats a held direction for each of the two, so a menu's cursor ran twice as fast.
 
 ## CPU costs
 

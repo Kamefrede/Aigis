@@ -92,7 +92,7 @@ const char *p4cfg_template(void)
            "[input]\n"
            "# Extra stick dead zone (0 to 50 percent); the game already has its own.\n"
            "deadzone = 0\n"
-           "# Stick sensitivity (0.5 to 2.0): 1.33 reaches the full range at 75 percent of the stick's travel, 1.0 at its end.\n"
+           "# Stick sensitivity (0.5 to 2.0): 1.33 reaches the full range at 75 percent of the stick's travel, 1.0 at its end. Below 1.0 the hero walks and never runs.\n"
            "axis_scale = 1.33\n"
            "\n"
            "[mods]\n"
