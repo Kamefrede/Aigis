@@ -681,11 +681,22 @@ void p4snd_voice_set_gain(P4SndVoice *v, int ch, float left, float right)
     }
 }
 
+/* The SPU2 has a voice's volume before its key on, so the first sample is at that volume. The ramp of the mix (240 frames) is for a voice that already
+ * sounds: over the start of one it takes the attack away. */
+static void gain_at_start(P4SndVoice *v)
+{
+    memcpy(v->cur_l, v->target_l, sizeof v->cur_l);
+    memcpy(v->cur_r, v->target_r, sizeof v->cur_r);
+}
+
 void p4snd_voice_play(P4SndVoice *v, int on)
 {
     if (v != NULL) {
         uint64_t trace_start = p4pc_prof_span_begin();
         mixer_lock(g.lock);
+        if (on && !v->playing) {
+            gain_at_start(v);
+        }
         v->playing = on != 0;
         if (v->kind == KIND_STREAM) {
             SND_EVENT("stream_play v=%d on=%d rate=%.1f category=%d", (int)(v - g.voices), on, v->rate, v->category);
@@ -828,6 +839,7 @@ void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4S
     v->sp12 = 0;
     v->step12 = pitch_register(v->rate);
     v->done = 0;
+    gain_at_start(v);
     v->env_state = ENV_ATTACK;
     v->env_level = 0.0f;
     v->env_atk = env_step(env ? env->attack : 0.0f);
