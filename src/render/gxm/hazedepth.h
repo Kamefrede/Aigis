@@ -14,16 +14,16 @@ typedef struct {
     uint8_t depthWrite;
     uint8_t tested;     /* its alpha test discards: it writes the depth of a part only its texture tells */
 } GxmHazeDraw;
-enum { GXM_HAZE_PASSED, GXM_HAZE_SOLID, GXM_HAZE_EMPTIED };
+enum { GXM_HAZE_PASSED, GXM_HAZE_EMPTIED, GXM_HAZE_SOLID, GXM_HAZE_TESTED }; /* the solids last */
 
-/* What a draw recorded before the segment does to the depth its layers meet: hides them (SOLID), empties what was there (EMPTIED), or nothing.
- * An alpha-tested draw is left out, so a layer behind its opaque part shows over it; a bucket's triangles whose alpha always passes are a draw
- * of their own, untested (split_solid), and count. */
+/* What a draw recorded before the segment does to the depth its layers meet: hides them (SOLID), hides them where its alpha test passes
+ * (TESTED: drawn with its texture), empties what was there (EMPTIED), or nothing. The composite is all the main target gets, so one left out shows
+ * every layer behind it. */
 static inline int gxm_haze_solid(const GxmHazeDraw *d)
 {
     if (!d->main || !d->depthWrite) return GXM_HAZE_PASSED;
     if (d->clear) return GXM_HAZE_EMPTIED;
-    return d->tested ? GXM_HAZE_PASSED : GXM_HAZE_SOLID;
+    return d->tested ? GXM_HAZE_TESTED : GXM_HAZE_SOLID;
 }
 
 /* clip (4 x 4 rows, world to clip) with the box x0, y0, x1, y1 of a width x height target as its whole view: cover.h gxm_box_outside and

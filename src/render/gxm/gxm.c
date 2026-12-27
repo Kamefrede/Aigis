@@ -5459,6 +5459,12 @@ static void assign_mesh_program(Draw *d)
     d->uniforms = sMeshPrograms[s].u;
 }
 
+static int haze_solid_kind(const Draw *d)
+{
+    const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
+    return gxm_haze_solid(&draw);
+}
+
 /* Each draw's programs: its mesh program (assign_mesh_program), and its fragment programs: the variant with what it uses, blended and
  * masked as it draws. A clear has the white texture, no fog, FIX 1 and no test: the vertex colour alone. */
 static void assign_programs(void)
@@ -5476,6 +5482,7 @@ static void assign_programs(void)
         d->fp[0] = blended_with(d->variant[0], vp, d->blend, d->mask);
         if (d->testMode == ALPHA_TEST_TWO_PASS)
             d->fp[1] = blended_with(d->variant[1], vp, d->blend, d->failRgbOnly ? (d->mask & (SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B)) : d->mask);
+        if (haze_solid_kind(d) == GXM_HAZE_TESTED) blended_with(d->variant[0], vp, 0, SCE_GXM_COLOR_MASK_NONE); /* haze_solids */
         if (d->pairGroup != NULL) { /* the depth's program is the passing half's own: another may round an alpha across the threshold */
             d->pairVariant[0] = (uint8_t)features;
             d->pairVariant[1] = d->variant[0];
@@ -6448,12 +6455,6 @@ static int one_way_mesh(const Draw *d)
 static void segment_box(const HazeSegment *s, uint16_t box[4]);
 static float haze_depth(unsigned segment, unsigned first, unsigned end);
 
-static int haze_solid_kind(const Draw *d)
-{
-    const GxmHazeDraw draw = {d->pass == 0, d->kind == CLEAR, d->depthWrite, d->testMode != ALPHA_TEST_OFF};
-    return gxm_haze_solid(&draw);
-}
-
 /* The first draw whose depth the segment's layers can meet: past the last clear of the depth before them. */
 static unsigned haze_solids_from(const HazeSegment *s)
 {
@@ -6482,7 +6483,7 @@ _Static_assert(HAZE_SEGMENTS * 2u <= 8u, "sHazeSolid's bits");
 static int haze_solid_in(unsigned i, unsigned segment)
 {
     const Draw *d = &sDraws[i];
-    if (haze_solid_kind(d) != GXM_HAZE_SOLID) return 0;
+    if (haze_solid_kind(d) < GXM_HAZE_SOLID) return 0;
     if (d->kind != MESH || d->rays) return 1;
     const unsigned k = segment - 1u, asked = 1u << k, solid = asked << HAZE_SEGMENTS;
     if (sHazeSolid[i] & asked) return (sHazeSolid[i] & solid) != 0;
@@ -6667,7 +6668,7 @@ static void haze_redrawn(GxmHazeFrame *f, unsigned segment, float line)
         if (sDraws[i].segment == segment) haze_layers_draw(&layers, &sDraws[i], far);
     gxm_haze_layers_sum(&layers);
     for (unsigned i = s->solidsFrom; i < s->first && gxm_haze_frame_ns(f) <= line; i++)
-        if (haze_solid_kind(&sDraws[i]) == GXM_HAZE_SOLID) f->redrawn += haze_tiles_solid(&tiles, &layers, &sDraws[i], far, farW) * weight;
+        if (haze_solid_kind(&sDraws[i]) >= GXM_HAZE_SOLID) f->redrawn += haze_tiles_solid(&tiles, &layers, &sDraws[i], far, farW) * weight;
 }
 
 /* An Im draw's, or a mesh of light rays', on-screen pixels: a cut one's inside its cells, the triangles that change a colour alone when they are known. */
@@ -6749,7 +6750,7 @@ static int segment_depth_pays(unsigned segment, float nearer, float least)
     const HazeSegment *s = &sSegments[segment - 1u];
     uint32_t solids = 0, indices = 0;
     for (unsigned i = s->solidsFrom; i < s->first; i++) {
-        if (haze_solid_kind(&sDraws[i]) != GXM_HAZE_SOLID) continue;
+        if (haze_solid_kind(&sDraws[i]) < GXM_HAZE_SOLID) continue;
         solids++;
         indices += sDraws[i].indexCount;
     }
@@ -7142,7 +7143,7 @@ static void haze_scene(SceSize *used)
 }
 
 /* The solids before a segment (haze_solid_in) into its slot's depth, no colour, in the order recorded: the smallest mesh program that places
- * their vertices, the fragment program disabled. The vertex programs all pair with the generic one's fragment programs. */
+ * their vertices, the fragment program disabled; a tested one by its own programs. The vertex programs all pair with the generic one's fragment programs. */
 static void haze_solids(const HazeSegment *s, SceSize *used)
 {
     const unsigned segment = (unsigned)(s - sSegments) + 1u;
@@ -7153,8 +7154,9 @@ static void haze_solids(const HazeSegment *s, SceSize *used)
     for (unsigned i = s->solidsFrom; i < s->first; i++) {
         const Draw *d = &sDraws[i];
         if (!haze_solid_in(i, segment)) continue;
-        const int mesh = d->kind == MESH && !d->rays;
+        const int mesh = d->kind == MESH && !d->rays, tested = haze_solid_kind(d) == GXM_HAZE_TESTED;
         set_depth(d->depthTest, 1);
+        gxm_want_raster(&sState, GXM_RASTER_PROGRAM, tested ? SCE_GXM_FRAGMENT_PROGRAM_ENABLED : SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
         gxm_want_raster(&sState, GXM_RASTER_CULL, (SceGxmCullMode)d->cull);
         sState.want.stream[0] = mesh ? d->vertices : ring(used, d->vertices, d->vertexBytes);
         sState.want.vp = sImVp;
@@ -7172,6 +7174,13 @@ static void haze_solids(const HazeSegment *s, SceSize *used)
             sState.want.palette = palette;
         }
         sState.want.fp = blended_with(0, mesh ? &sMeshProg : &sImProg, 0, SCE_GXM_COLOR_MASK_ALL);
+        if (tested) {
+            sState.want.vp = d->vp;
+            if (mesh) sState.vertexParameter = d->uniforms;
+            gxm_want_texture(&sState, sTexUnit, &d->texture);
+            sState.want.fp = blended_with(d->variant[0], program_before(d), 0, SCE_GXM_COLOR_MASK_NONE);
+            fragment_uniforms(d, 0);
+        }
         gxm_draw(d->primitive, mesh && !d->heapIndices ? d->indices : ring(used, d->indices, d->indexCount * 2), d->indexCount);
     }
     gxm_want_raster(&sState, GXM_RASTER_PROGRAM, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);

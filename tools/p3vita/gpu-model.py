@@ -2861,7 +2861,8 @@ class Segment:
                 continue
             if d.kind == CLEAR:
                 solids = []
-            elif mode == 0:
+            else:
+                d.haze_tested = mode != 0
                 solids.append(d)
         return solids
 
@@ -3390,6 +3391,10 @@ def build_passes(cap, as_of, bench=None, fuse="main", haze="main", haze_fused=Tr
         for solid in segment.solids or []:
             d = with_triangles(solid, [shrunk(t, haze) for t in solid.triangles], solid.label + " depth (haze)")
             d.mesh_switches, d.dual = (solid.mesh_switches or 0) & (MV_SKINNED | 3 << MV_WEIGHTS_SHIFT), 0
+            if solid.haze_tested:
+                d.mesh_switches, d.mask_all, d.mask_none = solid.mesh_switches, False, True
+                hz.append(Pass(d, "fp", 0, d.depthTest, 1, features=(d.textured, True, d.fog, d.fix != 1.0)))
+                continue
             hz.append(Pass(d, "none", 0, d.depthTest, 1))
         before = previous = None
         for n in segment.members:

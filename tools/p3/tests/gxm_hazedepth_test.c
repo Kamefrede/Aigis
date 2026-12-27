@@ -14,7 +14,7 @@ static unsigned solids(const GxmHazeDraw *d, unsigned count)
     for (unsigned i = 0; i < count; i++) {
         const int is = gxm_haze_solid(&d[i]);
         if (is == GXM_HAZE_EMPTIED) found = 0;
-        if (is == GXM_HAZE_SOLID) found |= 1u << i;
+        if (is >= GXM_HAZE_SOLID) found |= 1u << i;
     }
     return found;
 }
@@ -96,7 +96,9 @@ int main(void)
 {
     const GxmHazeDraw clear = {1, 1, 1, 0}, colourClear = {1, 1, 0, 0}, rock = {1, 0, 1, 0}, water = {1, 0, 0, 0}, leaves = {1, 0, 1, 1}, shadow = {0, 0, 1, 0};
     const GxmHazeDraw frame[] = {clear, rock, water, leaves, shadow, colourClear, rock};
-    assert(solids(frame, 7) == (1u << 1 | 1u << 6));
+    /* The leaves hide a layer where their test passes: a summon's glow behind the Persona's tested robe. */
+    assert(solids(frame, 7) == (1u << 1 | 1u << 3 | 1u << 6));
+    assert(gxm_haze_solid(&leaves) == GXM_HAZE_TESTED && gxm_haze_solid(&rock) == GXM_HAZE_SOLID);
     /* What a later clear of the depth wiped hides nothing; another target's clear wipes nothing. */
     const GxmHazeDraw again[] = {rock, clear, rock}, other[] = {rock, {0, 1, 1, 0}, water};
     assert(solids(again, 3) == 1u << 2);
