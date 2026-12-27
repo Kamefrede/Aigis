@@ -142,6 +142,20 @@ def test_bathing_rooms():
     check("area f014_005 silent" in texts[1] and "F014_005.busy" not in texts[1], True, "no scene and no picture of one")
 
 
+def test_colours():
+    """A picture keeps its colours: a palette of its own for each side turned a small orange envelope yellow on one of them."""
+    unit = ss.make_unit(area("F006_001"))
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        shot, kept = folder / "shot_F006_001.stand-0.png", folder / "out/F006_001/original/stand-0.png"
+        subprocess.run(["magick", "-size", ss.SIZE, "gradient:navy-red", "-fill", "rgb(190,128,61)", "-draw", "rectangle 300,170 304,172", "PNG24:%s" % shot], check=True)
+        taken = subprocess.run(["magick", shot, "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout
+        side = ss.Side("original", [unit], types.SimpleNamespace(out=folder / "out", batch=9, retry_failed=False))
+        game = FakeGame(folder, ["[input_script] log: flip=1 unit F006_001 begins\n[input_script] log: flip=9 unit F006_001 done\n"])
+        ss.Run(side, game, side.take(), threading.Event()).play()
+        check(subprocess.run(["magick", kept, "-depth", "8", "rgb:-"], capture_output=True, check=True).stdout == taken, True, "colours of a picture")
+
+
 def test_spoiled_run():
     """An event that leaves the picture changed ends the run: what the log says after the check does not count."""
     def said(text):
@@ -159,7 +173,7 @@ def test_spoiled_run():
         check([u.id for u in side.take()], ["E001_002"], "the unit after a spoiled picture waits for a new run")
 
 
-for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_bathing_rooms, test_spoiled_run):
+for test in (test_choice, test_moments, test_movies, test_routes, test_run, test_bathing_rooms, test_colours, test_spoiled_run):
     test()
 print("sweep_scenes_test: %s" % ("FAILED" if FAILS else "ok"))
 sys.exit(bool(FAILS))

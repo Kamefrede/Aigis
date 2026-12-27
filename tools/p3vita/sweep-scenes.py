@@ -5,7 +5,7 @@
     P3VITA_ISO=GAME.iso python3 tools/p3vita/sweep-scenes.py units.tsv OUT --first --original 3 --port 2 \\
         --vpk GAME.vpk --pcsx2 PCSX2_ROOT --card SAVE --answer-card ANSWER_SAVE
 
-    OUT/UNIT/SIDE/MOMENT-N.png   SIDE is original or port. Both are 640x360 with 256 colours, so a pair can be compared pixel by pixel
+    OUT/UNIT/SIDE/MOMENT-N.png   SIDE is original or port. Both are 640x360 in full colour, so a pair can be compared pixel by pixel
     OUT/UNIT/SIDE/status         one line, tab separated: done or failed, seconds, game frames, pictures, the reason of a failure
     OUT/not-pictured.tsv         the units left out by a rule, each with its reason
 
@@ -403,7 +403,7 @@ class Run:
         folder.mkdir(parents=True)
         for shot in sorted(self.emulator.shots.glob("shot_%s.*.png" % unit.id)):
             picture = folder / shot.name[len("shot_%s." % unit.id):]
-            made = subprocess.run(["magick", shot, "-resize", SIZE + "!", "-dither", "None", "-colors", "256", "PNG8:%s" % picture], capture_output=True)
+            made = subprocess.run(["magick", shot, "-resize", SIZE + "!", "PNG24:%s" % picture], capture_output=True)
             if made.returncode != 0:
                 picture.unlink(missing_ok=True)
             shot.unlink()
