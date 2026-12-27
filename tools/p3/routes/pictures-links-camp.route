@@ -1,0 +1,32 @@
+# Pictures of a reversed and a broken Social Link on the S.Link page of the camp menu, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31. Flag 2304 + L makes link L reversed, flag 2368 + L makes it broken: the route sets them by itself.
+include lib/load_slot1.route
+wait field=f032_002 control timeout=3000
+flag 2305 1                                              # the Magician, reversed
+flag 2375 1                                              # the Priestess, broken
+sleep 30
+include lib/w5_camp_open.route
+include lib/w5_camp_root_to.route N=5
+wait task=H_CampComuDraw timeout=900
+sleep 200
+shot links-list
+sleep 3
+press down
+sleep 40
+shot links-reversed
+sleep 3
+press cross
+sleep 120
+shot links-reversed-detail
+sleep 3
+press circle
+sleep 100
+press down
+sleep 40
+shot links-broken
+sleep 3
+press cross
+sleep 120
+shot links-broken-detail
+sleep 9
+exit 0
