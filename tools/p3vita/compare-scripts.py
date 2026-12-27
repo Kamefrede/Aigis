@@ -6,6 +6,7 @@
 
     OUT/port.jsonl, OUT/original.jsonl   one line a procedure: how each of its answers ended, the state it left, the commands it ran
     OUT/kept-SIDE-BOOK.txt               the state that each procedure starts from
+    OUT/faults/ID/orpheus.log            the port's log of each round that crashed, from its beginning, with the route of its session
     OUT/compared.tsv                     one line a procedure: the result, and each field that differs
     OUT/ignored.tsv                      the differences that count for nothing, each with its reason
 
@@ -156,7 +157,7 @@ class Session:
         self.sweep, self.side, self.batch, self.stop, self.options = sweep, side, batch, stop, side.options
         self.index = index
         self.folder = self.options.out / (".%s-%d" % (side.name, index))
-        self.read, self.kept = 0, []
+        self.read, self.kept, self.lines = 0, [], []
         self.waiting = dict(enumerate(batch))
         self.rounds, self.round, self.settled = [], None, 0
         self.heard = self.unit_began = time.monotonic()
@@ -192,7 +193,15 @@ class Session:
         self.read += len(whole)
         return whole.decode(errors="replace").splitlines()
 
+    def keep_fault(self, unit):
+        """The next session overwrites its log."""
+        folder = self.options.out / "faults" / re.sub(r"[^\w.~#-]", "_", unit.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "orpheus.log").write_text("\n".join(self.lines) + "\n")
+        shutil.copyfile(self.folder / "batch.route", folder / "batch.route")
+
     def feed(self, line):
+        self.lines.append(line)
         if found := STATE.search(line):
             tag, part, offset, data = found.groups()
             if tag == "kept":
@@ -214,6 +223,7 @@ class Session:
                 if pick == 0:
                     self.settle_before(number)
                     self.rounds, self.unit_began = [], self.heard
+                self.lines = [line]
                 self.round = {"pick": pick, "end": "crash", "flips": flip, "state": [], "ran": []}
             else:
                 self.end_round(what, flip)
@@ -252,6 +262,8 @@ class Session:
             (self.options.out / ("kept-%s-%s.txt" % (self.side.name, self.batch[0].book))).write_text("\n".join(self.kept) + "\n")
         if not self.stop.is_set() and (self.round or self.rounds):
             if self.round:
+                if self.side.name == "port":
+                    self.keep_fault(self.waiting[min(self.waiting)])
                 self.end_round("crash")
                 self.rounds[-1]["note"] = "no answer for %d s" % SILENT_SECONDS[self.side.name] if silent else "exit code %s" % self.process.returncode
             self.close(min(self.waiting))      # after a hang or a crash, its other answers are not played: the end is what counts
