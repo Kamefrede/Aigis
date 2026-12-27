@@ -218,6 +218,19 @@ tools/p3vita/scenario.sh dorm --record   # keep this run's screenshots as the re
 
 `tools/p3vita/run-vita-hw.sh OUT ROUTE [LINE...]` runs a route on a real Vita. Its head says what it needs.
 
+## The whole story in one command
+
+`tools/p3vita/playthrough.py` plays from New Game to the ending on one continuing save, chapter by chapter, and stops at the first trap, crash, hang or
+broken story step. The same command goes on from the last good save. Its head lists what it writes and what stops it.
+
+```sh
+tools/p3vita/playthrough.py --list
+tools/p3vita/playthrough.py --game ~/.cache/p3vita/build-linux/p3pc --out /path/to/run    # a .vpk plays in Vita3K
+```
+
+`tools/p3vita/calendar-list.py` lists what the story forces on each day, and the chapter that plays it. The list is game data: never commit it.
+With `P4PC_TURBO=2` a `shot` is black before the `measure` step. Name the flips in `P4PC_CAPTURE_FRAMES` instead: the game then draws the 30 flips before each.
+
 ## Diagnostics on the Vita
 
 Put lines in `ux0:data/Orpheus/Persona3FES/env.txt`. Players never have this file. `P3VITA_DIAG=` takes a list with commas:
