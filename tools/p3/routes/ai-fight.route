@@ -28,6 +28,7 @@ label mitsuru
 partymember 0 4
 label keep
 rngkeep $SEED
+actlog 1
 zero 0
 label enter
 goto nofight if ctr0>=5

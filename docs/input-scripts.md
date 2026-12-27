@@ -66,7 +66,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp`. See below for one unit |
 | `foebad MASK`, `partybad MASK` | Gives all enemies, or the living party, these ailments in a fight. The mask is hexadecimal: 1 charm, 2 distress, 4 panic, 8 fear, 10 rage, 20 freeze, 40 shock, 80 poison. 0 cures them |
-| `poke ADDR VALUE` | Writes 16 bits of the game's memory at an even hexadecimal address, for a state that no other step gives |
+| `poke ADDR[>OFF] VALUE` | Writes 16 bits of the game's memory at an even hexadecimal address, for a state that no other step gives. `>OFF` follows the pointer at ADDR |
 | `partymember SLOT ID` | The companion in SLOT (0 to 2) becomes the party member ID from the next fight on. 0 empties the place |
 | `partyskill SKILL [ID]` | The last skill of the Persona of all party members, or of member ID, becomes SKILL in a fight. `0x1de` repels fire, `0x1df` absorbs it (`skillIds.h`) |
 | `tactic N` | Gives every living companion in a fight this tactic: 1 Act Freely, 2 Knock Down, 3 Attack Fallen, 4 Full Assault, 5 Heal/Support, 6 Conserve SP, 7 Assign Target (the first enemy), 8 Same Target, 9 Stand By, 10 Orgia Mode |

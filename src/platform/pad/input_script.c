@@ -25,7 +25,7 @@
  *   rnglog 0|1                                DEV ONLY: the RpRandom / effMiscRand draw log on / off (`RngDraw n value flip=f`, `EffRng n value flip=f`; P4PC_LOG_RNG=1 from the start)
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
- *   poke ADDR VALUE                            DEV ONLY: writes 16 bits of the game's memory (ADDR hexadecimal, even)
+ *   poke ADDR[>OFF] VALUE                     DEV ONLY: writes 16 bits of the game's memory (hexadecimal, even; >OFF follows the pointer at ADDR)
  *   partymember SLOT ID                       DEV ONLY: the hero's companion in SLOT (0 to 2) becomes the party member ID in the next fight, 0 none
  *   partyskill SKILL [ID]                     DEV ONLY: in a fight, the last skill of the Persona of every party member, or of member ID, becomes SKILL (0x1d2 repels slash)
  *   foebad MASK | partybad MASK [allies|ID]   DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
@@ -1474,6 +1474,7 @@ static void parseScript(const char *text)
                 die("line %d: poke wants an address and a value", line);
             }
             st->n1 = (int)strtoul(tok[1], NULL, 16);
+            st->n3 = strchr(tok[1], '>') != NULL ? (int)strtoul(strchr(tok[1], '>') + 1, NULL, 16) : -1;
             st->n2 = atoi(tok[2]);
         } else if (strcmp(tok[0], "partymember") == 0) {
             st->kind = S_PARTYMEMBER;
@@ -3812,9 +3813,9 @@ static void run(const State *s)
             sPc++;
             continue;
         case S_POKE: {
-            const uint32_t word = rd32((uint32_t)st->n1 & ~3u), shift = ((uint32_t)st->n1 & 2u) * 8u;
+            const uint32_t at = st->n3 < 0 ? (uint32_t)st->n1 : rd32((uint32_t)st->n1) + (uint32_t)st->n3, shift = (at & 2u) * 8u;
 
-            wr32((uint32_t)st->n1 & ~3u, (word & ~(0xffffu << shift)) | (((uint32_t)st->n2 & 0xffffu) << shift));
+            wr32(at & ~3u, (rd32(at & ~3u) & ~(0xffffu << shift)) | (((uint32_t)st->n2 & 0xffffu) << shift));
             stepOk(st, s, 0);
             sPc++;
             continue;
