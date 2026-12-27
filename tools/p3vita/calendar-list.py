@@ -92,6 +92,16 @@ def read_rows(iso):
     return found
 
 
+def read_answer_steps(iso):
+    """The steps of The Answer in the order they play: the names of their procedures, which the game logs as each starts."""
+    sweep = load("sweep-list")
+    image = sweep.disc.Disc(iso)
+    image.check()
+    data = sweep.disc.cvm(image, "DATA")
+    procedures = sweep.procedure_names(sweep.pack_entries(data.read("EVENT/COMUPACK.PAK"))["SITEIBIEVENT.BF"], 0)
+    return [procedures[number] for number, _, mode in sweep.rows(data.read("EVENT/AEGIS_SEQ.BIN"), "<HBB36x") if mode == 0xff]
+
+
 def holidays():
     source = (HERE.parents[1] / "decomp/src/datCalendar.c").read_text()
     months = {name: n for n, name in enumerate(("JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER").split(), 1)}

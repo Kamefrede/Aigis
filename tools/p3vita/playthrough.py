@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Plays Persona 3 FES from New Game to the ending on one continuing save, without a person, and stops at the first thing that breaks.
+"""Plays a story of Persona 3 FES from New Game to its ending on one continuing save, without a person, and stops at the first thing that breaks.
 
     P3VITA_ISO=GAME.iso tools/p3vita/playthrough.py --game P3PC --out DIR              the Linux build
     P3VITA_ISO=GAME.iso tools/p3vita/playthrough.py --game P3PC.vpk --out DIR          the VPK in Vita3K (run-vita3k.sh)
-    tools/p3vita/playthrough.py --list
+    P3VITA_ISO=GAME.iso tools/p3vita/playthrough.py --story answer --game P3PC --out DIR
+    P3VITA_ISO=GAME.iso tools/p3vita/playthrough.py --story newgameplus --save CLEAR --game P3PC --out DIR
+    tools/p3vita/playthrough.py --story answer --list
+
+--story is `journey` (the default), `answer` (The Answer) or `newgameplus`: the Journey again from its clear save, the last folder in saves/ of a finished
+Journey. Each playthrough has an --out of its own.
 
 A chapter (playthrough_chapters.py) is one route of tools/p3/routes from a save to the next save. Run the same command again to go on from the last good
 save. To play a part alone, name its chapters and bring a save: `--from operation-7-7 --to operation-7-7 --save CARD`, with CARD a folder that holds
 mc0/, and an --out of its own.
 
 DIR gets
-    state.json          the chapters done, the calendar rows that have played, and where the story stands
+    state.json          the story, the chapters done, the calendar rows that have played, and where the story stands
     saves/NN-CHAPTER/   the memory card after each chapter
     runs/NN-CHAPTER/    the last run of each chapter: orpheus.log, route.flat, rc
     pictures/           a few pictures of each day, DATE-TIME-FLIP.png
@@ -20,7 +25,7 @@ DIR gets
 It stops, prints why and exits 1 at: a TRAP line, a crash (the game ends without the route's `exit`), a hang (no new flips for --hang seconds), a story that
 stands still (--stuck flips on one date, time and room), --black black pictures in a row, a failed step of the route, a chapter that made no save or
 ended before its date, and the calendar's branch to the bad ending. A forced calendar row that never played is reported as MISSED, and the run goes on: the
-exit code is then 1 at the end.
+exit code is then 1 at the end. In The Answer, whose date goes to and fro, a chapter must play exactly its steps of EVENT/AEGIS_SEQ.BIN, in their order.
 
 Environment: P3VITA_ISO (required), and that of run-linux.sh or run-vita3k.sh.
 """
@@ -40,7 +45,7 @@ import time
 import zlib
 from pathlib import Path
 
-from playthrough_chapters import CHAPTERS
+from playthrough_chapters import STORIES
 
 HERE = Path(__file__).resolve().parent
 ROUTES = HERE.parent / "p3" / "routes"
@@ -102,6 +107,7 @@ class Watch:
     """Reads the game's log as it grows. feed() raises Failure at a line that ends the run."""
     STATE = re.compile(r"\[state flip=(\d+) field=(\S+) .* date=(\d+/\d+)\(day (-?\d+)\) time=(\d+)")
     PERF = re.compile(r"p4diag: perf .* n=(\d+) ")
+    STEP = re.compile(r"procedure start <(phase_\w+)>")
     EVENT = re.compile(r"## EXEC EVENT = (\d+) ##")
     PICTURE = re.compile(r"p4gl: captured frame (\d+) .* to (\S+)")
     HELP = re.compile(r"\[input_script\] debug (\w+ -?\d+): .* at flip=(\d+)")
@@ -113,7 +119,7 @@ class Watch:
         self.place = None               # (date, time, room)
         self.first = None               # the first (day, time) with control
         self.day = self.time = 0
-        self.events, self.helps, self.notes = [], [], []
+        self.events, self.steps, self.helps, self.notes = [], [], [], []
         self.exit = None
         self.lost = False
         self.last_flip = now()
@@ -138,6 +144,9 @@ class Watch:
             self.last_flip = self.now()
             if self.flips - self.moved_at > self.stuck:
                 raise Failure("stuck", "%d flips at %s" % (self.flips - self.moved_at, self.where()))
+        elif m := self.STEP.search(line):
+            self.steps.append(m[1])         # a step of The Answer. One that changes neither date nor room is progress too
+            self.moved_at = self.flips
         elif m := self.EVENT.search(line):
             self.events.append(int(m[1]))
             if int(m[1]) in self.bad_rows:
@@ -155,7 +164,8 @@ class Watch:
                 self.notes.append(text)
 
     def where(self):
-        return "%s t%d in %s" % self.place if self.place else "the boot"
+        place = "%s t%d in %s" % self.place if self.place else "the boot"
+        return "%s, %s" % (self.steps[-1], place) if self.steps else place
 
     def look(self, flip, name):
         light = self.picture(flip, name, self.place)
@@ -203,13 +213,14 @@ def save_digest(card):
 
 
 class Playthrough:
-    def __init__(self, options, rows, chapters=CHAPTERS):
-        self.options, self.rows, self.chapters = options, rows, chapters
+    """Of the two, `rows` is the calendar of the Journey and `steps` the sequence of The Answer: the other one is empty."""
+    def __init__(self, options, rows, steps=(), chapters=None):
+        self.options, self.rows, self.steps, self.chapters = options, rows, list(steps), chapters or STORIES[options.story]
         self.out = options.out.resolve()
         self.state_file = self.out / "state.json"
-        self.state = {"chapter": None, "part": 0, "save": None, "events": [], "missed": [], "base": None, "at": None, "count": 0}
+        self.state = {"story": options.story, "chapter": None, "part": 0, "save": None, "events": [], "missed": [], "base": None, "at": None, "count": 0}
         if self.state_file.is_file():
-            self.state = json.loads(self.state_file.read_text())
+            self.state.update({"story": "journey"}, **json.loads(self.state_file.read_text()))
         self.runner = options.runner or HERE / ("run-vita3k.sh" if options.game.suffix == ".vpk" else "run-linux.sh")
         self.seen = collections.Counter()
         self.bad_rows = {row.number for row in rows if row.ending == calendar.BAD_ENDING and (row.month, row.day) == CHOICE_DAY}
@@ -298,18 +309,30 @@ class Playthrough:
             raise Failure("crash", "the game ended with %d, the route's exit was %s, at %s" % (code, watch.exit, watch.where()))
         raise Failure("route", "exit %d of the route at %s, %s" % (watch.exit, watch.where(), " / ".join(watch.notes[-2:]) or "see the end of its log"))
 
-    def check_save(self, chapter, watch, folder):
-        if chapter.needs:
-            if chapter.needs not in (folder / "orpheus.log").read_text(errors="replace"):
-                raise Failure("story", "the log has no line %r" % chapter.needs)
-            return
-        card, parent = folder / "save", self.state["save"]
-        if not any((card / "mc0").glob("*/*")) or parent and save_digest(card) == save_digest(Path(parent)):
-            raise Failure("save", "the route ended without a new save, at %s" % watch.where())
+    def check_steps(self, chapter, watch):
+        """A chapter of The Answer plays the steps after the previous chapter's, up to its own."""
+        at = self.chapters.index(chapter)
+        start = self.steps.index(self.chapters[at - 1].until) + 1 if at else 0
+        wanted = self.steps[start:self.steps.index(chapter.until) + 1]
+        if watch.steps != wanted:
+            raise Failure("story", "the steps %s played, not %s, at %s" % (" ".join(watch.steps) or "(none)", " ".join(wanted), watch.where()))
+
+    def check_dates(self, chapter, watch):
         if not chapter.days and watch.day < day_number(chapter.until):
             raise Failure("story", "the save is of %s, before %s" % (watch.where(), chapter.until))
         if chapter.days and self.state["at"] and watch.day <= self.state["at"][0]:
             raise Failure("story", "the day loop saved at %s and passed no day" % watch.where())
+
+    def check_end(self, chapter, watch, folder):
+        if chapter.needs and chapter.needs not in (folder / "orpheus.log").read_text(errors="replace"):
+            raise Failure("story", "the log has no line %r" % chapter.needs)
+        card, parent = folder / "save", self.state["save"]
+        if chapter.saves and (not any((card / "mc0").glob("*/*")) or parent and save_digest(card) == save_digest(Path(parent))):
+            raise Failure("save", "the route ended without a new save, at %s" % watch.where())
+        if self.steps:
+            self.check_steps(chapter, watch)
+        elif not chapter.needs:             # the clear save sets the date back
+            self.check_dates(chapter, watch)
 
     def missed(self, watch):
         """The forced rows between the start of the playthrough and this save that never played, each once."""
@@ -328,7 +351,7 @@ class Playthrough:
             result = "interrupted"
             try:
                 self.play(chapter, params, folder, watch)
-                self.check_save(chapter, watch, folder)
+                self.check_end(chapter, watch, folder)
                 result = "ok"
                 break
             except Failure as failure:
@@ -345,7 +368,7 @@ class Playthrough:
 
     def finish(self, chapter, part, name, folder, watch):
         state = self.state
-        if not chapter.needs:
+        if chapter.saves:
             card = self.out / "saves" / name
             if card.exists():
                 shutil.rmtree(card)
@@ -373,7 +396,7 @@ class Playthrough:
             first = names.index(self.options.first) if self.options.first else 0
             if self.options.save:
                 self.state["save"] = str(self.options.save.resolve())
-            else:
+            if not first:
                 self.state["base"] = [-1, 0]        # New Game: every row counts
         last = names.index(self.options.to) if self.options.to else len(names) - 1
         for folder in ("saves", "runs", "pictures"):
@@ -387,14 +410,14 @@ class Playthrough:
 
 
 def parse(arguments=None):
-    names = [c.name for c in CHAPTERS]
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--list", action="store_true", help="the chapters, and what is not proven about each")
+    parser.add_argument("--story", choices=STORIES, default="journey", help="what to play (%(default)s)")
+    parser.add_argument("--list", action="store_true", help="the chapters of the story, and what is not proven about each")
     parser.add_argument("--game", type=Path, help="the p3pc program, or a .vpk")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--from", dest="first", choices=names, metavar="CHAPTER", help="start here, with --save, instead of at New Game")
-    parser.add_argument("--save", type=Path, metavar="CARD")
-    parser.add_argument("--to", choices=names, metavar="CHAPTER", help="the last chapter to play")
+    parser.add_argument("--from", dest="first", metavar="CHAPTER", help="start here, with --save, instead of at New Game")
+    parser.add_argument("--save", type=Path, metavar="CARD", help="the memory card to start from")
+    parser.add_argument("--to", metavar="CHAPTER", help="the last chapter to play")
     parser.add_argument("--display", help="the X display of the run")
     parser.add_argument("--limit", type=int, default=7200, help="seconds for one run (%(default)s)")
     parser.add_argument("--hang", type=int, default=120, help="seconds without a new flip (%(default)s)")
@@ -406,21 +429,35 @@ def parse(arguments=None):
         return options
     if not options.game or not options.out:
         parser.error("--game and --out are required")
-    if bool(options.first) != bool(options.save):
+    names = [c.name for c in STORIES[options.story]]
+    for name in (options.first, options.to):
+        if name and name not in names:
+            parser.error("no chapter %s in the story %s: see --list" % (name, options.story))
+    state_file = options.out / "state.json"
+    if state_file.is_file():
+        played = json.loads(state_file.read_text()).get("story", "journey")
+        if played != options.story:
+            parser.error("%s holds a playthrough of the story %s" % (options.out, played))
+        if options.first:
+            parser.error("%s holds a playthrough: give --from an --out of its own" % options.out)
+    elif options.story == "newgameplus":
+        if not options.save:
+            parser.error("--story newgameplus starts from a clear save: give --save")
+    elif bool(options.first) != bool(options.save):
         parser.error("--from and --save go together")
-    if options.first and (options.out / "state.json").is_file():
-        parser.error("%s holds a playthrough: give --from an --out of its own" % options.out)
     return options
 
 
 def main():
     options = parse()
     if options.list:
-        for c in CHAPTERS:
-            print("%-18s to %-6s %-28s %s" % (c.name, c.until, c.route, c.note))
+        for c in STORIES[options.story]:
+            print("%-18s to %-18s %-28s %s" % (c.name, c.until, c.route, c.note))
         return 0
     try:
-        return Playthrough(options, calendar.read_rows(os.environ["P3VITA_ISO"])).run()
+        iso = os.environ["P3VITA_ISO"]
+        answer = options.story == "answer"
+        return Playthrough(options, [] if answer else calendar.read_rows(iso), calendar.read_answer_steps(iso) if answer else ()).run()
     except Failure as failure:
         print("\nSTOPPED: %s\nThe last good save and the failed run are in %s. The same command plays the chapter again." % (failure, options.out), file=sys.stderr)
         return 1

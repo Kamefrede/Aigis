@@ -1,4 +1,4 @@
-"""The chapters of playthrough.py: one route of tools/p3/routes each, from a save to the next save, New Game to the ending."""
+"""The chapters of playthrough.py by story: one route of tools/p3/routes each, from a save to the next save, New Game to the ending."""
 import dataclasses
 
 
@@ -6,10 +6,11 @@ import dataclasses
 class Chapter:
     name: str
     route: str
-    until: str                          # the date of the save it ends with, or a day before it
+    until: str                          # the date of the save it ends with, or a day before it. In The Answer, the last step of the story it plays
     params: tuple = ("",)               # ROUTE_PARAMS, one for each try. The next one plays only after a lost fight
     days: bool = False                  # plays a few evenings a run, again until the save has reached `until`
-    needs: str = ""                     # a line the log must have, for a chapter that ends without a save
+    needs: str = ""                     # a line the log must have, for a chapter that ends a story
+    saves: bool = True                  # False: it ends without a save
     note: str = ""                      # what is not proven about it
 
 
@@ -56,5 +57,30 @@ CHAPTERS = (
     days("1/30"),
     Chapter("briefing-1-31", "briefing-1-31", "1/31", note=UNPROVEN + ": nobody listed the people of that briefing"),
     after_operation("last-battle", "last-battle-to-ending", "3/3", "the save of 3/3 is new, not run yet"),
-    Chapter("ending", "story-ending", "3/5", needs="W4 ending-title"),
+    Chapter("ending", "story-ending", "3/5", needs="W4 ending-title", note="its clear save starts New Game+, not checked yet"),
 )
+
+NEW_GAME_PLUS = (Chapter("new-game-plus", "save-lounge-4-18-plus", "4/18", note=UNPROVEN), *CHAPTERS[1:])
+
+
+def answer(name, until, flag):
+    return Chapter(name, "answer-chapter", until, ("UNTIL=%d" % flag,), note=UNPROVEN + " in chapters")
+
+
+# The date goes to and fro between 3/31 and 4/2, so a chapter ends with a step of EVENT/AEGIS_SEQ.BIN. The flag is the one that step sets as it ends
+ANSWER = (
+    Chapter("opening", "answer-opening", "phase_op", note="played to the lounge, its save has not passed yet"),
+    answer("door-1", "phase_paulo", 734),
+    answer("door-2", "phase_dng02", 722),
+    answer("door-3", "phase_dng03", 723),
+    answer("door-4", "phase_dng04", 724),
+    answer("door-5", "phase_dng05", 725),
+    answer("door-6", "phase_dng06", 726),
+    answer("door-7", "phase_dng07", 728),
+    answer("duel-1", "phase_sanadaamada", 730),
+    answer("duel-2", "phase_junpeikoro", 731),
+    answer("duel-3", "phase_yukarimituru", 732),
+    Chapter("answer-ending", "answer-ending", "phase_end", needs="ANSWER ending-title", saves=False, note=UNPROVEN + " in chapters"),
+)
+
+STORIES = {"journey": CHAPTERS, "answer": ANSWER, "newgameplus": NEW_GAME_PLUS}

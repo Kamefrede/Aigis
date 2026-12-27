@@ -226,7 +226,11 @@ broken story step. The same command goes on from the last good save. Its head li
 ```sh
 tools/p3vita/playthrough.py --list
 tools/p3vita/playthrough.py --game ~/.cache/p3vita/build-linux/p3pc --out /path/to/run    # a .vpk plays in Vita3K
+tools/p3vita/playthrough.py --story answer --game ~/.cache/p3vita/build-linux/p3pc --out /path/to/answer
 ```
+
+`--story answer` plays The Answer in the same way, and `--story newgameplus --save CARD` plays the Journey again from its clear save: the last folder in
+`saves/` of a finished Journey. Give each playthrough an `--out` of its own.
 
 `tools/p3vita/calendar-list.py` lists what the story forces on each day, and the chapter that plays it. The list is game data: never commit it.
 With `P4PC_TURBO=2` a `shot` is black before the `measure` step. Name the flips in `P4PC_CAPTURE_FRAMES` instead: the game then draws the 30 flips before each.
