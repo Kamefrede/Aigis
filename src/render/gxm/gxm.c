@@ -735,10 +735,10 @@ static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it 
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
  * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
  * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on,
- * u[11] and u[12] the camera's right and up rows (camera-space normals), u[13] the UV transform's first two columns, u[14] its third column,
+ * u[11] and u[12] the rows the environment pass looks the world normal up along (envRows), u[13] the UV transform's first two columns, u[14] its third column,
  * the UV set (z: 1 the second) and the environment-map pass (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
- * camera-space normal and draws it in the first pass's vertex colour times u[9], the material's times the coefficient (p4gl_envcolor.h). */
+ * world normal and draws it in the first pass's vertex colour times u[9], the material's times the coefficient (p4gl_envcolor.h). */
 /* The palette lives in vertex uniform buffer 0 (BUFFER[0]), copied per draw into the frame ring, sized for the largest index a vertex can
  * carry (U8): every RenderWare skin fits, where the default uniform block held 94 bones and dropped town's characters (99 to 142). */
 #define MAX_BONES 256
@@ -2632,10 +2632,6 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->u[40] = cam->fogPlane;
     d->u[41] = cam->farPlane;
     d->u[42] = d->fog ? 1.0f : 0.0f;
-    for (int c = 0; c < 3; c++) {
-        d->u[44 + c] = cam->frameLtm[c];
-        d->u[48 + c] = cam->frameLtm[4 + c];
-    }
     d->fogAdded = 0;
     if (d->fog && h->boneCount == 0 && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
         const GxmFogBend *known = fog_bend(d, g, &sMeshBuckets[slot][m->materialIndex]);
@@ -2711,6 +2707,10 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         uint8_t rgba[4];
         memcpy(rgba, &colour, sizeof rgba);
         p4gl_env_vertex_color(rgba, m->state.texture != P4PKT_NONE, mat->envCoefficient, &p->u[36]);
+        for (int c = 0; c < 3; c++) {
+            p->u[44 + c] = mat->envRows[0][c];
+            p->u[48 + c] = mat->envRows[1][c];
+        }
         p->u[59] = 1.0f; /* a black pass draws too: it writes depth where the base's test failed */
         p->fogColour[0] = p->fogColour[1] = p->fogColour[2] = 0.0f; /* the pass fogs to black (FOGCOL 0) */
         p->depthWrite = m->state.zWrite; /* the base's test may have left the base none */

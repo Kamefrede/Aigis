@@ -600,8 +600,8 @@ class Capture:
         data = self.data = self.path.read_bytes()
         tag, size = struct.unpack_from("<II", data, 0)
         magic, version, self.flip, self.canvasW, self.canvasH = struct.unpack_from("<5I", data, 8)
-        if tag != 1 or magic != 0x50334650 or version != 5:
-            raise SystemExit(f"{path}: not a version 5 capture (tag {tag}, magic {magic:#x}, version {version})")
+        if tag != 1 or magic != 0x50334650 or version not in (5, 6):
+            raise SystemExit(f"{path}: not a version 5 or 6 capture (tag {tag}, magic {magic:#x}, version {version})")
         self.draws = []
         self.targets = {0: (WIDTH, HEIGHT)}   # pass -> surface size
         self.map_rows = {}                    # Raster -> its row in gxm.c's maps' surface (sMaps)

@@ -352,7 +352,33 @@ uint32_t p4rw_mesh_raster(const void *texture)
     return nearLevel >= 0.5f * (float)slot->lastLevelNumber ? slot->lastLevel : raster;
 }
 
-void p4rw_packet_material(const void *mat, int effectPasses)
+void p4rw_env_rows(const void *atomic, const void *camera, float rows[2][3])
+{
+    extern void *func_004c2fb0(void *dst, const void *src); /* RwMatrixOrthoNormalize */
+    const void *frame = *(const uint8_t *)atomic == P4_OBJECT_ATOMIC ? ptr_at(atomic, P4_ATOMIC_PARENT) : NULL;
+    const float *view = (const float *)((const uint8_t *)ptr_at(camera, P4_CAMERA_PARENT) + P4_FRAME_LTM);
+    const float *ltm = frame != NULL ? (const float *)((const uint8_t *)frame + P4_FRAME_LTM) : NULL;
+    float cofactor[3][3], unit[16] __attribute__((aligned(16)));
+    float determinant = 0.0f;
+
+    for (int r = 0; r < 2; r++) memcpy(rows[r], view + 4 * r, sizeof rows[r]);
+    if (ltm == NULL || ((uint32_t)i32_at(ltm, P4_MATRIX_FLAGS) & P4_MATRIX_ORTHONORMAL) == P4_MATRIX_ORTHONORMAL) return;
+    for (int i = 0; i < 3; i++) {
+        const float *a = ltm + 4 * ((i + 1) % 3), *b = ltm + 4 * ((i + 2) % 3);
+        for (int k = 0; k < 3; k++) cofactor[i][k] = a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3];
+    }
+    for (int k = 0; k < 3; k++) determinant += ltm[k] * cofactor[0][k];
+    if (determinant == 0.0f) return; /* flat: no world normal leads back to the model's */
+    memcpy(unit, ltm, sizeof unit);
+    func_004c2fb0(unit, unit);
+    for (int r = 0; r < 2; r++) {
+        float model[3]; /* the row in the model's axes, as the orthonormal matrix turns them */
+        for (int i = 0; i < 3; i++) model[i] = unit[4 * i] * view[4 * r] + unit[4 * i + 1] * view[4 * r + 1] + unit[4 * i + 2] * view[4 * r + 2];
+        for (int k = 0; k < 3; k++) rows[r][k] = (cofactor[0][k] * model[0] + cofactor[1][k] * model[1] + cofactor[2][k] * model[2]) / determinant;
+    }
+}
+
+void p4rw_packet_material(const void *mat, int effectPasses, const void *atomic)
 {
     P4PktMaterial m;
     const uint8_t *rec = p4rw_matfx_record(mat);
@@ -374,6 +400,7 @@ void p4rw_packet_material(const void *mat, int effectPasses)
     if (!effectPasses || !p4rw_matfx_dual(mat, &dual, &m.dualSrcBlend, &m.dualDstBlend, m.dualUv)) dual = NULL;
     if (effectPasses && rec != NULL && m.effects == P4_MATFX_ENVMAP) {
         (void)p4rw_matfx_env(mat, &env, &m.envCoefficient);
+        p4rw_env_rows(atomic, p4gl_camera_current(), m.envRows);
         for (int slot = 0; slot < 2; slot++) {
             const uint8_t *entry = rec + (size_t)slot * P4_MATFX_SLOT_SIZE;
             if (i32_at(entry, P4_MATFX_SLOT_TYPE) != P4_MATFX_ENVMAP) continue;

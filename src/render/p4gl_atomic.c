@@ -196,7 +196,7 @@ static const char kAtomicVertexSource[] =
     "    vNrm = uNrm * iNrm;\n"
     "    vUv = (uUvM * vec3(uUseUv2 != 0 ? aUv2 : aUv, 1.0)).xy;\n"
     "    if (uModelUv.x > 1.0) vUv = aUv * uModelUv.x + uModelUv.yz;\n"
-    "    /* The RpMatFX environment-map pass looks its texture up by the camera-space normal. */\n"
+    "    /* The RpMatFX environment-map pass looks its texture up by the world normal along p4rw_env_rows, which uNrm holds for it. */\n"
     "    if (uEnvMap != 0) vUv = vec2(" P4GL_ENV_UV_TEXT(P4GL_ENV_UV(vNrm.x, vNrm.y)) ");\n"
     "    vCol = aCol;\n"
     "    if (uLitMode != 0) {\n"
@@ -2014,12 +2014,14 @@ static void draw_dual_pass(const void *mat, uint32_t first, uint32_t count, int3
 }
 
 
-static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32_t alphaFunc)
+static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32_t alphaFunc, const void *atomic, const void *camera, const float *ltm)
 {
     const void *envTexture = NULL;
     uint32_t envRaster;
     float coefficient = 0.0f;
     float savedFog[3];
+    float envRows[2][3];
+    float savedNormal[3][4];
     float savedBlended;
 
     const int adds = p4rw_matfx_env(mat, &envTexture, &coefficient);
@@ -2041,6 +2043,14 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     savedBlended = sD[22][3];
     sD[22][3] = 1.0f; /* the pass adds to the frame */
     sD[23][0] = 1.0f;
+    p4rw_env_rows(atomic, camera, envRows);
+    memcpy(savedNormal, sD[4], sizeof savedNormal);
+    for (int axis = 0; axis < 3; axis++) {
+        for (int r = 0; r < 2; r++) {
+            const float *row = envRows[r];
+            sD[4 + axis][r] = ltm != NULL ? ltm[4 * axis] * row[0] + ltm[4 * axis + 1] * row[1] + ltm[4 * axis + 2] * row[2] : row[axis];
+        }
+    }
     p4gl_env_vertex_color((const uint8_t *)mat + P4_MATERIAL_COLOR, ptr_at(mat, P4_MATERIAL_TEXTURE) != NULL, coefficient,
                           sD[24]); /* times the lit vertex colour: the first pass's colour x coefficient */
     d_flush();
@@ -2050,6 +2060,7 @@ static void draw_env_pass(const void *mat, uint32_t first, uint32_t count, int32
     p4gl_glDepthMask(p4gl_render_state_or(P4GL_RS_ZWRITEENABLE, 1u) != 0u ? GL_TRUE : GL_FALSE);
     p4gl_glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void *)(uintptr_t)(sIndexBase + first * sizeof(uint32_t)));
     sD[23][0] = 0.0f;
+    memcpy(sD[4], savedNormal, sizeof savedNormal);
     sD[22][3] = savedBlended;
     sD[14][3] = (float)p4gl_sky_date();
     sD[15][3] = (float)alphaFunc;
@@ -2544,7 +2555,7 @@ int p4gl_atomic_draw(void *atomic)
                     state.texture = 0u;
                 }
                 if (mat != NULL) memcpy(&state.materialColour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
-                p4rw_packet_material(mat, effectPasses);
+                p4rw_packet_material(mat, effectPasses, atomic);
                 p4pkt_draw_mesh(&state, &source, (uint32_t)(uintptr_t)mat, b, count,
                                 frame != NULL ? (const uint8_t *)frame + P4_FRAME_LTM : NULL,
                                 hier ? ptr_at(hier, P4_HANIM_MATRICES) : NULL, hier ? (uint32_t)i32_at(hier, P4_HANIM_NUMNODES) : 0u);
@@ -2617,7 +2628,8 @@ int p4gl_atomic_draw(void *atomic)
         sD[15][3] = alphaFunc;
         if (mat != NULL && effectPasses) {
             draw_dual_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
-            draw_env_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func());
+            draw_env_pass(mat, e->ranges[2u * b], count, fbOnly ? fbFunc : p4gl_sky_alpha_func(), atomic, camera,
+                          frame != NULL ? (const float *)((const uint8_t *)frame + P4_FRAME_LTM) : NULL);
         }
     }
     p4gl_frame_mask_restore();

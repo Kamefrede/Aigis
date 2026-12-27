@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define P4PKT_MAGIC 0x50334650u /* "PF3P" */
-#define P4PKT_VERSION 5u
+#define P4PKT_VERSION 6u
 #define P4PKT_NONE 0xffffffffu
 
 /* Records sit on 4-byte boundaries. A plain uint64_t field lets the compiler assume 8 and emit an aligned NEON store, which faults on the
@@ -102,7 +102,7 @@ typedef struct {
 
 /* The RpMaterial and RpMatFX data of one mesh draw. UV transforms are the three columns of a mat3 applied to (u, v, 1), the identity
  * when the material has none. The dual pass draws the same triangles again with dualTexture, the second UV set and its transform,
- * blended with RW blend functions; the environment pass adds envTexture looked up by the camera-space normal. A texture of P4PKT_NONE
+ * blended with RW blend functions; the environment pass adds envTexture looked up by the world normal along envRows. A texture of P4PKT_NONE
  * means the pass is off. */
 typedef struct {
     uint32_t material;    /* guest address of the RpMaterial, an identity only */
@@ -117,6 +117,7 @@ typedef struct {
     uint32_t envTexture;  /* raster asset index */
     float envCoefficient;
     uint32_t envAlpha, envFix; /* the GS ALPHA and FIX the effect asks for: additive ones, 0x68 with FIX 0x80 and 0x58 (times the frame's alpha) */
+    float envRows[2][3];  /* version 6: what the environment pass looks the world normal up along (p4rw_env_rows) */
 } P4PktMaterial;
 
 typedef struct {

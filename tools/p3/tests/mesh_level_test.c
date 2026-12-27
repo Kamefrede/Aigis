@@ -22,6 +22,7 @@ const void *p4gl_camera_current(void) { return camera; }
 /* What the rest of the file links against; nothing here runs it. */
 void p4pkt_material(const void *material) { (void)material; }
 void *func_004912b0(void *atomic) { return atomic; }
+void *func_004c2fb0(void *dst, const void *src) { (void)src; return dst; }
 void *kwlnGetAmbientLight(void) { return NULL; }
 void *kwlnGetDirectionalLight(void) { return NULL; }
 void *kwlnGetSecondaryLight(void) { return NULL; }

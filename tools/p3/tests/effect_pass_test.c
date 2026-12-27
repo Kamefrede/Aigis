@@ -18,13 +18,14 @@ _Static_assert(sizeof(void *) == 4, "build with -m32: guest addresses are host p
 
 #define MATERIAL_EFFECT_OFFSET 28u /* where the effect plugin keeps its record in a material; the plugin's own word says so */
 
-static uint32_t raster[16], texture[32], material[16], effect[40], atomic[48], pipeline[16];
+static uint32_t raster[16], texture[32], material[16], effect[40], atomic[48], pipeline[16], camera[2], frame[40];
 static P4PktMaterial recorded;
 
 void p4pkt_material(const P4PktMaterial *m) { recorded = *m; }
 P4RwSlot *p4rw_slot_find(const P4RwRaster *key) { (void)key; return NULL; }
+void *func_004c2fb0(void *dst, const void *src) { (void)src; return dst; }
 /* What the rest of the file links against; nothing here runs it. */
-const void *p4gl_camera_current(void) { return NULL; }
+const void *p4gl_camera_current(void) { return camera; }
 void *func_004912b0(void *a) { return a; }
 void *kwlnGetAmbientLight(void) { return NULL; }
 void *kwlnGetDirectionalLight(void) { return NULL; }
@@ -55,7 +56,7 @@ static void check(const char *what, uint8_t object, uint32_t pipelineId, uint32_
     atomic[P4_ATOMIC_PIPELINE / 4] = pipelineId != 0u ? P4_H2G(pipeline) : 0u;
     pipeline[P4_PIPELINE_ID / 4] = pipelineId;
     make_effect(kind);
-    p4rw_packet_material(material, p4rw_draws_effect_passes(atomic));
+    p4rw_packet_material(material, p4rw_draws_effect_passes(atomic), atomic);
 
     const uint32_t passTexture = kind == P4_MATFX_ENVMAP ? recorded.envTexture : recorded.dualTexture;
     if (passTexture != (wanted ? P4_H2G(raster) : 0u)) {
@@ -72,6 +73,7 @@ int main(void)
         return 1;
     }
     *(uint32_t *)P4_MATFX_PLUGIN_ADDR = MATERIAL_EFFECT_OFFSET;
+    camera[P4_CAMERA_PARENT / 4] = P4_H2G(frame);
     texture[P4_TEXTURE_RASTER / 4] = P4_H2G(raster);
     texture[P4_TEXTURE_SAMPLER / 4] = 0x1102u;
     material[MATERIAL_EFFECT_OFFSET / 4] = P4_H2G(effect);

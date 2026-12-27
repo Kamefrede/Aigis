@@ -14,6 +14,9 @@
 
 /* Retail layout offsets (decomp/include/rw/sky2/rpworld.h, rwcore.h, rwplcore.h). */
 #define P4_ATOMIC_PARENT 4         /* RwObject.parent: the RwFrame */
+#define P4_CAMERA_PARENT 4         /* RwObject.parent: the RwFrame */
+#define P4_MATRIX_FLAGS 12         /* RwMatrix.flags */
+#define P4_MATRIX_ORTHONORMAL 3u   /* rwMATRIXTYPEORTHONORMAL */
 #define P4_ATOMIC_GEOMETRY 24      /* RpAtomic.geometry */
 #define P4_ATOMIC_WORLD_SPHERE 44  /* RpAtomic.worldBoundingSphere (RwSphere) */
 #define P4_ATOMIC_PIPELINE 108     /* RpAtomic.pipeline (RxPipeline *), NULL for the default */
@@ -182,12 +185,15 @@ int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32
 int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient);
 /* Whether the pipeline of an atomic or world sector draws the passes of its materials' effects (p4rw_matfx_dual, p4rw_matfx_env). */
 int p4rw_draws_effect_passes(const void *atomic);
+/* The rows along which the environment pass looks a world normal up (P4GL_ENV_UV): the camera frame's right and up rows, with the scale of the atomic's
+ * own LTM taken out as retail does (0x0046B060 orthonormalises that matrix, so a scale inside the bones stays). The atomic's frame is up to date. */
+void p4rw_env_rows(const void *atomic, const void *camera, float rows[2][3]);
 /* The guest address of an RwTexture's raster, 0 for none. */
 uint32_t p4rw_raster_guest_of(const void *texture);
 uint32_t p4rw_mesh_raster(const void *texture);
 void *p4rw_texture_set_mip_k(void *texture, float k);
-/* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. effectPasses: p4rw_draws_effect_passes of its atomic. */
-void p4rw_packet_material(const void *mat, int effectPasses);
+/* Records the material's P4PKT_MATERIAL packet (colour, surface, matfx) for the next mesh draw. effectPasses: p4rw_draws_effect_passes of the atomic. */
+void p4rw_packet_material(const void *mat, int effectPasses, const void *atomic);
 
 typedef struct {
     uint32_t idx[3];
