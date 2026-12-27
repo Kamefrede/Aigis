@@ -37,6 +37,7 @@ import os
 import re
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "p3" / "tests"), str(Path(__file__).resolve().parents[1] / "p3")]
@@ -240,6 +241,13 @@ def procedure_names(data, index):
     return [flw_dis.cstr(data[o + 32 * j:o + 32 * j + 24]) for j in range(count)]
 
 
+def script_id(data, index):
+    """The name that P4PC_SCRIPT_LOG gives a script: the CRC-32 of its procedure table and its number of instructions"""
+    sections = flw_dis.load(data, index)
+    count, o = sections[0]
+    return "%08x/%d" % (zlib.crc32(data[o:o + 32 * count]), sections[2][0])
+
+
 def portraits(data):
     """{(character, group, variant)} that the texts in data ask for: codes 1f and 22 of frFontIds.h, numbers of two bytes, each one more than its value"""
     def value(low, high):
@@ -263,6 +271,7 @@ class Script:
         self.procedures = procedures
         self.choices = choices
         self.copies = 0
+        self.id = ""
         self.portraits = set()
         self.answer = False
         self.journey = False
@@ -281,6 +290,7 @@ def read_scripts(game):
             key = hashlib.sha1(data[at - 8:at - 8 + size]).digest()
             if key not in found:
                 found[key] = Script(name.split(":")[1] + ("#%d" % index if index else ""), script_calls(data, index, game.commands), procedure_names(data, index), choice_texts(data, index))
+            found[key].id = script_id(data, index)
             found[key].copies += 1
             found[key].portraits |= portraits(data)
             found[key].answer |= answer is not False
