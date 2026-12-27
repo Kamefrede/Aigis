@@ -1,0 +1,6 @@
+# Pictures of a normal fusion and its show, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31 with at least two Personas in stock.
+include lib/load_slot1.route
+include lib/pictures_fusion.route TAG=fusion
+sleep 9
+exit 0

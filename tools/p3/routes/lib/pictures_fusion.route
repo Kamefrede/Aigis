@@ -1,0 +1,75 @@
+# From the Tartarus Entrance: a normal fusion in the Velvet Room with its result, the question, the show and its pages, as $TAG-*. The first Persona of the list goes with the one
+# under it. ACCIDENT=1 sets the random numbers to zeros before the answer, so that the roll of 1 in 64 succeeds on both sides.
+default ACCIDENT 0
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+talk idle=40 until choice_ready timeout=1500
+sleep 30
+include choice_to.route N=0
+press cross
+wait task=fclCombine timeout=600
+sleep 150
+press cross
+sleep 100
+press cross
+sleep 100
+press down
+sleep 30
+press cross
+sleep 120
+include shot3.route NAME=$TAG-result
+talk idle=40 until choice_ready timeout=3000
+sleep 20
+shot $TAG-question
+sleep 3
+include choice_to.route N=0
+goto plain_$ACCIDENT
+label plain_1
+rng rp 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+rng rpj 3
+rng rpk 0
+rngload
+label plain_0
+press cross
+wait task=fclCmbEffCalc timeout=600 stable=1
+sleep 30
+shot $TAG-show-01
+sleep 40
+shot $TAG-show-02
+sleep 40
+shot $TAG-show-03
+sleep 40
+shot $TAG-show-04
+sleep 40
+shot $TAG-show-05
+sleep 40
+shot $TAG-show-06
+sleep 40
+shot $TAG-show-07
+sleep 40
+shot $TAG-show-08
+sleep 40
+shot $TAG-show-09
+sleep 40
+shot $TAG-show-10
+sleep 40
+shot $TAG-show-11
+sleep 40
+shot $TAG-show-12
+sleep 40
+wait msg_ready timeout=1500
+sleep 20
+shot $TAG-page-1
+sleep 3
+press cross
+wait msg_ready timeout=600 else=over
+sleep 20
+shot $TAG-page-2
+sleep 3
+press cross
+wait msg_ready timeout=600 else=over
+sleep 20
+shot $TAG-page-3
+sleep 3
+label over
