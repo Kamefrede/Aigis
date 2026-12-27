@@ -1,0 +1,51 @@
+# Pictures of the tutorial of the first Shuffle Time, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance on the night of 4/20, before the first visit. The route plays its lessons: Cross alone wins their fights.
+# The boxes 3402, 3404 and 3406 are `tutorial_encount_1` to `_3` of the floor's script. Only the third fight, encounter 0x1d4, has cards.
+# tw="shuffle root:8:N" is the state of the card screen (br_root.c): 5 the tutorial's message, 6 its pages, 3 the cards.
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0                     # the gate
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+teleport hit 3402 nudge=up post=3                        # the first lesson: its cut-ins are no message windows
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+shot tutorial-floor-1
+sleep 3
+teleport hit 3404 nudge=up post=3                        # the second lesson
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+sleep 30
+shot tutorial-floor-2
+sleep 3
+teleport hit 3406 nudge=up post=3                        # the third lesson
+spam cross every=30 until control timeout=3000
+teleport 3999 3 7850 nudge=up post=3                     # its Shadow, at the marker 3c02: `teleport enemy` does not find it from the box
+spam cross every=30 until battle timeout=3000
+talk idle=40 until task="shuffle root" timeout=12000
+wait tw="shuffle root:8:5" timeout=1500 stable=1
+wait msg_ready timeout=600
+sleep 20
+include lib/shot3.route NAME=tutorial-message
+talk idle=60 until tw="shuffle root:8:6" timeout=1500
+sleep 60
+include lib/shot3.route NAME=tutorial-page-1
+press cross
+sleep 40
+shot tutorial-page-2
+sleep 3
+press cross
+wait tw="shuffle root:8:3" timeout=600
+sleep 30
+shot tutorial-cards
+sleep 9
+exit 0
