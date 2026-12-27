@@ -1,0 +1,66 @@
+# Pictures of an empty memory card, for the comparison with the original (tools/p3vita/pcsx2): LOAD GAME, and the import of an old save at New Game with nothing to import.
+# The card must be formatted and have no save: a save directory whose mc0 is empty.
+wait title=5 timeout=3000
+spam start every=40 until title=8 timeout=4000
+wait title=8 stable=3
+spam start every=30 until title=17 timeout=3000
+wait title=17 title_ready title_cursor=0 stable=3
+press cross
+wait title=9 title_ready stable=3
+sleep 20
+shot empty-title
+sleep 3
+spam up every=20 until title_cursor=0 timeout=300
+press cross
+sleep 300
+shot empty-load
+sleep 3
+press cross
+sleep 60
+shot empty-load-cross
+sleep 3
+press circle
+sleep 200
+wait title=9 title_ready stable=3
+spam down every=20 until title_cursor=1 timeout=300
+press cross
+talk until choice_ready timeout=3000                     # what was added
+press cross
+talk until choice_ready timeout=3000                     # continue
+press cross
+talk until choice_ready timeout=3000
+sleep 20
+shot import-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+wait task=mcProc timeout=1500
+sleep 300
+shot import-list
+sleep 3
+press cross
+sleep 60
+shot import-list-cross
+sleep 3
+press down
+sleep 30
+press cross
+sleep 60
+shot import-list-second
+sleep 3
+press circle
+sleep 200
+talk until choice_ready timeout=3000
+sleep 20
+shot import-without
+sleep 3
+press down
+sleep 30
+shot import-without-no
+sleep 3
+press cross                                              # No: the import again
+talk until choice_ready or task=mcProc timeout=3000
+sleep 300
+shot import-again
+sleep 9
+exit 0
