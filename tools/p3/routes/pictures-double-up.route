@@ -1,0 +1,36 @@
+# Pictures of a Double Up after a Shuffle Time card, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is after 5/11, when the Double Up opens. Every Shadow must be encounter 1: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
+# tw="shuffle root:8:N" is the state of the card screen (br_root.c): 3 the cards, 11 the choice, 18 to 21 the Double Up. PICK is the place of a card without a curse, counted from the first.
+default PICK 1
+include lib/load_slot1.route
+include lib/pictures_to_cards.route
+wait tw="shuffle root:8:3" timeout=1500 stable=1
+sleep 30
+press cross
+wait tw="shuffle root:8:11" timeout=3000 stable=1
+sleep 12
+include lib/w3_pick_$PICK.route
+press cross
+spam cross every=60 until tw="shuffle root:8:18" or tw="shuffle root:8:19" timeout=900
+sleep 12
+include lib/shot3.route NAME=doubleup-title
+talk idle=60 until choice_ready timeout=1500
+sleep 20
+shot doubleup-question
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 40
+shot doubleup-again
+sleep 3
+wait tw="shuffle root:8:3" timeout=1500 stable=1
+sleep 30
+include lib/shot3.route NAME=doubleup-cards
+press cross
+wait tw="shuffle root:8:11" timeout=3000 stable=1
+sleep 12
+include lib/shot3.route NAME=doubleup-choice
+sleep 9
+exit 0
+label fail
+exit 6
