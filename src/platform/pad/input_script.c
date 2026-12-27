@@ -25,6 +25,7 @@
  *   rnglog 0|1                                DEV ONLY: the RpRandom / effMiscRand draw log on / off (`RngDraw n value flip=f`, `EffRng n value flip=f`; P4PC_LOG_RNG=1 from the start)
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
+ *   poke ADDR VALUE                            DEV ONLY: writes 16 bits of the game's memory (ADDR hexadecimal, even)
  *   foebad MASK | partybad MASK               DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
  *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
  *   talk pick=N until COND...                 each question gets its entry N (the last one when it has fewer), the next one each time it comes back
@@ -168,7 +169,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1402,6 +1403,13 @@ static void parseScript(const char *text)
             if (st->n1 < 0 || st->n1 > 0x7ff) {
                 die("line %d: %s wants a mask of ailments below 800 (hexadecimal)", line, tok[0]);
             }
+        } else if (strcmp(tok[0], "poke") == 0) {
+            st->kind = S_POKE;
+            if (nt != 3) {
+                die("line %d: poke wants an address and a value", line);
+            }
+            st->n1 = (int)strtoul(tok[1], NULL, 16);
+            st->n2 = atoi(tok[2]);
         } else if (strcmp(tok[0], "reach") == 0) {
             st->kind = S_REACH;
             st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
@@ -3571,6 +3579,14 @@ static void run(const State *s)
             stepOk(st, s, 0);
             sPc++;
             continue;
+        case S_POKE: {
+            const uint32_t word = rd32((uint32_t)st->n1 & ~3u), shift = ((uint32_t)st->n1 & 2u) * 8u;
+
+            wr32((uint32_t)st->n1 & ~3u, (word & ~(0xffffu << shift)) | (((uint32_t)st->n2 & 0xffffu) << shift));
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
+        }
         case S_RNG: {
             char buf[1024];
 

@@ -1,0 +1,204 @@
+# Pictures of the evening calls and mails of friends who ask the hero out, for the comparison with the original (tools/p3vita/pcsx2).
+# Save gf-15536-Save5-9-11, moved to the evening of $DATE, a day on which `comuTable.bin` has callers. The calls come after the hero goes to bed.
+default DATE 9/12
+include lib/load_slot1_any.route
+wait control timeout=3000
+area f007_002 date=$DATE time=6
+talk idle=60 until field=f007_002 control stable=10 timeout=3000
+teleport -664 85 -2523 nudge=up post=3
+wait field=f007_003 control timeout=600
+teleport -297 3 596 nudge=down post=0
+wait prompt timeout=60 stable=1
+press cross
+sleep 60
+measure
+talk idle=60 until task=HanDenwa timeout=3000
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-01
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-02
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-03
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-04
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-05
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-06
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-07
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-08
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-09
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-10
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-11
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-12
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-13
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-14
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-15
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-16
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-17
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-18
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-19
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-20
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-21
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-22
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-23
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-24
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-25
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+shot call-26
+sleep 3
+press cross
+sleep 30
+wait msg_ready or choice_ready or control timeout=2400 else=done
+goto done if control
+sleep 20
+label done
+shot call-end
+sleep 9
+exit 0
