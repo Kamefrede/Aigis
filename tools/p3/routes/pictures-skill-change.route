@@ -2,6 +2,7 @@
 # a Persona rolls for it: 12 in 100. With zeros the roll succeeds on both sides.
 # Save, encounter and fight are those of pictures-persona-gift: P4PC_TEST_ENCOUNTER=0x1a9 for the port, --encounter 0x1a9 for play.py.
 include lib/pictures_persona_level.route TAG=change RNG=1
+include lib/pictures_result_page.route NAME=change-page-8
 press cross
 wait choice_ready stable=3 timeout=900 else=fail
 sleep 20
