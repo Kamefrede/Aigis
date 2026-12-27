@@ -1,5 +1,9 @@
 # lib/op_fight.route: a story fight won by one hit a turn (DEBUG-ASSISTED: foehp 1, partyhp 999), its pages and its results, to the control. With the Persona stock full the results ask which one to
 # give up: Yes to the first row, the new card.
+# WEAPON: the turns with the weapon before the skills. SEED: other rolls, 0 the game's own.
+default WEAPON 5
+default SEED 0
+rngkeep $SEED
 zero 3
 zero 4
 label turn
@@ -21,7 +25,7 @@ wait wheel_ready stable=3 timeout=300 else=words
 partyhp 999
 foehp 1
 inc 3
-goto skill if ctr3>=5
+goto skill if ctr3>=$WEAPON
 label weapon
 include bt_attack.route
 include bt_first.route

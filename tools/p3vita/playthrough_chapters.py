@@ -64,7 +64,8 @@ NEW_GAME_PLUS = (Chapter("new-game-plus", "save-lounge-4-18-plus", "4/18", note=
 
 
 def answer(name, until, flag):
-    return Chapter(name, "answer-chapter", until, ("UNTIL=%d" % flag,), note=UNPROVEN + " in chapters")
+    tries = ("", " WEAPON=0", " WEAPON=0 SEED=1", " WEAPON=0 SEED=2", " WEAPON=1 SEED=3")  # his level is that of the first door: a boss can end the fight in one turn
+    return Chapter(name, "answer-chapter", until, tuple("UNTIL=%d%s" % (flag, t) for t in tries), note=UNPROVEN + " in chapters")
 
 
 # The date goes to and fro between 3/31 and 4/2, so a chapter ends with a step of EVENT/AEGIS_SEQ.BIN. The flag is the one that step sets as it ends
