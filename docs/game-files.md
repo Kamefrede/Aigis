@@ -156,4 +156,10 @@ Files of one save are replaced one after the other. The icons hold no progress, 
 To save over a file, the card needs room for both. A full card gives the library's error for it, and the game shows its own message.
 `tools/p3vita/kept-save-test/run.sh` cuts the write at each step and byte. Run it after each change here.
 
+`tools/p3vita/card-flow-test/run.sh` plays the game's own save and load steps on a card that fails at each operation, and loads damaged saves.
+
+- A save the port's check refuses is "corrupted" for the game. The game's own check takes a file of zeros as good.
+- Only a missing file is "no entry". A card that does not answer is "no device": else the game saves over a slot without its question.
+- When the card's folder cannot be made, the card check says so and tries again at the next check.
+
 `P4PC_MC_LOG=1` logs each call.

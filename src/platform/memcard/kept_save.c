@@ -50,7 +50,7 @@ static int fill_part(FILE *part, FILE *old, const void *data, uint32_t offset, u
     return 0;
 }
 
-static int write_part(const char *path, const char *part_path, const void *data, uint32_t offset, uint32_t size)
+static int write_part(const char *path, const char *part_path, const void *data, uint32_t offset, uint32_t size, int keep_rest)
 {
     P4HostStat facts;
     const int exists = p4_host_stat(path, &facts) == 0;
@@ -60,7 +60,7 @@ static int write_part(const char *path, const char *part_path, const void *data,
     if (!exists && errno != ENOENT) {
         return errno;
     }
-    if (exists && (offset > 0 || facts.size > size)) {
+    if (exists && keep_rest && (offset > 0 || facts.size > size)) {
         old = p4_host_fopen(path, "rb");
         if (old == NULL) {
             return errno;
@@ -93,7 +93,7 @@ static int finish(const char *path, const char *whole_path)
     return p4_os_replace_file_durable(whole_path, path);
 }
 
-int p4_kept_save_write(const char *path, const void *data, uint32_t offset, uint32_t size)
+static int write_kept(const char *path, const void *data, uint32_t offset, uint32_t size, int keep_rest)
 {
     char part_path[P4_SAVE_PATH_CAP], whole_path[P4_SAVE_PATH_CAP];
     P4HostStat old;
@@ -105,7 +105,7 @@ int p4_kept_save_write(const char *path, const void *data, uint32_t offset, uint
     if (finish(path, whole_path) != 0) {
         return EIO; /* the only good save may be the .new: nothing may be written over it */
     }
-    error = write_part(path, part_path, data, offset, size);
+    error = write_part(path, part_path, data, offset, size, keep_rest);
     if (error == 0 && p4_os_rename(part_path, whole_path) != 0) {
         error = errno;
     }
@@ -121,6 +121,23 @@ int p4_kept_save_write(const char *path, const void *data, uint32_t offset, uint
         return error;
     }
     return 0;
+}
+
+int p4_kept_save_write(const char *path, const void *data, uint32_t offset, uint32_t size)
+{
+    return write_kept(path, data, offset, size, 1);
+}
+
+int p4_kept_save_replace(const char *path, const void *data, uint32_t size)
+{
+    return write_kept(path, data, 0, size, 0);
+}
+
+int p4_kept_save_finish(const char *path)
+{
+    char whole_path[P4_SAVE_PATH_CAP];
+
+    return join(whole_path, path, "", WHOLE) != 0 ? -1 : finish(path, whole_path);
 }
 
 typedef struct Folder {

@@ -29,9 +29,11 @@
 #include "p4pc/hostpath.h"
 #include "p4pc/os.h"
 #include "kept_save.h"
+#include "p4pc/game_profile.h"
 #include "p4pc/mod_save_native.h"
 #include "mod_save_transport.h"
 #include "p4pc/save_import.h"
+#include "save_image.h"
 #ifdef P3_MODSAVE_INTERNAL
 #include "managed_route.h" /* the managed namespace (internal builds only: docs/p3/MANAGED-SAVES.md) */
 #endif
@@ -63,8 +65,12 @@
 #define P4PC_MC_STATUS_FORMATTED 1
 #define P4PC_MC_STATUS_FREE_MAX 0x1000
 
+#define P4PC_MC_GAME_BUFFER 0x20000u /* McSaveBuffer.storage (mc.c): the game asks for the length the card reports, whatever it is */
+#define P4PC_MC_SAVE_TYPE 3 /* the first word of each save the game writes */
+
 typedef struct {
     int open;
+    int ready; /* the card's folder is there and what an interrupted write left is settled */
     char cwd[P4PC_MC_CWD_MAX];
 } McSocket;
 
@@ -206,6 +212,60 @@ void p4_mc_mod_load_begin(void)
     sSaveFaultSocket=-1;
 }
 
+/* Makes the folder of the card and settles what an interrupted write left in it. 0, or -1 with errno. */
+static int openCard(int32_t port)
+{
+    char dir[P4PC_MC_PATH_MAX], error[1024];
+
+    if (snprintf(dir, sizeof dir, "%s", saveRoot()) >= (int)sizeof dir || p4_os_extended_path(dir, sizeof dir) != 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (p4_os_mkdir(dir) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    if (buildPath(port, "/", dir, sizeof dir) != 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (p4_os_mkdir(dir) != 0 && errno != EEXIST) {
+        return -1;
+    }
+    if (p4_save_transactions_recover(dir, error, sizeof error)) {
+        p4_mod_save_transport_error("Interrupted save recovery failed", error);
+        errno = EIO;
+        return -1;
+    }
+    if (p4_kept_save_recover(dir) != 0) {
+        fprintf(stderr, "p4pc: mc: an interrupted save could not be put in place under %s: %s\n", dir, strerror(errno));
+    }
+    sSockets[port].ready = 1;
+    return 0;
+}
+
+/* p4_host_stat of a file of the card. What an earlier write of this run could not put in place is put there first. */
+static int statFile(const char *path, P4HostStat *st)
+{
+    if (p4_host_stat(path, st) == 0) {
+        return 0;
+    }
+    return errno == ENOENT && p4_kept_save_finish(path) == 0 ? p4_host_stat(path, st) : -1;
+}
+
+/* The search's answer for a file that stat did not find. Only a missing file may be "no entry": the game saves there without its overwrite question. A card
+ * that does not answer is "no device", the one other error all of the game's steps know. */
+static int32_t missingResult(void)
+{
+    return P4PC_MC_FAIL(errno == ENOENT || errno == ENOTDIR ? ENOENT : ENODEV);
+}
+
+static int isSaveData(const char *name)
+{
+    const char *base = strrchr(name, '/');
+
+    return strncmp(base != NULL ? base + 1 : name, P4_GAME_SAVE_PREFIX, sizeof P4_GAME_SAVE_PREFIX - 1) == 0;
+}
+
 int32_t func_005130e8(int32_t flag)
 {
     (void)flag;
@@ -217,7 +277,6 @@ int32_t func_00513368(void *params, void *extra)
 {
     const int32_t *p = (const int32_t *)params;
     int32_t port;
-    char dir[P4PC_MC_PATH_MAX];
 
     (void)extra;
     if (!sInit) {
@@ -237,22 +296,10 @@ int32_t func_00513368(void *params, void *extra)
         return port;
     }
 #endif
-    if (snprintf(dir, sizeof dir, "%s", saveRoot()) >= (int)sizeof dir ||
-        p4_os_extended_path(dir, sizeof dir) != 0)
-        return P4PC_MC_ERR_CREATE;
-    p4_os_mkdir(dir);
-    if (buildPath(port, "/", dir, sizeof dir) != 0)
-        return P4PC_MC_ERR_CREATE;
-    if (p4_os_mkdir(dir) != 0 && errno != EEXIST) {
-        return P4PC_MC_ERR_CREATE;
-    }
-    char error[1024];
-    if(p4_save_transactions_recover(dir,error,sizeof error)){
-        p4_mod_save_transport_error("Interrupted save recovery failed",error);
-        return P4PC_MC_ERR_CREATE;
-    }
-    if (p4_kept_save_recover(dir) != 0) {
-        fprintf(stderr, "p4pc: mc: an interrupted save could not be put in place under %s: %s\n", dir, strerror(errno));
+    /* The game never looks at a failure here and then waits for the card for ever: GetInfo tries again and tells it. */
+    sSockets[port].ready = 0;
+    if (openCard(port) != 0) {
+        fprintf(stderr, "p4pc: mc: no card folder under %s: %s\n", saveRoot(), strerror(errno));
     }
     sSockets[port].open = 1;
     sSockets[port].cwd[0] = '\0';
@@ -347,11 +394,23 @@ int32_t func_005136f8(int32_t socket, int32_t *status)
          * the precise provider/filesystem reason was shown natively above. */
         return beginAsync(P4PC_MC_KIND_GETINFO,P4PC_MC_FAIL(0x9003));
     }
+    int full = 0;
+#ifdef P3_MODSAVE_INTERNAL
+    const int managed = p4_mcm_active();
+#else
+    const int managed = 0;
+#endif
+    if (!managed && !sSockets[socket].ready && openCard(socket) != 0) {
+        full = errno == ENOSPC;
+        if (!full) {
+            return beginAsync(P4PC_MC_KIND_GETINFO, P4PC_MC_FAIL(ENODEV));
+        }
+    }
     /* P4PC_MC_NO_CARD=1: report no card (the status words stay zero, the game says "No memory card"): the new game then skips the save-data questions of a present card. */
     if (status && getenv("P4PC_MC_NO_CARD") == NULL) {
         status[0] = P4PC_MC_STATUS_READY;
         status[1] = P4PC_MC_STATUS_FORMATTED;
-        status[2] = freeKb(socket);
+        status[2] = full ? 0 : freeKb(socket);
     }
     return beginAsync(P4PC_MC_KIND_GETINFO, 0);
 }
@@ -376,7 +435,7 @@ int32_t func_005137b8(int32_t socket, const char *name, void *result)
     if (buildPath(socket, name, path, sizeof path) != 0) {
         return beginAsync(P4PC_MC_KIND_SEARCHFILE, P4PC_MC_FAIL(ENOENT));
     }
-    res = p4_host_stat(path, &st) == 0 ? 0 : P4PC_MC_FAIL(ENOENT);
+    res = statFile(path, &st) == 0 ? 0 : missingResult();
     if (res == 0 && result != NULL) {
         uint8_t *e = (uint8_t *)result;
         const struct tm *tmv;
@@ -425,6 +484,10 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
         if(p4_mod_save_transport_in_flight())return P4PC_MC_ERR_BUSY;
         p4_mod_save_transport_abort();
     }
+    if(size>P4PC_MC_GAME_BUFFER){
+        fprintf(stderr,"p4pc: mc load of '%s' refused: %u bytes are more than a save has\n",name?name:"(null)",(unsigned)size);
+        return beginAsync(P4PC_MC_KIND_READFILE,P4PC_MC_FAIL(EIO));
+    }
     int full_candidate=!offset&&size>=4100&&saveTarget(socket,name,slot,&file)&&file&&!strcmp(file,slot);
     if(full_candidate){
         p4_mod_save_transport_load_abort();
@@ -444,6 +507,7 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
         return beginAsync(P4PC_MC_KIND_READFILE,P4PC_MC_FAIL(EINVAL));
     }
     f=p4_host_fopen(path,"rb");
+    if(!f&&errno==ENOENT&&p4_kept_save_finish(path)==0)f=p4_host_fopen(path,"rb");
     if(!f){res=errnoResult();p4_save_transaction_abort(&transaction);return beginAsync(P4PC_MC_KIND_READFILE,res);}
     /* A whole-save read must see exactly the size the card reported. The length comes from the stream itself: a file identity (object ID,
      * "ordinary file" attributes) is no part of reading, and asking for one failed for files a player copied or synced into the card
@@ -464,6 +528,12 @@ int32_t func_00513968(int32_t socket, const char *name, void *buf, uint32_t offs
         p4_mod_save_transport_load_abort();res=P4PC_MC_FAIL(EIO);
     }
     p4_save_transaction_abort(&transaction);
+    /* The game's own check takes a file of zeros (a cut write of another tool, a bad card) for a save of an old type, and then never finds its end. */
+    if(res>0&&!offset&&size>=4100&&isSaveData(name)&&
+       (*(const uint8_t *)buf!=P4PC_MC_SAVE_TYPE||p4save_image_validate(buf,got,error,sizeof error))){
+        fprintf(stderr,"p4pc: mc load of '%s' refused: the save is damaged\n",name);
+        res=P4PC_MC_FAIL(EIO);
+    }
     return beginAsync(P4PC_MC_KIND_READFILE,res);
 }
 
@@ -488,7 +558,8 @@ int32_t func_00513cc8(int32_t socket, const char *name, const void *data, uint32
         p4_mod_save_transport_abort();
         return beginAsync(P4PC_MC_KIND_WRITEFILE, P4PC_MC_FAIL(EINVAL));
     }
-    int error = p4_kept_save_write(path, data, offset, size);
+    /* The game writes its save in one piece. The tail of a longer, damaged file would make the new save one that cannot be loaded. */
+    int error = offset == 0 && isSaveData(name) ? p4_kept_save_replace(path, data, size) : p4_kept_save_write(path, data, offset, size);
     res = error != 0 ? P4PC_MC_FAIL(error) : (int32_t)size;
     if(res<0)p4_mod_save_transport_abort();
     else{

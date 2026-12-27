@@ -76,8 +76,9 @@ static int32_t free_kb(void) { int32_t status[4] = {0}; func_005136f8(0, status)
 static int is_old(const char *name)
 {
     memset(got, 0, sizeof got);
-    func_00513968(0, name, got, 0, SAVE_BYTES);
-    return result() == SAVE_BYTES && memcmp(got, old_save, SAVE_BYTES) == 0;
+    /* not from the start: a whole read is checked as a save, and these bytes are none */
+    func_00513968(0, name, got, 4, SAVE_BYTES - 4);
+    return result() == SAVE_BYTES - 4 && memcmp(got, old_save, SAVE_BYTES - 4) == 0;
 }
 
 int main(void)

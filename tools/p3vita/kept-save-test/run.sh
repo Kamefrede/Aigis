@@ -35,7 +35,7 @@ broken() { # <name> <perl expression>
 full_card() {
     local memcard="$repo/src/platform/memcard"
     cc -std=gnu17 -O1 -g -w -fsanitize=address,undefined -fno-sanitize-recover=all -D_GNU_SOURCE -I"$repo/include" -I"$memcard" \
-        "$here/full_card_test.c" "$memcard/ps2_memcard.c" "$source" -o "$out/full_card_test"
+        "$here/full_card_test.c" "$memcard/ps2_memcard.c" "$memcard/save_image.c" "$source" -o "$out/full_card_test"
     KEPT_SAVE_CARD="$out/full" ASAN_OPTIONS=detect_leaks=0 unshare -rm sh -c 'mount -t tmpfs -o size=128k none "$KEPT_SAVE_CARD" && exec "$0"' "$out/full_card_test"
 }
 
