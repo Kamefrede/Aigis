@@ -1,4 +1,4 @@
-/* The NEON intrinsics src/render/gxm/ uses, as GCC vector arithmetic, so gxm-host runs that code on an x86 host. Only what it calls is here:
+/* The NEON intrinsics src/render/gxm/ and src/movie/comb.c use, as GCC vector arithmetic, so gxm-host and comb_test.sh run that code on an x86 host. Only what it calls is here:
  * a new intrinsic there fails to compile until it is added. A multiply-accumulate rounds twice, as the Vita's vmla does. */
 #ifndef GXM_HOST_ARM_NEON_H
 #define GXM_HOST_ARM_NEON_H
@@ -137,6 +137,8 @@ PAIRWISE(vpmin, u32, uint32x2_t, LEAST)
 PAIRWISE(vpmax, u32, uint32x2_t, MOST)
 PAIRWISE(vpadd, u32, uint32x2_t, SUM)
 PAIRWISE(vpadd, f32, float32x2_t, SUM)
+PAIRWISE(vpadd, u8, uint8x8_t, SUM)
+PAIRWISE(vpadd, u16, uint16x4_t, SUM)
 
 NEON float32x2_t vdup_lane_f32(float32x2_t v, int k) { return vdup_n_f32(v[k]); }
 NEON float32x4_t vdupq_lane_f32(float32x2_t v, int k) { return vdupq_n_f32(v[k]); }
@@ -202,6 +204,9 @@ NEON float32x4_t vmlaq_f32(float32x4_t a, float32x4_t b, float32x4_t c) { const 
 NEON float32x4_t vrsqrteq_f32(float32x4_t v) { EACH(float32x4_t, 1.001953125f / sqrtf(v[i])); }
 NEON float32x4_t vrsqrtsq_f32(float32x4_t a, float32x4_t b) { EACH(float32x4_t, (3.0f - a[i] * b[i]) * 0.5f); }
 
+NEON uint8x16_t vqaddq_u8(uint8x16_t a, uint8x16_t b) { EACH(uint8x16_t, (uint8_t)LEAST(a[i] + b[i], 255)); }
+NEON uint8x16_t vqsubq_u8(uint8x16_t a, uint8x16_t b) { EACH(uint8x16_t, (uint8_t)(a[i] > b[i] ? a[i] - b[i] : 0)); }
+NEON uint16x8_t vpaddlq_u8(uint8x16_t v) { EACH(uint16x8_t, (uint16_t)(v[2u * i] + v[2u * i + 1u])); }
 NEON uint8x8_t vabd_u8(uint8x8_t a, uint8x8_t b) { EACH(uint8x8_t, (uint8_t)(a[i] > b[i] ? a[i] - b[i] : b[i] - a[i])); }
 NEON uint16x8_t vmovl_u8(uint8x8_t v) { EACH(uint16x8_t, v[i]); }
 NEON uint32x4_t vmovl_u16(uint16x4_t v) { EACH(uint32x4_t, v[i]); }
