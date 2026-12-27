@@ -194,12 +194,12 @@ double sound_loudness(const int16_t *s, long frames, long at)
 void sound_adx(const uint8_t *data, long blocks, int channels, int rate, int cutoff, int16_t *out)
 {
     const double a = sqrt(2) - cos(2 * M_PI * cutoff / rate), b = sqrt(2) - 1, c = (a - sqrt((a + b) * (a - b))) / b;
-    const int first = (int)floor(c * 8192), second = (int)floor(c * c * -4096);
+    const int first = (int)(c * 8192), second = (int)(c * c * -4096);
     int before[2][2] = {{0}};
 
     for (long block = 0; block < blocks; block++) {
         for (int ch = 0; ch < channels; ch++, data += 18) {
-            const int scale = (data[0] << 8 | data[1]) + 1;
+            const int scale = ((data[0] << 8 | data[1]) & 0x1fff) + 1;
 
             for (int i = 0; i < 32; i++) {
                 const int nibble = i % 2 ? data[2 + i / 2] & 15 : data[2 + i / 2] >> 4;
