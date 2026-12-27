@@ -148,6 +148,8 @@ static void fft(double *re, double *im)
 
 int sound_bands(void) { return BANDS; }
 
+int sound_window(void) { return WINDOW; }
+
 /* The levels of the window at `at`, in dB below full scale: for the left, then the right side, the whole and each band. */
 void sound_levels(const int16_t *s, long frames, long at, float *levels)
 {

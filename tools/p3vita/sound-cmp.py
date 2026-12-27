@@ -310,7 +310,7 @@ class Arithmetic:
         self.c.sound_resample.restype, self.c.sound_resample.argtypes = None, [p, n, ctypes.c_int, ctypes.c_int, p, n]
         self.c.sound_pcsx2_filter.restype, self.c.sound_pcsx2_filter.argtypes = None, [p, n]
         self.c.sound_loudness.restype, self.c.sound_loudness.argtypes = ctypes.c_double, [p, n, n]
-        self.bands = self.c.sound_bands()
+        self.bands, self.window = self.c.sound_bands(), self.c.sound_window()
 
     def find(self, a, at, b, guess, length, reach):
         """(correlation, position in b) of a piece of a."""

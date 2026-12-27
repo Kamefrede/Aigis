@@ -353,7 +353,8 @@ LENGTH_FAULT, LENGTH_PART = 0.10, 0.10   # s, and of the length: the longer of t
 DELAY_FAULT = {"line": cmp.DELAY_FAULT}  # s: a stream is decoded first
 CUE_DELAY_FAULT = 0.05
 BALANCE_FAULT = 3.0         # dB of left less right, in one window; few cues have sides at all, and over a whole cue they can cancel out
-UNBALANCED = 2              # windows
+UNBALANCED = 2              # windows side by side
+OVERLAP = 4                 # windows over each sample
 HOLE = 8                    # blocks of silence on one side alone
 ALIKE = cmp.FOUND            # the waveform places the start; else the first sound does
 REACH = BLOCK               # a steady tone fits in many places, and the starts are known to a block
@@ -432,7 +433,10 @@ def decibels(power):
 
 
 def windows(calc, side, start, end):
-    return [calc.levels(side, at) for at in range(start, max(end, start + 1), cmp.WINDOW)]
+    """The levels of windows that overlap by three quarters, from the first that reaches the start: each sample then has the same weight, wherever the windows
+    lie. Side by side, they weigh a burst of 40 ms by its place in a window, and a cue that starts 5 ms later in them differs by up to 5 dB from itself."""
+    step = calc.window // OVERLAP
+    return [calc.levels(side, at) for at in range(start - calc.window + step, max(end, start + 1), step)]
 
 
 def unbalanced(original, port, floor):
@@ -478,7 +482,7 @@ def judge(calc, original, port, row):
             faults.append("a band differs by %+.1f dB" % max(worst, key=abs))
         if abs(lengths[1] - lengths[0]) > max(LENGTH_FAULT, LENGTH_PART * lengths[0]):
             faults.append("length %+.2f s" % (lengths[1] - lengths[0]))
-        if (count := unbalanced(*rows, floor)) >= UNBALANCED:
+        if (count := unbalanced(*(side[::OVERLAP] for side in rows), floor)) >= UNBALANCED:
             faults.append("left and right stand differently in %d windows" % count)
         peaks = [loudest(recording.side, first, first + longest) for recording, first in ((original, o.start), (port, start))]
         for name, silent in (("original", hole(*peaks)), ("port", hole(*reversed(peaks)))):
