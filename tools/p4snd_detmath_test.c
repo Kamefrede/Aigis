@@ -1,23 +1,18 @@
-/* Host test of the audio mixer's deterministic math (src/platform/sound/p4snd_detmath.c, hd_bank.c's ADSR converter).
+/* Host test of the audio mixer's deterministic math (src/platform/sound/p4snd_detmath.c).
  *
  * It prints an FNV-1a hash over every value the mixer can ask for, so the same program built for Linux i386, Linux x86-64, win32 and win64
  * (run under Wine) can be compared with `diff`:
  *   gain    p4snd_db10_amp, and the two gains of p4snd_cri_gains for every pan -20..20, for vol_db10 -1100..+10 (clamped to 0..-959; 0.0 below)
- *   adsr    p4hd_adsr_to_env over a1 = 0..65535 with a2 = 0, and a2 = 0..65535 with every sustain level (a1 = 0..15): each of the six float
- *           fields depends on separable register bits, so this covers every distinct output
- *   decay   p4snd_decay_factor for the distinct decay / sustain-decay / release times the converter produced
  *   limiter p4snd_soft_limit (the output stage's tanh knee) over about 3,000 float bit patterns from 0.85 to 12, both signs, and a grid of 80,001 decimals
  * It also checks p4snd_cri_gains against levels the retail CRI_ADXI.IRX computes (its pan routine at IOP 0x27e4 run in an R3000 interpreter) and exits 1 on a difference.
- * `--list` prints the distinct times (float bits) with their decay factors (float bits) for tools/p4snd_detmath_check.py, which compares them with the
- * exactly rounded value of 0.001f^(1/(seconds*48000)). `--rtz` runs everything with the SSE rounding mode set to round-toward-zero (the EE mode of the game
- * thread) to show that the functions are independent of it. `--old` adds `O` lines: the host's powf(0.001f, 1 / (seconds * 48000)) of the old mixer, and
- * `OS` lines: the old limiter with the host's tanhf.
+ * `--list` prints the limiter's values (float bits) for tools/p4snd_detmath_check.py, which compares them with the exactly rounded ones.
+ * `--rtz` runs everything with the SSE rounding mode set to round-toward-zero (the EE mode of the game thread) to show that the functions are
+ * independent of it. `--old` adds `OS` lines: the old limiter with the host's tanhf.
  *
  * Build (from the repo root; any of clang -m32 / clang x86_64 / i686-w64-mingw32-clang / x86_64-w64-mingw32-clang):
  *   cc -O2 -ffp-contract=off -msse2 -mfpmath=sse(32-bit only) -Iinclude -Isrc/platform/sound tools/p4snd_detmath_test.c -o detmath_test
  */
 #include "../src/platform/sound/p4snd_detmath.c"
-#include "../src/platform/sound/hd_bank.c"
 
 #include <math.h>
 #include <stdio.h>
@@ -48,39 +43,6 @@ static uint32_t fbits(float f)
 
     memcpy(&u, &f, 4);
     return u;
-}
-
-static int cmp32(const void *a, const void *b)
-{
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-
-    return x < y ? -1 : x > y;
-}
-
-#define MAXT 4000000
-static uint32_t times[MAXT];
-static int ntimes;
-
-static void add_time(float seconds)
-{
-    if (seconds > 0.0005f && ntimes < MAXT) {
-        times[ntimes++] = fbits(seconds);
-    }
-}
-
-static void adsr_one(uint16_t a1, uint16_t a2, uint64_t *h)
-{
-    P4SndEnv e;
-
-    p4hd_adsr_to_env(a1, a2, &e);
-    *h = fnv(*h, fbits(e.attack));
-    *h = fnv(*h, fbits(e.decay));
-    *h = fnv(*h, fbits(e.sustain));
-    *h = fnv(*h, fbits(e.sustain_decay));
-    *h = fnv(*h, fbits(e.release));
-    add_time(e.decay);
-    add_time(e.sustain_decay);
-    add_time(e.release);
 }
 
 static float old_soft_limit(float x) /* the limiter of the mixer before p4snd_detmath: the host's tanhf */
@@ -155,10 +117,8 @@ static int check_gains(void)
 
 int main(int argc, char **argv)
 {
-    int list = 0, rtz = 0, old = 0, i, n = 0;
-    uint64_t hg = 1469598103934665603ULL, ha = hg, hd = hg;
-    uint32_t last = 0;
-    uint32_t a1, a2;
+    int list = 0, rtz = 0, old = 0, i;
+    uint64_t hg = 1469598103934665603ULL;
 
     for (i = 0; i <= 80000; i++) {
         grid[i] = (float)(i - 40000) / 10000.0f;
@@ -184,37 +144,8 @@ int main(int argc, char **argv)
             hg = fnv(fnv(hg, fbits(l)), fbits(r));
         }
     }
-    for (a1 = 0; a1 < 65536; a1++) {
-        adsr_one((uint16_t)a1, 0, &ha);
-    }
-    for (a2 = 0; a2 < 65536; a2++) {
-        for (a1 = 0; a1 < 16; a1++) {
-            adsr_one((uint16_t)a1, (uint16_t)a2, &ha);
-        }
-    }
-    qsort(times, (size_t)ntimes, sizeof times[0], cmp32);
-    for (i = 0; i < ntimes; i++) {
-        if (i == 0 || times[i] != times[i - 1]) {
-            float s;
-            float f;
-
-            memcpy(&s, &times[i], 4);
-            f = p4snd_decay_factor(s, 48000.0);
-            hd = fnv(fnv(hd, times[i]), fbits(f));
-            n++;
-            if (list) {
-                printf("T %08x %08x\n", (unsigned)times[i], (unsigned)fbits(f));
-            }
-            if (old) { /* what the mixer computed before: the host's powf (the factor of one frame, in float) */
-                printf("O %08x %08x\n", (unsigned)times[i], (unsigned)fbits(powf(0.001f, 1.0f / (s * 48000.0f))));
-            }
-            last = times[i];
-        }
-    }
-    (void)last;
-    printf("gain %016llx\nadsr %016llx\ndecay %016llx (%d distinct times of %d)\nlimiter %016llx\n", (unsigned long long)hg, (unsigned long long)ha,
-           (unsigned long long)hd, n, ntimes, (unsigned long long)limiter_hash(list, old));
-    printf("db10_amp(-624) = %016llx, db10_amp(-508) = %016llx, decay_factor(66 ms) = %08x\n", (unsigned long long)dbits(p4snd_db10_amp(-624)),
-           (unsigned long long)dbits(p4snd_db10_amp(-508)), (unsigned)fbits(p4snd_decay_factor(0.066f, 48000.0)));
+    printf("gain %016llx\nlimiter %016llx\n", (unsigned long long)hg, (unsigned long long)limiter_hash(list, old));
+    printf("db10_amp(-624) = %016llx, db10_amp(-508) = %016llx\n", (unsigned long long)dbits(p4snd_db10_amp(-624)),
+           (unsigned long long)dbits(p4snd_db10_amp(-508)));
     return check_gains() != 0;
 }

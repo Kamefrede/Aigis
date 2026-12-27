@@ -84,9 +84,6 @@ typedef struct P4HdBank {
 int p4hd_parse(const uint8_t *hd, uint32_t size, P4HdBank *out);
 void p4hd_free(P4HdBank *bank);
 
-/* SPU2 ADSR1/ADSR2 register values as a mixer envelope. */
-void p4hd_adsr_to_env(uint16_t adsr1, uint16_t adsr2, P4SndEnv *env);
-
 /* ------------------------------------------------------------------ .sq */
 
 typedef struct P4SqSeq {

@@ -3,6 +3,7 @@
 #include "p4snd_aaudio.h"
 #include "p4snd_detmath.h"
 #include "p4snd_reverb.h"
+#include "spu_adsr.h"
 #include "spu_gauss_table.h"
 
 #include <math.h>
@@ -97,7 +98,6 @@ static uint64_t mixer_now_ns(void)
 #define TAIL_FRAMES 4096
 
 enum { KIND_FREE = 0, KIND_STREAM, KIND_SAMPLE, KIND_SOURCE };
-enum { ENV_OFF = 0, ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE };
 
 typedef struct {
     uint32_t due; /* output frames until it is heard */
@@ -142,12 +142,7 @@ struct P4SndVoice {
     uint32_t sp12;  /* gauss path: the SPU2 pitch counter's fraction, 12 bits (a step of 0x1000 is one source frame) */
     uint32_t step12; /* gauss path: the SPU2 pitch register (0..0x3FFF) derived from rate */
     int done;
-    int env_state;
-    float env_level;
-    float env_atk, env_dec, env_sus, env_rel; /* per-output-frame increments / decay factors */
-    int env_rel_linear;                       /* env_rel is a per-frame step to subtract, not a factor */
-    float env_sus_level;
-    float env_sus_dec; /* per-output-frame factor while sustaining (1 = hold) */
+    SpuAdsr env;
     /* routing of a sample voice: its left output to the dry left bus and the reverb's left input, and so on */
     float mix_dry_l, mix_dry_r, mix_wet_l, mix_wet_r;
 };
@@ -863,26 +858,7 @@ uint32_t p4snd_stream_discard(P4SndVoice *v, uint32_t n)
 
 /* ------------------------------------------------------------------ sample voices */
 
-static float env_step(float seconds)
-{
-    /* per-output-frame linear step to cross 0..1 in `seconds` */
-    if (seconds <= 0.0005f) {
-        return 1.0f;
-    }
-    return 1.0f / (seconds * (float)P4SND_RATE);
-}
-
-static float env_decay(float seconds)
-{
-    /* exponential: reaches ~-60 dB (0.001) after `seconds` */
-    if (seconds <= 0.0005f) {
-        return 0.0f;
-    }
-    /* not the host's powf (its last bit differs between libms, and 48,000 multiplications make a percent of it): p4snd_detmath.c */
-    return p4snd_decay_factor(seconds, (double)P4SND_RATE);
-}
-
-void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4SndEnv *env)
+void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, uint16_t adsr1, uint16_t adsr2)
 {
     if (v == NULL || s == NULL || s->pcm == NULL || s->frames == 0) {
         return;
@@ -902,18 +878,10 @@ void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4S
     v->step12 = pitch_register(v->rate);
     v->done = 0;
     gain_at_start(v);
-    v->env_state = ENV_ATTACK;
-    v->env_level = 0.0f;
-    v->env_atk = env_step(env ? env->attack : 0.0f);
-    v->env_dec = env_decay(env ? env->decay : 0.0f);
-    v->env_sus_level = env ? env->sustain : 1.0f;
-    v->env_sus_dec = env && env->sustain_decay > 0.0005f ? env_decay(env->sustain_decay) : 1.0f;
-    v->env_rel_linear = env != NULL && env->release_linear;
-    v->env_rel = v->env_rel_linear ? env_step(env->release) : env_decay(env ? env->release : 0.0f);
+    spu_adsr_key_on(&v->env, adsr1, adsr2);
     v->playing = 1;
-    SND_EVENT("sample_start v=%d rate=%.2f frames=%u loop=%d/%u atk=%.4f dec=%.4f sus=%.3f susdec=%.2f rel=%.4f", (int)(v - g.voices), v->rate,
-              (unsigned)s->frames, s->has_loop, (unsigned)s->loop_start, env ? env->attack : 0.0, env ? env->decay : 0.0, env ? env->sustain : 1.0,
-              env ? env->sustain_decay : 0.0, env ? env->release : 0.0);
+    SND_EVENT("sample_start v=%d rate=%.2f frames=%u loop=%d/%u adsr=%04x/%04x", (int)(v - g.voices), v->rate, (unsigned)s->frames, s->has_loop,
+              (unsigned)s->loop_start, (unsigned)adsr1, (unsigned)adsr2);
     mixer_unlock(g.lock);
 }
 
@@ -923,9 +891,9 @@ void p4snd_sample_release(P4SndVoice *v)
         return;
     }
     mixer_lock(g.lock);
-    if (v->env_state != ENV_OFF) {
-        SND_EVENT("sample_release v=%d level=%.3f state=%d pos=%u", (int)(v - g.voices), v->env_level, v->env_state, (unsigned)v->spos);
-        v->env_state = ENV_RELEASE;
+    if (v->env.phase != SPU_ADSR_OFF) {
+        SND_EVENT("sample_release v=%d level=%d state=%d pos=%u", (int)(v - g.voices), (int)v->env.level, v->env.phase, (unsigned)v->spos);
+        spu_adsr_key_off(&v->env);
     }
     mixer_unlock(g.lock);
 }
@@ -1044,6 +1012,14 @@ static inline int gauss_interp(uint32_t sp12, int s0, int s1, int s2, int s3)
     return out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 }
 
+static void sample_end(P4SndVoice *v)
+{
+    SND_EVENT("sample_done v=%d state=%d pos=%u level=%d", (int)(v - g.voices), v->env.phase, (unsigned)v->spos, (int)v->env.level);
+    v->done = 1;
+    v->playing = 0;
+    v->env.phase = SPU_ADSR_OFF;
+}
+
 /* Advance the gauss-path counter by the pitch register; each whole frame consumed moves spos on and loops or ends the
  * voice as the linear path does. Returns 0 when the voice ended. */
 static inline int gauss_advance(P4SndVoice *v, const P4SndSample *s)
@@ -1059,10 +1035,7 @@ static inline int gauss_advance(P4SndVoice *v, const P4SndSample *s)
             if (s->has_loop) {
                 v->spos = s->loop_start;
             } else {
-                v->done = 1;
-                SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);
-                v->playing = 0;
-                v->env_state = ENV_OFF;
+                sample_end(v);
                 return 0;
             }
         }
@@ -1106,56 +1079,18 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
         float a;
         float b;
         float smp;
+        float level;
         uint32_t next;
 
         if (v->done) {
             break;
         }
-        switch (v->env_state) {
-        case ENV_ATTACK:
-            v->env_level += v->env_atk;
-            if (v->env_level >= 1.0f) {
-                v->env_level = 1.0f;
-                v->env_state = ENV_DECAY;
-            }
-            break;
-        case ENV_DECAY:
-            v->env_level *= v->env_dec;
-            if (v->env_level <= v->env_sus_level) {
-                v->env_level = v->env_sus_level;
-                v->env_state = ENV_SUSTAIN;
-            }
-            break;
-        case ENV_RELEASE:
-            if (v->env_rel_linear) {
-                v->env_level -= v->env_rel;
-            } else {
-                v->env_level *= v->env_rel;
-            }
-            if (v->env_level < 0.0005f) {
-                v->done = 1;
-                SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);
-                v->playing = 0;
-                v->env_state = ENV_OFF;
-            }
-            break;
-        case ENV_SUSTAIN:
-            if (v->env_sus_dec < 1.0f) {
-                v->env_level *= v->env_sus_dec;
-                if (v->env_level < 0.0005f) {
-                    v->done = 1;
-                SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);
-                    v->playing = 0;
-                    v->env_state = ENV_OFF;
-                }
-            }
-            break;
-        default:
+        spu_adsr_tick(&v->env);
+        if (v->env.phase == SPU_ADSR_OFF) {
+            sample_end(v);
             break;
         }
-        if (v->done) {
-            break;
-        }
+        level = (float)v->env.level * (1.0f / 32768.0f) * volume;
         if (v->interp == P4SND_INTERP_GAUSS) {
             const int16_t *p = s->pcm + v->spos;
             int s1;
@@ -1173,7 +1108,7 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
                 s2 = s->pcm[next];
                 s3 = s->pcm[sample_next(s, next)];
             }
-            smp = (float)gauss_interp(v->sp12, p[0], s1, s2, s3) * (1.0f / 32768.0f) * v->env_level * volume;
+            smp = (float)gauss_interp(v->sp12, p[0], s1, s2, s3) * (1.0f / 32768.0f) * level;
         } else {
             next = v->spos + 1;
             if (next >= s->frames) {
@@ -1181,7 +1116,7 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
             }
             a = (float)s->pcm[v->spos];
             b = (float)s->pcm[next];
-            smp = (a + (b - a) * (float)v->frac) * (1.0f / 32768.0f) * v->env_level * volume;
+            smp = (a + (b - a) * (float)v->frac) * (1.0f / 32768.0f) * level;
         }
         out[i * 2] += smp * l * v->mix_dry_l;
         out[i * 2 + 1] += smp * r * v->mix_dry_r;
@@ -1203,10 +1138,7 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
                 if (s->has_loop) {
                     v->spos = s->loop_start;
                 } else {
-                    v->done = 1;
-                SND_EVENT("sample_done v=%d state=%d pos=%u level=%.4f", (int)(v - g.voices), v->env_state, (unsigned)v->spos, v->env_level);
-                    v->playing = 0;
-                    v->env_state = ENV_OFF;
+                    sample_end(v);
                     break;
                 }
             }

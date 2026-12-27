@@ -13,6 +13,7 @@
 #define CHUNK 240
 #define LEVEL 8192      /* a quarter of full scale: far below the limiter */
 #define SOUND_FRAMES 4096
+#define INSTANT 0x00ff, 0x5fc0 /* the envelope registers of a voice that is at full level at once and stays there */
 
 static int fails;
 static int16_t level_pcm[SOUND_FRAMES];
@@ -30,12 +31,11 @@ static void expect(const char *what, int frame, float volume)
 
 static void effect_starts_at_its_volume(void)
 {
-    static const P4SndEnv instant = {.sustain = 1.0f, .release = 0.003f};
     P4SndSample sound = {.pcm = level_pcm, .frames = SOUND_FRAMES};
     P4SndVoice *voice = p4snd_sample_create();
 
     p4snd_voice_set_gain(voice, 0, 0.8f, 0.8f);
-    p4snd_sample_start(voice, &sound, P4SND_RATE, &instant);
+    p4snd_sample_start(voice, &sound, P4SND_RATE, INSTANT);
     p4snd_render(out, CHUNK);
     expect("a new effect", 8, 0.8f);
     expect("a new effect", CHUNK - 1, 0.8f);
@@ -45,7 +45,7 @@ static void effect_starts_at_its_volume(void)
     expect("a volume that changes in the sound", CHUNK / 2, 0.5f);
 
     p4snd_voice_set_gain(voice, 0, 0.8f, 0.8f);
-    p4snd_sample_start(voice, &sound, P4SND_RATE, &instant);
+    p4snd_sample_start(voice, &sound, P4SND_RATE, INSTANT);
     p4snd_render(out, CHUNK);
     expect("an effect on a voice that was softer", 8, 0.8f);
     p4snd_voice_destroy(voice);

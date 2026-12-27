@@ -46,27 +46,6 @@ static double exp_pos(double x)
     return exp_taylor(r) * scale;
 }
 
-float p4snd_decay_factor(float seconds, double rate)
-{
-    /* the thread's rounding mode (the game thread is in the EE's round-toward-zero) must not reach the divide, the series or the final float */
-    const unsigned csr = p4pc_fpu_host_enter();
-    /* ln(0.001f) over the number of output frames the decay lasts: the exponent of the factor of one frame */
-    const float factor = (float)exp_taylor(P4SND_LN_0P001F / ((double)seconds * rate));
-
-    p4pc_fpu_host_leave(csr);
-    return factor;
-}
-
-double p4snd_adsr_ln_level(int level)
-{
-    return p4snd_ln_level[level];
-}
-
-double p4snd_adsr_ln_step(int j)
-{
-    return p4snd_ln_one_minus_pow2[j - 1];
-}
-
 /* 255 cos(steps * 3 degrees), cut to an integer: the level of one side, `steps` (0..30) away from it. The Taylor series up to x^20 is good to 1e-15 here; the
  * two exact integers of the range, steps 0 and 30, are not left to its last bit. */
 static int32_t pan_level(int32_t steps)

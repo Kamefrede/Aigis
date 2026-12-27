@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Check the output of tools/p4snd_detmath_test.c (`--list [--old]`) against exact arithmetic.
 
-For every `T <seconds bits> <factor bits>` line (the envelope decay factor p4snd_decay_factor gave for that time) the exact value of
-0.001f^(1/(seconds*48000)) is computed with Python's decimal module (90 digits, no libm) and rounded to the nearest float; the line is correct when
-the bits are equal. `O` lines (--old: the host's powf of the old mixer) are counted the same way, so the number of factors the change moves is known.
-With several files it also says whether their T lines (and the program's other output lines) are identical, which is the cross-platform claim.
+For every `S <value bits> <limited bits>` line the exact value of the limiter is computed with Python's decimal module (90 digits, no libm) and rounded to
+the nearest float; the line is correct when the bits are equal. `OS` lines (--old: the host's tanhf of the old mixer) are counted the same way.
+With several files it also says whether their S lines (and the program's other output lines) are identical, which is the cross-platform claim.
 
   python tools/p4snd_detmath_check.py detmath-lx32.txt detmath-w64.txt ...
 """
@@ -13,8 +12,6 @@ import sys
 from decimal import Decimal, getcontext
 
 getcontext().prec = 90
-BASE = Decimal(struct.unpack('<f', struct.pack('<f', 0.001))[0])  # 0.001f exactly
-LN_BASE = BASE.ln()
 
 
 def fbits_to_float(b):
@@ -39,11 +36,6 @@ def nearest_float_bits(x):
     return best[1]
 
 
-def exact_factor_bits(seconds_bits):
-    s = Decimal(fbits_to_float(seconds_bits))
-    return nearest_float_bits((LN_BASE / (s * 48000)).exp())
-
-
 K = Decimal(fbits_to_float(float_bits(0.9)))  # 0.9f, exactly
 
 
@@ -60,7 +52,7 @@ def exact_limit_bits(xbits):
 
 
 def read(path):
-    rows = {'T': {}, 'O': {}, 'S': {}, 'OS': {}}
+    rows = {'S': {}, 'OS': {}}
     other = []
     for line in open(path, newline='').read().replace('\r\n', '\n').split('\n'):
         if line.split(' ')[0] in rows:
@@ -75,15 +67,9 @@ def main(paths):
     ref = None
     for path in paths:
         rows, other = read(path)
-        bad = [s for s, f in rows['T'].items() if f != exact_factor_bits(s)]
-        print('%s: %d times, p4snd_decay_factor differs from the exactly rounded value in %d' % (path, len(rows['T']), len(bad)))
-        if rows['O']:
-            moved = [s for s in rows['O'] if rows['O'][s] != rows['T'].get(s)]
-            wrong = [s for s in rows['O'] if rows['O'][s] != exact_factor_bits(s)]
-            print('    old host powf: differs from the new factor for %d of %d times, from the exact value for %d' % (len(moved), len(rows['O']), len(wrong)))
         if rows['S']:
             badl = [x for x, y in rows['S'].items() if y != exact_limit_bits(x)]
-            print('    limiter: %d values, p4snd_soft_limit differs from the exactly rounded value in %d' % (len(rows['S']), len(badl)))
+            print('%s: limiter: %d values, p4snd_soft_limit differs from the exactly rounded value in %d' % (path, len(rows['S']), len(badl)))
             if rows['OS']:
                 oldbad = [x for x in rows['OS'] if rows['OS'][x] != rows['S'].get(x)]
                 oldex = [x for x in rows['OS'] if rows['OS'][x] != exact_limit_bits(x)]
@@ -91,9 +77,9 @@ def main(paths):
         if ref is None:
             ref = (path, rows, other)
         else:
-            same_t = rows['T'] == ref[1]['T'] and rows['S'] == ref[1]['S']
+            same_s = rows['S'] == ref[1]['S']
             same_o = other == ref[2]
-            print('    vs %s: T lines %s, summary lines %s' % (ref[0], 'identical' if same_t else 'DIFFER', 'identical' if same_o else 'DIFFER'))
+            print('    vs %s: S lines %s, summary lines %s' % (ref[0], 'identical' if same_s else 'DIFFER', 'identical' if same_o else 'DIFFER'))
     return 0
 
 

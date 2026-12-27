@@ -1,13 +1,10 @@
 /* .hd and .sq readers, see hd_bank.h for the layouts. */
 #include "hd_bank.h"
-#include "p4snd_detmath.h"
-#include "p4pc/hostmath.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #define TONE_BYTES 50
-#define SPU_RATE 48000.0
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -153,93 +150,6 @@ int p4hd_parse(const uint8_t *hd, uint32_t size, P4HdBank *out)
     *out = b;
     return 0;
 }
-
-/* ------------------------------------------------------------------ ADSR */
-
-/* The ADSR converter reads the thread's rounding mode (p4hd_adsr_to_env sets round-to-nearest for its doubles): arithmetic must not move across that. */
-#pragma STDC FENV_ACCESS ON
-
-/* Seconds for the SPU2 envelope counter to move over `span` (0..0x7fff units) with a linear
- * step of `step`: each counter cycle (one sample, or 2^(shift-11) samples for slow rates)
- * changes the level by step << max(0, 11 - shift). */
-static double adsr_linear_seconds(int shift, int step, double span)
-{
-    double per_cycle = (shift < 11 ? (double)step * (double)(1u << (11 - shift)) : (double)step);
-    double cycle = shift > 11 ? (double)(1u << (shift - 11)) : 1.0;
-
-    return span / per_cycle * cycle / SPU_RATE;
-}
-
-/* Seconds for an exponentially decreasing envelope (level *= 1 - k/32768 per counter cycle)
- * to fall to `level` (p4snd_adsr_ln_level: 0 is 0.001, i is i/16); k = 8 << max(0, 11 - shift) for the
- * fixed step, so the factor is 1 - 2^-j with j = 12 - max(0, 11 - shift), 1..12 (a factor of zero or
- * less cannot occur). The two logarithms are table entries (p4snd_detmath.c), not the host's log,
- * whose last bit differs between libms. */
-static double adsr_exp_seconds(int shift, int level)
-{
-    const int j = 12 - (shift < 11 ? 11 - shift : 0);
-    const double cycle = shift > 11 ? (double)(1u << (shift - 11)) : 1.0;
-
-    return p4snd_adsr_ln_level(level) / p4snd_adsr_ln_step(j) * cycle / SPU_RATE;
-}
-
-static float clampf(double v, double lo, double hi)
-{
-    return (float)(v < lo ? lo : (v > hi ? hi : v));
-}
-
-void p4hd_adsr_to_env(uint16_t a1, uint16_t a2, P4SndEnv *env)
-{
-    const int a_exp = (a1 >> 15) & 1;
-    const int a_shift = (a1 >> 10) & 0x1f;
-    const int a_step = 7 - ((a1 >> 8) & 3);
-    const int d_shift = (a1 >> 4) & 0xf;
-    const int sl_level = (a1 & 0xf) + 1; /* 1..16 sixteenths */
-    const double sl = (double)sl_level / 16.0;
-    const unsigned csr = p4pc_fpu_host_enter(); /* the doubles below are rounded to nearest on every host whatever mode the caller's thread is in */
-    const int s_exp = (a2 >> 15) & 1;
-    const int s_dec = (a2 >> 14) & 1;
-    const int s_shift = (a2 >> 8) & 0x1f;
-    const int s_step = (a2 >> 6) & 3;
-    const int r_exp = (a2 >> 5) & 1;
-    const int r_shift = a2 & 0x1f;
-    double t;
-
-    /* attack: linear, or exponential (a quarter of the rate above 0x6000) */
-    if (a_exp) {
-        t = adsr_linear_seconds(a_shift, a_step, 0x6000) + 4.0 * adsr_linear_seconds(a_shift, a_step, 0x1fff);
-    } else {
-        t = adsr_linear_seconds(a_shift, a_step, 0x7fff);
-    }
-    env->attack = clampf(t, 0.0, 30.0);
-
-    env->decay = sl >= 1.0 ? 0.0f : clampf(adsr_exp_seconds(d_shift, sl_level), 0.0, 30.0);
-    env->sustain = (float)sl;
-
-    env->sustain_decay = 0.0f;
-    if (s_dec) {
-        int mag = 8 - s_step;
-
-        if (s_exp) {
-            t = adsr_exp_seconds(s_shift, 0);
-        } else {
-            t = adsr_linear_seconds(s_shift, mag, 0x7fff * sl);
-        }
-        env->sustain_decay = t > 60.0 ? 0.0f : clampf(t, 0.0, 60.0);
-    }
-
-    if (r_exp) {
-        t = adsr_exp_seconds(r_shift, 0);
-    } else {
-        t = adsr_linear_seconds(r_shift, 8, 0x7fff);
-    }
-    /* never an instant cut: it clicks, and the mixer envelope reaches silence in a few ms */
-    env->release = clampf(t, 0.003, 30.0);
-    env->release_linear = !r_exp; /* the SPU2 release mode 0 falls in a straight line: t is the whole fall */
-    p4pc_fpu_host_leave(csr);
-}
-
-#pragma STDC FENV_ACCESS OFF
 
 /* ------------------------------------------------------------------ .sq */
 

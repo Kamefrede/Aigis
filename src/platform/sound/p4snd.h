@@ -209,15 +209,9 @@ typedef struct P4SndSample {
 /* A voice for sample playback. Created stopped. NULL when none is free. */
 P4SndVoice *p4snd_sample_create(void);
 
-/* Start sample at its first frame. rate_hz is the source rate the sample plays at after pitch
- * (frames per second of the sample), env is the ADSR in seconds and sustain level 0..1. */
-typedef struct P4SndEnv {
-    float attack, decay, sustain, release; /* seconds, seconds, level 0..1, seconds */
-    float sustain_decay;                   /* seconds to fall 60 dB while sustaining, 0 = hold */
-    int release_linear;                    /* 1: the release falls linearly to 0 in `release` seconds (the SPU2's release mode 0);
-                                              0: exponentially, 60 dB in `release` seconds */
-} P4SndEnv;
-void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, const P4SndEnv *env);
+/* Start sample at its first frame. rate_hz is the source rate the sample plays at after pitch (frames per second of the sample), adsr1 and adsr2 are the
+ * voice's SPU2 envelope registers (spu_adsr.h). */
+void p4snd_sample_start(P4SndVoice *v, P4SndSample *s, double rate_hz, uint16_t adsr1, uint16_t adsr2);
 
 /* Sample-voice resampling. P4SND_INTERP_GAUSS (the default) is the SPU2's: a 12-bit pitch counter, the 4-point Gaussian
  * table indexed by counter bits 4..11, integer taps (tools/spu_gauss_table.py). P4SND_INTERP_LINEAR is the old two-point

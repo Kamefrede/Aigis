@@ -420,7 +420,6 @@ static void note_on(SePlay *pl, uint16_t toneid, int vel)
     const uint32_t note = toneid & 0xff;
     const P4HdTone *t;
     VagPcm *pcm;
-    P4SndEnv env;
     SeVoice *sv;
     int sev, n, vi;
 
@@ -455,10 +454,9 @@ static void note_on(SePlay *pl, uint16_t toneid, int vel)
     if (p4se_start(&sv->eng, t->raw, (int)note, vi, 0x40, pcm->rate) < 0) {
         log_once(P4SDR_ID_SKSESQ, 97, toneid, "tone with a field the SE voice model does not cover");
     }
-    p4hd_adsr_to_env(t->adsr1, t->adsr2, &env);
     p4snd_voice_set_gain(sv->v, 0, vol_gain(sv->eng.vol_l), vol_gain(sv->eng.vol_r));
     p4snd_voice_set_mix(sv->v, t->mix & 1, t->mix >> 1 & 1, t->mix >> 2 & 1, t->mix >> 3 & 1);
-    p4snd_sample_start(sv->v, &pcm->s, (double)sv->eng.pitch * 48000.0 / 4096.0, &env);
+    p4snd_sample_start(sv->v, &pcm->s, (double)sv->eng.pitch * 48000.0 / 4096.0, t->adsr1, t->adsr2);
     sv->ap = sv->eng.pitch;
     sv->al = sv->eng.vol_l;
     sv->ar = sv->eng.vol_r;

@@ -487,28 +487,6 @@ static const double p4snd_db10_amp_table[960] = {
     0x1.10183699d5058p-16, 0x1.0cfadd7e0f38cp-16,
 };
 
-/* ln(0.001) at 0, ln(i/16) for i = 1..15 */
-static const double p4snd_ln_level[16] = {
-    -0x1.ba18a998fffa0p+2, -0x1.62e42fefa39efp+1,
-    -0x1.0a2b23f3bab73p+1, -0x1.ac89b834770d4p+0,
-    -0x1.62e42fefa39efp+0, -0x1.29c440606e6abp+0,
-    -0x1.f62f40794a7b8p-1, -0x1.a74269f84330ep-1,
-    -0x1.62e42fefa39efp-1, -0x1.269621134db92p-1,
-    -0x1.e148a1a2726cep-2, -0x1.7fafa3bd8151cp-2,
-    -0x1.269621134db92p-2, -0x1.a93ed3c8ad9e3p-3,
-    -0x1.1178e8227e47cp-3, -0x1.08598b59e3a07p-4,
-};
-
-/* ln(1 - 2^-j) at index j - 1, j = 1..12 */
-static const double p4snd_ln_one_minus_pow2[12] = {
-    -0x1.62e42fefa39efp-1, -0x1.269621134db92p-2,
-    -0x1.1178e8227e47cp-3, -0x1.08598b59e3a07p-4,
-    -0x1.0415d89e74444p-5, -0x1.0205658935847p-6,
-    -0x1.010157588de71p-7, -0x1.0080559588b35p-8,
-    -0x1.0040155d5889ep-9, -0x1.0020055655889p-10,
-    -0x1.0010015575589p-11, -0x1.0008005559559p-12,
-};
-
 /* 1/n!, n = 0..13 */
 static const double p4snd_exp_taylor[14] = {
     0x1.0000000000000p+0, 0x1.0000000000000p+0,
@@ -519,9 +497,6 @@ static const double p4snd_exp_taylor[14] = {
     0x1.27e4fb7789f5cp-22, 0x1.ae64567f544e4p-26,
     0x1.1eed8eff8d898p-29, 0x1.6124613a86d09p-33,
 };
-
-/* ln(0.001f): 0.001f is 0.001000000047497451305389404296875 */
-#define P4SND_LN_0P001F (-0x1.ba18a965fffa2p+2)
 
 /* 1/ln 2, and ln 2 = hi + lo (hi: 32 significant bits) */
 #define P4SND_INV_LN2 (0x1.71547652b82fep+0)
