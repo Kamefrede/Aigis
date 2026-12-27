@@ -1458,7 +1458,7 @@ static void parseScript(const char *text)
             st->kind = S_FOEHP;
             st->n1 = nt > 1 ? atoi(tok[1]) : 1;
             st->n2 = tok[0][0] == 'p' ? 0x150 : 0x158;
-            st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* foehp N keep: again at each flip, until the next foehp or the end of the fight */
+            st->n3 = nt > 2 && strcmp(tok[2], "keep") == 0;   /* N keep: again at each flip, until the next foehp or partyhp, or the end of the fight */
             st->units = st->n3 ? UNITS_ALL : unitsOf(tok, nt, line);
         } else if (strcmp(tok[0], "foebad") == 0 || strcmp(tok[0], "partybad") == 0) {
             st->kind = S_AILMENT;
@@ -3255,7 +3255,7 @@ static const char *movieStep(Step *st, const State *s)
         fail(st, s, why);                                                                                                    \
     }
 
-static int sFoeHpKept;   /* `foehp N keep`: 0 for none */
+static int sFoeHpKept, sPartyHpKept;   /* `foehp N keep`, `partyhp N keep`: 0 for none */
 
 /* Sets the HP of each unit of one of the battle's two lists, but a fallen member stays down. */
 static int setUnitsHp(uint32_t list, int hp, int units)
@@ -3419,9 +3419,14 @@ static void run(const State *s)
         logActions();
     }
     if (rd32(A_BTL) == 0) {
-        sFoeHpKept = 0;
-    } else if (sFoeHpKept != 0) {
-        setUnitsHp(0x158, sFoeHpKept, UNITS_ALL);
+        sFoeHpKept = sPartyHpKept = 0;
+    } else {
+        if (sFoeHpKept != 0) {
+            setUnitsHp(0x158, sFoeHpKept, UNITS_ALL);
+        }
+        if (sPartyHpKept != 0) {
+            setUnitsHp(0x150, sPartyHpKept, UNITS_ALL);
+        }
     }
 
     for (guard = 0; guard < 256 && sPc < sNSteps; guard++) {
@@ -3777,9 +3782,7 @@ static void run(const State *s)
                 return;   /* waits for a battle */
             }
             fprintf(stderr, "[input_script] debug %s %d: %d units at flip=%u\n", st->n2 == 0x158 ? "foehp" : "partyhp", st->n1, setUnitsHp((uint32_t)st->n2, st->n1, st->units), flip);
-            if (st->n2 == 0x158) {
-                sFoeHpKept = st->n3 ? st->n1 : 0;
-            }
+            *(st->n2 == 0x158 ? &sFoeHpKept : &sPartyHpKept) = st->n3 ? st->n1 : 0;
             stepOk(st, s, 0);
             sPc++;
             continue;
