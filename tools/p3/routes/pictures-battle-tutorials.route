@@ -1,0 +1,40 @@
+# Pictures of the four battle tutorials of the first visit to Tartarus, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance on the night of 4/20, before the first visit. The route plays its lessons: Cross alone wins their fights.
+# The boxes 3402, 3404, 3406 and 3408 are `tutorial_encount_1` to `_4` of the floor's script, and their fights are the encounters 0x1d2 to 0x1d5.
+include lib/load_slot1.route
+assert field=f032_002 control
+teleport -3 628 -663 nudge=up post=0                     # the gate
+wait prompt timeout=40 stable=1
+press cross
+talk until choice_ready timeout=900
+press cross
+talk idle=60 until control timeout=8000
+teleport hit 3402 nudge=up post=3                        # the first lesson: its cut-ins are no message windows
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+include lib/pictures_battle_tutorial.route NAME=battle-tutorial-1
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+teleport hit 3404 nudge=up post=3
+spam cross every=30 until control timeout=3000
+teleport enemy nudge=up post=6
+spam cross every=30 until battle timeout=3000
+include lib/pictures_battle_tutorial.route NAME=battle-tutorial-2
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+sleep 30
+teleport hit 3406 nudge=up post=3
+spam cross every=30 until control timeout=3000
+teleport 3999 3 7850 nudge=up post=3                     # its Shadow, at the marker 3c02: `teleport enemy` does not find it from the box
+spam cross every=30 until battle timeout=3000
+include lib/pictures_battle_tutorial.route NAME=battle-tutorial-3
+talk idle=40 until nobattle timeout=12000
+spam cross every=30 until control timeout=8000
+sleep 30
+teleport hit 3408 nudge=up post=3
+spam cross every=30 until control timeout=3000
+teleport 7270 19 8710 nudge=up post=3                    # its Shadow, at the marker 3c03
+spam cross every=30 until battle timeout=3000
+include lib/pictures_battle_tutorial.route NAME=battle-tutorial-4
+exit 0

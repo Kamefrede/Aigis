@@ -1,0 +1,25 @@
+# From a fight that starts to the end of its tutorial, with the pictures $NAME-1 to $NAME-20. WORK as in pictures_battle_tutorial_page.route.
+default WORK 0x7ce344
+wait battle word=$WORK>0:1 timeout=3000
+include pictures_battle_tutorial_page.route NAME=$NAME-1 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-2 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-3 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-4 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-5 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-6 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-7 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-8 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-9 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-10 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-11 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-12 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-13 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-14 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-15 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-16 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-17 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-18 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-19 WORK=$WORK
+include pictures_battle_tutorial_page.route NAME=$NAME-20 WORK=$WORK
+assert word=$WORK>0:0
+label over

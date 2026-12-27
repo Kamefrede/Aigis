@@ -1,0 +1,9 @@
+# The next page or question of a tutorial in a fight, with the picture $NAME. A question gets its first answer. When the tutorial is over: `goto ^over`.
+# WORK is the pointer to the tutorial's work area: 0x7ce344 for the four of Tartarus (bp_tut.c), 0x7ce348 for Orgia Mode (bp_tuta.c). Its first word is 1 while it runs.
+wait msg_ready or choice_ready or word=$WORK>0:0 timeout=900
+goto ^over if word=$WORK>0:0
+sleep 20
+shot $NAME
+sleep 3
+press cross
+sleep 20
