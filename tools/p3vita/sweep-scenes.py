@@ -167,6 +167,8 @@ def area_steps(row, major, minor):
     unit = row["id"]
     date, hour = area_moment(row, major)
     at = "at=0 " if major in DARK_HOUR_MAJORS or major == ANSWER_DORM_MAJOR else ""   # their origin has no floor, and marker 1 can start a boss
+    if major == BEACH_MAJOR:
+        at = "at=1 "   # the origin of 33,2 is on the way to the next area
     busy = [*series(unit, "busy", 1, 6), "talk idle=40 until control timeout=3000 else=%s_dead" % unit]
     silent = "silent " if (major, minor) in BATHING_ROOMS else ""
     if silent:
