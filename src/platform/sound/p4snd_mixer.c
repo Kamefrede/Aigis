@@ -92,9 +92,23 @@ static uint64_t mixer_now_ns(void)
 #define RENDER_CHUNK 1024
 #define CHUNK_FRAMES 240
 #define MAX_HOOKS 4
+#define LATER_GAINS 8
+#define SAME_BLOCK 256 /* frames: changes this close together belong to one block of the driver */
+#define TAIL_FRAMES 4096
 
 enum { KIND_FREE = 0, KIND_STREAM, KIND_SAMPLE, KIND_SOURCE };
 enum { ENV_OFF = 0, ENV_ATTACK, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE };
+
+typedef struct {
+    uint32_t due; /* output frames until it is heard */
+    float l[P4SND_MAX_CH], r[P4SND_MAX_CH];
+} LaterGain;
+
+/* What a stopped stream still has to play: a ring of TAIL_FRAMES stereo frames from `at`. */
+typedef struct {
+    float *pcm;
+    uint32_t at, left;
+} Tail;
 
 struct P4SndVoice {
     int kind;
@@ -113,6 +127,9 @@ struct P4SndVoice {
     _Atomic uint32_t wr; /* frames committed by the producer */
     _Atomic uint32_t rd; /* frames consumed, published by the mixer */
     _Atomic uint32_t delay; /* remaining output frames before stream consumption */
+    LaterGain later[LATER_GAINS]; /* in the order in which they are heard */
+    int later_count;
+    Tail tail; /* its memory comes with the first stop */
     uint32_t rd_local;   /* mixer-private copy */
     double frac;
     int fed;             /* the mixer has read at least one frame since the stream was made or flushed */
@@ -134,6 +151,8 @@ struct P4SndVoice {
     /* routing of a sample voice: its left output to the dry left bus and the reverb's left input, and so on */
     float mix_dry_l, mix_dry_r, mix_wet_l, mix_wet_r;
 };
+
+static float destroyed_tail[TAIL_FRAMES * 2];
 
 static struct {
     MixerMutex *lock;
@@ -159,7 +178,8 @@ static struct {
     void (*tick_hooks[MAX_HOOKS])(double seconds);
     float scratch[RENDER_CHUNK * 2];
     float wet[CHUNK_FRAMES * 2]; /* the reverb's input for the chunk being mixed */
-} g = { .master = 1.0f, .user_gain = 1.0f, .category_gain = {1.0f, 1.0f, 1.0f, 1.0f}, .meter = -1, .interp_mode = -1 };
+    Tail tail; /* of the streams that are destroyed */
+} g = { .tail = {.pcm = destroyed_tail}, .master = 1.0f, .user_gain = 1.0f, .category_gain = {1.0f, 1.0f, 1.0f, 1.0f}, .meter = -1, .interp_mode = -1 };
 
 /* Diagnostics (P4PC_SOUND_LOG=1, P4PC_AUDIO_DUMP=file): a line for each voice event stamped with the frames rendered so far, and every rendered
  * frame as 16-bit stereo PCM appended to a raw file, so a run's audio can be compared with a console capture (docs/audio.md). Off by default; the
@@ -639,6 +659,8 @@ void p4snd_voice_destroy(P4SndVoice *v)
         free(v->ring[ch]);
         v->ring[ch] = NULL;
     }
+    free(v->tail.pcm);
+    v->tail = (Tail){0};
     v->playing = 0;
     if (v->kind == KIND_STREAM) {
         SND_EVENT("stream_destroy v=%d", (int)(v - g.voices));
@@ -686,6 +708,32 @@ void p4snd_voice_set_gain(P4SndVoice *v, int ch, float left, float right)
         mixer_unlock(g.lock);
         p4pc_prof_span_end(trace_start, "audio.voice.gain", ch, 0, (uintptr_t)v, NULL);
     }
+}
+
+void p4snd_stream_set_gain_after(P4SndVoice *v, int ch, float left, float right, uint32_t output_frames)
+{
+    if (v == NULL || ch < 0 || ch >= P4SND_MAX_CH) {
+        return;
+    }
+    mixer_lock(g.lock);
+    if (!v->playing) {
+        v->target_l[ch] = left;
+        v->target_r[ch] = right;
+    } else {
+        LaterGain *last = v->later_count > 0 ? &v->later[v->later_count - 1] : NULL;
+
+        if (last == NULL || (last->due + SAME_BLOCK < output_frames && v->later_count < LATER_GAINS)) {
+            LaterGain *next = &v->later[v->later_count++];
+
+            memcpy(next->l, last != NULL ? last->l : v->target_l, sizeof next->l);
+            memcpy(next->r, last != NULL ? last->r : v->target_r, sizeof next->r);
+            next->due = output_frames;
+            last = next;
+        }
+        last->l[ch] = left;
+        last->r[ch] = right;
+    }
+    mixer_unlock(g.lock);
 }
 
 /* The SPU2 has a voice's volume before its key on, so the first sample is at that volume. The ramp of the mix (240 frames) is for a voice that already
@@ -751,6 +799,13 @@ void p4snd_stream_set_delay(P4SndVoice *v, uint32_t output_frames)
     mixer_lock(g.lock);
     atomic_store_explicit(&v->delay, output_frames, memory_order_relaxed);
     mixer_unlock(g.lock);
+}
+
+void p4snd_stream_log_volume(const P4SndVoice *v, int volume)
+{
+    if (v != NULL) {
+        SND_EVENT("stream_volume v=%d volume=%d", (int)(v - g.voices), volume);
+    }
 }
 
 uint32_t p4snd_stream_delay(const P4SndVoice *v)
@@ -1161,6 +1216,44 @@ static void mix_sample(P4SndVoice *v, float *out, int frames)
     v->cur_r[0] = v->target_r[0];
 }
 
+/* A step, not a ramp: the driver reads a volume once for each block (CRI_ADXI.IRX 0x3190). */
+static void next_later_gain(P4SndVoice *v)
+{
+    memcpy(v->target_l, v->later[0].l, sizeof v->target_l);
+    memcpy(v->target_r, v->later[0].r, sizeof v->target_r);
+    gain_at_start(v);
+    v->later_count--;
+    memmove(&v->later[0], &v->later[1], (size_t)v->later_count * sizeof v->later[0]);
+}
+
+/* A stream with what is still to come: its start, and its changes of volume. */
+static void mix_stream_in_time(P4SndVoice *v, float *out, int frames)
+{
+    while (frames > 0) {
+        uint32_t delay = atomic_load_explicit(&v->delay, memory_order_relaxed);
+        uint32_t n = (uint32_t)frames;
+        int i;
+
+        while (v->later_count > 0 && v->later[0].due == 0) {
+            next_later_gain(v);
+        }
+        if (v->later_count > 0 && v->later[0].due < n) {
+            n = v->later[0].due;
+        }
+        if (delay > 0) {
+            n = delay < n ? delay : n;
+            atomic_store_explicit(&v->delay, delay - n, memory_order_relaxed);
+        } else {
+            mix_stream(v, out, (int)n);
+        }
+        for (i = 0; i < v->later_count; i++) {
+            v->later[i].due -= n;
+        }
+        out += n * 2;
+        frames -= (int)n;
+    }
+}
+
 static void mix_voice(P4SndVoice *v, float *out, int frames)
 {
     if (v->kind == KIND_SOURCE) {
@@ -1168,18 +1261,85 @@ static void mix_voice(P4SndVoice *v, float *out, int frames)
         return;
     }
     if (v->kind == KIND_STREAM) {
-        uint32_t delay = atomic_load_explicit(&v->delay, memory_order_relaxed);
-        if (delay) {
-            int skip = delay < (uint32_t)frames ? (int)delay : frames;
-            atomic_store_explicit(&v->delay, delay - (uint32_t)skip, memory_order_relaxed);
-            out += skip * 2;
-            frames -= skip;
-            if (!frames) return;
-        }
-        mix_stream(v, out, frames);
+        mix_stream_in_time(v, out, frames);
     } else {
         mix_sample(v, out, frames);
     }
+}
+
+static void tail_add(Tail *tail, uint32_t frame, float left, float right)
+{
+    float *pcm = &tail->pcm[(tail->at + frame) % TAIL_FRAMES * 2];
+
+    pcm[0] += left;
+    pcm[1] += right;
+    if (tail->left <= frame) {
+        tail->left = frame + 1;
+    }
+}
+
+static void mix_tail(Tail *tail, float *out, int frames)
+{
+    for (int i = 0; i < frames && tail->left > 0; i++) {
+        float *pcm = &tail->pcm[tail->at * 2];
+
+        out[i * 2] += pcm[0];
+        out[i * 2 + 1] += pcm[1];
+        pcm[0] = pcm[1] = 0.0f;
+        tail->at = (tail->at + 1) % TAIL_FRAMES;
+        tail->left--;
+    }
+}
+
+void p4snd_stream_stop_after(P4SndVoice *v, uint32_t output_frames)
+{
+    uint32_t done = 0;
+
+    if (v == NULL) {
+        return;
+    }
+    mixer_lock(g.lock);
+    if (v->tail.pcm == NULL) {
+        v->tail.pcm = calloc(TAIL_FRAMES * 2, sizeof *v->tail.pcm);
+    }
+    if (v->tail.pcm == NULL) {
+        output_frames = 0;
+    }
+    if (output_frames > TAIL_FRAMES) {
+        output_frames = TAIL_FRAMES;
+    }
+    while (v->playing && done < output_frames) {
+        float part[CHUNK_FRAMES * 2] = {0};
+        const uint32_t n = output_frames - done < CHUNK_FRAMES ? output_frames - done : CHUNK_FRAMES;
+
+        mix_stream_in_time(v, part, (int)n);
+        for (uint32_t i = 0; i < n; i++) {
+            tail_add(&v->tail, done + i, part[i * 2], part[i * 2 + 1]);
+        }
+        done += n;
+    }
+    while (v->later_count > 0) {
+        next_later_gain(v);
+    }
+    v->playing = 0;
+    mixer_unlock(g.lock);
+    p4snd_voice_play(v, 0);
+}
+
+void p4snd_stream_destroy_after(P4SndVoice *v, uint32_t output_frames)
+{
+    if (v == NULL) {
+        return;
+    }
+    mixer_lock(g.lock);
+    for (uint32_t i = 0; i < output_frames && i < v->tail.left; i++) {
+        const float *pcm = &v->tail.pcm[(v->tail.at + i) % TAIL_FRAMES * 2];
+
+        tail_add(&g.tail, i, pcm[0], pcm[1]);
+    }
+    v->tail.left = 0;
+    mixer_unlock(g.lock);
+    p4snd_voice_destroy(v);
 }
 
 /* P4PC_AUDIO_METER=1 (tests): each voice mixes into a scratch chunk first so its
@@ -1233,6 +1393,7 @@ static void mix_chunk(float *out, int frames)
     for (i = 0; i < MAX_VOICES; i++) {
         P4SndVoice *v = &g.voices[i];
 
+        mix_tail(&v->tail, out, frames);
         if (v->kind == KIND_FREE || !v->playing) {
             continue;
         }
@@ -1242,6 +1403,7 @@ static void mix_chunk(float *out, int frames)
             mix_voice(v, out, frames);
         }
     }
+    mix_tail(&g.tail, out, frames);
     if (g.meter) {
         meter_report(frames);
     }

@@ -24,18 +24,24 @@
  *     cue 0x116 (39989 samples) ended 53 passes after key-on at count 8811 and 54 at count 13600.
  *     The sound starts with that first block, 5.25 to 6.25 blocks (56 to 67 ms) after key-on: the
  *     driver's output never stops, and it fills one half of a loop of two blocks while the other
- *     plays (CRI_ADXI.IRX 0x52e8, 0x5a68). The mixer waits as long. Each pass reports whole blocks
- *     counted from that boundary, never more than was pushed. So ADXT's start test
- *     (`ndata >= min(maxdecsmpl * 2, 0x4000)` or `nroom <= blksmpl`), PLAYEND_WAIT -> PLAYEND
- *     (joint data + `ndata` - flush_nsmpl <= 0) and ADXT_GetTime see what retail's EE sees, given
- *     the same pass count (lockstep transplants it at the anchor).
+ *     plays (CRI_ADXI.IRX 0x52e8, 0x5a68). The mixer waits as long. Every other change comes
+ *     through the same queue and is heard as late: volume and pan are read once for each block
+ *     (0x3190), and a stop or a pause only ends the reading of the input (0x26dc, 0x992c), so the
+ *     blocks already read play out and a paused stream loses none. A destroy is a remote call past
+ *     the queue (0x13e8) that takes the stream from the mix at once: only 2 to 3 blocks still
+ *     sound (measured). Each pass reports whole blocks counted from the start's boundary, never
+ *     more than was pushed. So ADXT's start test (`ndata >= min(maxdecsmpl * 2, 0x4000)` or `nroom <=
+ *     blksmpl`), PLAYEND_WAIT -> PLAYEND (joint data + `ndata` - flush_nsmpl <= 0) and
+ *     ADXT_GetTime see what retail's EE sees, given the same pass count (lockstep transplants it
+ *     at the anchor).
  *   - GetNumRoom: AXRNA_IOP_FRAMES (0x2000) minus GetNumData; the server never transfers more.
  *     The mixer ring (AXRNA_RING_FRAMES) is larger, to also hold the samples played but not yet
  *     reported.
  *   - SetTransSw: the server pulls from the joints only while it is on.
  *   - SetPlaySw: the voice runs while it is on. Turning play off with the transfer already off
  *     is a stop (ADXT_Stop, the end of a stream) and empties the ring; with the transfer on it
- *     is a pause and keeps the data.
+ *     is a pause and keeps the data. The report stands still in a pause, so what sounds on after it
+ *     stays unreported. Only CRI's AIX player pauses a stream (aixp.c).
  *
  * Input: one mono signed 16-bit stream joint per channel (ADXT's `sjo`). Joints are SJ_IF
  * objects (first word: the interface table; decomp src/cri/re4/sj.h). Line 1 (data) holds the
@@ -58,6 +64,7 @@
 #define AXRNA_BLOCK_FRAMES 512    /* SPU2 output samples of an IOP block */
 #define AXRNA_TICK_PHASE 0.93675  /* where retail's block ends fall (measured) */
 #define AXRNA_START_TICKS 6.2525  /* key-on to the first block end heard (measured) */
+#define AXRNA_DESTROY_TICKS 3.0   /* the same for a destroy (measured) */
 #define AXRNA_PASS_JUMP 64        /* more passes than this between reports is a clock change, not a lag */
 #define SJ_CK_FREE 0
 #define SJ_CK_DATA 1
@@ -138,15 +145,22 @@ static void axrna_sync(AXRNA_OBJ *rna)
     rna->heard_start = rna->heard;
 }
 
+/* Output frames from now, in the pass with count `cnt`, to the start of the first block that hears of a change
+ * which takes `ticks`. */
+static uint32_t axrna_frames_ahead(uint32_t cnt, double ticks)
+{
+    const double now = axrna_tick_time(cnt);
+
+    return (uint32_t)((floor(now + ticks) - now) * AXRNA_BLOCK_FRAMES);
+}
+
 /* Play starts (key-on or resume) in the pass with count `cnt`: blocks are heard from the first
  * block end after t(cnt) + AXRNA_START_TICKS, and that block sounds from its own start. */
 static void axrna_start_run(AXRNA_OBJ *rna, uint32_t cnt)
 {
-    const double now = axrna_tick_time(cnt);
-
     rna->heard_start = rna->heard;
-    rna->start_tick = (int64_t)floor(now + AXRNA_START_TICKS);
-    p4snd_stream_set_delay(rna->voice, (uint32_t)(((double)rna->start_tick - now) * AXRNA_BLOCK_FRAMES));
+    rna->start_tick = (int64_t)floor(axrna_tick_time(cnt) + AXRNA_START_TICKS);
+    p4snd_stream_set_delay(rna->voice, axrna_frames_ahead(cnt, AXRNA_START_TICKS));
 }
 
 /* The pass's report: whole blocks since the run's start, at the stream's rate (512 SPU2 output
@@ -171,6 +185,7 @@ static void axrna_report(AXRNA_OBJ *rna, uint32_t cnt)
 
 static void axrna_apply_gains(AXRNA_OBJ *rna)
 {
+    const uint32_t ahead = axrna_frames_ahead(axrna_pass_count(), AXRNA_START_TICKS);
     int ch;
 
     if (rna->voice == NULL) {
@@ -183,7 +198,7 @@ static void axrna_apply_gains(AXRNA_OBJ *rna)
         if (ch < rna->nch) {
             p4snd_cri_gains(rna->vol, rna->pan[ch], &l, &r);
         }
-        p4snd_voice_set_gain(rna->voice, ch, l, r);
+        p4snd_stream_set_gain_after(rna->voice, ch, l, r, ahead);
     }
 }
 
@@ -266,6 +281,7 @@ AXRNA_OBJ *AXRNA_Create(uint32_t arg0, uint32_t arg1)
         rna->pan[i] = nch == 2 ? (i == 0 ? -15 : 15) : 0;
     }
     p4snd_voice_set_rate(rna->voice, rna->sfreq);
+    p4snd_stream_log_volume(rna->voice, rna->vol);
     axrna_apply_gains(rna);
     axrna_sync(rna);
     return rna;
@@ -300,7 +316,7 @@ int p4snd_adxt_set_category(uint32_t adxt, int category)
 void AXRNA_Destroy(AXRNA_OBJ *rna)
 {
     if (rna != NULL && rna->used) {
-        p4snd_voice_destroy(rna->voice);
+        p4snd_stream_destroy_after(rna->voice, axrna_frames_ahead(axrna_pass_count(), AXRNA_DESTROY_TICKS));
         memset(rna, 0, sizeof(*rna));
     }
 }
@@ -416,6 +432,9 @@ void AXRNA_SetOutPan(AXRNA_OBJ *rna, int32_t ch, int32_t pan)
 
 void AXRNA_SetOutVol(AXRNA_OBJ *rna, int32_t vol)
 {
+    if (vol != rna->vol) {
+        p4snd_stream_log_volume(rna->voice, vol);
+    }
     rna->vol = vol;
     axrna_apply_gains(rna);
 }
@@ -454,8 +473,10 @@ void AXRNA_SetPlaySw(AXRNA_OBJ *rna, int32_t sw)
     if (rna->play_sw && !was) {
         rna->last_cnt = axrna_pass_count();
         axrna_start_run(rna, rna->last_cnt);
+        p4snd_voice_play(rna->voice, 1);
+    } else if (was && !rna->play_sw) {
+        p4snd_stream_stop_after(rna->voice, axrna_frames_ahead(axrna_pass_count(), AXRNA_START_TICKS));
     }
-    p4snd_voice_play(rna->voice, rna->play_sw);
     if (!rna->play_sw && !rna->trans_sw) {
         p4snd_stream_flush(rna->voice);
         axrna_sync(rna);

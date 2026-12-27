@@ -167,6 +167,14 @@ uint32_t p4snd_stream_room(const P4SndVoice *v);
  * Group-start delayed streams together; paused streams do not advance delay. */
 void p4snd_stream_set_delay(P4SndVoice *v, uint32_t output_frames);
 uint32_t p4snd_stream_delay(const P4SndVoice *v);
+/* A gain, or the end, of a playing stream that is heard only after so many output frames. The gain is a step. p4snd_stream_stop_after takes what is still
+ * to be heard out of the ring at once, so the stream may be flushed or played again right after it. p4snd_stream_destroy_after leaves so many frames of
+ * that; p4snd_voice_destroy leaves none. */
+void p4snd_stream_set_gain_after(P4SndVoice *v, int ch, float left, float right, uint32_t output_frames);
+void p4snd_stream_stop_after(P4SndVoice *v, uint32_t output_frames);
+void p4snd_stream_destroy_after(P4SndVoice *v, uint32_t output_frames);
+/* A line of P4PC_SOUND_LOG: the volume the game gives a stream, in tenths of a dB. */
+void p4snd_stream_log_volume(const P4SndVoice *v, int volume);
 
 /* Copy n frames of channel ch into the ring at `ahead` frames past the write position (ahead is
  * 0 for the first call of a transfer, and the running total for a later chunk of the same
