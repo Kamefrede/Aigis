@@ -16,15 +16,22 @@ label stop
 log W4 stop
 wait task=GameClearDraw timeout=100 else=noprompt
 zero 1
-label ask
-goto answered if notask=GameClearDraw
-goto giveup if ctr1>=20
-press left
+# The `talk` above has answered the first question, "Save new cycle data?", with its default No. The second, "Return to the title screen without saving?", gets No too: the first comes again.
+press cross
+sleep 60
+press left                                                 # Yes
 sleep 20
 press cross
+sleep 60
+press cross                                                # "Some data from the previous cycle will be carried over"
+sleep 150                                                  # "Checking memory card (8MB)"
+press cross                                                # slot 1
 sleep 80
-inc 1
-goto ask
+press left                                                 # "Save file already exists. Overwrite?": the cursor starts on No
+press cross
+sleep 200
+press cross                                                # "Save successful."
+wait notask=GameClearDraw timeout=600 else=giveup
 label answered
 log W4 clear-save-answered
 wait title=8 timeout=20000 else=notitle
