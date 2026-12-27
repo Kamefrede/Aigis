@@ -333,8 +333,9 @@ def compare_scene(calc, scene_o, scene_p, report):
     for m, spans in matches:
         name = "%s %s (frame %d, port %s)" % (m.original.kind, m.original.name, m.original.flip, m.port.flip if m.port.flip >= 0 else "not logged")
         if m.lag is None or m.heard < 2:
-            silent = sum(calc.loudness(calc.p, m.port.at + at) < SILENT and calc.loudness(calc.o, m.original.at + at) > AUDIBLE
-                         for at in range(0, min(spans) - WINDOW, WINDOW))
+            pauses = [sum(calc.loudness(side, start.at + at) < SILENT for at in range(0, min(spans) - WINDOW, WINDOW))
+                      for side, start in ((calc.p, m.port), (calc.o, m.original))]
+            silent = pauses[0] - pauses[1]  # the original has its own while it loads, at other moments
             if silent >= SILENT_WINDOWS:
                 report.fault("%s: the port is silent for %.1f s of it" % (name, silent / 10))
                 continue
