@@ -4,13 +4,36 @@ zero 0
 include lib/w4_days.route N=40
 label done
 label stop
-# the briefing room's people, where the other operations had them: a place with nobody is only logged
-include lib/w4_talk_npc.route X=-189 Z=-452
-include lib/w4_talk_npc.route X=-518 Z=-229
-include lib/w4_talk_npc.route X=-43 Z=-289
-include lib/w4_talk_npc.route X=26 Z=-578
-include lib/w4_talk_npc.route X=225 Z=633
-include lib/w4_talk_npc.route X=105 Z=315
+# the eight in the Command Room: one of them asks whether we are ready. The scene that starts then can take the others away: they are only logged
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-294 Z=344
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-424 Z=299
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-425 Z=92
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-206 Z=276
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-211 Z=48
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=71 Z=-153
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-431 Z=-244
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-249 Z=-177
+# the console behind these two takes the prompt from farther away
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-211 Z=48 D=60
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-211 Z=48 D=40
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-211 Z=48 D=120
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-206 Z=276 D=60
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-206 Z=276 D=40
+goto entrance if field=f032_002
+include lib/w4_talk_npc.route X=-206 Z=276 D=120
 zero 1
 label step
 goto entrance if field=f032_002 control
