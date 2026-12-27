@@ -184,11 +184,7 @@ int p4gl_texreplace_raster_key(uint32_t format, int32_t w, int32_t h, int32_t st
         } else if (psm == P4_PSMT4) {
             for (int32_t x = 0; x < w; x++) o[x] = (uint8_t)((x & 1) ? row[x / 2] >> 4 : row[x / 2] & 15u);
         } else {
-            for (int32_t x = 0; x < w; x++) {
-                memcpy(o + x * 4, row + x * 4, 3);
-                const uint8_t a = row[x * 4 + 3]; /* the shadow holds the GS alpha doubled (p4gl_native.c) */
-                o[x * 4 + 3] = a == 0xFFu ? 0x80u : (uint8_t)(a >> 1);
-            }
+            memcpy(o, row, (size_t)w * 4u);
         }
     }
     if (psm != P4_PSMCT32) {

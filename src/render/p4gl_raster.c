@@ -73,6 +73,12 @@ static uint8_t expand6(uint32_t v)
     return (uint8_t)((v << 2) | (v >> 4));
 }
 
+/* PS2 alpha, 0x80 opaque, as GL's */
+static uint8_t opaque128(uint8_t a)
+{
+    return (uint8_t)(a >= 128 ? 255 : a * 2);
+}
+
 /* A raster palette is the CLUT as the GS reads it from memory: RGBA bytes, PS2 alpha (0x80 = opaque, so
  * the alpha is doubled to 0..255). An 8-bit texel (csm1 set) reads CLUT entry csm1(index), index bits 3 and 4
  * swapped (CSM1); a 4-bit texel reads its index; the game's TMX loader and the native texture loader both store the palette in that order.
@@ -91,7 +97,7 @@ static void paletteEntry(const P4RwRaster *r, uint32_t index, int csm1, uint8_t 
     o[0] = p[0];
     o[1] = p[1];
     o[2] = p[2];
-    o[3] = (uint8_t)(p[3] >= 128 ? 255 : (p[3] * 2));
+    o[3] = opaque128(p[3]);
 }
 
 /* The source service owns raster capture on its enabling render thread.
@@ -256,10 +262,11 @@ static void convertToRgba8(const P4RwRaster *r, const uint8_t *src, uint8_t *dst
                 hi = e[3] > hi ? e[3] : hi;
             }
             break;
-        case 0x0500u: /* 8888: RGBA byte order */
+        case 0x0500u: /* 8888: RGBA byte order, PS2 alpha */
         default:
             for (int32_t x = 0; x < w; x++, o += 4) {
-                memcpy(o, row + 4 * (size_t)x, 4);
+                memcpy(o, row + 4 * (size_t)x, 3);
+                o[3] = opaque128(row[4 * (size_t)x + 3]);
                 lo = o[3] < lo ? o[3] : lo;
                 hi = o[3] > hi ? o[3] : hi;
             }
@@ -650,6 +657,7 @@ static int setAuthoredRgba(P4RwRaster *r, const uint8_t *rgba,
         if (!fresh_owned) p4pc_heap_free(pixels);
         goto failed;
     }
+    for (size_t i=3;i<bytes;i+=4) pixels[i]=(uint8_t)((pixels[i]+1u)>>1); /* the shadow holds PS2 alpha, as every raster's */
     s->pixels=pixels;
     s->mipK=0; s->mipL=0;
     s->content->authored_stride=(int32_t)stride;

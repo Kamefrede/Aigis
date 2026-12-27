@@ -117,20 +117,10 @@ static void *rasterFail(void *raster, int32_t errorCode)
 }
 
 
-/* PSMCT32: no palette, the pixels in raster order; PS2 alpha (0x80 opaque) doubled as for kind 0 and 1. */
-static int fillTrueColour(const P4RwRaster *r, uint8_t *pixels, const uint8_t *data, int32_t size, uint32_t flags, int32_t level)
+/* PSMCT32: no palette, the pixels in raster order. */
+static int fillTrueColour(const P4RwRaster *r, uint8_t *pixels, const uint8_t *data, int32_t size, int32_t level)
 {
-    const int32_t n = r->width * r->height * 4;
-
-    if (r->stride * r->height < n || !p4gl_nativetex_decode_ct32(data, (uint32_t)size, level, r->width, r->height, pixels)) {
-        return 0;
-    }
-    if ((flags & 0x0F00u) == 0x0500u) {
-        for (int32_t i = 3; i < n; i += 4) {
-            pixels[i] = pixels[i] >= 0x80u ? 0xFFu : (uint8_t)(pixels[i] * 2u);
-        }
-    }
-    return 1;
+    return r->stride >= r->width * 4 && p4gl_nativetex_decode_ct32(data, (uint32_t)size, level, r->width, r->height, pixels);
 }
 
 /* Mip level `level` of a paletted native texture into the locked pixels and the palette of a raster of that level's size. */
@@ -205,7 +195,7 @@ static void readLastLevel(void *raster, const uint8_t *data, int32_t size, const
     const uint32_t flags = hdr[3] & 0xFFFFu & ~P4_RASTERFORMAT_MIPMAPS;
     void *last = RwRasterCreate(w, h, (int32_t)hdr[2], flags);
     uint8_t *pixels = last != NULL ? RwRasterLock(last, 0, P4_RASTERLOCKWRITE) : NULL;
-    const int ok = pixels != NULL && (hdr[2] == 32u ? fillTrueColour(last, pixels, data, size, flags, level) : fillPaletted(last, pixels, data, size, hdr, level, NULL));
+    const int ok = pixels != NULL && (hdr[2] == 32u ? fillTrueColour(last, pixels, data, size, level) : fillPaletted(last, pixels, data, size, hdr, level, NULL));
 
     if (pixels != NULL) {
         RwRasterUnlock(last);
@@ -227,8 +217,8 @@ static void readLastLevel(void *raster, const uint8_t *data, int32_t size, const
  * flags (low 16: the RwRasterCreate flags, for example 0x2504 = PAL8 | 8888 | texture) and the data
  * kind (high 16: 0 or 1 = raw pixels and palette, 2 = GS upload packets); [12] is the
  * raw pixel byte count and palette offset, [13] the palette byte count. Kind 1's indexed
- * pixels are pre-swizzled; kind 0's are linear. True-colour 32-bit pixels carry PS2 alpha
- * (0x80 opaque), doubled here so the shadow holds what the GL upload samples. */
+ * pixels are pre-swizzled; kind 0's are linear. True-colour 32-bit pixels keep their PS2 alpha
+ * (0x80 opaque), as the retail reader leaves them and as the game's TMX loader writes them: the upload doubles it. */
 void *func_004df3f0(void *stream)
 {
     int32_t size = 0;
@@ -294,13 +284,8 @@ void *func_004df3f0(void *stream)
         const int32_t room = stride * h;
         const int32_t n = size < room ? size : room;
         memcpy(pixels, data, (size_t)n);
-        if ((flags & 0x0F00u) == 0x0500u && (flags & 0x6000u) == 0) {
-            for (int32_t i = 3; i < n; i += 4) {
-                pixels[i] = pixels[i] >= 0x80u ? 0xFFu : (uint8_t)(pixels[i] * 2u);
-            }
-        }
     } else if (depth == 32) {
-        ok = fillTrueColour(raster, pixels, data, size, flags, 0);
+        ok = fillTrueColour(raster, pixels, data, size, 0);
     } else {
         ok = fillPaletted(raster, pixels, data, size, hdr, 0, hasOrigin ? &origin : NULL);
     }

@@ -2,9 +2,8 @@
  * 2, 3, 6, 7, 9 and 11), and the two RpSky clipper selectors (basky.c). The retail code converts between
  * RwImage pixels and the GS-format pixel memory of a raster; the port's rasters hold a linear shadow
  * (src/render/p4gl_raster.c), so the conversions are between RwImage rows and that shadow, reached through
- * RwRasterLock. Alpha follows the PS2 convention only in palettes: a raster palette entry holds 0..0x80
- * (the raster upload doubles it), an RwImage palette entry 0..0xFF; 8888 pixels hold 0..0xFF in the
- * shadow (the native texture reader expands them when it reads).
+ * RwRasterLock. A raster's alpha, in its palette and in its 8888 pixels, is the PS2's 0..0x80 (the raster
+ * upload doubles it); an RwImage's is 0..0xFF.
  *
  * Handler signature (RwStandardFunc): int32 handler(void *pOut, void *pInOut, int32 nI). */
 #include <stddef.h>
@@ -312,6 +311,17 @@ static int imageOrigin(const P4RwImage *im, P4ContentSource *origin)
     return 1;
 }
 
+/* An image's alpha as a raster holds it and back, as retail scales them (0x004EBB40 and 0x004E9AA0). */
+static uint8_t rasterAlpha(uint8_t a)
+{
+    return (uint8_t)(a * 0x808081u >> 24);
+}
+
+static uint8_t imageAlpha(uint8_t a)
+{
+    return a >= 0x80u ? 0xFFu : (uint8_t)(a * 255u / 128u);
+}
+
 /* stdFunc 7 RASTERSETIMAGE (retail 0x004EBFB0): pOut is the raster, pInOut the image (the same size: the
  * texture reader resamples first). A paletted raster takes the image's indices and palette; the other
  * formats take the image's colours converted to the raster's format. Returns 1, or 0 when the image does
@@ -373,7 +383,7 @@ int32_t _rwSkyRasterSetImage(void *pOut, void *pInOut, int32_t nI)
             d[0] = e[0];
             d[1] = e[1];
             d[2] = e[2];
-            d[3] = (uint8_t)((e[3] + 1u) >> 1);
+            d[3] = rasterAlpha(e[3]);
         }
         if (hasOrigin) p4gl_raster_content_source(r,origin);
         RwRasterUnlockPalette(r);
@@ -421,6 +431,7 @@ int32_t _rwSkyRasterSetImage(void *pOut, void *pInOut, int32_t nI)
                 break;
             case 0x0500u: /* 8888 */
             default:
+                c[3] = rasterAlpha(c[3]);
                 memcpy(row + 4 * (size_t)x, c, 4);
                 break;
             }
@@ -487,7 +498,7 @@ int32_t func_004e9aa0(void *pOut, void *pInOut, int32_t nI)
             ipal[4 * i] = s[0];
             ipal[4 * i + 1] = s[1];
             ipal[4 * i + 2] = s[2];
-            ipal[4 * i + 3] = (uint8_t)(s[3] >= 128 ? 255 : s[3] * 2);
+            ipal[4 * i + 3] = imageAlpha(s[3]);
         }
         RwRasterUnlockPalette(r);
         return 1;
@@ -497,7 +508,12 @@ int32_t func_004e9aa0(void *pOut, void *pInOut, int32_t nI)
         return 0;
     }
     for (int32_t y = 0; y < h; y++) {
-        memcpy((uint8_t *)P4_G2H(im->cpPixels) + (size_t)y * (size_t)im->stride, px + (size_t)y * (size_t)r->stride, 4u * (size_t)w);
+        uint8_t *dst = (uint8_t *)P4_G2H(im->cpPixels) + (size_t)y * (size_t)im->stride;
+
+        memcpy(dst, px + (size_t)y * (size_t)r->stride, 4u * (size_t)w);
+        for (int32_t x = 0; x < w; x++) {
+            dst[4 * x + 3] = imageAlpha(dst[4 * x + 3]);
+        }
     }
     RwRasterUnlock(r);
     return 1;
