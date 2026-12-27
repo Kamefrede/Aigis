@@ -26,6 +26,7 @@
  *   rngload [FILE]                            DEV ONLY: a retail RNG snapshot (tools/p3/oracle/rngstate.py) into guest RAM; FILE, else the route's `rng KEY WORDS..` lines, else P4PC_RNG_LOAD (without a step: at the first command wheel). See the rngload section below
  *   flag N V                                  DEV ONLY: flag N of the game becomes V (0 or 1)
  *   poke ADDR VALUE                            DEV ONLY: writes 16 bits of the game's memory (ADDR hexadecimal, even)
+ *   partyskill SKILL [ID]                     DEV ONLY: in a fight, the last skill of the Persona of every party member, or of member ID, becomes SKILL (0x1d2 repels slash)
  *   foebad MASK | partybad MASK               DEV ONLY: the ailments of every enemy, or of the living party, in a fight (hexadecimal, UNIT_BADSTATUS_*; 0 cures)
  *   script FILE PROCEDURE                     DEV ONLY: starts a procedure of a script (FILE: see p4pc/script_run.h) as a hit box would, when the hero has control
  *   talk pick=N until COND...                 each question gets its entry N (the last one when it has fewer), the next one each time it comes back
@@ -96,6 +97,9 @@ extern void p4pc_state_dump_request(unsigned flip);   /* state_dump.c: the RAM d
 #define A_PCS 0x00833948u            /* gPcs: DatPc[] of 0x364 bytes, the unit at +4 (party member id N: gPcs[N]) */
 #define A_OPROOT 0x007ce388u         /* sOpRoot (op_root.c, the title): mode +4, selected item +0x4520, stage +0x4528 */
 #define A_FLAGS 0x0083a21cu          /* the game's flags, one bit each */
+#define PC_PERSONA 0xdcu             /* DatPc.persona, a DatPersonaWork */
+#define PERSONA_LAST_SKILL 0x1au     /* DatPersonaWork.skills[7], u16 */
+#define PARTY_IDS 12                 /* party members have the numbers 1 (the protagonist) to 11 */
 #define A_DAY 0x0083679cu            /* days since 4/5, s16; the time of day is the byte at +2 */
 #define FLAGS 0x1600                 /* scrCommand_SET_FLAG_ON */
 #define FLAG_EVENING 2693            /* FLG_TIME_IS_EVENING */
@@ -169,7 +173,7 @@ typedef struct {
     int inv;               /* !COND: the condition is negated (any condition) */
 } Cond;
 
-enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE };
+enum { S_WAIT = 1, S_PRESS, S_HOLD, S_HOLDUNTIL, S_SPAM, S_SLEEP, S_TELEPORT, S_ASSERT, S_LOG, S_SHOT, S_EXIT, S_TALK, S_LABEL, S_GOTO, S_FOEHP, S_NAV, S_INC, S_DUMP, S_RNGLOAD, S_RNGLOG, S_RNG, S_RNGARM, S_KEY, S_MEASURE, S_SCENE, S_REACH, S_RNGKEEP, S_MOVIE, S_FLAG, S_SCRIPT, S_AILMENT, S_POKE, S_PARTYSKILL };
 
 /* `event`, `area` and `floor`: the scene to ask the game for */
 typedef struct {
@@ -1410,6 +1414,13 @@ static void parseScript(const char *text)
             }
             st->n1 = (int)strtoul(tok[1], NULL, 16);
             st->n2 = atoi(tok[2]);
+        } else if (strcmp(tok[0], "partyskill") == 0) {
+            st->kind = S_PARTYSKILL;
+            st->n1 = nt > 1 ? (int)strtoul(tok[1], NULL, 0) : 0;
+            st->n2 = nt > 2 ? atoi(tok[2]) : 0;
+            if (st->n1 <= 0 || st->n1 > 0xffff || st->n2 < 0 || st->n2 >= PARTY_IDS) {
+                die("line %d: partyskill wants the number of a skill, and that of a party member or nothing", line);
+            }
         } else if (strcmp(tok[0], "reach") == 0) {
             st->kind = S_REACH;
             st->f[0] = nt > 1 ? (float)atof(tok[1]) : 0.0f;
@@ -3196,6 +3207,26 @@ static int setUnitsAilment(uint32_t list, uint32_t mask)
     return n;
 }
 
+/* The last skill of the Persona that a member of the party uses becomes `skill`: a passive one gives the member its affinity. `member` 0: all in the fight. */
+static int setPartySkill(int member, int skill)
+{
+    const uint16_t last = (uint16_t)skill;
+    uint32_t u = rd32(rd32(A_BTL) + 0x150u);
+    int i, n = 0;
+
+    for (i = 0; u != 0 && i < 8; i++, u = rd32(u + 0xa34u)) {
+        const int id = rd16s(u + 0xa4u);
+
+        if (id > 0 && id < PARTY_IDS && (member == 0 || member == id)) {
+            const uint32_t persona = id == 1 ? A_HEROPERSONA + 4u + 0x34u * (uint32_t)rd16s(A_HEROPERSONA) : A_PCS + 0x364u * (uint32_t)id + PC_PERSONA;
+
+            memcpy(P4_G2H(persona + PERSONA_LAST_SKILL), &last, 2);
+            n++;
+        }
+    }
+    return n;
+}
+
 static void run(const State *s)
 {
     int guard;
@@ -3587,6 +3618,14 @@ static void run(const State *s)
             sPc++;
             continue;
         }
+        case S_PARTYSKILL:
+            if (rd32(A_BTL) == 0) {
+                return;   /* waits for a battle */
+            }
+            fprintf(stderr, "[input_script] debug partyskill %d: %d units at flip=%u\n", st->n1, setPartySkill(st->n2, st->n1), flip);
+            stepOk(st, s, 0);
+            sPc++;
+            continue;
         case S_RNG: {
             char buf[1024];
 

@@ -1,0 +1,77 @@
+# The enemies' tactics (their script, BTL.CVM:BATTLE/AICALC.TBL) in one fight, the same turns on the port and on the original. P4PC_TEST_ENCOUNTER, or play.py --encounter, is the fight.
+# The party gets the passive skill $PASSIVE, so that the enemy meets one who repels or absorbs an element. The hero has $TURNS turns.
+# Parameters: FROM=j or a (the save, with control), STEP and AT (the place, as in sweep-fight.route), SEED (other seeds give other branches of the script).
+#   PASSIVE  the skill (0x1de repels fire, 0x1df absorbs it). WHO: the member who gets it, 0 all
+#   ACT      what the hero does: strike, or cast the skill CAST (225 is Makarakarn), which he gets in place of PASSIVE
+#   FOEHP    the enemies' HP at each flip: 30000 is full, a small one starts the part of the script for a weak boss
+# With P4PC_INPUT_STATE_LOG=1 both sides log each action: `unit:state(command kind/skill at target: hit, hp)`. Exit codes: 0 the turns are over or the fight is, 3 no fight, 4 it hangs.
+default STEP floor
+default AT 3
+default SEED 1
+default PASSIVE 0x1de
+default WHO 0
+default ACT strike
+default CAST 225
+default FOEHP 30000
+default TURNS 8
+include lib/sweep_start_$FROM.route
+rngkeep $SEED
+zero 0
+label enter
+goto nofight if ctr0>=5
+inc 0
+$STEP $AT timeout=2500 else=nofight
+talk idle=60 nomenu until control stable=4 timeout=2500 else=nofight
+hold up 6
+wait enemy timeout=150 else=enter
+reach 400
+include lib/sweep_touch.route OFF=100,0
+include lib/sweep_touch.route OFF=0,100
+include lib/sweep_touch.route OFF=-100,0
+include lib/sweep_touch.route OFF=0,-100
+goto enter
+label fight
+foehp $FOEHP keep
+partyskill $PASSIVE $WHO
+zero 0
+zero 1
+label turn
+goto over if ctr0>=$TURNS
+talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
+goto over if nobattle
+goto refuse if battle=allout
+wait wheel_ready stable=3 timeout=1500 else=turn
+inc 0
+partyhp 999
+goto $ACT
+label cast
+partyskill $CAST 1
+nav down until wheel=1 timeout=900 else=fail
+press cross
+wait bstate=1 ui_ready stable=3 timeout=300 else=fail
+nav down until skill=$CAST timeout=600 else=fail
+press cross
+wait battle=target timeout=400 else=fail
+wait ui_ready stable=3 timeout=300 else=fail
+include lib/bt_first.route
+goto turn
+label strike
+include lib/bt_attack.route
+include lib/bt_first.route
+goto turn
+label refuse
+press circle
+sleep 20
+goto turn
+label fail
+inc 1
+goto stuck if ctr1>=6
+include lib/bt_backout.route
+goto turn
+label over
+exit 0
+label nofight
+label nofloor
+exit 3
+label stuck
+exit 4

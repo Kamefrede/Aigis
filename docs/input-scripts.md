@@ -67,6 +67,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
 | `foebad MASK`, `partybad MASK` | Gives all enemies, or the living party, these ailments in a fight. The mask is hexadecimal: 1 charm, 2 distress, 4 panic, 8 fear, 10 rage, 20 freeze, 40 shock, 80 poison. 0 cures them |
 | `poke ADDR VALUE` | Writes 16 bits of the game's memory at an even hexadecimal address, for a state that no other step gives |
+| `partyskill SKILL [ID]` | The last skill of the Persona of all party members, or of member ID, becomes SKILL in a fight. `0x1de` repels fire, `0x1df` absorbs it (`skillIds.h`) |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
 | `rngkeep SEED` | From here on, the random numbers of a fight depend only on its turn and on what each unit does, so that the port and a PS2 play the same turns. `rngkeep 0` ends it |
 
