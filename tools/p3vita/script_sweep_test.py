@@ -57,6 +57,7 @@ for line in route:
         step(line[4:])
         pick = int(word[4])
         if name in ("crash", "npc_crash") or name == "fragile" and first != name:
+            say("p4pc: CRASH signal 11 code 1, fault address (nil)"); say("p4pc:   instruction 0: game() [0x8311618]"); say("p4pc:   frame 17: game() [0x1]")
             os.kill(os.getpid(), signal.SIGSEGV)
         if name == "trap":
             say("p4pc: TRAP f (PS2 0x1) called from 0")
@@ -125,6 +126,7 @@ def check_runs(work):
     check("the rarest command is first", (work / "all/results.tsv").read_text().splitlines()[1].split("\t")[0], "F007.BF:rare")
     check("a refusal has its reason", "the area is not at rest" in results["refused"]["note"], True)
     check("out of place has what happened", ("the person talked to" in results["npc_crash"]["needs"], "crash:" in results["npc_crash"]["note"]), (True, True))
+    check("a crash has its address", results["crash"]["note"].split("; ")[-1], "CRASH signal 11 instruction 0: game() [0x8311618]")
     check("answers", (results["asks"]["answers"], results["asks"]["not_taken"], results["asks"]["next"]), ("4:0,1 5:0,1", "-", "-"))
     check("the second time has the flags set", results["asks"]["note"], "flags set")
     check("a fault keeps its picture", (work / "all/faults/F007.BF_black").is_dir() and len(list((work / "all/faults/F007.BF_black").glob("shot_*.png"))), 1)

@@ -72,6 +72,7 @@ NEEDS = {                               # what a command reads that only the rea
     "a fight played to its end": {148, 450, 451},
     "a party member's task": {304, 305, 316},
     "the object touched": {226, 229, 230, 231, 232, 278, 361, 416},
+    "the town map": {188, 189, 190, 191},
     "a Tartarus floor": {126, 296, *range(362, 369), 379, 471, 472},
 }
 MEMBER_SCRIPTS = {name + ".BF" for name in ("AEGIS", "AMADA", "ARAGAKI", "FUKA", "JUNPEI", "KOROMARU", "MITURU", "SANADA", "YUKARI")}
@@ -349,6 +350,7 @@ class Sweep:
 
 
 UNIT_LINE = re.compile(r"\[input_script\] log: flip=\d+ unit (\d+) (begins|round|done|did not start|hang|left with Circle)(.*)")
+CRASH_LINE = re.compile(r"p4pc: +(CRASH signal \d+|instruction 0: .*)")
 ELSE_LINE = re.compile(r"\[input_script\] line \d+ (.*) -> else \S+: ")
 
 
@@ -364,7 +366,7 @@ class Run:
         self.current = None
         self.seen = coverage.Coverage()         # of this run alone
         self.lines = collections.deque(maxlen=LOG_LINES)
-        self.trap = self.reason = self.last_line = ""
+        self.trap = self.reason = self.crash = self.last_line = ""
         self.circle = False
         self.changed = self.moved = self.began = time.monotonic()
         self.read, self.finished = 0, False
@@ -445,6 +447,8 @@ class Run:
                 self.moved = time.monotonic()
         elif "p4pc: TRAP " in line:
             self.trap = self.trap or line.strip()
+        elif found := CRASH_LINE.search(line):
+            self.crash += found[1] + " "
         elif "INPUT_SCRIPT" in line or "Alignment fault" in line or line.startswith("p4pc: "):
             self.last_line = line.strip()
         elif found := ELSE_LINE.search(line):
@@ -455,7 +459,7 @@ class Run:
         self.changed = self.moved = time.monotonic()
         if what == "begins":
             self.current, self.began = number, self.changed
-            self.trap = self.reason = self.last_line = ""
+            self.trap = self.reason = self.crash = self.last_line = ""
             self.circle = False
             self.lines.clear()
         elif what == "left with Circle":
@@ -492,7 +496,7 @@ class Run:
         finally:
             playthrough.stop(self.process)
         if self.current is not None and not self.stop.is_set():
-            self.close("hang" if late else "crash", late or "exit code %d; %s" % (self.process.returncode, self.last_line))
+            self.close("hang" if late else "crash", late or "exit code %d; %s" % (self.process.returncode, self.crash.strip() or self.last_line))
         reached = len(self.waiting) < len(self.batch)
         self.sweep.give_back(list(self.waiting.values()), self.flags)
         return reached
