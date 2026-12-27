@@ -24,7 +24,7 @@ talk until choice_ready timeout=3000
 sleep 20
 shot newgame-added
 sleep 3
-include lib/choice_to.route N=1
+include lib/choice_to.route N=0
 press cross
 talk until choice_ready timeout=3000
 sleep 20
@@ -93,7 +93,7 @@ press cross
 sleep 20
 press circle
 sleep 20
-shot name-deleted
+shot name-after-circle
 sleep 3
 press r1 gap=12
 press r1 gap=12
