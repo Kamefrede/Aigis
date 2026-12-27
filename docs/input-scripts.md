@@ -33,6 +33,7 @@ One step a line. `#` starts a comment. Times are in flips.
 | `hold BTN N`, `hold BTN until COND...` | Holds a button, or several as in `up+left` |
 | `spam BTN [every=N] [hold=N] until COND...` | Presses every 40 flips, and never while the condition holds |
 | `talk [idle=N] [hold=BTN] until COND...` | Presses Cross when a page or a choice waits for it, and every `idle` (90) flips otherwise. It takes the choice under the cursor |
+| `talk pick=N until COND...` | As `talk`, but each question gets its entry N, counted from 0, or its last one when it has fewer. A question that comes back gets the next entry, so that a menu ends |
 | `nav BTN until COND...` | Moves the cursor of a fight's menu. Presses only when the menu takes a press |
 | `sleep N` | Waits N flips |
 | `label NAME`, `goto NAME [if COND...]` | Jumps |
@@ -59,6 +60,8 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `area f007_002 [at=N]` | Enters an area at the marker N, and ends when it is on screen |
 | `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
 | `movie N` | Plays movie N (0 to 43, `HSfdId` in `decomp/include/h_sfdply.h`) as the game's script command does, and ends when its first picture is out |
+| `flag N V` | Sets flag N of the game to V (0 or 1) |
+| `script FILE PROCEDURE [timeout=N]` | Starts a procedure of a game script as a hit box would, when the hero has control, and ends when it has started. See below for FILE |
 | `reach N` | The hero's swing in the field hits every Shadow in sight within N, all around him. A Cross with one in reach always swings |
 | `foehp N`, `partyhp N` | Sets the hit points of all enemies, or of the living party, in a fight. `foehp N keep` sets them again at each flip until the next `foehp` |
 | `rng`, `rngload`, `rngarm`, `rnglog` | Load and log the state of the random numbers, to compare a fight with a PS2 |
@@ -134,6 +137,27 @@ For a menu without a condition of its own, read a word:
 
 - `tw=TASK:OFF[>OFF...]:VAL` reads the work area of a running task. Each `>` follows a pointer. `tw16=` and `tw8=` read 16 and 8 bits. `:!VAL` means not equal.
 - `word=ADDR[>OFF...]:VALUE` reads a game address.
+
+## Run one script procedure
+
+FILE of the step `script` says where the procedure is:
+
+| FILE | Script |
+|---|---|
+| `area` | The one of the area, `FNNN.BF` in the room's pack |
+| `room` | The one of the room's people, `NSNNN_NNN.BF` |
+| `field`, `npccomu`, `siteibievent` | `FIELD.BF`, `NPCCOMU.BF` and the event master, which are always loaded |
+| a path such as `field/script/lmap.bf` | A file of the disc |
+
+```
+area f007_002 date=5/8 time=6
+script area save_point timeout=600
+talk pick=0 idle=60 until event_over stable=60 timeout=3000
+```
+
+`P4PC_SCRIPT_LOG=1` logs each procedure, command and answer that runs. `tools/p3vita/script-coverage.py LOG...` lists what has run and what is missing.
+`tools/p3vita/sweep-scripts.py` plays every procedure with each of its answers. A procedure that reads the person talked to, a party member or a Tartarus floor
+can go wrong for that reason alone.
 
 ## Write a new route
 
