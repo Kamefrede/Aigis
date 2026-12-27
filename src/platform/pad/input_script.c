@@ -610,7 +610,9 @@ static void rerollFirstOrder(void)
     const uint32_t battle = rd32(A_BTL), first = rd32(battle + BTL_ORDER_NEXT);
 
     if (battle != 0 && first != 0 && rd32(battle + BTL_TURN) == 1) {
-        const uint16_t reroll = whoActs(first) == WHO_FOE ? 2u : 4u;
+        /* a turn can end and the next one start within a flip: while the first unit acts, the flag is for the one after it */
+        const uint32_t next = rd16s(first + ACTION_STATE) == ACTION_STANDBY ? first : rd32(battle + BTL_ORDER_NEXT + 4u);
+        const uint16_t reroll = next != 0 && whoActs(next) == WHO_FOE ? 2u : 4u;
         const uint16_t flags = (uint16_t)((rd16s(battle + BTL_ORDER_FLAGS) & ~6) | reroll);
 
         memcpy(P4_G2H(battle + BTL_ORDER_FLAGS), &flags, 2);
