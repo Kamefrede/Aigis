@@ -1,0 +1,65 @@
+# Pictures of a special fusion of three Personas, the Triangle Spread, with its show, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31 with the full compendium and one Persona in stock. The presses count its list By Arcana (161 rows).
+include lib/load_slot1.route
+teleport -909 3 652 nudge=left post=3 press=cross
+sleep 60
+spam cross every=40 until task=comu_velvet_room timeout=600
+include lib/pictures_compendium_open.route               # for Norn: Clotho, Lachesis, Atropos
+include lib/pictures_summon.route N=80
+shot special-3-summoned-1
+sleep 3
+include lib/pictures_summon.route N=1
+include lib/pictures_summon.route N=1
+shot special-3-summoned
+sleep 3
+press circle
+sleep 120
+press circle
+sleep 100
+talk idle=40 until choice_ready timeout=1500
+include lib/choice_to.route N=0
+press cross
+sleep 260
+shot special-3-menu
+sleep 3
+press right
+sleep 40
+shot special-3-menu-2
+sleep 3
+press cross                                              # three picks instead of a list of results. Row 1 is the Persona of the save, and each pick starts there
+sleep 120
+shot special-3-list
+sleep 3
+press down
+sleep 40
+shot special-3-pick-1
+sleep 3
+press cross
+sleep 100
+press down
+sleep 25
+press down
+sleep 40
+shot special-3-pick-2
+sleep 3
+press cross
+sleep 100
+press down
+sleep 25
+press down
+sleep 25
+press down
+sleep 40
+shot special-3-pick-3
+sleep 3
+press cross
+sleep 120
+include lib/shot3.route NAME=special-3-result
+talk idle=40 until choice_ready timeout=900
+sleep 20
+shot special-3-question
+sleep 3
+include lib/choice_to.route N=0
+include lib/pictures_fusion_show.route TAG=special-3
+sleep 9
+exit 0
