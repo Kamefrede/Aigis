@@ -1,0 +1,54 @@
+# Pictures of a Persona card with a full stock and the list of the Personas to drop, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save has 12 of 12 Personas (12/30, the lounge). Every Shadow must be encounter 1: P4PC_TEST_ENCOUNTER=1 for the port, --encounter 1 for play.py.
+# With the zeros of lib/pictures_to_cards.route the cards hold a Persona, and a save after 5/11 gets the question for a Double Up, answered No. PICK is the place of that card, counted from the first.
+default PICK 1
+include lib/load_slot1.route
+include lib/pictures_to_cards.route
+wait tw="shuffle root:8:3" timeout=1500 stable=1
+sleep 30
+shot stock-cards
+sleep 3
+press cross
+wait tw="shuffle root:8:11" timeout=3000 stable=1
+sleep 12
+include lib/w3_pick_$PICK.route
+shot stock-choice
+sleep 3
+press cross
+wait tw="shuffle root:8:17" timeout=600 stable=1
+sleep 30
+shot stock-picked
+sleep 3
+spam cross every=60 until tw="shuffle root:8:18" or tw="shuffle root:8:19" timeout=900
+talk idle=60 until choice_ready timeout=1500
+include lib/choice_to.route N=1
+press cross
+wait tw="shuffle root:8:22" timeout=600 stable=1
+talk idle=60 until choice_ready timeout=1500
+sleep 20
+shot stock-question
+sleep 3
+include lib/choice_to.route N=1
+press cross
+sleep 90
+include lib/shot3.route NAME=stock-list
+press down
+sleep 20
+shot stock-second
+sleep 3
+press square
+sleep 160
+include lib/shot3.route NAME=stock-details
+press cross
+wait choice_ready timeout=600
+sleep 20
+shot stock-drop
+sleep 3
+include lib/choice_to.route N=0
+press cross
+sleep 60
+shot stock-dropped
+sleep 9
+exit 0
+label fail
+exit 6
