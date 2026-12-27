@@ -1,5 +1,7 @@
-/* Every texture disc_textures_test.py sends: through the port's native reader or a TMX raster to the texels and palette GXM is given, against a
- * decoder that writes the uploads into a model of the GS's memory and reads them back. In: u32 kind (0 native, 1 TMX), size, bytes. Out: a line each. */
+/* Every texture disc_textures_test.py sends, through the port's compiled loaders to the texels and palette GXM is given (gxm.c) and to those GL is
+ * given (p4gl_raster.c), against a decoder that writes the uploads into a model of the GS's memory and reads them back. In: u32 kind (0 native,
+ * 1 a TMX as uttmxCreateRasterFromTmx loads it, 2 a TMX as an image, tmxDecodeStream), size, bytes. Out: a line each. */
+#include <sys/mman.h>
 #include "../../../src/render/gxm/gxm.c"
 #include "../../../src/render/p4gl.h"
 uint32_t p4pc_flip_count(void) { return 0; }
@@ -10,9 +12,18 @@ int p4_content_sources_enabled;
 extern int32_t func_004db350(void *, void *, int32_t), func_004dd2e0(void *, void *, int32_t), p4gl_raster_bits(const P4RwRaster *);
 extern const uint8_t *p4gl_raster_pixels(const P4RwRaster *, size_t *);
 extern void *func_004df3f0(void *);
-void p4gl_raster_claimed(void *s) { (void)s; }
-void p4gl_raster_release(const void *r, void *s) { (void)r; (void)s; }
 int p4gl_raster_upload(void *r, void *s) { (void)r; (void)s; return 0; }
+extern void test_gl_rgba(const P4RwRaster *, const uint8_t *, uint8_t *); /* disc_textures_test.py's build */
+extern void *uttmxCreateRasterFromTmx(const void *), *tmxDecodeStream(void *);
+extern int32_t _rwSkyRasterSetImage(void *, void *, int32_t);
+typedef struct { uint32_t flags; int32_t width, height, depth, stride; uint8_t *pixels, *palette; } Image; /* RwImage */
+void *func_004cbe00(int32_t w, int32_t h, int32_t depth)
+{
+    Image *m = calloc(1, sizeof *m);
+    m->width = w; m->height = h; m->depth = depth; m->stride = depth == 32 ? w * 4 : w;
+    return m;
+}
+void func_004cbf20(Image *m) { m->pixels = calloc((size_t)m->stride, (size_t)m->height); m->palette = m->depth < 16 ? calloc(256, 4) : NULL; }
 void p4_content_raster_free(void *c) { (void)c; }
 void *RwRasterCreate(int32_t w, int32_t h, int32_t d, uint32_t f)
 {
@@ -22,9 +33,13 @@ void *RwRasterCreate(int32_t w, int32_t h, int32_t d, uint32_t f)
 }
 void func_004cde90(void *r) { func_004dd2e0(NULL, r, 0); free(r); }
 uint8_t *RwRasterLock(void *r, uint8_t l, int32_t m) { size_t n; (void)l; (void)m; return (uint8_t *)p4gl_raster_pixels(r, &n); }
+void *func_004ce200(void *r, uint8_t l, int32_t m) { return RwRasterLock(r, l, m); }
 void *RwRasterUnlock(void *r) { return r; }
+void *func_004cde00(void *r) { return r; }
 uint8_t *RwRasterLockPalette(void *r, int32_t m) { (void)m; return (uint8_t *)(uintptr_t)((P4RwRaster *)r)->palette; }
+void *func_004cdf30(void *r, int32_t m) { return RwRasterLockPalette(r, m); }
 void *RwRasterUnlockPalette(void *r) { return r; }
+void *func_004cde40(void *r) { return r; }
 static const uint8_t *sAt;
 int32_t func_004c1600(void *s, int32_t t, int32_t *size, int32_t *version)
 {
@@ -107,6 +122,11 @@ static void compare(P4RwRaster *r)
         memcpy(got, clut == 1024 ? palette + texel[i] * 4 : clut ? palette + (texel[i / 2] >> i % 2 * 4 & 15) * 4 : texel + i * 4, 4);
         if (memcmp(got, want + i * 4, 4) != 0 && bad++ == 0) first = i, memcpy(is, got, 4);
     }
+    static uint8_t gl[1 << 22];
+    uint32_t glBad = 0;
+    test_gl_rgba(r, pixels, gl);
+    for (uint32_t i = 0; i < (uint32_t)(r->width * r->height); i++) glBad += memcmp(gl + i * 4, want + i * 4, 4) != 0;
+    if (glBad) printf(" gl-differ:%u", glBad);
     if (bad == 0) printf(" same");
     else printf(" differ:%u,%u,%u:%02x%02x%02x%02x/%02x%02x%02x%02x", bad, first % (uint32_t)r->width, first / (uint32_t)r->width, is[0], is[1], is[2], is[3],
                 want[first * 4], want[first * 4 + 1], want[first * 4 + 2], want[first * 4 + 3]);
@@ -116,6 +136,8 @@ static void compare(P4RwRaster *r)
 int main(void)
 {
     uint32_t head[2];
+    if (mmap((void *)0x7ce000, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return 2; /* the game's globals RASTERCREATE reads */
+    p3gxm_live_open(0, 0, 0);
     while (fread(head, 4, 2, stdin) == 2) {
         uint8_t *b = calloc(1, head[1] + 16);
         if (fread(b, 1, head[1], stdin) != head[1]) return 1;
@@ -128,16 +150,29 @@ int main(void)
             extern uint32_t test_last_level(const void *);
             if (level != 0) { P4RwRaster *l = (void *)(uintptr_t)test_last_level(r); if (l && decode(b + 88, head[1] - 88, level, h[0] >> level, h[1] >> level, h[2])) compare(l); else printf(" no-last-level"); }
             func_004cde90(r);
-        } else { /* uttmxCreateRasterFromTmx (decomp/src/uttmx.c): the palette's first entries and the pixels copied as they lie, 24 bits as 4 bytes a texel */
-            const uint32_t w = b[18] | b[19] << 8, h = b[20] | b[21] << 8, f = b[22], bits = f == 0 ? 32 : f == 1 ? 24 : f == 0x13 ? 8 : 4;
-            const uint32_t entries = bits < 16 ? 1u << bits : 0, skip = b[16] * entries * (b[17] ? 2 : 4), size = bits >= 24 ? w * h * 4 : w * bits / 8 * h;
-            P4RwRaster *r = RwRasterCreate((int32_t)w, (int32_t)h, (int32_t)bits, (bits == 8 ? 0x2000u : bits == 4 ? 0x4000u : 0) | 0x504u);
-            if (r == NULL) { puts(" refused"); free(b); continue; }
-            memcpy(RwRasterLock(r, 0, 1), b + 64 + skip, size);
-            if (entries) memcpy(RwRasterLockPalette(r, 1), b + 64, entries * 4);
+        } else {
+            const uint32_t w = b[18] | b[19] << 8, h = b[20] | b[21] << 8, f = b[22], bits = f == 0 ? 32 : f == 1 ? 24 : f == 0x13 || f == 0x1b ? 8 : 4;
+            const uint32_t entries = bits < 16 && b[16] ? 1u << bits : 0, half = b[17] != 0;
+            const uint8_t *clut = b + 64, *p = clut + b[16] * entries * (half ? 2 : 4);
+            P4RwRaster *r;
             for (uint32_t i = 0; i < w * h; i++) {
-                const uint8_t *p = b + 64 + skip;
-                colour(want + i * 4, bits >= 24 ? p + i * 4 : b + 64 + (bits == 8 ? csm1(p[i]) : p[i / 2] >> i % 2 * 4 & 15u) * 4);
+                const uint32_t k = bits == 8 ? csm1(p[i]) : bits == 4 ? p[i / 2] >> i % 2 * 4 & 15u : i;
+                uint8_t c[4];
+                if (head[0] == 1) memcpy(c, bits >= 24 ? p + i * 4 : clut + k * 4, 4); /* the game's own loader knows neither 3-byte texels nor 2-byte colours */
+                else if (bits == 24) memcpy(c, p + i * 3, 3), c[3] = 0x80;
+                else if (half && bits < 16) {
+                    /* the first entry clear, the rest opaque, whatever their bit 15 */
+                    const uint32_t v = clut[k * 2] | clut[k * 2 + 1] << 8;
+                    c[0] = v % 32 * 8; c[1] = v / 32 % 32 * 8; c[2] = v / 1024 % 32 * 8; c[3] = (bits == 8 ? csm1(p[i]) : k) == 0 ? 0 : 0x80;
+                } else memcpy(c, bits == 32 ? p + i * 4 : clut + k * 4, 4), c[3] = c[3] >= 0x7f ? 0x80 : c[3] * 255 / 128 * 128 / 255;
+                colour(want + i * 4, c);
+            }
+            if (head[0] == 1) r = uttmxCreateRasterFromTmx(b);
+            else {
+                Image *m = tmxDecodeStream(b);
+                r = RwRasterCreate((int32_t)w, (int32_t)h, m->depth, (m->depth == 8 ? 0x2000u : m->depth == 4 ? 0x4000u : 0) | 0x504u);
+                if (!_rwSkyRasterSetImage(r, m, 0)) printf(" refused");
+                free(m->pixels); free(m->palette); free(m);
             }
             compare(r); func_004cde90(r);
         }
