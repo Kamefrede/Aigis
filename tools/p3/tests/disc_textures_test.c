@@ -1,6 +1,6 @@
 /* Every texture disc_textures_test.py sends, through the port's compiled loaders to the texels and palette GXM is given (gxm.c) and to those GL is
  * given (p4gl_raster.c), against a decoder that writes the uploads into a model of the GS's memory and reads them back. In: u32 kind (0 native,
- * 1 a TMX as uttmxCreateRasterFromTmx loads it, 2 a TMX as an image, tmxDecodeStream), size, bytes. Out: a line each. */
+ * 1 a TMX as uttmxCreateRasterFromTmx loads it, 2 a TMX as an image, tmxDecodeStream, 3 a 24-bit TMX as the battle panel's loader does), size, bytes. Out: a line each. */
 #include <sys/mman.h>
 #include "../../../src/render/gxm/gxm.c"
 #include "../../../src/render/p4gl.h"
@@ -167,7 +167,10 @@ int main(void)
                 } else memcpy(c, bits == 32 ? p + i * 4 : clut + k * 4, 4), c[3] = c[3] >= 0x7f ? 0x80 : c[3] * 255 / 128 * 128 / 255;
                 colour(want + i * 4, c);
             }
-            if (head[0] == 1) r = uttmxCreateRasterFromTmx(b);
+            if (head[0] == 3) { /* a 24-bit TMX as bpTexCreateTmxRaster (bp_tex.c) loads it: format 888, 3 bytes a texel */
+                r = RwRasterCreate((int32_t)w, (int32_t)h, 24, 0x604u);
+                memcpy(RwRasterLock(r, 0, 1), p, w * h * 3);
+            } else if (head[0] == 1) r = uttmxCreateRasterFromTmx(b);
             else {
                 Image *m = tmxDecodeStream(b);
                 r = RwRasterCreate((int32_t)w, (int32_t)h, m->depth, (m->depth == 8 ? 0x2000u : m->depth == 4 ? 0x4000u : 0) | 0x504u);

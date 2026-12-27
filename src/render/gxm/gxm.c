@@ -1298,6 +1298,25 @@ static void upload_raster(uint32_t asset, const P4PktRaster *r)
                 if ((pixels[(uint32_t)y * (uint32_t)r->stride + (uint32_t)x * 2u + 1u] & 0x80u) == 0u) sAlphaMin[asset] = 0;
         return;
     }
+    /* PSMCT24, the card pictures' TMX: the GS reads it with the alpha TEXA gives, 1.0. */
+    if (r->depth == 24 && r->stride >= r->width * 3 && r->pixelBytes >= (uint32_t)r->stride * (uint32_t)r->height) {
+        const uint32_t rowTexels = ((uint32_t)r->width + 7u) & ~7u;
+        uint32_t *texels = (uint32_t *)raster_alloc(r->width, rowTexels * 4u * (uint32_t)r->height);
+        sAssetGpu[asset] = texels;
+        for (int32_t y = 0; y < r->height; y++)
+            for (int32_t x = 0; x < r->width; x++) {
+                const uint8_t *c = pixels + (uint32_t)y * (uint32_t)r->stride + (uint32_t)x * 3u;
+                texels[(uint32_t)y * rowTexels + (uint32_t)x] = 0xff000000u | (uint32_t)c[2] << 16 | (uint32_t)c[1] << 8 | c[0];
+            }
+        const int err = sceGxmTextureInitLinearStrided(&sTexture[asset], texels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, (unsigned)r->width, (unsigned)r->height, rowTexels * 4u);
+        if (err < 0) {
+            say("p3replay: raster %u: 24-bit sceGxmTextureInitLinearStrided 0x%08x\n", (unsigned)asset, (unsigned)err);
+            return;
+        }
+        sHasTexture[asset] = 1;
+        sAlphaMin[asset] = 255;
+        return;
+    }
     /* The PTank rasters (26, 32, 33 in v5) record depth 0; their format still says PSMT4 (0x45) or PSMT8 (0x25). */
     const int32_t depth = r->format == 0x25u ? 8 : r->format == 0x45u ? 4 : r->depth;
     const uint32_t entries = depth == 8 ? 256u : 16u;

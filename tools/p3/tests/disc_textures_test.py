@@ -35,6 +35,7 @@ BROKEN = (  # name, file, text, what replaces it
      "    const int ok = p4gl_nativetex_decode_ct32(data, (uint32_t)size, level, r->width, r->height, pixels);\n"
      "    for (int32_t i = 3; i < r->width * r->height * 4; i += 4) pixels[i] = pixels[i] >= 128 ? 255 : pixels[i] * 2;\n    return ok;"),
     ("no doubling on the Vita", "src/render/gxm/gxm.c", "(a >= 128u ? 255u : a * 2u) << 24", "a << 24"),
+    ("no 24 bits on the Vita", "src/render/gxm/gxm.c", "r->depth == 24 &&", "0 &&"),
     ("no doubling on GL", "src/render/p4gl_raster.c", "o[3] = opaque128(row[4 * (size_t)x + 3]);", "o[3] = row[4 * (size_t)x + 3];"),
     ("an image's alpha not halved", "src/render/p4gl_image.c", "c[3] = rasterAlpha(c[3]);", ""),
     ("a palette in index order", "src/render/p4gl_native.c", "kind >= 2 && depth == 8", "0"),
@@ -78,7 +79,7 @@ def build(out, change=None):
 
 
 def textures(b):
-    """(kind, what, bytes) of each texture in a file, found by its own header wherever it lies; a TMX twice, for its two loaders"""
+    """(kind, what, bytes) of each texture in a file, found by its own header wherever it lies; a TMX twice, for its two loaders, and one of 24 bits for the panels' too"""
     for m in re.finditer(rb"\x02\x00.{6}TMX0", b, re.S):
         o = m.start()
         size, (palettes, half, w, h, bits) = struct.unpack_from("<I", b, o + 4)[0], struct.unpack_from("<BBHHB", b, o + 16)
@@ -89,6 +90,8 @@ def textures(b):
         body = b[o:o + max(size, 64 + w * h * 4 if bits == 1 else 0)]
         yield 1, what, body
         yield 2, "image of " + what, body
+        if bits == 1:
+            yield 3, "panel's " + what, body
     for m in re.finditer(rb"\x01\0\0\0\x08\0\0\0.{4}PS2\0", b, re.S):
         q = m.start() + 20
         for _ in "nm":
