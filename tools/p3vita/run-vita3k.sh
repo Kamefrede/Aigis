@@ -41,7 +41,8 @@ mkdir -p "$data/shots" "$data/save/mc0"
 [[ -z "$card" ]] || cp -r "$card/." "$data/save/"
 python3 "$here/../p3/routes/flatten.py" "$route" "$data/route.flat"
 cp "$data/route.flat" "$out/"
-printf '%s\n' "P4PC_INPUT_SCRIPT=$device/route.flat" "P4PC_SAVE_DIR=$device/save" P4PC_TRAP_CONTINUE=1 P4PC_INPUT_STATE_LOG=1 P4PC_DIAG=1 "$@" \
+# tty: playthrough.py reads the story's steps from the game's own prints, which the Vita build leaves out
+printf '%s\n' "P4PC_INPUT_SCRIPT=$device/route.flat" "P4PC_SAVE_DIR=$device/save" P4PC_TRAP_CONTINUE=1 P4PC_INPUT_STATE_LOG=1 P4PC_DIAG=1 P3VITA_DIAG=tty "$@" \
     "P4PC_CAPTURE_PNG=$device/shots/shot_%d.png" >"$data/env.txt"
 
 keep() {
