@@ -11,10 +11,12 @@
     OUT/ignored.tsv                      the differences that count for nothing, each with its reason
 
 A procedure is played once with each of its answers. Before each one the driver puts the save's state back, enters the procedure's room, seeds the random
-numbers and starts it, all by the same steps on both sides (docs/input-scripts.md: `state`, `trace`). A round ends when the game gives the control back.
+numbers and starts it, all by the same steps on both sides (docs/input-scripts.md: `state`, `trace`). A round ends when the game gives the control back,
+or when the script asks for another day, scene, floor, fight or film: it stands still there, and what it asks for never begins. At a shop, a save or a
+status menu the driver presses nothing but Circle, so that it buys nothing.
 The state is what the game's save holds (datBuildSaveImage), and the scripts' own variables.
 
-The end of a round is `done`; `circle` (only Circle ended it); `hang` (nothing ended it); `refused` (the script did not start); `away` (its room was not
+The end of a round is `done`; `asks` (the script asked for a day, scene, floor, fight or film); `circle` (only Circle ended it); `hang` (nothing ended it); `refused` (the script did not start); `away` (its room was not
 entered); `crash` (the game ended or stood still). The results of `compare`:
 
     same            both ended alike and left the same state after the same commands. Two hangs are the same
@@ -49,7 +51,7 @@ import playthrough  # noqa: E402
 SIDES = ("port", "original")
 SEED = 77
 AREA_FLIPS, CONTROL_FLIPS, START_FLIPS = 2500, 1500, 300
-CIRCLE_FLIPS = 900
+CIRCLE_EVERY, CIRCLE_PRESSES = 30, 12     # the same number of presses on both sides, however long the menu loads
 QUIET_FLIPS = 45            # a script can end some flips before the scene it asked for begins
 BOOT_SECONDS = 150
 SILENT_SECONDS = {"port": 150, "original": 400}      # the original needs up to 200 s for the flips of a hang when all sessions are busy
@@ -88,11 +90,12 @@ def round_steps(sweep, unit, number, pick, options):
     steps += ["flag %d %d" % (flag, options.flags == "set") for flag in unit.flags] if options.flags != "save" else []
     steps += ["trace %d" % SEED,
               "script %s %s timeout=%d else=%s_refused" % (unit.file, unit.id.split(":", 1)[1], START_FLIPS, name),
-              "talk pick=%d idle=60 until event_over stable=%d timeout=%d else=%s_menu" % (pick, QUIET_FLIPS, options.flips, name)]
+              "talk pick=%d idle=60 until script_stops=%d timeout=%d else=%s_menu" % (pick, QUIET_FLIPS, options.flips, name),
+              "goto %s_menu if script_waits" % name]
     steps += ["poke %s %s" % tuple(options.spoil.split("="))] if options.spoil else []
     ends = lambda how: ["trace 0", "state write %s" % tag, "log round %s %s" % (tag, how)]
     steps += ends("done") + ["goto %s_next" % name, "label %s_menu" % name,
-              "spam circle every=30 until event_over stable=%d timeout=%d else=%s_stuck" % (QUIET_FLIPS, CIRCLE_FLIPS, name)]
+              "spam circle every=%d until script_over=%d timeout=%d else=%s_stuck" % (CIRCLE_EVERY, QUIET_FLIPS, CIRCLE_EVERY * CIRCLE_PRESSES, name)]
     steps += ends("circle") + ["goto %s_next" % name, "label %s_stuck" % name] + ends("hang") + ["exit 5"]
     steps += ["label %s_away" % name, "log round %s away" % tag, "exit 5"]
     return steps + ["label %s_refused" % name] + ends("refused") + ["label %s_next" % name]
@@ -111,6 +114,8 @@ def write_route(path, sweep, side, batch, options):
 # ---- play
 
 ROUND = re.compile(r"\[input_script\] log: flip=(\d+) round (\d+)\.(\d+) (\w+)")
+ASKS = re.compile(r"\[script\] asks (\d+)$")
+STANDS = re.compile(r"\[script\] stands at (\d+)$")
 STATE = re.compile(r"\[state\] (\S+) (\w+)(?: ([0-9a-f]+) ([0-9a-f]+))?$")
 RAN = re.compile(r"\[script\] ran (.*)$")
 TRAP = re.compile(r"p4pc: TRAP (.*)$")
@@ -210,6 +215,10 @@ class Session:
                 self.round["state"].append([part, int(offset, 16), data])
         elif (found := RAN.search(line)) and self.round:
             self.round["ran"].append(found[1])
+        elif (found := ASKS.search(line)) and self.round:
+            self.round["asks"] = int(found[1])
+        elif (found := STANDS.search(line)) and self.round:
+            self.round["stands"] = int(found[1])
         elif (found := TRAP.search(line)) and self.round:
             self.round.setdefault("trap", found[1])
         elif "INPUT_SCRIPT FAIL" in line and self.round:
@@ -229,7 +238,7 @@ class Session:
                 self.end_round(what, flip)
 
     def end_round(self, what, flip=None):
-        self.round["end"] = what
+        self.round["end"] = "asks" if what == "done" and "asks" in self.round else what
         self.round["flips"] = flip - self.round["flips"] if flip is not None else 0
         self.rounds.append(self.round)
         self.round = None

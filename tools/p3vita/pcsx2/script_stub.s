@@ -34,7 +34,21 @@ begin:                                  # $16: pc, $18: ScrData, $17: 8 * comman
     lui   $8, 0xf
     lw    $9, 4($8)                     # TRACE_SEED, 0 for none
     beqz  $9, begun
+    srl   $10, $17, 3
+    lui   $11, 0x10
+    addu  $10, $10, $11
+    lbu   $10, -0x7e00($10)             # TRACE_REQUESTS
+    beqz  $10, seeded
     lw    $10, 8($8)                    # TRACE_COUNT
+    lw    $9, 12($8)                    # TRACE_ASKS
+    bnez  $9, still
+    nop
+    sw    $18, 12($8)
+still:                                  # the command is a request: in its place runs one that never finishes
+    lui   $19, 0xf
+    b     begun
+    ori   $19, $19, 0x9000 + (waits - service)
+seeded:
     lui   $11, 0x9e37
     ori   $11, $11, 0x79b1
     multu $10, $11
@@ -69,6 +83,10 @@ fill:
 begun:
     j     RESUME_BEGIN
     nop
+
+waits:
+    jr    $31
+    move  $2, $0
 
 done:
     lui   $8, 0xf

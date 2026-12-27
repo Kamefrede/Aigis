@@ -88,6 +88,8 @@ int p4dt_sub_update(void) { return 0; }
 #define TRACE_NEXT 0x000f0000u
 #define TRACE_SEED 0x000f0004u
 #define TRACE_COUNT 0x000f0008u
+#define TRACE_ASKS 0x000f000cu
+#define TRACE_REQUESTS 0x000f8200u   /* a byte for each command */
 #define TRACE_RING 0x000f0100u
 #define TRACE_ROWS 512u
 
@@ -161,6 +163,9 @@ static void read_trace(void)
         }
     }
     rows_read = written;
+    if (p4pc_script_trace_state.seed != 0 && p4pc_script_trace_state.asks == 0 && mailbox(TRACE_ASKS) != 0) {
+        p4pc_script_asks(mailbox(TRACE_ASKS));
+    }
 }
 
 static void begin_trace(void)
@@ -168,9 +173,13 @@ static void begin_trace(void)
     static uint32_t begun;
 
     if (begun != p4pc_script_trace_state.begun) {
-        const uint32_t words[2] = { p4pc_script_trace_state.seed, 0 };
+        const uint32_t words[3] = { p4pc_script_trace_state.seed, 0, 0 };
+        uint32_t command;
 
         begun = p4pc_script_trace_state.begun;
+        for (command = 0; command < P4_SCRIPT_COMMANDS; command++) {
+            *(uint8_t *)P4_G2H(TRACE_REQUESTS + command) = (uint8_t)p4pc_script_is_request(command);
+        }
         memcpy(P4_G2H(TRACE_SEED), words, sizeof words);
     }
 }

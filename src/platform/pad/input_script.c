@@ -176,7 +176,7 @@ static int rd8s(uint32_t a)
 /* ---- the script ---- */
 enum { C_FIELD = 1, C_CONTROL, C_NOCONTROL, C_MSG, C_NOMSG, C_CHOICE, C_NOCHOICE, C_CCURSOR, C_LOG, C_TASK, C_NOTASK, C_TOWNMAP, C_CURSOR, C_SLOT,
        C_BATTLE, C_BCMD, C_NOBATTLE, C_FLAG, C_FLIP, C_NEAR, C_EVENT, C_MSGREADY, C_CHOICEREADY, C_TITLE, C_TITLECUR, C_WORD, C_TITLEREADY, C_PROMPT, C_BTARGET, C_DATE, C_TIME, C_HIT, C_ACCESS, C_FLOOR, C_BALLOUT, C_NOHIT, C_OR, C_HEROHP, C_HEROSP, C_ALLYLOW, C_ANYDEAD, C_ENEMY, C_HEROBAD, C_FHP, C_FHERO, C_FSP, C_FDEAD, C_FPC, C_FSPC, C_FLV, C_BPC, C_EFOE, C_ENEMYG, C_ENEMYBIG, C_EFAFF, C_ATAC, C_TACCUR, C_EFDOWN,
-       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME, C_ACTING, C_BTLCAM, C_CUT, C_MOVIEFRAME, C_MOVIEOVER };
+       C_UIREADY, C_WHEEL, C_BSTATE, C_BSUB, C_SKILLID, C_SKILLCUR, C_ITEMID, C_PERSONAID, C_TURN, C_TARGET, C_EFHP, C_EFSP, C_BSP, C_BDEAD, C_TCOUNT, C_HAVE, C_EQUIPPED, C_SKILLOK, C_CTR, C_TSTRONG, C_TWEAK, C_SLRANK, C_SLACTIVE, C_TW, C_MS, C_EVENTOVER, C_EVENTFRAME, C_ACTING, C_BTLCAM, C_CUT, C_MOVIEFRAME, C_MOVIEOVER, C_SCRIPTOVER, C_SCRIPTSTOPS, C_SCRIPTWAITS };
 
 typedef struct {
     int kind;
@@ -1097,6 +1097,12 @@ static int parseCond1(const char *tok, Cond *c, int line)
         c->kind = C_MOVIEOVER;
     } else if (IS("event_over")) {
         c->kind = C_EVENTOVER;
+    } else if (IS("script_over") && v != NULL) {
+        c->kind = C_SCRIPTOVER; c->a = atoi(v);
+    } else if (IS("script_stops") && v != NULL) {
+        c->kind = C_SCRIPTSTOPS; c->a = atoi(v);
+    } else if (IS("script_waits")) {
+        c->kind = C_SCRIPTWAITS;
     } else if (IS("event_frame") && v != NULL) {
         c->kind = C_EVENTFRAME; c->a = atoi(v);
     } else if (IS("near") && v != NULL) {
@@ -1954,6 +1960,13 @@ static int sequenceIdle(void)
     return w != 0 && rd8s(w + 8u) == 0 && rd8s(w + 9u) == -1;
 }
 
+/* The last flip at which the script of the step `script` was not over, the last one at which it did not wait for a menu to be left, and the last one at
+ * which it did something new. */
+#define SCRIPT_MENU_FLIPS 30u
+#define SCRIPT_NEWS_FLIPS 600u
+static unsigned sScriptOver, sScriptMenu, sScriptNews;
+static int scriptWaits(unsigned flip) { return flip - sScriptMenu >= SCRIPT_MENU_FLIPS || flip - sScriptNews >= SCRIPT_NEWS_FLIPS; }
+
 typedef struct {
     uint32_t flags;
     int row, sel, cur, cnt, box0, handle;
@@ -2678,6 +2691,12 @@ static int condTrue1(const Cond *c, const State *s)
     }
     case C_MOVIEOVER: return movieOver();
     case C_EVENTOVER: return s->control || sequenceIdle();
+    case C_SCRIPTSTOPS:
+        if (scriptWaits(s->flip)) {
+            return 1;
+        }   /* fall through */
+    case C_SCRIPTOVER: return p4pc_script_trace_state.asks != 0 || s->flip - sScriptOver >= (unsigned)c->a;
+    case C_SCRIPTWAITS: return scriptWaits(s->flip);
     case C_EVENTFRAME: {
         const uint32_t viewer = findTask(EVENT_VIEWER);
 
@@ -3660,8 +3679,16 @@ static void hidePeople(void)
     }
 }
 
+/* A step that lasts `until script_over=N` or `script_stops=N` presses nothing in the N flips that tell the end of the script from a pause in it. */
+static int scriptRests(const Step *st, unsigned flip)
+{
+    return (st->cond[0].kind == C_SCRIPTSTOPS || st->cond[0].kind == C_SCRIPTOVER) && sScriptOver != flip;
+}
+
 static void run(const State *s)
 {
+    static uint32_t logged;
+    static int message;
     int guard;
     unsigned flip = s->flip;
 
@@ -3669,6 +3696,17 @@ static void run(const State *s)
         keepRng();
     }
     followMovie(flip);
+    if (!s->control && !sequenceIdle()) {
+        sScriptOver = flip;
+    }
+    if (!p4pc_script_at_menu()) {
+        sScriptMenu = flip;
+    }
+    if (logged != p4pc_script_trace_state.logged || (s->msg_ready && !message)) {
+        sScriptNews = flip;
+    }
+    logged = p4pc_script_trace_state.logged;
+    message = s->msg_ready;
     if (sActLog) {
         logActions();
     }
@@ -3784,7 +3822,7 @@ static void run(const State *s)
             if (st->timeout > 0 && t > (unsigned)st->timeout) {
                 TIMEOUT_ELSE("TIMEOUT");
             }
-            if (!ok && (t % (unsigned)st->n2) < (unsigned)st->n1) {
+            if (!ok && !scriptRests(st, flip) && (t % (unsigned)st->n2) < (unsigned)st->n1) {
                 sOut |= st->button;
             }
             return;
@@ -3842,7 +3880,7 @@ static void run(const State *s)
             if (st->timeout > 0 && t > (unsigned)st->timeout) {
                 TIMEOUT_ELSE("TIMEOUT");
             }
-            if (ok) {
+            if (ok || scriptRests(st, flip) || (st->cond[0].kind == C_SCRIPTSTOPS && sScriptMenu != flip)) {
                 return;
             }
             if ((st->n3 & 0x10000) != 0 && s->in_battle && s->ui_ready) {
@@ -4020,6 +4058,7 @@ static void run(const State *s)
             if (wrong == NULL) {
                 stepOk(st, s, flip - st->t0);
                 sMark = sSeq;
+                sScriptOver = sScriptMenu = sScriptNews = flip;
                 sPc++;
                 return;
             }
@@ -4029,6 +4068,9 @@ static void run(const State *s)
             return;
         }
         case S_TRACE:
+            if (st->n1 == 0 && p4pc_script_trace_state.asks == 0 && p4pc_script_at() >= 0) {
+                fprintf(stderr, "[script] stands at %d\n", p4pc_script_at());
+            }
             p4pc_script_trace((uint32_t)st->n1);
             stepOk(st, s, 0);
             sPc++;

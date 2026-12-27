@@ -20,6 +20,7 @@
 
 /* ScrData (decomp/include/Script/scr.h) */
 #define SCR_PC 0x18u
+#define SCR_SP 0x1cu
 #define SCR_RETURN_VALUE (0x3cu + 4u * 27u)
 #define SCR_ENTRIES 0xb0u
 #define SCR_PROCEDURES 0xb4u
@@ -34,7 +35,7 @@
 #define NAME_SIZE 24u
 
 #define CMD_CHOOSE 3u              /* itfMesCmdWindowChoose */
-#define COMMANDS 502u
+#define COMMANDS P4_SCRIPT_COMMANDS
 #define PROCEDURES_SEEN 8192u      /* the disc has 5,351 */
 
 /* Field (decomp/include/Kosaka/Field/k_field.h) */
@@ -58,6 +59,11 @@
 #define A_NPCCOMU_BF 0x007ce23cu   /* gFldObjScrMemory; its size is the word before */
 #define A_COMU_SCRIPT 0x0095b074u  /* gComuTable.scriptHeader: SITEIBIEVENT.BF */
 #define PRIO_GAME_ROOT 10u
+
+#define OP_PUSH_INT 0u             /* these two are followed by a word */
+#define OP_PUSH_FLOAT 1u
+#define OP_COMMAND 8u
+#define OP_END 9u
 
 /* HCdvd (h_cdvd.h) */
 #define CDVD_MEMORY 0x110u
@@ -88,6 +94,8 @@ static uint32_t rd(uint32_t a)
     memcpy(&v, P4_G2H(a), 4);
     return v;
 }
+
+static void wr(uint32_t a, uint32_t v) { memcpy(P4_G2H(a), &v, 4); }
 
 static int logging(void)
 {
@@ -168,10 +176,52 @@ void p4pc_script_enter(const void *host, int procedure)
 P4ScriptTrace p4pc_script_trace_state;
 static uint32_t traceSeen[TRACE_SEEN];
 
-static void wr(uint32_t a, uint32_t v) { memcpy(P4_G2H(a), &v, 4); }
+
+static uint32_t operation(uint32_t scr, uint32_t pc) { return rd(rd(scr + SCR_CODE) + 4u * pc); }
+
+int p4pc_script_is_request(uint32_t command)
+{
+    switch (command) {
+    case 33: case 467:             /* K_Cmd_CHANGE_FIELD, K_Cmd_CHANGE_FIELD_CLEAR_VARIANT */
+    case 118: case 401: case 125:  /* K_Cmd_CALL_EVENT, K_Cmd_CALL_LINK_EVENT, scrComuStartLinkEvent */
+    case 119:                      /* Y_Misc_ScrCmd_CALL_LMAP */
+    case 120: case 126: case 296:  /* K_Cmd_CHANGE_DUNGEON_FLOOR, K_Cmd_ADVANCE_DUNGEON_FLOOR, K_Cmd_CHANGE_DUNGEON_FLOOR_AT_ENTRY */
+    case 122: case 214: case 295:  /* K_Cmd_REQ_CLND_SKIP, K_Cmd_SKIP_TO_DARK_HOUR, clndScrCmd_SKIP_TIME_SLOTS */
+    case 148:                      /* btlScrCmd_CALL_BATTLE */
+    case 426:                      /* H_SfdPlayCmd_CALL_MOVIE */
+    case 468: case 480: case 499:  /* edSrRunCredits, clndCreateGameClearDrawTask, hmallocCmdStartCarryOverImport */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Sends the script to an END with an empty stack, so that it leaves as after its last command. */
+static void endScript(uint32_t scr)
+{
+    const uint32_t instructions = scriptId(scr).instructions;
+    uint32_t pc;
+
+    for (pc = 0; pc < instructions; pc++) {
+        const uint32_t op = operation(scr, pc) & 0xffffu;
+
+        if (op == OP_END) {
+            wr(scr + SCR_SP, 0);
+            wr(scr + SCR_PC, pc);
+            return;
+        }
+        if (op == OP_PUSH_INT || op == OP_PUSH_FLOAT) {
+            pc++;
+        }
+    }
+}
 
 void p4pc_script_trace(uint32_t seed)
 {
+    if (p4pc_script_trace_state.asks != 0) {
+        endScript(p4pc_script_trace_state.asks);
+        p4pc_script_trace_state.asks = 0;
+    }
     p4pc_script_trace_state.seed = seed;
     p4pc_script_trace_state.count = 0;
     p4pc_script_trace_state.begun++;
@@ -235,24 +285,17 @@ void p4pc_script_trace_row(const P4ScriptRow *row)
         }
     }
     if (isNew(text)) {
+        p4pc_script_trace_state.logged++;
         fprintf(stderr, "[script] ran %s = %d\n", text, (int)row->result);
     }
 }
 
-static void traceCommand(uint32_t scr, uint32_t command, int done)
+static void traceRow(uint32_t scr, uint32_t command, uint32_t pc)
 {
-    static uint32_t pc;
     P4ScriptRow row = { 0 };
-    int32_t sp;
+    const int32_t sp = (int32_t)rd(scr + SCR_SP);
     int i;
 
-    if (!done) {
-        pc = rd(scr + SCR_PC);
-        seedRandom();
-        return;
-    }
-    p4pc_script_trace_state.count++;
-    sp = (int32_t)rd(scr + 0x1cu);
     row.instructions = scriptId(scr).instructions;
     row.pc = pc;
     row.command = command;
@@ -262,6 +305,70 @@ static void traceCommand(uint32_t scr, uint32_t command, int done)
         row.values[i] = rd(scr + 0x3cu + 4u * (uint32_t)(sp - 1 - i));
     }
     p4pc_script_trace_row(&row);
+}
+
+void p4pc_script_asks(uint32_t scr)
+{
+    const uint32_t pc = rd(scr + SCR_PC), command = operation(scr, pc) >> 16;
+
+    p4pc_script_trace_state.asks = scr;
+    fprintf(stderr, "[script] asks %u\n", (unsigned)command);
+    traceRow(scr, command, pc);
+}
+
+/* 1 when the command has to stand still. */
+static int traceCommand(uint32_t scr, uint32_t command, int done)
+{
+    static uint32_t pc;
+
+    if (done) {
+        p4pc_script_trace_state.count++;
+        traceRow(scr, command, pc);
+        return 0;
+    }
+    if (p4pc_script_is_request(command)) {
+        if (p4pc_script_trace_state.asks == 0) {
+            p4pc_script_asks(scr);
+        }
+        return 1;
+    }
+    pc = rd(scr + SCR_PC);
+    seedRandom();
+    return 0;
+}
+
+static uint32_t fieldEvent(void)
+{
+    const void *fp = K_Field_Get();
+    const uint32_t task = fp != NULL ? rd(P4_H2G(fp) + FIELD_EVENT_TASK) : 0;
+
+    return task != 0 ? rd(task + TASK_WORK) : 0;
+}
+
+int p4pc_script_at(void)
+{
+    const uint32_t event = fieldEvent();
+    uint32_t task, scr, op;
+
+    if (event == 0 || rd(event + EVENT_TYPE) != EVENT_TYPE_OBJ_INTERACT || (task = rd(event + EVENT_SCRIPT_TASK)) == 0 || (scr = rd(task + TASK_WORK)) == 0) {
+        return -1;
+    }
+    op = operation(scr, rd(scr + SCR_PC));
+    return (op & 0xffffu) == OP_COMMAND ? (int)(op >> 16) : -1;
+}
+
+int p4pc_script_at_menu(void)
+{
+    switch (p4pc_script_at()) {
+    case 43:    /* fclShopScriptWait */
+    case 310:   /* h_campFrStatusScrCmd_WAIT_STATUS_CLOSED */
+    case 322:   /* h_campTradeScrCmd_WAIT_EQUIPMENT_SWAP */
+    case 325:   /* h_campScrCmd_WAIT_ITEM_TRANSFER */
+    case 400:   /* clndScrCmdPollSaveWindow */
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 /* ---- the lasting state: what datBuildSaveImage (decomp/src/Main/g_data_2.c) saves, and the scripts' own variables, which no save keeps */
@@ -339,18 +446,18 @@ int p4pc_script_state_write(const char *tag)
     return isKept;
 }
 
-void p4pc_script_command(const void *host, int command, int done)
+int p4pc_script_command(const void *host, int command, int done)
 {
     static uint8_t seen[2][COMMANDS];
     static uint32_t question;
     uint32_t scr;
     ScriptId id;
 
-    if (p4pc_script_trace_state.seed != 0 && command >= 0 && (unsigned)command < COMMANDS) {
-        traceCommand(P4_H2G(host), (uint32_t)command, done);
+    if (p4pc_script_trace_state.seed != 0 && command >= 0 && (unsigned)command < COMMANDS && traceCommand(P4_H2G(host), (uint32_t)command, done)) {
+        return 1;
     }
     if (!logging() || command < 0 || (unsigned)command >= COMMANDS) {
-        return;
+        return 0;
     }
     scr = P4_H2G(host);
     if (!done && command == CMD_CHOOSE) {
@@ -362,7 +469,7 @@ void p4pc_script_command(const void *host, int command, int done)
                 (int)rd(scr + SCR_RETURN_VALUE));
     }
     if (seen[done][command]) {
-        return;
+        return 0;
     }
     seen[done][command] = 1;
     if (done) {
@@ -371,6 +478,7 @@ void p4pc_script_command(const void *host, int command, int done)
         id = scriptId(scr);
         fprintf(stderr, "[script] command %d %08x/%u:%u\n", command, (unsigned)id.crc, (unsigned)id.instructions, (unsigned)rd(scr + SCR_PC));
     }
+    return 0;
 }
 
 static int findProcedure(uint32_t header, const char *name)
