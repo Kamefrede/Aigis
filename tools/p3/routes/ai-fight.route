@@ -50,7 +50,7 @@ zero 2
 zero 3
 label turn
 goto over if ctr0>=$TURNS
-talk idle=60 nomenu until battle=command or battle=allout or nobattle timeout=6000 else=stuck
+talk idle=60 nomenu until acting=hero:5 or battle=allout or nobattle timeout=6000 else=stuck
 goto over if nobattle
 goto refuse if battle=allout
 wait wheel_ready stable=3 timeout=1500 else=turn
