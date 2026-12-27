@@ -237,16 +237,18 @@ def make_list(_):
 # ---- recording
 
 FLIPS = 30                  # game frames a second
-SILENCE = 0.8               # s after the length on the disc: releases, the reverb, and a pause that is really silent
+SILENCE = {"line": 0.8}     # s after the length on the disc: a pause that is really silent
+CUE_SILENCE = 1.6           # with the release and the reverb before it, up to 0.7 s
 BATCH = 300                 # s of game time
 CUE_BANK = {"comse": 0, "bse": 1}       # the others go to the bank slot of a fight, 2
 MARK = "sound cue 0 1 0"    # a sound of the shared bank tells where the log and the recording of a side lie
 MARKS_BEFORE, MARK_SECONDS = 3, 3
 TIMEOUT = 600
+TRIES = 3                   # PCSX2 can freeze anywhere; the same route goes through the next time
 
 
 def window(row):
-    return round((float(row["seconds"]) + SILENCE) * FLIPS)
+    return round((float(row["seconds"]) + SILENCE.get(row["kind"], CUE_SILENCE)) * FLIPS)
 
 
 def play(name, start, flips):
@@ -544,7 +546,7 @@ def run(a):
     def side(folder, name):
         place = places.get()
         try:
-            return record(a, folder, name, *place)
+            return next((0 for _ in range(TRIES) if record(a, folder, name, *place) == 0), 1)
         finally:
             places.put(place)
     for number in (signal.SIGINT, signal.SIGTERM):
@@ -562,7 +564,7 @@ def run(a):
         codes = [job.result() for job in sides]
         try:
             if any(codes):
-                raise SystemExit("exit codes %s: see its play.log and orpheus.log" % codes)
+                raise SystemExit("a side does not come to its end: see its play.log and orpheus.log")
             verdicts = compare(folder)
         except (SystemExit, OSError) as error:
             print("%s: no verdict, run again to retry: %s" % (folder.name, error), flush=True)
