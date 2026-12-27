@@ -1,0 +1,7 @@
+# Leaves the page that waits, then takes the picture $NAME of the next one. When no page follows, it goes to the label `done` of the file that included it.
+press cross
+sleep 20
+wait msg_ready timeout=600 else=^done
+sleep 20
+shot $NAME
+sleep 3
