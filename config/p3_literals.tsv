@@ -856,6 +856,7 @@ src/platform/pad/input_script.c	007ce294	p3	symbol:gFldWeaponTimings (decomp k_e
 src/platform/pad/input_script.c	007cd540	p3	symbol:gMtScene (decomp symbols_recovered; the field scene: major +0, minor +4, manager +8)
 src/platform/pad/input_script.c	007ce064	p3	manual:`static KwlnTask* sStagedTaskHead; // 007ce064` of decomp/src/Kernel/Kwln/kwlnTask.c
 src/platform/pad/input_script.c	007ce07c	p3	manual:`static KwlnTask* sRunningTaskHead; // 007ce07c` of decomp/src/Kernel/Kwln/kwlnTask.c
+src/platform/pad/input_script.c	007ce04c	p3	manual:`HHeapAlloc* gHeapAllocs; // 007ce04c` of decomp/src/Kernel/h_malloc.c
 src/platform/pad/input_script.c	007ce2e8	p3	symbol:gBcmWork (decomp symbols_recovered)
 src/platform/pad/input_script.c	007ce2e4	p3	manual:`static KwlnTask* sBtlPanelTask; // 007ce2e4` of decomp/src/Main/Battle/Panel/bp_root.c (its workData +0x3c is the BpRootWork, whose command[] at +0x20 is the BcmWork)
 src/platform/pad/input_script.c	007ce3ec	p3	symbol:gBtl (decomp symbols_recovered)

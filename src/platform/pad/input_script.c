@@ -3685,6 +3685,115 @@ static int scriptRests(const Step *st, unsigned flip)
     return (st->cond[0].kind == C_SCRIPTSTOPS || st->cond[0].kind == C_SCRIPTOVER) && sScriptOver != flip;
 }
 
+/* P4PC_SCRIPT_HEAP_LOG=1: the heap of H_Malloc (h_malloc.c), that holds the scripts, their messages and the task records. A line at each `state back`, at each new area
+ * and at each new day: the bytes and blocks in use, the largest gap, and the most bytes in use since the last line. =2 adds the blocks, counted by size and first words. */
+#define A_HEAP_TABLE 0x007ce04cu    /* gHeapAllocs: {address, size} by HEAP_SLOTS, and the blocks follow it. The word before it: the heap's end */
+#define HEAP_SLOTS 500u
+
+typedef struct { uint32_t at, size; } HeapBlock;
+static int sHeapLog = -1;
+static uint32_t sHeapPeak, sHeapPeakBlocks;
+
+static int heapByAddress(const void *a, const void *b)
+{
+    const uint32_t x = ((const HeapBlock *)a)->at, y = ((const HeapBlock *)b)->at;
+
+    return x < y ? -1 : x > y;
+}
+
+static uint32_t heapBlocks(HeapBlock *blocks, uint32_t *used)
+{
+    const uint32_t table = rd32(A_HEAP_TABLE);
+    uint32_t count = 0;
+
+    *used = 0;
+    for (uint32_t i = 0; table != 0 && i < HEAP_SLOTS; i++) {
+        const HeapBlock block = { rd32(table + 8u * i), rd32(table + 8u * i + 4u) };
+
+        if (block.size != 0) {
+            blocks[count++] = block;
+            *used += block.size;
+        }
+    }
+    return count;
+}
+
+static void heapGroups(const HeapBlock *blocks, uint32_t count)
+{
+    uint8_t seen[HEAP_SLOTS] = { 0 };
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t same = 0;
+        char head[17] = { 0 };
+
+        if (seen[i]) {
+            continue;
+        }
+        for (uint32_t k = i; k < count; k++) {
+            if (blocks[k].size == blocks[i].size && memcmp(P4_G2H(blocks[k].at), P4_G2H(blocks[i].at), 16) == 0) {
+                seen[k] = 1;
+                same++;
+            }
+        }
+        memcpy(head, P4_G2H(blocks[i].at), 16);
+        for (int k = 0; k < 16; k++) {
+            head[k] = head[k] >= ' ' && head[k] <= '~' ? head[k] : '.';
+        }
+        fprintf(stderr, "[heap]   %u x %u %s\n", same, blocks[i].size, head);
+    }
+}
+
+static void heapLine(const char *when, unsigned flip)
+{
+    HeapBlock blocks[HEAP_SLOTS];
+    uint32_t used, gap = 0;
+    const uint32_t count = heapBlocks(blocks, &used), end = rd32(A_HEAP_TABLE - 4u);
+    uint32_t from = rd32(A_HEAP_TABLE) + 8u * HEAP_SLOTS;
+
+    qsort(blocks, count, sizeof blocks[0], heapByAddress);
+    for (uint32_t i = 0; i <= count; i++) {
+        const uint32_t to = i < count ? blocks[i].at : end;
+
+        gap = to > from && to - from > gap ? to - from : gap;
+        from = i < count ? blocks[i].at + blocks[i].size : from;
+    }
+    fprintf(stderr, "[heap] flip=%u day=%d %s: %u bytes in %u blocks, largest gap %u, peak %u bytes, %u blocks\n", flip, datGetDaysSinceApr5(), when, used, count, gap,
+            sHeapPeak, sHeapPeakBlocks);
+    if (sHeapLog > 1) {
+        heapGroups(blocks, count);
+    }
+    sHeapPeak = used;
+    sHeapPeakBlocks = count;
+}
+
+static void heapWatch(const State *s, unsigned flip)
+{
+    static uint32_t area;
+    static int day = -1;
+    HeapBlock blocks[HEAP_SLOTS];
+    uint32_t used, count;
+
+    if (sHeapLog < 0) {
+        const char *v = getenv("P4PC_SCRIPT_HEAP_LOG");
+
+        sHeapLog = v != NULL ? atoi(v) : 0;
+    }
+    if (sHeapLog <= 0) {
+        return;
+    }
+    count = heapBlocks(blocks, &used);
+    sHeapPeak = used > sHeapPeak ? used : sHeapPeak;
+    sHeapPeakBlocks = count > sHeapPeakBlocks ? count : sHeapPeakBlocks;
+    if (s->mgr != 0 && (area != (s->major << 16 | s->minor) || day != datGetDaysSinceApr5())) {
+        char when[32];
+
+        area = s->major << 16 | s->minor;
+        day = datGetDaysSinceApr5();
+        snprintf(when, sizeof when, "area f%03u_%03u", (unsigned)s->major, (unsigned)s->minor);
+        heapLine(when, flip);
+    }
+}
+
 static void run(const State *s)
 {
     static uint32_t logged;
@@ -4076,6 +4185,9 @@ static void run(const State *s)
             sPc++;
             continue;
         case S_STATE:
+            if (st->n1 == STATE_BACK && sHeapLog > 0) {
+                heapLine("state back", flip);
+            }
             if (st->n1 == STATE_KEEP) {
                 p4pc_script_state_keep();
             } else if (!(st->n1 == STATE_BACK ? p4pc_script_state_back() : p4pc_script_state_write(st->text))) {
@@ -4439,6 +4551,7 @@ uint16_t p4pc_input_script_buttons(uint32_t flip)
         stateLog(&s);
     }
     rngAuto(&s, flip);
+    heapWatch(&s, flip);
     {
         /* P4PC_DT_HERO=N: the hero's position every Nth flip (a tick), to compare a run of the 60 Hz mode with one at 30 (docs/p3/FRAMERATE.md) */
         static int every = -1;

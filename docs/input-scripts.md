@@ -179,6 +179,9 @@ talk pick=0 idle=60 until event_over stable=60 timeout=3000
 ```
 
 `P4PC_SCRIPT_LOG=1` logs each procedure, command and answer that runs. `tools/p3vita/script-coverage.py LOG...` lists what has run and what is missing.
+`P4PC_SCRIPT_HEAP_LOG=1` logs the heap of the scripts and the tasks at each `state back`, new area and new day. `=2` adds its blocks. The heap has room
+for 500 blocks. `tools/p3vita/pcsx2/play.py` logs the same for the original. A room that is entered from itself keeps the task records of the followers until
+another room is entered, on both sides: about 70 times in the Tartarus Entrance with two followers fill the heap.
 `tools/p3vita/sweep-scripts.py` plays every procedure with each of its answers. A procedure that reads the person talked to, a party member or a Tartarus floor
 can go wrong for that reason alone.
 
