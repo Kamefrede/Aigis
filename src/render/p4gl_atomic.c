@@ -20,6 +20,7 @@
 #include "p4gl_date_rect.h"
 #include "p4gl_ring.h"
 #include "p4gl_gl.h"
+#include "p4gl_fogdepth.h"
 #include "p4gl_envcolor.h"
 #include "p4gl_envuv.h"
 #include "p4gl_rigidlight.h"
@@ -103,7 +104,7 @@ typedef struct P4GpuSkin {
  * and flags travel as small exact floats). Layout (sD below): 0-3 mvp columns, 4-6 normal matrix columns, 7-9 world rotation columns + 7.w normalise the normal (a skin), 10 model uv xyz + lit mode,
  * 11 ambient + textured, 12 light 0 direction + border mode, 13 light 1 direction + lit, 14 light 0 colour + date, 15 light 1 colour + alpha function, 16 material colour,
  * 17 fog colour + fog on, 18 light direction + alpha reference, 19 fog start, fog end, alpha invert, second UV set on (the dual-texture pass), 20-22 the material's UV transform columns (RpMatFX) + 22.w the GL blend is on (the pass then writes the colour the blend
- * reads, not the frame buffer's), 23.x env map, 23.w skin bone count, 24.xyz env colour. */
+ * reads, not the frame buffer's), 23.x env map, 23.y the share of clip z in the fog depth (p4gl_fogdepth.h), 23.w skin bone count, 24.xyz env colour. */
 #define P4_ATOMIC_PACKED_COUNT 25
 #define P4_ATOMIC_STR_(x) #x
 #define P4_ATOMIC_STR(x) P4_ATOMIC_STR_(x)
@@ -134,6 +135,7 @@ typedef struct P4GpuSkin {
     "#define uAlphaRef uD[18].w\n" \
     "#define uFogStart uD[19].x\n" \
     "#define uFogEnd uD[19].y\n" \
+    "#define uFogZ uD[23].y\n" \
     "#define uAlphaInvert int(uD[19].z)\n" \
     "#define uUseUv2 int(uD[19].w)\n" \
     "#define uUvM mat3(uD[20].xyz, uD[21].xyz, uD[22].xyz)\n" \
@@ -194,7 +196,7 @@ static const char kAtomicVertexSource[] =
     "    gl_Position = uMvp * vec4(iPos, 1.0);\n"
     "    vFogZ = gl_Position.w;\n"
     "    /* The retail vertex fog byte is linear in depth and clamped per vertex; the GS interpolates it affinely in screen space (like the colour below). */\n"
-    "    vFog = clamp((uFogEnd - gl_Position.w) / max(uFogEnd - uFogStart, 1e-3), 0.0, 1.0) * gl_Position.w;\n"
+    "    vFog = clamp((uFogEnd - (gl_Position.w + gl_Position.z * uFogZ)) / max(uFogEnd - uFogStart, 1e-3), 0.0, 1.0) * gl_Position.w;\n"
     "    vNrm = uNrm * iNrm;\n"
     "    vUv = (uUvM * vec3(uUseUv2 != 0 ? aUv2 : aUv, 1.0)).xy;\n"
     "    if (uModelUv.x > 1.0) vUv = aUv * uModelUv.x + uModelUv.yz;\n"
@@ -2493,8 +2495,11 @@ int p4gl_atomic_draw(void *atomic)
         sD[17][0] = (float)((fogColor >> 16) & 0xffu) / 255.0f;
         sD[17][1] = (float)((fogColor >> 8) & 0xffu) / 255.0f;
         sD[17][2] = (float)(fogColor & 0xffu) / 255.0f;
-        sD[19][0] = fogStart;
-        sD[19][1] = fogEnd;
+        float fog[3];
+        p4gl_fog_planes(i32_at(camera, P4_CAMERA_PROJECTION) != P4_CAMERA_PERSPECTIVE, f32_at(camera, P4_CAMERA_NEAR), f32_at(camera, P4_CAMERA_FAR), fogStart, fogEnd, fog);
+        sD[19][0] = fog[0];
+        sD[19][1] = fog[1];
+        sD[23][1] = fog[2];
     }
     sD[15][3] = (float)p4gl_sky_alpha_func();
     sD[18][3] = p4gl_sky_alpha_ref();

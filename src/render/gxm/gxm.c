@@ -22,6 +22,7 @@
 
 #include "../p4gl_envcolor.h"
 #include "../p4gl_envuv.h"
+#include "../p4gl_fogdepth.h"
 #include "../p4gl_rigidlight.h"
 #include "../packet/p4pkt.h"
 #include "alphatest.h"
@@ -734,7 +735,7 @@ static const char *const kDualSource[DUAL_KINDS][2] = { /* without fog, with it 
 /* Meshes: geometry-space vertices, skinned (or placed, as bone 0 with weight 1) per draw on the GPU from the draw's bone palette, then
  * RenderWare lighting as p4gl_atomic.c does it. The in-game driver skins here every frame, so the replay times it. bones: three rows per
  * bone (skinToBone times the node matrix, composed at load); a bone index past the draw's bones has a zero matrix, as RW drops it.
- * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on,
+ * u[0..3] clip rows, u[4] ambient (w: lit), u[5] at0, u[6] colour0, u[7] at1, u[8] colour1, u[9] material colour, u[10] fog start, end, on and the share of clip z (p4gl_fogdepth.h),
  * u[11] and u[12] the rows the environment pass looks the world normal up along (envRows), u[13] the UV transform's first two columns, u[14] its third column,
  * the UV set (z: 1 the second) and the environment-map pass (w: 0 off). The RpMatFX passes (p4gl_atomic.c draw_dual_pass and draw_env_pass)
  * are draws of their own on the same vertices: the dual pass reads the second UV set, the environment pass looks its texture up by the
@@ -794,7 +795,7 @@ static const char *mesh_source(unsigned v)
              "    float2 t = %s;\n"
              "    oUv = %s;\n"
              "%s"
-             "    oFog = u[10].z > 0.5f ? saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f)) : 1.0f;\n"
+             "    oFog = u[10].z > 0.5f ? saturate((u[10].y - (oPos.w + oPos.z * u[10].w)) / max(u[10].y - u[10].x, 1e-3f)) : 1.0f;\n"
              "}\n",
              3 * MAX_BONES, flags & V_UV2 ? ", float2 uv2" : "", flags & V_UV2 ? "u[14].z > 0.5f ? uv2 : uv" : "uv", mv->uv, env);
     return sMeshText[v];
@@ -878,7 +879,7 @@ static const char *mesh_program_source(unsigned s)
              !(s & MV_LIT) ? "" : s & MV_SKINNED ? "    float3 n = sn * rsqrt(max(dot(sn, sn), 1e-12f));\n" MESH_LIGHT : "    float3 n = sn;\n" MESH_LIGHT,
              s & MV_LIT ? "    c.rgb = min(prelit.rgb + l, float3(1.0f, 1.0f, 1.0f));\n" : "",
              s & MV_ENV ? kEnvironmentOutputs : outputs,
-             s & MV_FOG ? "saturate((u[10].y - oPos.w) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
+             s & MV_FOG ? "saturate((u[10].y - (oPos.w + oPos.z * u[10].w)) / max(u[10].y - u[10].x, 1e-3f))" : "1.0f",
              s & MV_FOG_ADDED ? "    oCol.rgb = oCol.rgb * fog;\n"
                                 "    oFog = float3(u[5].w, u[6].w, u[7].w) * (1.0f - fog);\n"
                               : "    oFog = fog;\n",
@@ -2582,7 +2583,8 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const GxmBucketAlpha *alpha = &sMeshBuckets[slot][m->materialIndex].alpha;
     const float alphaMax = (float)alpha->most / 255.0f * materialAlpha;
     Draw *d = new_draw(&m->state, MESH, (float)alpha->least / 255.0f * materialAlpha, alphaMax);
-    if (d->fog) {
+    const int parallel = cam->projection == 2u;
+    if (d->fog && !parallel) { /* a parallel camera's clip w is no depth */
         /* A bucket wholly nearer than the fog's start has a fog factor of 1 throughout: drawn as with fog off. */
         const float *box = sMeshBucketBox[slot][m->materialIndex];
         const float farthest = h->boneCount == 0 ? gxm_box_farthest(box, box + 3, bones, clip)
@@ -2629,11 +2631,14 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     }
     const uint32_t colour = m->state.materialColour;
     for (int c = 0; c < 4; c++) d->u[36 + c] = (float)((colour >> (8 * c)) & 0xffu) / 255.0f;
-    d->u[40] = cam->fogPlane;
-    d->u[41] = cam->farPlane;
+    float fog[3];
+    p4gl_fog_planes(parallel, cam->nearPlane, cam->farPlane, cam->fogPlane, cam->farPlane, fog);
+    d->u[40] = fog[0];
+    d->u[41] = fog[1];
     d->u[42] = d->fog ? 1.0f : 0.0f;
+    d->u[43] = fog[2];
     d->fogAdded = 0;
-    if (d->fog && h->boneCount == 0 && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
+    if (d->fog && !parallel && h->boneCount == 0 && !d->date && d->fix == 1.0f && (colour & 0xffffffu) != 0) {
         const GxmFogBend *known = fog_bend(d, g, &sMeshBuckets[slot][m->materialIndex]);
         const float bend = known == NULL ? INFINITY : gxm_fog_bend_levels(known, bones, clip, cam->fogPlane, cam->farPlane, d->u[19] > 0.5f ? &d->u[16] : NULL, &d->u[36]);
         for (int c = 0; c < 3; c++) d->u[23 + c * 4] = d->fogColour[c];
