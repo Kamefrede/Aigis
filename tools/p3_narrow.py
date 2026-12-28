@@ -198,14 +198,16 @@ def load_port(root):
 
 
 def wide_declarations(texts, defs, by_addr):
-    """name -> [(file, declared type)]: declarations of a narrow-result function (by name, or by its retail address spelling) with a wider integer result"""
+    """name -> [(file, declared type)]: declarations of a narrow-result function (by name, or by its retail address spelling) with a wider integer or a pointer result"""
     out = {}
     names = sorted(defs)
     alt = "|".join(map(re.escape, names)) + (r"|(?:FUN|func)_[0-9a-fA-F]{8}" if by_addr else "")
+    # a pointer declaration starts its line: `a * f(b)` inside an expression is a product
+    pointer = re.compile(r"^(?:extern[ \t]+)?(?P<ret>(?:(?:const|struct)[ \t]+)*[A-Za-z_]\w*[ \t]*\*+)[ \t]*(?P<name>" + alt + r")[ \t]*\(", re.M)
     rx = re.compile(r"(?<![\w*])(?:extern[ \t]+)*(?P<ret>" + WIDE_ALT + r"|uint32_t|int32_t)[ \t]+(?P<name>" + alt + r")[ \t]*\(")
     for path, text in texts.items():
         plain = blank(text)
-        for m in rx.finditer(plain):
+        for m in [*rx.finditer(plain), *pointer.finditer(plain)]:
             name = m["name"]
             if name not in defs:
                 a = ADDR_NAME_RE.match(name)
@@ -338,27 +340,31 @@ def findings(mirror, root):
 
 
 def selftest():
-    """a synthetic mirror: a table-held u8 test, an address-taken s16, a u16 declared u32 in another unit, a bool declared s32 in a header, a narrow function nobody reads wide"""
+    """a synthetic mirror: a table-held u8 test, an address-taken s16, a u16 declared u32 in another unit, a bool declared s32 in a header, a u8 declared a pointer, a narrow function nobody reads wide"""
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "mirror" / "src").mkdir(parents=True)
         (d / "mirror" / "include").mkdir()
         (d / "words.txt").write_text("00697000 002c13d0\n")
-        (d / "mirror" / "include" / "h.h").write_text("s32 flag_fn(void);\nu8 plain(void);\n")
+        (d / "mirror" / "include" / "h.h").write_text("s32 flag_fn(void);\nu8 plain(void);\nu8 scaled(void);\n")
         (d / "mirror" / "src" / "a.c").write_text(
             "#include \"h.h\"\n// FUN_002C13D0\nu8 test_mp(int *a, s32 percent)\n{\n    if (percent < 0)\n        return 300;\n    return *a <= percent;\n}\n"
-            "s16 by_address(void) { return -1; }\nu16 getter(int x)\n{\n    return x;\n}\nbool flag_fn(void)\n{\n    return 1;\n}\nu8 plain(void)\n{\n    return 1;\n}\n"
-            "void *tbl[] = { (void *)by_address };\n")
-        (d / "mirror" / "src" / "b.c").write_text("extern u32 getter(int x);\nint use(void) { return getter(1) + plain(); }\n")
+            "// FUN_002C1400\ns16 by_address(void) { return -1; }\nu16 getter(int x)\n{\n    return x;\n}\nbool flag_fn(void)\n{\n    return 1;\n}\nu8 plain(void)\n{\n    return 1;\n}\n"
+            "u8 has_item(int x)\n{\n    return x != 0;\n}\nu8 scaled(void)\n{\n    return 2;\n}\nvoid *tbl[] = { (void *)by_address };\n")
+        (d / "mirror" / "src" / "b.c").write_text("extern u32 getter(int x);\nextern void* has_item(int x);\n"
+                                                 "int use(void) { return getter(1) + plain() + (has_item(0) != 0) +\n    plain() * scaled(); }\n")
         n, files, info = widen_escaping_narrow_returns(d / "mirror", d / "words.txt")
         a = (d / "mirror" / "src" / "a.c").read_text()
-        assert n == 4, (n, info["names"])
+        assert n == 5, (n, info["names"])
         assert "int test_mp(int *a, s32 percent)" in a and "return (u8)(300);" in a and "return (u8)(*a <= percent);" in a
         assert "int by_address(void) { return (s16)(-1); }" in a and "int getter(int x)" in a and "return (u16)(x);" in a
         assert "int flag_fn(void)" in a and "int flag_fn(void);" in (d / "mirror" / "include" / "h.h").read_text()
         assert "u8 plain(void)" in a and "u8 plain(void);" in (d / "mirror" / "include" / "h.h").read_text()      # nobody reads it wide: untouched
         assert "extern int getter(int x);" in (d / "mirror" / "src" / "b.c").read_text()
+        assert "int has_item(int x)" in a and "return (u8)(x != 0);" in a          # a unit reads it as a pointer
+        assert "extern void* has_item(int x);" in (d / "mirror" / "src" / "b.c").read_text()
+        assert "u8 scaled(void)" in a                                               # a product is no declaration
         (d / "config").mkdir()
         (d / "config" / "retail_fnptr_words.txt").write_text("00697000 002c13d0\n")
         assert findings(d / "mirror", d) == [], findings(d / "mirror", d)         # nothing left that a wider reader reaches
