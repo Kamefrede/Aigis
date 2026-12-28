@@ -88,10 +88,10 @@ def main():
     import unit64  # Izanagi's: T64 is read from P4_PORT64_TARGET at import
     path, uf = unit64.unit_flags(a.gen, a.unit)
     base = unit64.base_flags(str(iz), uf)
-    cc = [w for w in a.launcher.split("|") if w] + [a.clang] + unit64.T64 + ["-fPIC" if os.environ.get("P4_PORT64_PIC") else "-fno-pic", "-ffp-contract=off", "-mno-implicit-float"] + unit64.PTRINT_ERRORS + \
+    cc = [w for w in a.launcher.split("|") if w] + [a.clang] + unit64.T64 + ["-fPIC" if os.environ.get("P4_PORT64_PIC") else "-fno-pic", "-ffp-contract=off", "-mno-implicit-float"] + \
         [f"-{a.opt}", "-fno-strict-aliasing", "-fwrapv", "-" + os.environ.get("P4_PORT64_DEBUG", "g1"), "-fno-omit-frame-pointer"] + \
         unit64.gr.stage2_flags(base + ["-DP4_GUEST_CHECK=1"]) + ["-x", "cpp-output", "-c", out_i, "-o", a.out] + \
-        ["-Wno-everything", "-Wpointer-to-int-cast", "-Wint-to-pointer-cast", "-Wint-conversion", "-Wvoid-pointer-to-int-cast", "-Wint-to-void-pointer-cast"] + \
+        ["-Wno-everything"] + unit64.PTRINT_ERRORS + \
         list(unit64.UNINIT_WARNINGS) + ([f"-ftrivial-auto-var-init={a.auto_init}"] if a.auto_init else [])
     q = subprocess.run(cc, capture_output=True, text=True, errors="replace")
     if q.returncode:

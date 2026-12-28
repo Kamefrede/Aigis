@@ -338,12 +338,11 @@ def cmd_build(a):
     # -fno-delete-null-pointer-checks: the decomp's `K_ASSERT(p != NULL); p->field` runs on past the stub K_Assert, as retail does. With a constant guest
     # base clang knows p is NULL on that path, treats the load as undefined and deletes the path: the function then ends in its K_Assert call and runs on
     # into the next function. With the flag the load stays and a NULL object faults where it is read.
-    cc = [w for w in a.launcher.split("|") if w] + [a.clang] + T64 + ["-w", "-fPIC" if os.environ.get("P4_PORT64_PIC") else "-fno-pic", "-ffp-contract=off", "-mno-implicit-float"] + PTRINT_ERRORS + \
+    cc = [w for w in a.launcher.split("|") if w] + [a.clang] + T64 + ["-w", "-fPIC" if os.environ.get("P4_PORT64_PIC") else "-fno-pic", "-ffp-contract=off", "-mno-implicit-float"] + \
         [f"-{a.opt}", "-fno-strict-aliasing", "-fwrapv", "-fno-delete-null-pointer-checks", "-" + os.environ.get("P4_PORT64_DEBUG", "g1"), "-fno-omit-frame-pointer"] + \
         gr.stage2_flags(base) + ["-x", "cpp-output", "-c", out_i, "-o", a.out]
-    # -w silences warnings, so the -Werror categories are enabled explicitly
-    cc = [x for x in cc if x != "-w"] + ["-Wno-everything", "-Wpointer-to-int-cast", "-Wint-to-pointer-cast", "-Wint-conversion",
-                                          "-Wvoid-pointer-to-int-cast", "-Wint-to-void-pointer-cast"]
+    # -w silences every warning, and a -Wno-everything takes back each -Werror= before it: the errors come last
+    cc = [x for x in cc if x != "-w"] + ["-Wno-everything"] + PTRINT_ERRORS
     # Every unit reports its reads of uninitialised locals and its missing return values, in every build (tools/uninit_guard.py compares them with
     # config/uninit_expected.txt): clang treats such a read as undefined and may delete the code that depends on it
     # (public issue 20). The diagnostics are retained beside the object for that guard and not echoed.

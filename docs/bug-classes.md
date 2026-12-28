@@ -180,6 +180,15 @@ These show on every build whose pointers are not game addresses. The Vita is one
 - Cause: a function's address was converted as if it were data. A cast through `void *` hides it from the rewriter.
 - Fix: cast to the function type directly. In `src/`, use `P4_FN_G2H`, or `p4_fn_g2h_sig` with the signature of the call.
 
+### A host pointer in a list that the game reads as addresses
+
+- Shows as: a list or struct whose first values are wrong from its declaration on, while values assigned later are right.
+- Cause: the rewriter did not see the initializer. clang's JSON files the children of an array initializer that is shorter than its array (`T *a[4] = {p, q};`)
+  under `array_filler`, not `inner`. The elements stayed host pointers, and each read translated them again.
+- Fix: `lift_array_filler` in `tools/port64/gptr_rewrite.py`. The rewriter stops when clang lists children under any other key.
+- Check: the compile step of `tools/port64/unit64.py` and `tools/p3/p4rw_unit64.py` fails on a pointer in a word, or the reverse. Those errors must follow
+  `-Wno-everything`, which takes back the ones before it. `tools/p3/tests/gptr_initializer_test.py` tests each form of initializer.
+
 ### Types that change with the target
 
 - `long` has 32 bits in the game and 64 bits on Linux and Android. A rule must go by width, not by name.

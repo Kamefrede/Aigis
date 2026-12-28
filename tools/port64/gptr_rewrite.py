@@ -65,6 +65,18 @@ def preprocess(unit, flags, out_i, clang="clang", deps=None):
         raise SystemExit(f"preprocessing {unit} failed:\n{p.stderr.decode(errors='replace')[:2000]}")
 
 
+ARRAY_FILLER = b'"array_filler":'
+
+
+def lift_array_filler(node):
+    """The initializer of an array with fewer elements than the array (`T *a[4] = {p, q};`): clang's JSON lists its children under `array_filler`, after the filler
+    itself, and has no `inner`. Every pass walks `inner`."""
+    children = node.pop("array_filler", None)
+    if children:
+        node["inner"] = children[1:]
+    return node
+
+
 def load_ast(unit, flags, clang="clang"):
     lang = ["-x", "cpp-output"] if unit.endswith(".i") else []
     parsed = []
@@ -92,7 +104,10 @@ def load_ast(unit, flags, clang="clang"):
                 "zig_cc": os.environ.get("P4PC_ZIG_CC") == "1",
                 "versions": build_cache.versions(__file__)}
     data = build_cache.run_bytes("ast", inputs, produce)
-    if parsed:
+    if ARRAY_FILLER in data:
+        with build_cache.timed("ast.decode"):
+            ast = json.loads(data, object_hook=lift_array_filler)
+    elif parsed:
         ast = parsed[0]
     else:
         with build_cache.timed("ast.decode"):
@@ -230,6 +245,9 @@ class Types:
                 if stars == 1 and not dims and not inner.get("fn") and inner["levels"] == 0:
                     # a pointer to a typedef'd array of scalars (`typedef u32 Curve[98]; Curve *p`): the pointer to that array, as `u32 (*)[98]` is
                     return dict(levels=1, fn=False, parr=True, dims="", ok=True, base=inner["base"], elem_ptr=False, adims=inner["dims"])
+                if stars == 0 and inner["ok"] and inner["levels"] >= 1 and not inner.get("parr"):
+                    # a typedef'd array of pointers (`typedef const char *NameRow[5]; NameRow names[257];`), as spelled out
+                    return dict(inner, dims=dims + inner["dims"])
                 return dict(levels=stars, fn=False, dims=dims, ok=False, base=base)
             inner["levels"] += stars
             inner["dims"] = dims
@@ -370,6 +388,11 @@ def leading_dims(s):
                     break
             j += 1
         i = j + 1
+
+
+def first_dim(qt):
+    """`[3]` of the type `T *[3][5]` that clang gives an initializer: a designator (`[2] = p`) makes the array longer than the list"""
+    return re.search(r"\[\d+\]", qt)[0]
 
 
 class Origin:
@@ -545,6 +568,9 @@ class Rewriter:
                 self.typedef_ids.setdefault(x["name"], x["id"])
             if "id" in x:
                 self.decl_by_id[x["id"]] = x
+            for key, children in x.items():
+                if key != "inner" and isinstance(children, list) and any(isinstance(c, dict) and "id" in c and "range" in c for c in children):
+                    raise SystemExit(f"gptr_rewrite: clang lists the children of a {k} under `{key}`, which no pass walks: they would keep host pointers")
             for c in x.get("inner", ()):
                 if isinstance(c, dict):
                     stack.append(c)
@@ -939,12 +965,14 @@ class Rewriter:
         if storage and not c["fn"] and not c.get("parr") and sfx[len(keep_dims):].strip().strip(")"):
             self.unsup(d, "decl-suffix")
             return None
+        if storage:             # the dimensions a typedef supplied (`NameRow names[257]`) go with it
+            keep_dims += "".join(re.findall(r"\[[^\]]*\]", c["dims"])[keep_dims.count("["):])
         if k == "ParmVarDecl":
             keep_dims = ""
         if k == "VarDecl" and init_text and d["inner"][-1].get("kind") == "InitListExpr":
             m_ = re.match(r"\s*\[\s*\]", keep_dims)
             if m_:          # an array sized by its initializer keeps the size once the initializer moves
-                keep_dims = f"[{len([c for c in d['inner'][-1]['inner'] if isinstance(c, dict)])}]" + keep_dims[m_.end():]
+                keep_dims = first_dim(self.qt(d["inner"][-1])) + keep_dims[m_.end():]
         sc = " ".join(w for w in KEYWORDS_STORAGE if re.search(r"\b" + w + r"\b", prefix))
         sc = (sc + " ") if sc else ""
         if storage:
@@ -1084,7 +1112,7 @@ class Rewriter:
         if aggregate:
             m = re.compile(r"\s*\[\s*\]").match(text, ns[2])
             if m and not self.has_edit_at(f, ns[2]):
-                self.edits.replace(f, ns[2], m.end(), f"[{len([c for c in init['inner'] if isinstance(c, dict)])}]")
+                self.edits.replace(f, ns[2], m.end(), first_dim(self.qt(init)))
         for m in re.finditer(r"\bconst\b", text[b:ns[1]]):
             if not self.has_edit_at(f, b + m.start()):
                 self.edits.replace(f, b + m.start(), b + m.end(), "")
@@ -1583,8 +1611,24 @@ class Rewriter:
                 if sp_ and self.mine(sp_[0], sp_[1]):
                     self.edits.replace(sp_[0], sp_[1], sp_[2], "4")
 
-    def v_InitListExpr(self, x, depth, parent):
-        pass
+    def v_CompoundLiteralExpr(self, x, depth, parent):
+        """`(struct S){p}`, `(T *[2]){p, q}`: an object without a name. Its pointers are guest storage, as those of a declared object are."""
+        init = x["inner"][0]
+        c = self.clq(self.qt(x))
+        if init.get("kind") != "InitListExpr" or (c["levels"] and not c["dims"]):
+            if "*" in self.qt(x):
+                self.unsup(x, "compound-literal:" + self.qt(x))
+            return
+        leaves = []
+        self.init_leaves(init, leaves)
+        for leaf in leaves:
+            self.store_value(leaf, self.clq(self.qt(leaf)), depth + 1, x)
+        if not c["levels"]:
+            return
+        sp, isp = span(x), span(init)
+        if self.mine(sp[0], sp[1]):
+            self.edits.replace(sp[0], sp[1], isp[1], f"(u32 {c['dims']})")
+            self.census["compound-literal-array"] += 1
 
     # ---- ABI census: what the rewriter cannot see from one unit
     FLOATS = {"f32", "f64", "float", "double", "Float32", "Float64", "RwReal", "long double"}
@@ -2353,7 +2397,15 @@ class Rewriter:
             self.abi_decls.add((private, self.cur_func_pos[0]))
             self.edits.insert_before(self.cur_func_pos[0], self.cur_func_pos[1],
                                      f'extern {rct} {private}({proto}) __asm__("{self.sym_prefix}{("p4pf_" + PRINTF_FAMILY_64[name]) if pf else name}");\n')
-        self.edits.replace(sp[0], sp[1], sp[2], private)
+        called = x["inner"][0]
+        cast_params = re.match(r"[^()]*\(\*\)(\([^*]*\))$", self.qt(called)) if called.get("kind") != "ImplicitCastExpr" else None
+        if ret_fix and want == "ptr" and cast_params:
+            # `((Sint32 (*)())(void *)func)(a)`: the cast's result type would cut the host pointer that comes back to an integer
+            csp = span(called)
+            self.no_walk.add(called["id"])
+            self.edits.replace(csp[0], csp[1], csp[2], f"(({rct} (*){cast_params[1]})(void *){private})")
+        else:
+            self.edits.replace(sp[0], sp[1], sp[2], private)
         if pf:
             self.printf_arguments(args[len(params):], depth)
         for a, to_ptr, fnarg, fsig in todo:
