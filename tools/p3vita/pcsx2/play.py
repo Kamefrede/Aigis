@@ -117,6 +117,7 @@ SOUND_CALLS = {  # name: (the game's function, its number of arguments, the regi
     "member": (0x0054B0D8, 3, None, (0x27BDFFC0, 0xFFB00020)),   # ADXT_StartAfs(player, archive, member)
     "stop": (0x00548678, 1, None, (0x27BDFFF0, 0xFFB00000)),   # ADXT_Stop(player)
     "volume": (0x00549480, 2, None, (0x27BDFFE0, 0xFFB00000)),   # ADXT_SetOutVol(player, tenths of a dB)
+    "picture": (0x0057E530, 1, None, (0x27BDFFB0, 0xFFB00010)),  # mwPlyGetCurFrm(movie)
 }
 RENDERERS = {"null": 11, "software": 13, "opengl": 12, "vulkan": 14}
 PINE_SAVE_STATE = 9
@@ -374,19 +375,20 @@ class Original:
 
 
 class SoundLog:
-    """OUT/sound.tsv: `frame N SAMPLE` for each game frame, `call N SAMPLE NAME ARGUMENTS` for each call of the sound driver and each file opened.
+    """OUT/sound.tsv: `frame N SAMPLE` for each game frame, `call N SAMPLE NAME ARGUMENTS` for each call of the sound driver and each file opened,
+    `movie N SAMPLE PICTURE` for each game frame that finds a new picture of a movie.
     SAMPLE counts 48 kHz samples of the console's own time from the first frame logged. The recording starts at about the same time (within a second)."""
 
     def __init__(self, game, out):
         self.game, self.file = game, open(os.path.join(out, "sound.tsv"), "w")
         self.names = list(SOUND_CALLS)
         self.read = game.word(SOUND_NEXT).value
-        self.cycles, self.last = 0, game.word(MAIL + 8).value
+        self.cycles, self.last, self.picture = 0, game.word(MAIL + 8).value, -1
 
     def sample(self, count):
         return (self.cycles + ((count - self.last + (1 << 31)) % (1 << 32) - (1 << 31))) // CYCLES_PER_SAMPLE
 
-    def frame(self, flip):
+    def frame(self, flip, picture):
         written = self.game.word(SOUND_NEXT).value
         if written - self.read > RING_ROWS:
             print(f"play.py: {written - self.read - RING_ROWS} sound calls lost at frame {flip}", file=sys.stderr)
@@ -404,6 +406,9 @@ class SoundLog:
         self.cycles += (count - self.last) % (1 << 32)
         self.last = count
         self.file.write(f"frame\t{flip}\t{self.sample(count)}\n")
+        if picture != self.picture:
+            self.file.write(f"movie\t{flip}\t{self.sample(count)}\t{picture}\n")
+            self.picture = picture
 
 
 def build_engine(root):
@@ -452,7 +457,7 @@ def play(game, a):
             game.start_sound()
             sound = SoundLog(game, a.out)
         if sound:
-            sound.frame(engine.engine_flips() + 1)
+            sound.frame(engine.engine_flips() + 1, engine.engine_movie_frame())
         for address, value in a.poke:
             game.word(address).value = value
         if cast.value == NO_CAST and game.word(BATTLE).value != 0:  # a savestate can hold any word here

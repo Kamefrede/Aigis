@@ -2,6 +2,8 @@
  *
  *     adx-check ISO ELF PROCESSES < list      a line of the list: place and size on the disc, then the name
  *
+ * A name that ends in .SFD is a movie: its sound is taken out of the film and decoded as the movie player does (src/movie), packet by packet.
+ *
  * The retail side is the retail code itself: the functions of the game's own executable run instruction by instruction. An instruction that step() does not
  * know stops the program. */
 #include <fenv.h>
@@ -16,7 +18,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "adx_dec.h"
 #include "p4pc/hostmath.h"
+#include "sfd_demux.h"
 
 /* ---- the port */
 
@@ -570,6 +574,107 @@ static void check(Ee *ee, uint8_t *data, int32_t size, const char *name, FILE *o
             model.differing, model.largest);
 }
 
+/* ---- the movies: sfd_demux.c reads the disc through these */
+
+static int film_file;
+static long long film_place, film_size, film_at;
+
+int vfs_open(const char *path, int writable) { (void)path; (void)writable; film_at = 0; return 1; }
+int vfs_close(int fd) { (void)fd; return 0; }
+long long vfs_seek(int fd, long long offset, int whence)
+{
+    (void)fd;
+    return film_at = offset + (whence == 1 ? film_at : whence == 2 ? film_size : 0);
+}
+int vfs_read(int fd, void *to, int n)
+{
+    (void)fd;
+    n = n < film_size - film_at ? n : (int)(film_size - film_at);
+    n = (int)pread(film_file, to, (size_t)n, film_place + film_at);
+    film_at += n > 0 ? n : 0;
+    return n;
+}
+int vfs_read_extent(int fd, int n, FILE **fp, long long *offset, long long *at) { (void)fd; (void)n; (void)fp; (void)offset; (void)at; return -1; }
+void vfs_read_delivered(int fd, const void *to, int n, long long at, uint64_t start) { (void)fd; (void)to; (void)n; (void)at; (void)start; }
+int p4_io_available(FILE *fp) { (void)fp; return 0; }
+void *p4_io_submit(FILE *fp, long long offset, size_t n) { (void)fp; (void)offset; (void)n; return NULL; }
+int p4_io_finish(void *job, void *to) { (void)job; (void)to; return -1; }
+void p4_io_free(void *job) { (void)job; }
+
+static void check_movie(Ee *ee, const char *name, FILE *out)
+{
+    SfdDemux *film = sfd_demux_open(name);
+    P4Adx *adx = p4adx_open();
+    uint8_t *data = ee->ram + FILE_AT;
+    int32_t size = 0;
+    int64_t first_sound = -1, first_picture = -1;
+    int others = 0, refused = 0;
+    SfdPacket packet;
+    char faults[256] = "";
+
+    while (sfd_demux_next(film, &packet)) {
+        if (packet.stream_id == 0xC0) {
+            if (size + packet.size > (int32_t)(LEFT_AT - FILE_AT)) {
+                fprintf(out, "%s\tkind\ttoo long\n", name);
+                return;
+            }
+            memcpy(data + size, packet.data, (size_t)packet.size);
+            size += packet.size;
+            refused |= p4adx_feed(adx, packet.data, packet.size) != 0;
+            first_sound = first_sound < 0 && packet.has_pts ? packet.pts : first_sound;
+        } else if (packet.stream_id == SFD_STREAM_VIDEO0) {
+            first_picture = packet.has_pts && (first_picture < 0 || packet.pts < first_picture) ? packet.pts : first_picture;
+        } else if (packet.stream_id >= 0xC0) {
+            others++;
+        }
+    }
+    if (!sfd_demux_failed(film) && others == 0 && size == 0) {
+        fprintf(out, "%s\tsilent\n", name);
+        return;
+    }
+    if (sfd_demux_failed(film) || others != 0 || size < 16) {
+        fprintf(out, "%s\tkind\tfailed=%d other streams=%d sound=%d\n", name, sfd_demux_failed(film), others, size);
+        return;
+    }
+    const Header h = retail_header(ee, size);
+    Decoder d = {0};
+    Difference samples = {0};
+
+    if (h.results[0] != 0 || h.code != 3 || h.block != 18 || h.bits != 4 || h.channels < 1 || h.channels > 2 || h.revision != 0) {
+        fprintf(out, "%s\tkind\tcode=%d block=%d bits=%d channels=%d revision=%d\n", name, h.code, h.block, h.bits, h.channels, h.revision);
+        return;
+    }
+    RETAIL(ADX_COEFFICIENTS, h.cutoff, h.rate, STATE + 10, STATE + 12);
+    d.first = MEM(int16_t, STATE + 10);
+    d.second = MEM(int16_t, STATE + 12);
+    const int channels = h.channels;
+    const int32_t frames = (size - h.length) / 18 / channels * channels;
+    const long length = (long)retail_decode(ee, &d, FILE_AT + (uint32_t)h.length, frames, channels, 0) / channels * 32;
+    const int have = p4adx_available(adx);
+    int16_t *ours = malloc(((size_t)have + 1) * (size_t)channels * 2), *side = malloc(((size_t)have + 1) * 2);
+
+    if (refused || p4adx_channels(adx) != channels || p4adx_sample_rate(adx) != h.rate) strcat(faults, " header");
+    if (have != length) {
+        strcat(faults, " length");
+    } else {
+        p4adx_pull(adx, ours, have);
+        for (int c = 0; c < channels; c++) {
+            for (long i = 0; i < length; i++) {
+                side[i] = ours[i * channels + c];
+            }
+            count_differences(&samples, side, (int16_t *)(ee->ram + (c == 0 ? LEFT_AT : RIGHT_AT)), length);
+        }
+    }
+    if (length < h.total) strcat(faults, " short");
+    if (samples.differing != 0) strcat(faults, " samples");
+    fprintf(out, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%lld\t%lld\t%d\t%ld\t%d\t%d\t%ld\t%ld\n", name, *faults ? faults + 1 : "same", channels, h.rate, h.cutoff, h.version,
+            h.loops, (long long)first_sound, (long long)first_picture, h.total, length, d.first, d.second, samples.differing, samples.largest);
+    free(ours);
+    free(side);
+    p4adx_close(adx);
+    sfd_demux_close(film);
+}
+
 static void work(const char *iso, Ee *ee, char *list, atomic_int *turn, FILE *out)
 {
     const int file = open(iso, O_RDONLY);
@@ -584,6 +689,13 @@ static void work(const char *iso, Ee *ee, char *list, atomic_int *turn, FILE *ou
             continue;
         }
         mine = atomic_fetch_add(turn, 1);
+        if (sscanf(at, "%lld %d %n", &place, &size, &name) == 2 && strstr(at + name, ".SFD") != NULL) {
+            film_file = file;
+            film_place = place;
+            film_size = size;
+            check_movie(ee, at + name, out);
+            continue;
+        }
         if (sscanf(at, "%lld %d %n", &place, &size, &name) != 2 || size < 16 || (uint32_t)size > LEFT_AT - FILE_AT - 64) {
             fprintf(out, "%s\tkind\tunreadable\n", at);
             continue;

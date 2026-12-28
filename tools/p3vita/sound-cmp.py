@@ -123,6 +123,8 @@ class Original(Side):
             if row[0] == "frame":
                 frames.append(at)
                 continue
+            if row[0] == "movie":
+                continue
             values = row[4].split(",")
             if row[3] == "archive":
                 archives[values[0]] = stream_name(values[1])
@@ -862,7 +864,7 @@ def record(a):
         with open(out / "play.log", "wb") as log:
             return subprocess.run([sys.executable, HERE / "pcsx2/play.py", a.route, out, "--card", a.card, "--no-states", "--sound"], stderr=log).returncode
     return subprocess.run([HERE / "run-linux.sh", "-b", a.game, "-o", out, "-r", a.route, "-s", a.card, "-t", str(a.seconds), "P4PC_SOUND_LOG=1", "P4PC_TURBO=2",
-                           "P4PC_AUDIO_DUMP=%s" % (out / "sound.wav")]).returncode
+                           "P4PC_AUDIO_DUMP=%s" % (out / "sound.wav"), "P4PC_MOVIE_LOG=%s" % (out / "movie.log")]).returncode
 
 
 def main():

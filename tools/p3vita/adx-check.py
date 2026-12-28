@@ -5,9 +5,10 @@
 
 The retail decoder is the machine code of the game's executable, run instruction by instruction in adx-check.c. Compared for each file: what the header readers give,
 the predictor's coefficients, the frames until the end mark, every sample, the decoder's state after them, a second pass from the loop's start, and the mono
-option. sound-cmp.c's own decoder is compared too ("model"). The result is a line for each file that differs, then the counts. --table keeps a line for each file: name, verdict, channels, rate, cutoff, header
+option. The sound of the movies (*.SFD) is taken out and decoded as the movie player does (src/movie/sfd_demux.c and adx_dec.c) and compared by its samples.
+sound-cmp.c's own decoder is compared too ("model"). The result is a line for each file that differs, then the counts. --table keeps a line for each file: name, verdict, channels, rate, cutoff, header
 version, loops, loop start and end, samples in the header, samples decoded, the coefficients, then differing samples and the largest difference for the
-stream, the mono option and the model.
+stream, the mono option and the model. A movie has the first time stamps of its sound and of its picture (90 kHz) for the loop, and only the stream's differences.
 
 Exit code: 0 all files are the same, 1 some differ, 2 it could not run.
 """
@@ -28,8 +29,9 @@ import disc  # noqa: E402
 SECTOR = disc.SECTOR
 PAC_HEADER, PAC_ALIGN = 0x100, 64
 LAUNCHED = ("src/cri/nadx_coef.c", "src/platform/ee_libm.c")       # with the EE's add, divide and root, as cmake/p3/100-port.cmake builds them
-PLAIN = ("src/cri/nadx_decode.c", "src/cri/adx_hdr.c")
-FLAGS = ["-std=gnu17", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-include", "p4pc/compat.h", "-Iinclude"]
+PLAIN = ("src/cri/nadx_decode.c", "src/cri/adx_hdr.c", "src/movie/adx_dec.c", "src/movie/sfd_demux.c")
+ALIKE = ("same", "silent")     # silent: a movie without a sound track
+FLAGS = ["-std=gnu17", "-fno-strict-aliasing", "-fwrapv", "-ffp-contract=off", "-include", "p4pc/compat.h", "-Iinclude", "-Isrc/movie", "-Isrc/platform/files"]
 
 
 def files(volume, extent, path=""):
@@ -76,7 +78,7 @@ def streams(image):
         volume = disc.cvm(image, label)
         for path, at, size in files(volume, volume.root):
             name = label + "/" + path
-            if path.endswith(".ADX"):
+            if path.endswith((".ADX", ".SFD")):
                 yield at, size, name
             elif path.endswith(".AFS"):
                 for i, place, length in archive(volume, at, size):
@@ -156,12 +158,12 @@ def main():
         Path(a.table).write_text("".join("\t".join(row) + "\n" for row in rows))
     counts = collections.Counter()
     for row in rows:
-        counts[row[0].split("/")[0], row[1]] += 1
-        if row[1] != "same":
+        counts["movies" if row[0].endswith(".SFD") else row[0].split("/")[0], row[1]] += 1
+        if row[1] not in ALIKE:
             print("\t".join(row))
     for (label, verdict), count in sorted(counts.items()):
         print("%s: %d %s" % (label, count, verdict))
-    return 1 if any(row[1] != "same" for row in rows) else 0
+    return 1 if any(row[1] not in ALIKE for row in rows) else 0
 
 
 if __name__ == "__main__":

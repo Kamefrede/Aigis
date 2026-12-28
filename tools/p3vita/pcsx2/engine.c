@@ -264,3 +264,10 @@ int engine_wait(volatile uint32_t *a, uint32_t old, unsigned ms)
     }
     return 1;
 }
+
+/* The movie's own count of the picture the game got last, or -1. */
+int engine_movie_frame(void)
+{
+    const uint32_t w = moviePlayer();
+    return w == 0 || movieOver() ? -1 : (int)rd32(w + MOVIE_FRAME);
+}
