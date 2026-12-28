@@ -34,7 +34,7 @@ void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph)
     v->locked = u16_at(geometry, P4_GEOM_LOCKED);
     v->lockedAddr = (uint16_t *)(uintptr_t)((const uint8_t *)geometry + P4_GEOM_LOCKED);
     v->matBase = ptr_at(geometry, P4_GEOM_MATERIALS);
-    v->meshOrder = ptr_at(geometry, P4_GEOM_MESH);
+    v->meshHeader = ptr_at(geometry, P4_GEOM_MESH);
     v->matStride = sizeof(uint32_t);
 }
 
@@ -90,32 +90,50 @@ const void *p4rw_view_material(const P4GeomView *v, uint32_t b)
     return ptr_at(v->matBase, v->matStride * b + v->matOff);
 }
 
+#define NO_BUCKET 0xffffu
+
+static uint32_t mesh_count(const P4GeomView *v)
+{
+    return v->meshHeader != NULL && v->matBase != NULL ? u16_at(v->meshHeader, P4_MESHHEADER_NUMMESHES) : 0u;
+}
+
+static const uint8_t *mesh_at(const void *header, uint32_t k)
+{
+    return (const uint8_t *)header + P4_MESHHEADER_SIZE + i32_at(header, P4_MESHHEADER_FIRSTMESH) + (size_t)k * P4_MESH_SIZE;
+}
+
+/* The bucket of a mesh of the geometry: the first entry of its material that no mesh has taken, searched from `start` on, else one that a mesh has, else
+ * NO_BUCKET. */
+static uint32_t mesh_bucket(const P4GeomView *v, const uint8_t *mesh, const uint8_t *taken, uint32_t start)
+{
+    const void *material = ptr_at(mesh, P4_MESH_MATERIAL);
+    const uint32_t materials = (uint32_t)v->numMaterials;
+    uint32_t shared = NO_BUCKET;
+
+    for (uint32_t i = 0; i < materials; i++) {
+        const uint32_t b = (start + i) % materials;
+
+        if (p4rw_view_material(v, b) != material) continue;
+        if (!taken[b]) return b;
+        shared = b;
+    }
+    return shared;
+}
+
 void p4rw_draw_order(const P4GeomView *v, uint16_t *order)
 {
     static uint8_t placed[P4_ATOMIC_MAX_MATERIALS + 1];
-    const uint32_t materials = (uint32_t)v->numMaterials;
-    uint32_t count = 0;
+    const uint32_t materials = (uint32_t)v->numMaterials, meshes = mesh_count(v);
+    uint32_t count = 0, next = 0; /* the lists mostly agree: the search starts after the last material found */
 
     memset(placed, 0, materials + 1u);
-    if (v->meshOrder != NULL && v->matBase != NULL) {
-        const uint8_t *header = v->meshOrder;
-        const uint8_t *meshes = header + P4_MESHHEADER_SIZE + i32_at(header, P4_MESHHEADER_FIRSTMESH);
-        const uint32_t numMeshes = u16_at(header, P4_MESHHEADER_NUMMESHES);
-        uint32_t next = 0; /* the lists mostly agree: the search starts after the last material found */
+    for (uint32_t k = 0; k < meshes; k++) {
+        const uint32_t b = mesh_bucket(v, mesh_at(v->meshHeader, k), placed, next);
 
-        for (uint32_t k = 0; k < numMeshes; k++) {
-            const void *material = ptr_at(meshes + (size_t)k * P4_MESH_SIZE, P4_MESH_MATERIAL);
-
-            for (uint32_t i = 0; i < materials; i++) {
-                const uint32_t b = next + i < materials ? next + i : next + i - materials;
-
-                if (placed[b] || p4rw_view_material(v, b) != material) continue;
-                placed[b] = 1;
-                order[count++] = (uint16_t)b;
-                next = b + 1u < materials ? b + 1u : 0u;
-                break;
-            }
-        }
+        if (b == NO_BUCKET || placed[b]) continue;
+        placed[b] = 1;
+        order[count++] = (uint16_t)b;
+        next = b + 1u;
     }
     for (uint32_t b = 0; b <= materials; b++) {
         if (!placed[b]) order[count++] = (uint16_t)b;
@@ -482,75 +500,107 @@ static int32_t gather_triangles_geometry(const P4GeomView *g, P4Tri **out)
     return n;
 }
 
-/* The triangles of a sector's meshes: lists, strips (a strip's odd triangles flip their winding; the strippers join strips with
- * repeated indices, so a triangle with two equal indices is dropped) or fans. The bucket is the mesh number. */
+/* Adds a mesh's triangles to tris from n on and returns the new count: a list, a strip (its odd triangles flip their winding; the strippers join strips with
+ * repeated indices, so a triangle with two equal indices is dropped) or a fan. */
+static int32_t add_mesh(const P4GeomView *g, uint32_t flags, const uint8_t *mesh, uint32_t bucket, P4Tri *tris, int32_t n)
+{
+    const uint8_t *ix = ptr_at(mesh, P4_MESH_INDICES);
+    const int32_t ni = i32_at(mesh, P4_MESH_NUMINDICES);
+
+    if (ix == NULL) return n;
+    for (int32_t i = 0; i + 2 < ni; i += (flags & (P4_MESHHEADER_TRISTRIP | P4_MESHHEADER_TRIFAN)) ? 1 : 3) {
+        uint16_t w[3];
+
+        if (flags & P4_MESHHEADER_TRIFAN) {
+            memcpy(&w[0], ix, 2);
+            memcpy(&w[1], ix + 2u * (size_t)(i + 1), 4);
+        } else {
+            memcpy(w, ix + 2u * (size_t)i, 6);
+        }
+        const int flip = (flags & P4_MESHHEADER_TRISTRIP) && (i & 1);
+        const uint32_t a = w[0], b = w[flip ? 2 : 1], c = w[flip ? 1 : 2], vertices = (uint32_t)g->numVertices;
+
+        if (a == b || b == c || a == c || a >= vertices || b >= vertices || c >= vertices) continue;
+        tris[n++] = (P4Tri){{a, b, c}, bucket};
+    }
+    return n;
+}
+
+static P4Tri *new_triangles(const void *header, uint32_t meshes)
+{
+    size_t cap = 1;
+
+    for (uint32_t k = 0; k < meshes; k++) {
+        const int32_t ni = i32_at(mesh_at(header, k), P4_MESH_NUMINDICES);
+
+        if (ni > 2) cap += (size_t)ni;
+    }
+    return malloc(cap * sizeof(P4Tri));
+}
+
+/* The bucket of a sector is the mesh number. */
 static int32_t gather_triangles_sector(const P4GeomView *g, P4Tri **out)
 {
     const uint32_t flags = (uint32_t)i32_at(g->mesh, P4_MESHHEADER_FLAGS);
-    const uint8_t *meshes = g->matBase;
-    size_t cap = 0;
     int32_t n = 0;
-    int32_t k;
-    P4Tri *tris;
 
-    for (k = 0; k < g->numMaterials; k++) {
-        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
-        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
+    *out = new_triangles(g->mesh, (uint32_t)g->numMaterials);
+    if (*out == NULL) return -1;
+    for (uint32_t k = 0; k < (uint32_t)g->numMaterials; k++) n = add_mesh(g, flags, mesh_at(g->mesh, k), k, *out, n);
+    return n;
+}
 
-        if (ni > 2) {
-            cap += (size_t)ni;
-        }
+/* Whether the geometry's meshes can be drawn from: each has indices of triangles and a material of the list. Fills in each mesh's bucket. */
+static int geometry_mesh_buckets(const P4GeomView *g, uint32_t meshes, uint16_t *bucket)
+{
+    static uint8_t taken[P4_ATOMIC_MAX_MATERIALS + 1];
+    uint32_t next = 0;
+
+    if ((uint32_t)i32_at(g->meshHeader, P4_MESHHEADER_FLAGS) & P4_MESHHEADER_NOT_TRIANGLES) return 0;
+    memset(taken, 0, (size_t)g->numMaterials + 1u);
+    for (uint32_t k = 0; k < meshes; k++) {
+        const uint8_t *mesh = mesh_at(g->meshHeader, k);
+        const uint32_t b = mesh_bucket(g, mesh, taken, next);
+
+        if (b == NO_BUCKET || ptr_at(mesh, P4_MESH_INDICES) == NULL) return 0;
+        taken[b] = 1;
+        bucket[k] = (uint16_t)b;
+        next = b + 1u;
     }
-    tris = malloc((cap + 1u) * sizeof *tris);
-    if (tris == NULL) {
+    return 1;
+}
+
+/* A geometry's triangles as the PS2 draws them: along the strips of its meshes. RenderWare cuts a strip into batches of the vertex unit, each of which
+ * repeats the last two vertices of the one before, so the order holds across them. Of two faces at one depth the later one shows, and RpGeometry.triangles
+ * has another order: a lamp of the dorm has two copies of a plate, and the list drew the wrong one last. The buckets come out in the material list's order,
+ * which the GXM half draws ranges of (gxm_buckets_in_order). A geometry without meshes to draw from, as one whose triangles are locked, uses the list. */
+static int32_t gather_triangles_meshes(const P4GeomView *g, P4Tri **out)
+{
+    const uint32_t meshes = mesh_count(g);
+    uint16_t *bucket = malloc((meshes + 1u) * sizeof *bucket);
+    int32_t n = 0;
+
+    if (bucket == NULL) return -1;
+    if (meshes == 0 || !geometry_mesh_buckets(g, meshes, bucket)) {
+        free(bucket);
+        return gather_triangles_geometry(g, out);
+    }
+    *out = new_triangles(g->meshHeader, meshes);
+    if (*out == NULL) {
+        free(bucket);
         return -1;
     }
-    for (k = 0; k < g->numMaterials; k++) {
-        const uint8_t *m = meshes + (size_t)k * P4_MESH_SIZE;
-        const uint8_t *ix = ptr_at(m, P4_MESH_INDICES);
-        int32_t ni = i32_at(m, P4_MESH_NUMINDICES);
-        int32_t i;
-
-        if (ix == NULL || ni < 3) {
-            continue;
-        }
-        for (i = 0; i + 2 < ni; i += (flags & (P4_MESHHEADER_TRISTRIP | P4_MESHHEADER_TRIFAN)) ? 1 : 3) {
-            uint16_t w[3];
-            uint32_t a;
-            uint32_t b;
-            uint32_t c;
-
-            if (flags & P4_MESHHEADER_TRIFAN) {
-                memcpy(&w[0], ix, 2);
-                memcpy(&w[1], ix + 2u * (size_t)(i + 1), 2);
-                memcpy(&w[2], ix + 2u * (size_t)(i + 2), 2);
-            } else {
-                memcpy(w, ix + 2u * (size_t)i, 6);
-            }
-            a = w[0];
-            b = w[1];
-            c = w[2];
-            if ((flags & P4_MESHHEADER_TRISTRIP) && (i & 1)) {
-                uint32_t tmp = b;
-
-                b = c;
-                c = tmp;
-            }
-            if (a == b || b == c || a == c || a >= (uint32_t)g->numVertices || b >= (uint32_t)g->numVertices || c >= (uint32_t)g->numVertices) {
-                continue;
-            }
-            tris[n].idx[0] = a;
-            tris[n].idx[1] = b;
-            tris[n].idx[2] = c;
-            tris[n].bucket = (uint32_t)k;
-            n++;
+    const uint32_t flags = (uint32_t)i32_at(g->meshHeader, P4_MESHHEADER_FLAGS);
+    for (uint32_t b = 0; b < (uint32_t)g->numMaterials; b++) {
+        for (uint32_t k = 0; k < meshes; k++) {
+            if (bucket[k] == b) n = add_mesh(g, flags, mesh_at(g->meshHeader, k), b, *out, n);
         }
     }
-    *out = tris;
+    free(bucket);
     return n;
 }
 
 int32_t p4rw_gather_triangles(const P4GeomView *g, P4Tri **out)
 {
-    return g->mesh != NULL ? gather_triangles_sector(g, out) : gather_triangles_geometry(g, out);
+    return g->mesh != NULL ? gather_triangles_sector(g, out) : gather_triangles_meshes(g, out);
 }

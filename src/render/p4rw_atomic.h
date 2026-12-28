@@ -85,13 +85,13 @@ static inline float f32_at(const void *base, size_t off)
 /* What the cache and the draw read of an RpGeometry (with its morph target 0) or of an RpWorldSector. A world sector holds the same
  * arrays (vertices, normals, texCoords[0], preLitLum) but no triangle list worth bucketing by material: its RpMeshHeader groups the
  * strips (rpMESHHEADERTRISTRIP) or lists per material, and the RpMesh entries carry the RpMaterial. */
-typedef struct {
+typedef struct P4GeomView {
     int32_t numVertices;
     int32_t numTriangles;
     int32_t numMaterials;  /* RpGeometry.matList.numMaterials, or the number of meshes of a sector */
     const void *triangles; /* RpGeometry.triangles; for a sector the mesh header, the cache key */
     const void *mesh;      /* the sector's RpMeshHeader, NULL for a geometry */
-    const void *meshOrder; /* the geometry's RpMeshHeader, for p4rw_draw_order alone; NULL for a sector, whose buckets are its meshes */
+    const void *meshHeader; /* a geometry's RpMeshHeader, whose strips are what is drawn; NULL while its triangles are locked, and for a sector */
     const void *prelit;
     const void *uv;
     const void *uv2;
@@ -123,6 +123,7 @@ typedef struct {
 #define P4_MESH_SIZE 12
 #define P4_MESHHEADER_TRISTRIP 1
 #define P4_MESHHEADER_TRIFAN 2
+#define P4_MESHHEADER_NOT_TRIANGLES 0x11C /* line lists, polylines, points, and meshes without indices */
 
 /* CPU skinning (the skin plugin 0x116 and the HAnim hierarchy). The skin of a geometry is the pointer at
  * geometry + the plugin offset the retail registration stored at 0x0095DE18; the hierarchy of an atomic is
@@ -206,7 +207,7 @@ typedef struct {
     uint32_t bucket;
 } P4Tri;
 
-/* The triangles of a geometry (by matIndex) or a sector (by mesh), malloc'd into *out (the caller frees it). Returns the count, or -1. */
+/* The triangles of a geometry (by material) or a sector (by mesh) in the order the PS2 draws them within a bucket, malloc'd into *out (the caller frees it). Returns the count, or -1. */
 int32_t p4rw_gather_triangles(const P4GeomView *g, P4Tri **out);
 
 #endif

@@ -57,6 +57,7 @@ typedef struct P4AtomicCacheEntry {
     const void *uv;
     const void *uv2;
     const void *triangles;
+    const void *meshHeader; /* its strips are the source of the indices. RenderWare frees it with the triangles, or under a lock, so `triangles` tells its death */
     int32_t numVertices;
     int32_t numTriangles;
     int32_t numMaterials;
@@ -850,6 +851,7 @@ static int build_entry(P4AtomicCacheEntry *e, const P4GeomView *g)
     e->uv = g->uv;
     e->uv2 = g->uv2;
     e->triangles = g->triangles;
+    e->meshHeader = g->meshHeader;
     e->locked = g->locked;
     e->dead = 0;
     e->modelEdgeCount = 0;
@@ -1199,7 +1201,7 @@ static P4AtomicCacheEntry *cache_lookup_or_build(const P4GeomView *g)
     for (i = sCacheHash[bucket]; i != 0; i = e->hashNext) {
         e = &sCache[i - 1];
         if (e->valid && !e->dead && e->verts == g->verts && e->normals == g->normals && e->prelit == g->prelit &&
-            e->uv == g->uv && e->uv2 == g->uv2 && e->triangles == g->triangles && e->numVertices == g->numVertices &&
+            e->uv == g->uv && e->uv2 == g->uv2 && e->triangles == g->triangles && e->meshHeader == g->meshHeader && e->numVertices == g->numVertices &&
             e->numTriangles == g->numTriangles && e->numMaterials == g->numMaterials &&
             e->locked == g->locked) {
             return e;
@@ -2581,7 +2583,7 @@ int p4gl_atomic_draw(void *atomic)
             if (p4pkt_active()) {
                 const void *skin = skinned ? p4rw_skin_of(geometry) : NULL;
                 const void *hier = skinned ? p4rw_hierarchy_of(atomic) : NULL;
-                const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles,
+                const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles, &gv,
                                                 skin ? ptr_at(skin, P4_SKIN_MATRICES) : NULL, skin ? ptr_at(skin, P4_SKIN_INDICES) : NULL,
                                                 skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
                                                 skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};

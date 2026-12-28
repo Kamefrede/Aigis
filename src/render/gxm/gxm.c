@@ -2068,10 +2068,10 @@ static uint16_t *mesh_indices(int slot, const Geometry *g, const P4PktDrawMesh *
 
 /* Triangle order shows in a draw's pixels through blending, through a pass that writes no depth, and through fragments at equal depth.
  * A draw that tests and writes depth in one pass outside DATE, writing each fragment's colour as it is (opaque, or "over" with every
- * fragment's alpha 1), leaves each pixel its nearest fragment, whatever came first. At equal depth LESS_EQUAL keeps the later one: no two
- * triangles of such a draw tie at a pixel in the 10 captures, and 35 of their 4.8 M pixels tie within one D24 step, so the order is let go
- * there too: a few such pixels change when gxm_reorder reaches their bucket. */
-static int order_free(const Draw *d)
+ * fragment's alpha 1), leaves each pixel its nearest fragment, whatever came first. At equal depth LESS_EQUAL keeps the later one, so such a
+ * draw still walks its bucket as recorded: rooms hold faces twice, less than a depth step apart. The recorded strips shade 1.45 vertices a
+ * triangle in the disc's rooms and 1.14 in its characters, where gxm_tipsify's order shades 1.40 and 1.03. */
+static int nearest_shows(const Draw *d)
 {
     const int opaque = d->blend == 0 || (d->blend == 1 && d->alphaMin >= 1.0f);
     return opaque && d->depthTest && d->depthWrite && d->testMode != ALPHA_TEST_TWO_PASS && !d->date;
@@ -2111,11 +2111,13 @@ static void write_reordered(int slot, uint32_t material, uint32_t triangles, uin
     free(first);
 }
 
-/* Points a draw with indices in its geometry's index block at its bucket reordered when its triangle order cannot show and gxm_reorder has
- * been at the bucket, else at the bucket's first order, which its first draw writes. A draw whose order shows, of a bucket with solid
+typedef enum { WALK_RECORDED, WALK_SOLID_FIRST, WALK_ANY } Walk;
+
+/* Points a draw with indices in its geometry's index block at its bucket: reordered for WALK_ANY, a draw whose triangle order cannot show, once
+ * gxm_reorder has been at the bucket, else in the bucket's first order, which its first draw writes. WALK_RECORDED, of a bucket with solid
  * triangles and others, takes the bucket's RW order from a span made once; with no room for one, from a heap copy the ring takes every
  * frame, as a geometry with no index block does. */
-static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, int orderFree)
+static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t material, Walk walk)
 {
     Bucket *b = &sMeshBuckets[slot][material];
     const uint32_t triangles = d->indexCount / 3u;
@@ -2124,14 +2126,14 @@ static void bucket_indices(Draw *d, int slot, const Geometry *g, uint32_t materi
         first_order(slot, g, material, triangles, block);
         gxm_bucket_laid(&sReorder, &b->order, block, triangles);
     }
-    if (orderFree) {
+    if (walk == WALK_ANY) {
         if (sReorderAtOnce && b->order.reordered == NULL)
             gxm_reorder_bucket(&(GxmReorderWait){&b->order, slot, material, triangles}, index_span, write_reordered);
         d->indices = gxm_order_free_indices(&sReorder, &b->order, slot, material, triangles);
         return;
     }
     d->indices = b->order.first;
-    if (!b->alpha.mixed) return;
+    if (!b->alpha.mixed || walk == WALK_SOLID_FIRST) return;
     if (b->asRecorded == NULL) {
         b->asRecorded = index_span(d->indexCount);
         if (b->asRecorded != NULL) as_recorded(slot, g, material, b->asRecorded);
@@ -2611,7 +2613,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     d->primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
     const int split = !d->heapIndices && alpha->mixed && materialAlpha == 1.0f && d->testMode == ALPHA_TEST_TWO_PASS && d->textureOpaque &&
                       d->blend == 1 && d->depthTest && d->depthWrite;
-    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, split || order_free(d) || flat_shadow(d, &m->state, alpha));
+    if (!d->heapIndices) bucket_indices(d, slot, g, m->materialIndex, split ? WALK_SOLID_FIRST : flat_shadow(d, &m->state, alpha) ? WALK_ANY : WALK_RECORDED);
     if (shadow_changes_nothing(d, alphaMax)) leave_out(d);
 
     memcpy(d->u, clip, 16 * sizeof(float));
@@ -2675,9 +2677,6 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
     const Draw base = *d;
     if (split) split_solid(d, &m->state, alpha);
     float untested; /* the extra passes draw with no alpha test */
-    /* Each pass draws right after the base, testing depth. When the base is order-free and discards nothing, every pixel holds the depth of
-     * the base's nearest triangle there, so only that triangle passes again: the pass's order cannot show either. */
-    const int passesOrderFree = order_free(&base) && base.testMode == ALPHA_TEST_OFF;
     if (sDualPass && (mat->effects == 4u || mat->effects == 6u) && asset_slot(mat->dualTexture) >= 0) {
         /* RwBlendFunction pairs: SRCALPHA (5) over INVSRCALPHA (6) or ONE (2); the game's walls use these two. */
         const int over = mat->dualSrcBlend == 5u && mat->dualDstBlend == 6u, add = mat->dualSrcBlend == 5u && mat->dualDstBlend == 2u;
@@ -2685,7 +2684,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         const uint32_t sampler = sDualSampler ? mat->dualSampler : 2u | 1u << 8 | 1u << 12;
         const SceGxmTexture texture = sampled(mat->dualTexture, sampler & 255u, (sampler >> 8) & 15u, (sampler >> 12) & 15u, &untested);
         /* One draw: both passes shade the base's nearest fragment alone, with the same vertex colour. */
-        const int joins = split ? order_free(d) && d->testMode == ALPHA_TEST_OFF : passesOrderFree;
+        const int joins = nearest_shows(d) && d->testMode == ALPHA_TEST_OFF;
         const Draw *second = &base; /* what the dual pass draws again: of a split bucket whose solid triangles hold it, the others */
         if (joins && d->weights == 0 && d->mask == SCE_GXM_COLOR_MASK_ALL && textured(&d->texture) && textured(&texture)) {
             d->dual = over ? DUAL_OVER : DUAL_ADD;
@@ -2700,7 +2699,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
         p->depthWrite = 0;
         uv_transform(p, mat->dualUv);
         p->u[58] = 1.0f;
-        if (second == &base && !p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree);
+        if (second == &base && !p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, WALK_RECORDED);
     }
     /* ALPHA 0x68 with FIX 0x80 adds the map as it is; 0x58, of a material that keeps its gloss in the frame's alpha, adds it times that alpha. */
     const int envAdds = (mat->envAlpha & 0xffu) == 0x68u && mat->envFix == 0x80u, envAddsByFrame = (mat->envAlpha & 0xffu) == 0x58u;
@@ -2724,7 +2723,7 @@ static int add_mesh(const P4PktDrawMesh *m, const P4PktLights *lights, const flo
             p->mask = SCE_GXM_COLOR_MASK_A;
         }
         if (reads_dest_alpha(p)) reach_box(p);
-        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, passesOrderFree || (envAdds && gxm_adds_in_any_order(p->depthWrite, untested)));
+        if (!p->heapIndices) bucket_indices(p, slot, g, m->materialIndex, envAdds && gxm_adds_in_any_order(p->depthWrite, untested) ? WALK_ANY : WALK_RECORDED);
     }
     return 1;
 }

@@ -57,7 +57,7 @@ and the main scene gets its composite alone.
 A mesh pass's vertex work is per vertex it shades, the misses of a FIFO post-transform cache (VERTEX_CACHE) over its index stream, each
 costing a fixed part plus its vertex program's primary instructions (PARAMS mesh_shade_ns, mesh_instruction_ns). At main each pass runs
 gxm.c mesh_program_source's program for its switches (MESH_INSTRUCTIONS) and walks its bucket in the order gxm.c bucket_indices keeps
-(walk_buckets: tipsify where triangle order cannot show).
+(walk_buckets: as recorded, tipsify where triangle order cannot show).
 
 GPU ms = vertex + fragment, as the perf line counts them (gpu: main scene end to fragment done; vertex: to vertex done): the fragment phase
 of a scene starts after its vertex phase. At c0f545a the camera-texture target scenes ran while the CPU still issued the main scene, so the
@@ -2498,13 +2498,14 @@ def joined_clear(before, clear):
     return d
 
 
-def order_free(d):
-    """gxm.c order_free: the draw's triangle order cannot change its pixels. An RpMatFX pass right after its base: when the base is
-    order-free and discards nothing, each pixel holds the depth of the base's nearest triangle there, so only that triangle passes again."""
+def nearest_shows(d):
+    """gxm.c nearest_shows: each pixel keeps the draw's nearest fragment, so only faces at one depth show the triangle order. An RpMatFX pass right
+    after its base: when the base is such a draw and discards nothing, each pixel holds the depth of the base's nearest triangle there, so only
+    that triangle passes again."""
     if d.kind != MESH or d.date:
         return False
     if d.extra is not None:
-        return order_free(d.base) and alpha_test_main(d.base.test1, d.base.depthWrite, d.base.alpha_min, d.base.alpha_max)[0] == 0
+        return nearest_shows(d.base) and alpha_test_main(d.base.test1, d.base.depthWrite, d.base.alpha_min, d.base.alpha_max)[0] == 0
     mode, _, no_depth_write = alpha_test_main(d.test1, d.depthWrite, d.alpha_min, d.alpha_max)
     opaque = d.blend == 0 or d.blend == 1 and d.alpha_min >= 1.0
     return opaque and bool(d.depthTest) and bool(d.depthWrite) and not no_depth_write and mode != 1
@@ -2513,7 +2514,7 @@ def order_free(d):
 def dual_joins(base, p):
     """gxm.c add_mesh: the dual pass blended (SRCALPHA over INVSRCALPHA or ONE) on a rigid, opaque, untested base is drawn by the base's program."""
     return (p.extra == "dual" and base.kind == MESH and not base.skinned and base.mask_all and base.textured and p.textured and
-            order_free(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
+            nearest_shows(base) and alpha_test_main(base.test1, base.depthWrite, base.alpha_min, base.alpha_max)[0] == 0)
 
 
 def adds_in_any_order(d):
@@ -2572,14 +2573,14 @@ def tipsify(tris, k=VERTEX_CACHE):
 
 def walk_buckets(cap, as_of, entry=False):
     """Each mesh draw's triangles in the order the GPU walks them (Draw.walk). At main, gxm.c bucket_indices: a draw whose order cannot show
-    (order_free, flat_shadow) walks its bucket reordered (tipsify), its solid triangles first when it has others too; any other draw walks
-    RW's order. entry: before any bucket is reordered (indices.h gxm_reorder), as an area's first frame walks them."""
+    (flat_shadow, adds_in_any_order) walks its bucket reordered (tipsify), its solid triangles first when it has others too; any other draw
+    walks the recorded order. entry: before any bucket is reordered (indices.h gxm_reorder), as an area's first frame walks them."""
     reordered = {}
     for d in cap.draws:
         if d.kind != MESH or d.tris is None:
             continue
         d.walk = d.tris
-        if as_of != "main" or not (order_free(d) or flat_shadow(d) or adds_in_any_order(d)):
+        if as_of != "main" or not (flat_shadow(d) or adds_in_any_order(d)):
             continue
         if id(d.tris) not in reordered:
             solid, others = d.mixed or (d.tris, [])

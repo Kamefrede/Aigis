@@ -143,7 +143,9 @@ typedef struct { uint32_t records, draws, bytes, assets; P4PktU64 ns, instructio
 
 /* The front half. Every call is a no-op unless p4pkt_begin made a stream current. */
 typedef struct {
-    const void *verts, *normals, *uv, *uv2, *prelit, *triangles;
+    const void *verts, *normals, *uv, *uv2, *prelit;
+    const void *triangles;         /* the geometry's key */
+    const struct P4GeomView *view; /* what p4rw_gather_triangles reads the triangles from */
     const void *skinToBone, *boneIndices, *boneWeights; /* NULL unless skinned */
     int32_t numVertices, numTriangles, numMaterials, flags, numBones;
     int sector;

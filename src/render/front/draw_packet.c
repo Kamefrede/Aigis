@@ -92,7 +92,7 @@ static int obj3_enabled(void)
  * holds the last geometries whose triangles pointers hashed there: with one, two geometries of a battle that shared a slot evicted each
  * other on every pass, nine gathers a flip. */
 typedef struct {
-    const void *triangles, *verts, *normals, *prelit, *uv, *uv2;
+    const void *triangles, *meshHeader, *verts, *normals, *prelit, *uv, *uv2;
     int32_t numVertices, numTriangles, numMaterials;
     uint32_t *counts; /* the indices of each bucket (numMaterials + 1), every triangle drawn */
     P4Tri *tris;      /* the triangles, kept from the geometry's first draw across the near plane (NULL until then) */
@@ -116,7 +116,7 @@ static BucketEntry *bucket_slot(const void *triangles)
 static const BucketEntry *bucket_entry(const P4GeomView *g, int withTriangles)
 {
     BucketEntry *e = bucket_slot(g->triangles);
-    const int hit = g->locked == 0 && e->counts != NULL && e->triangles == g->triangles && e->verts == g->verts &&
+    const int hit = g->locked == 0 && e->counts != NULL && e->triangles == g->triangles && e->meshHeader == g->meshHeader && e->verts == g->verts &&
                     e->normals == g->normals && e->prelit == g->prelit && e->uv == g->uv && e->uv2 == g->uv2 &&
                     e->numVertices == g->numVertices && e->numTriangles == g->numTriangles && e->numMaterials == g->numMaterials;
     if (hit && (e->tris != NULL || !withTriangles)) return e;
@@ -132,7 +132,7 @@ static const BucketEntry *bucket_entry(const P4GeomView *g, int withTriangles)
         for (int32_t t = 0; t < n; t++) counts[tris[t].bucket] += 3u;
         free(e->counts);
         free(e->tris);
-        *e = (BucketEntry){g->triangles, g->verts, g->normals, g->prelit, g->uv, g->uv2, g->numVertices, g->numTriangles, g->numMaterials,
+        *e = (BucketEntry){g->triangles, g->meshHeader, g->verts, g->normals, g->prelit, g->uv, g->uv2, g->numVertices, g->numTriangles, g->numMaterials,
                            counts, NULL, 0};
     }
     if (withTriangles) {
@@ -260,7 +260,7 @@ int p4gl_atomic_draw(void *atomic)
     if (!p4gl_camera_object_matrix(sector ? NULL : world, camera, m, mvp)) return 0;
     memset(counts, 0, sizeof(uint32_t) * ((size_t)gv.numMaterials + 1u));
     bucket_counts(&gv, skin == NULL ? (const float *)gv.verts : NULL, mvp, f32_at(camera, P4_CAMERA_NEAR), counts);
-    const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles,
+    const P4PktGeomSource source = {gv.verts, gv.normals, gv.uv, gv.uv2, gv.prelit, gv.triangles, &gv,
                                     skin ? ptr_at(skin, P4_SKIN_MATRICES) : NULL, skin ? ptr_at(skin, P4_SKIN_INDICES) : NULL,
                                     skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
                                     skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};

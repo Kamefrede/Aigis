@@ -11,6 +11,7 @@
 #include "p4pc/guest.h"
 #include "p4pc/platform.h"
 #include "../p4gl.h"
+#include "../p4rw_atomic.h"
 #include "../p4rw_raster.h"
 
 #ifdef __linux__
@@ -464,69 +465,30 @@ static uint32_t raster_asset(uint32_t guest)
     return index;
 }
 
-/* A world sector's RpMeshHeader (flags, numMeshes, ..., firstMeshOffset at 12, 16 bytes) and its RpMesh entries (indices, numIndices,
- * material: 12 bytes each). Mirrors p4gl_atomic.c gather_triangles_sector, so the GL backend's index ranges stay valid. */
-#define SECTOR_TRISTRIP 1u
-#define SECTOR_TRIFAN 2u
-
-static uint32_t u32_at(const void *base, size_t off)
-{
-    uint32_t v;
-    memcpy(&v, (const uint8_t *)base + off, sizeof v);
-    return v;
-}
-
-/* The sector's meshes as RpTriangle-shaped records (vertIndex[3], matIndex = the mesh number) in the GL backend's order: strips
- * flip the winding of odd triangles, triangles with a repeated or out-of-range index are dropped. Returns the triangle count, -1 on
- * allocation failure; *out is a scratch buffer valid until the next call. */
-static int32_t sector_triangles(const void *header, int32_t numVertices, const uint16_t **out)
+/* The triangles as RpTriangle-shaped records (vertIndex[3], matIndex = the bucket), in the order both renderers draw them (p4rw_gather_triangles). Returns
+ * their count, -1 on allocation failure; *out is a scratch buffer valid until the next call. */
+static int32_t triangle_records(const P4GeomView *view, const uint16_t **out)
 {
     static uint16_t *scratch;
     static size_t scratchCap;
-    const uint32_t flags = u32_at(header, 0);
-    const uint32_t numMeshes = u32_at(header, 4) & 0xffffu;
-    const uint8_t *meshes = (const uint8_t *)header + 16 + u32_at(header, 12);
-    const int listed = (flags & (SECTOR_TRISTRIP | SECTOR_TRIFAN)) == 0;
-    size_t cap = 0;
-    for (uint32_t k = 0; k < numMeshes; k++) {
-        const int32_t ni = (int32_t)u32_at(meshes + 12u * k, 4);
-        if (ni > 2) cap += (size_t)ni;
-    }
-    if (cap * 4 > scratchCap) {
-        uint16_t *grown = realloc(scratch, cap * 4 * sizeof *scratch);
-        if (grown == NULL) return -1;
-        scratch = grown;
-        scratchCap = cap * 4;
-    }
-    int32_t n = 0;
-    for (uint32_t k = 0; k < numMeshes; k++) {
-        const uint8_t *m = meshes + 12u * k;
-        const int32_t ni = (int32_t)u32_at(m, 4);
-        const uint32_t ixGuest = u32_at(m, 0);
-        if (ixGuest == 0 || ni < 3) continue;
-        const uint8_t *ix = P4_G2H(ixGuest);
-        for (int32_t i = 0; i + 2 < ni; i += listed ? 3 : 1) {
-            uint16_t w[3];
-            if (flags & SECTOR_TRIFAN) {
-                memcpy(&w[0], ix, 2);
-                memcpy(&w[1], ix + 2u * (size_t)(i + 1), 2);
-                memcpy(&w[2], ix + 2u * (size_t)(i + 2), 2);
-            } else {
-                memcpy(w, ix + 2u * (size_t)i, 6);
-            }
-            if ((flags & SECTOR_TRISTRIP) && (i & 1)) {
-                const uint16_t t = w[1];
-                w[1] = w[2];
-                w[2] = t;
-            }
-            if (w[0] == w[1] || w[1] == w[2] || w[0] == w[2] || w[0] >= numVertices || w[1] >= numVertices || w[2] >= numVertices) continue;
-            uint16_t *tri = scratch + 4 * (size_t)n++;
-            tri[0] = w[0];
-            tri[1] = w[1];
-            tri[2] = w[2];
-            tri[3] = (uint16_t)k;
+    P4Tri *tris = NULL;
+    const int32_t n = p4rw_gather_triangles(view, &tris);
+
+    if (n < 0) return -1;
+    if ((size_t)n > scratchCap) {
+        uint16_t *grown = realloc(scratch, (size_t)n * P4_TRIANGLE_SIZE);
+        if (grown == NULL) {
+            free(tris);
+            return -1;
         }
+        scratch = grown;
+        scratchCap = (size_t)n;
     }
+    for (int32_t t = 0; t < n; t++) {
+        for (int k = 0; k < 3; k++) scratch[4 * t + k] = (uint16_t)tris[t].idx[k];
+        scratch[4 * t + 3] = (uint16_t)tris[t].bucket;
+    }
+    free(tris);
     *out = scratch;
     return n;
 }
@@ -553,7 +515,7 @@ static const float *sector_normals(const int8_t *packed, size_t count)
 /* FNV-1a over the arrays and counts the GL cache keys an entry on besides the triangles (p4gl_atomic.c cache_lookup_or_build). */
 static uint64_t geometry_shape(const P4PktGeomSource *g)
 {
-    const uintptr_t fields[8] = {(uintptr_t)g->verts, (uintptr_t)g->normals, (uintptr_t)g->prelit, (uintptr_t)g->uv, (uintptr_t)g->uv2,
+    const uintptr_t fields[9] = {(uintptr_t)g->view->meshHeader, (uintptr_t)g->verts, (uintptr_t)g->normals, (uintptr_t)g->prelit, (uintptr_t)g->uv, (uintptr_t)g->uv2,
                                  (uintptr_t)(uint32_t)g->numVertices, (uintptr_t)(uint32_t)g->numTriangles, (uintptr_t)(uint32_t)g->numMaterials};
     const uint8_t *b = (const uint8_t *)fields;
     uint64_t h = 14695981039346656037ull;
@@ -578,16 +540,11 @@ static uint32_t geometry_asset(const P4PktGeomSource *g)
     asset_cost_start();
     size_t n = (size_t)g->numVertices;
     int skin = g->skinToBone != NULL && g->boneIndices != NULL && g->boneWeights != NULL && g->numBones > 0;
-    const void *triangles = g->triangles;
-    int32_t numTriangles = g->numTriangles;
-    if (g->sector && g->triangles != NULL) {
-        const uint16_t *built;
-        numTriangles = sector_triangles(g->triangles, g->numVertices, &built);
-        if (numTriangles < 0) {
-            asset_cost_stop();
-            return P4PKT_NONE;
-        }
-        triangles = built;
+    const uint16_t *triangles = NULL;
+    const int32_t numTriangles = g->triangles != NULL ? triangle_records(g->view, &triangles) : 0;
+    if (numTriangles < 0) {
+        asset_cost_stop();
+        return P4PKT_NONE;
     }
     const void *normals = g->normals;
     if (g->sector && g->normals != NULL) {
@@ -598,7 +555,7 @@ static uint32_t geometry_asset(const P4PktGeomSource *g)
         }
     }
     size_t bytes[9] = {g->verts ? n * 12 : 0, normals ? n * 12 : 0, g->uv ? n * 8 : 0, g->uv2 ? n * 8 : 0, g->prelit ? n * 4 : 0,
-                       triangles == NULL ? 0 : (size_t)numTriangles * 8,
+                       (size_t)numTriangles * P4_TRIANGLE_SIZE,
                        skin ? (size_t)g->numBones * 64 : 0, skin ? n * 4 : 0, skin ? n * 16 : 0};
     const void *src[9] = {g->verts, normals, g->uv, g->uv2, g->prelit, triangles, g->skinToBone, g->boneIndices, g->boneWeights};
     uint8_t digest[32] = {0};
