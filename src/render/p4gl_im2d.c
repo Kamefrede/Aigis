@@ -22,6 +22,8 @@
 #include "../platform/config/p4cfg.h"
 #include "p4gl.h"
 #include "p4gl_im2d_solid.h"
+#include "front/smap.h"
+#include "front/smap_uv.h"
 #include "packet/p4pkt.h"
 #include "p4rw_im.h"
 #include "p4gl_ring.h"
@@ -2963,51 +2965,6 @@ static void nb_open_batch_push(const P4GlStateSnap *curSt, int width, int height
 }
 
 /* Every Im2D draw of the game comes through here: a quad that can wait for its batch is kept, anything else flushes the batches and is drawn at once. */
-/* A nearest texel on an exact boundary, as the GS picks it. The game hands the GS S = u * q (q = recipZ) computed with round-toward-zero floats, and where one end of
- * an axis has an inexact product the samples on a boundary take the texel below it, on every sample of the quad, the exact end included, whichever way the coordinate
- * runs. The shaders take the later texel (+1/64). The Answer's and the Journey's dungeon minimap draws 19-pixel tiles of 18-texel cells 18 pixels apart, turned by
- * quarter turns in their UVs: with the later texel a turned tile sat one or two pixels off its neighbour (dark seams and missing wall lines). Retail (Thebel 2F,
- * PCSX2): an upright tile and a turned one meet without an overlap, and an upright tile's first column is empty. Such an axis is moved 1/32 texel down, which is
- * 1/64 below the boundary after the shaders' bias. Applied to the minimap's cell tiles only (gSmapTexture): the other nearest-sampled art (bust-ups, cut-ins,
- * camp pages) has no retail comparison yet. */
-#define P4_SMAP_TEXTURES 0x0095C0E0u /* gSmapTexture[9], the minimap's cell tiles (y_misc.c, smap/smap0..8.tmx) */
-static int im2d_is_smap_tile(uint32_t raster)
-{
-    for (int i = 0; i < 9; i++) {
-        const uint32_t texture = *(const uint32_t *)P4_G2H(P4_SMAP_TEXTURES + 4u * (uint32_t)i);
-
-        if (texture != 0u && *(const uint32_t *)P4_G2H(texture) == raster) { /* RwTexture.raster */
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static void im2d_gs_nearest_uv(P4Sky2Vertex *v, int32_t n, float texelsU, float texelsV)
-{
-    int axis;
-
-    for (axis = 0; axis < 2; axis++) {
-        const float texels = axis ? texelsV : texelsU;
-        int inexact = 0;
-        int32_t i;
-
-        for (i = 0; i < n; i++) {
-            const double product = (double)(axis ? v[i].v : v[i].u) * (double)v[i].recipZ;
-
-            inexact |= (double)(float)product != product;
-        }
-        if (!inexact || !(texels > 0.0f)) {
-            continue;
-        }
-        for (i = 0; i < n; i++) {
-            float *c = axis ? &v[i].v : &v[i].u;
-
-            *c -= 1.0f / (32.0f * texels);
-        }
-    }
-}
-
 static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t numVertices,
                            const uint16_t *indices, int32_t numIndices)
 {
@@ -3027,14 +2984,14 @@ static int32_t im2d_submit(GLenum mode, const P4Sky2Vertex *vertices, int32_t nu
             clean[i].v = 0.0f;
         }
         vertices = clean;
-    } else if (numVertices > 0 && numVertices <= 64 && p4gl_render_state_or(P4GL_RS_TEXTUREFILTER, 2u) == 1u) {
+    } else if (numVertices == 4 && p4gl_render_state_or(P4GL_RS_TEXTUREFILTER, 2u) == 1u) {
         const uint32_t bound = p4gl_render_state_or(P4GL_RS_TEXTURERASTER, 0u);
 
-        if (bound != 0u && im2d_is_smap_tile(bound)) {
+        if (bound != 0u && smap_raster(bound)) {
             const P4RwRaster *raster = (const P4RwRaster *)P4_G2H(bound);
 
-            memcpy(clean, vertices, (size_t)numVertices * sizeof clean[0]);
-            im2d_gs_nearest_uv(clean, numVertices, (float)raster->width, (float)raster->height);
+            memcpy(clean, vertices, 4 * sizeof clean[0]);
+            smap_uv(clean, (float)raster->width, (float)raster->height, 1.0f / 64.0f); /* the shaders add 1/64 texel */
             vertices = clean;
         }
     }
