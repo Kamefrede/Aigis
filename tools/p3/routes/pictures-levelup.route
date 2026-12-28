@@ -22,8 +22,7 @@ talk idle=60 until control timeout=3000
 hold up 6
 goto look
 label fight
-teleport enemy off=0,120 nudge=up post=3 press=cross
-talk idle=60 until battle timeout=300 else=next
+include lib/touch_shadow.route
 foehp 1 keep
 zero 3
 label arm                                                # the foes can move first, and the units are not there when the fight begins

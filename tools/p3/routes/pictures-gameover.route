@@ -21,8 +21,7 @@ talk idle=60 until control timeout=3000
 hold up 6
 goto look
 label fight
-teleport enemy off=0,120 nudge=up post=3 press=cross
-talk idle=60 until battle timeout=300 else=next
+include lib/touch_shadow.route
 label turn
 talk idle=60 nomenu until battle=command or herohp<1 or nobattle timeout=3000
 goto lost if herohp<1

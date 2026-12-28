@@ -22,8 +22,7 @@ talk idle=60 until control timeout=3000
 hold up 6
 goto look
 label fight
-teleport enemy off=0,120 nudge=up post=3 press=cross
-talk idle=60 until battle timeout=300 else=next
+include lib/touch_shadow.route
 label turn
 talk idle=60 nomenu until battle=command or nobattle or task="shuffle root" timeout=3000
 goto cards if task="shuffle root"

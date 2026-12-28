@@ -1,0 +1,10 @@
+# lib/leave_party_talk.route: gives the hero his control back after a Cross that may have met a party member. A `talk` never leaves his menu ("Check status/equipment / Nothing"),
+# so it is left as in tartarus-party-talk.route: the first entry, then Circle out of the status window. Ends with control or a battle; without them after 3,000 flips, `goto ^nofight`.
+talk idle=60 until control or battle or choice timeout=3000 else=^nofight
+goto free if !choice
+wait choice_ready timeout=60 else=status
+press cross
+label status
+sleep 300
+spam circle every=40 until control or battle timeout=1500 else=^nofight
+label free

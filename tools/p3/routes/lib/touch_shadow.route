@@ -1,0 +1,14 @@
+# lib/touch_shadow.route: hits the nearest Shadow, from each side in turn, and waits for the fight. When none starts, `goto ^next`, and the hero has his control for the way on.
+# The includer has the labels `next` and `fail`. The swing reaches all around him: one with the game's own reach misses a Shadow that turns away, the same one each time where
+# `rngkeep` keeps the floor. No `talk` waits for the fight: after a miss its Cross would open a party member's menu again and again.
+reach 400
+include sweep_touch.route OFF=100,0
+include sweep_touch.route OFF=0,100
+include sweep_touch.route OFF=-100,0
+include sweep_touch.route OFF=0,-100
+include leave_party_talk.route
+goto fight if battle
+goto ^next
+label nofight
+goto ^fail
+label fight
