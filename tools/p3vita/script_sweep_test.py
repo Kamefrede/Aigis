@@ -9,8 +9,10 @@ import importlib.util
 import io
 import os
 import struct
+import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,6 +203,38 @@ def check_comparison():
     check("other gear on each side", len(compare.differences(gear(0, 130), gear(48960, 131))[0]), 2)
 
 
+def check_vita_fault(work):
+    """Vita3K logs a bad access and goes on: the round that ran is a crash, the rest of the batch goes back."""
+    fault = "Invalid read at 0x4 by thread 1 (pc 0x811e73b6)"
+
+    class Fake(compare.Session):
+        def start(self):
+            self.log = self.folder / "orpheus.log"
+            (self.folder / "vita3k/session").mkdir(parents=True)
+            (self.folder / "batch.route").touch()
+            self.log.write_text("[input_script] log: flip=10 round 0.0 begins\n")
+            self.process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+
+        def new_lines(self):
+            lines = super().new_lines()
+            if lines:
+                (self.folder / "vita3k/session/vita3k.log").write_text("Unhandled SIGSEGV at rip 0x1\n[invalid_access]: %s\n" % fault)
+                with open(self.log, "a") as f:
+                    f.write("[input_script] log: flip=20 round 0.0 done\n[input_script] log: flip=30 round 1.0 begins\n")
+            return lines
+
+    out = work / "vita"
+    out.mkdir()
+    units = [SimpleNamespace(id="F007.BF:" + name, book="journey", last=False) for name in ("first", "second")]
+    side = compare.Side("port", units, SimpleNamespace(out=out, batch=2, vpk=work / "game", flags="save"), None)
+    with contextlib.redirect_stdout(io.StringIO()):
+        Fake(None, side, 0, side.take(), threading.Event()).play()
+    rows = compare.read_results(out / "port.jsonl")
+    check("a bad access in Vita3K", {i: [(r["end"], r["note"]) for r in row["rounds"]] for i, row in rows.items()}, {"F007.BF:first": [("crash", fault)]})
+    check("the rest is still to play", [u.id for u in side.pending], ["F007.BF:second"])
+    check("Vita3K's log is kept", fault in (out / "faults/F007.BF_first/vita3k.log").read_text(), True)
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix="script_sweep_test."))
     (work / "stub").write_text(STUB)
@@ -215,6 +249,7 @@ def main():
     check_coverage()
     check_places()
     check_comparison()
+    check_vita_fault(work)
     check_runs(work)
     print("script_sweep_test: %s" % ("FAIL" if FAILS else "ok"))
     return bool(FAILS)

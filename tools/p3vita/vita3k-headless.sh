@@ -16,7 +16,8 @@
 # pref/, xdg/, session/), P3VITA_DISPLAY (default :97), VITA3K_APPRUN (default our patched Vita3K, which
 # build-vita3k.sh builds on first use: several minutes; set it to another AppRun to test against that), P3VITA_VITA3K_SEED (a Vita3K root whose pref/ holds the firmware and
 # ux0/tai/kubridge.skprx; default ~/.cache/p3vita/vita3k-seed), P3VITA_RENDER_TIMEOUT (seconds the window
-# may stay black before the first frame, default 30).
+# may stay black before the first frame, default 30), P3VITA_VBLANK_RATE (the display's blanks a second, 60 to 240, default 60: the game waits for one
+# at each flip under P4PC_TURBO too, so a run that nobody watches is faster with more).
 #
 # Vita3K always renders on the host GPU through Mesa's D3D12 driver, still on Xvfb and still headless. It needs Mesa 26.2.6 or newer, as
 # older ones deadlock in d3d12.
@@ -80,6 +81,10 @@ sync_draws() {
     fi
 }
 
+set_vblank_rate() {
+    sed -i "s|^vblank-rate: .*|vblank-rate: ${P3VITA_VBLANK_RATE:-60}|" "$root/xdg/config/Vita3K/config.yml"
+}
+
 install_vpk() {
     local vpk="$1"
     [[ -f "$vpk" ]] || die "no VPK at $vpk"
@@ -140,6 +145,7 @@ start_xvfb() {
 
 launch() {
     local app_run="${VITA3K_APPRUN:-}"
+    set_vblank_rate
     [[ -n "$app_run" ]] || app_run="$("$here/build-vita3k.sh")"
     # Mesa's software winsys (all Xvfb offers) also drives d3d12, which renders on the GPU through /dev/dxg and copies each frame out. Mesa
     # picks a driver by itself when none is named, so the driver is named to keep every run on the same one.

@@ -2,11 +2,13 @@
 """Play every script procedure on the PS2 original (PCSX2) and on the port, and compare what each one leaves behind.
 
     P3VITA_ISO=GAME.iso python3 tools/p3vita/compare-scripts.py OUT play --game P3PC --pcsx2 ROOT --card SAVE --answer-card ANSWER_SAVE
+    P3VITA_ISO=GAME.iso python3 tools/p3vita/compare-scripts.py OUT play --vpk VPK --card SAVE --answer-card ANSWER_SAVE
     python3 tools/p3vita/compare-scripts.py OUT compare
 
     OUT/port.jsonl, OUT/original.jsonl   one line a procedure: how each of its answers ended, the state it left, the commands it ran
     OUT/kept-SIDE-BOOK.txt               the state that each procedure starts from
     OUT/faults/ID/orpheus.log            the port's log of each round that crashed, from its beginning, with the route of its session
+    OUT/faults/ID/vita3k.log             with --vpk: what Vita3K said of it, with the registers when it ended the game
     OUT/compared.tsv                     one line a procedure: the result, and each field that differs
     OUT/ignored.tsv                      the differences that count for nothing, each with its reason
 
@@ -26,7 +28,14 @@ entered); `crash` (the game ended or stood still). The results of `compare`:
     one side        only one side has played it so far
 
 `play` goes on where it stopped: a side plays what its file does not have. `play --again` plays what `compare` found different once more, alone in its
-session, and the new line counts. ROOT is as P3VITA_PCSX2_ROOT of tools/p3vita/pcsx2/play.py; each session gets a copy of its own made of hard links.
+session, and the new line counts.
+
+With --vpk the port is the Vita build in Vita3K (run-vita3k.sh, with its environment), each session with a root and a display of its own. It writes port.jsonl
+too, so it needs an OUT of its own. An original that has been played once serves every build: copy original.jsonl and kept-original-*.txt into OUT, and
+`compare` says when the two sides did not start from the same state. Vita3K reads zero from an address that is not there and goes on, where a console ends
+the game: the first such access of a round ends it as `crash`, and its line in the log is the note.
+
+ROOT is as P3VITA_PCSX2_ROOT of tools/p3vita/pcsx2/play.py; each session gets a copy of its own made of hard links.
 """
 import argparse
 import collections
@@ -54,7 +63,7 @@ AREA_FLIPS, CONTROL_FLIPS, START_FLIPS = 2500, 1500, 300
 CIRCLE_EVERY, CIRCLE_PRESSES = 30, 12     # the same number of presses on both sides, however long the menu loads
 QUIET_FLIPS = 45            # a script can end some flips before the scene it asked for begins
 BOOT_SECONDS = 150
-SILENT_SECONDS = {"port": 150, "original": 400}      # the original needs up to 200 s for the flips of a hang when all sessions are busy
+SILENT_SECONDS = {"port": 150, "vita": 400, "original": 400}      # the original needs up to 200 s for the flips of a hang when all sessions are busy
 FREE_BYTES = 1 << 30
 ADDRESSES = range(0x100000, 0x4000000)      # a number like this is a place in memory, not the same on both sides
 
@@ -119,6 +128,8 @@ STANDS = re.compile(r"\[script\] stands at (\d+)$")
 STATE = re.compile(r"\[state\] (\S+) (\w+)(?: ([0-9a-f]+) ([0-9a-f]+))?$")
 RAN = re.compile(r"\[script\] ran (.*)$")
 TRAP = re.compile(r"p4pc: TRAP (.*)$")
+VITA_FAULT = re.compile(r"Invalid \w+ at 0x.*|Alignment fault at PC .*|PC is 0x.*|Unhandled access to .*|Unimplemented instruction at .*")
+VITA_LOG_LINES = 200
 
 
 class Side:
@@ -162,6 +173,9 @@ class Session:
         self.sweep, self.side, self.batch, self.stop, self.options = sweep, side, batch, stop, side.options
         self.index = index
         self.folder = self.options.out / (".%s-%d" % (side.name, index))
+        self.vita = side.name == "port" and self.options.vpk
+        self.silent_seconds = SILENT_SECONDS["vita" if self.vita else side.name]
+        self.emulator_log, self.emulator_rest, self.emulator_lines, self.fault = None, "", collections.deque(maxlen=VITA_LOG_LINES), None
         self.read, self.kept, self.lines = 0, [], []
         self.waiting = dict(enumerate(batch))
         self.rounds, self.round, self.settled = [], None, 0
@@ -176,8 +190,12 @@ class Session:
         env = dict(os.environ)
         if self.side.name == "port":
             display = ":%d" % (self.options.display + self.index)
-            command = [HERE / "run-linux.sh", "-b", self.options.game, "-o", self.folder / "out", "-r", route, "-t", 86400, "-d", display,
-                       "-s", self.options.cards[book], "P4PC_TURBO=2", "P4PC_INPUT_STATE_LOG=0"]
+            if self.vita:
+                root = self.folder / "vita3k"
+                shutil.rmtree(root / "session", ignore_errors=True)
+                env.update(P3VITA_VITA3K=str(root), P3VITA_VBLANK_RATE="240")
+            command = [HERE / ("run-vita3k.sh" if self.vita else "run-linux.sh"), "-b", self.options.vpk or self.options.game, "-o", self.folder / "out", "-r", route,
+                       "-t", 86400, "-d", display, "-s", self.options.cards[book], "P4PC_TURBO=2", "P4PC_INPUT_STATE_LOG=0", *(["P3VITA_DIAG="] if self.vita else [])]
             out = open(self.folder / "runner.log", "w")
         else:
             env.update(P3VITA_PCSX2_ROOT=str(own_root(self.options, self.folder)), P3VITA_DISPLAY=":%d" % (self.options.display + 40 + self.index))
@@ -198,12 +216,27 @@ class Session:
         self.read += len(whole)
         return whole.decode(errors="replace").splitlines()
 
+    def follow_emulator(self):
+        """Vita3K's log is deleted with the session, so it stays open."""
+        if self.emulator_log is None:
+            path = self.folder / "vita3k/session/vita3k.log"
+            if not path.exists():
+                return
+            self.emulator_log = open(path, errors="replace")
+        *whole, self.emulator_rest = (self.emulator_rest + self.emulator_log.read()).split("\n")
+        for line in whole:
+            self.emulator_lines.append(line)
+            if self.fault is None and (found := VITA_FAULT.search(line)):
+                self.fault = found[0]
+
     def keep_fault(self, unit):
         """The next session overwrites its log."""
         folder = self.options.out / "faults" / re.sub(r"[^\w.~#-]", "_", unit.id)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "orpheus.log").write_text("\n".join(self.lines) + "\n")
         shutil.copyfile(self.folder / "batch.route", folder / "batch.route")
+        if self.vita:
+            (folder / "vita3k.log").write_text("\n".join(self.emulator_lines) + "\n")
 
     def feed(self, line):
         self.lines.append(line)
@@ -262,21 +295,27 @@ class Session:
         try:
             while not self.stop.is_set() and not silent:
                 ended = self.process.poll() is not None
-                for line in self.new_lines():
-                    self.feed(line)
-                if ended:
+                if self.vita:
+                    self.follow_emulator()
+                if not (self.fault and self.round):     # the round that ran when the emulator spoke, not one that began since
+                    for line in self.new_lines():
+                        self.feed(line)
+                if ended or self.fault:
                     break
-                silent = time.monotonic() - self.heard > (SILENT_SECONDS[self.side.name] if self.round or self.settled else BOOT_SECONDS)
+                silent = time.monotonic() - self.heard > (self.silent_seconds if self.round or self.settled else BOOT_SECONDS)
                 self.stop.wait(0.2)
         finally:
             playthrough.stop(self.process)
         if not self.stop.is_set() and (self.round or self.rounds):
             if self.round:
+                self.lines += self.new_lines()
                 if self.side.name == "port":
                     self.keep_fault(self.waiting[min(self.waiting)])
                 self.end_round("crash")
-                self.rounds[-1]["note"] = "no answer for %d s" % SILENT_SECONDS[self.side.name] if silent else "exit code %s" % self.process.returncode
+                self.rounds[-1]["note"] = self.fault or ("no answer for %d s" % self.silent_seconds if silent else "exit code %s" % self.process.returncode)
             self.close(min(self.waiting))      # after a hang or a crash, its other answers are not played: the end is what counts
+        elif self.fault:
+            print("%s: outside of a procedure: %s" % (self.side.name, self.fault), file=sys.stderr, flush=True)
         self.side.give_back(list(self.waiting.values()))
         return self.settled > 0
 
@@ -352,7 +391,7 @@ def play(options):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stop.set())
     threads = []
-    for name, sessions in (("port", options.port_sessions if options.game else 0), ("original", options.original_sessions if options.pcsx2 else 0)):
+    for name, sessions in (("port", options.port_sessions if options.game or options.vpk else 0), ("original", options.original_sessions if options.pcsx2 else 0)):
         if not sessions:
             continue
         side = Side(name, units, options, again)
@@ -645,7 +684,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out", type=Path)
     p.add_argument("what", choices=("play", "compare"))
-    p.add_argument("--game", type=Path, help="the p3pc of a Linux build. Without it the port does not play")
+    builds = p.add_mutually_exclusive_group()
+    builds.add_argument("--game", type=Path, help="the p3pc of a Linux build. Without it or --vpk the port does not play")
+    builds.add_argument("--vpk", type=Path, help="the port's side is this Vita build, in Vita3K")
     p.add_argument("--pcsx2", type=Path, help="app and portable of PCSX2. Without it the original does not play")
     p.add_argument("--card", type=Path, help="a save of The Journey (a directory with mc0)")
     p.add_argument("--answer-card", type=Path, help="a save of The Answer")
