@@ -908,7 +908,8 @@ def compare_course(calc, stream, ends, voices, hasty, report):
     sides = calc.o, calc.p
     name = "%s %s" % (stream.original.kind, stream.original.name)
     label = "%s (frame %d)" % (name, stream.original.flip)
-    lasts = [min(place.end + 1, end) for place, end in zip(places, ends)]
+    # The game goes on with the fade of a file that is over; nobody hears that.
+    lasts = [min(place.end + 1, end, *([] if stream.track.loops else [place.at + stream.track.frames])) for place, end in zip(places, ends)]
     histories = [side.volumes.get(side.player(start, place.at), []) for side, start, place in zip(sides, starts, places)]
     both = [fades(history, place.at, last) for history, place, last in zip(histories, places, lasts)]
     level = own_level(both[0] + both[1])
