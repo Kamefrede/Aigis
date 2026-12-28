@@ -403,6 +403,9 @@ void p4gl_raster_texpack_frame(void);
  * fogStart, else 0 (src/render/p4gl_state.c). */
 uint32_t p4gl_render_state_or(uint32_t state, uint32_t dflt);
 const uint32_t *p4gl_render_states(uint32_t *written);
+/* The blending that the last mesh leaves on for the Im2D draws after it (p4gl_quadblend.h). */
+void p4gl_blend_left(int on);
+int p4gl_im2d_blends(uint32_t raster);
 float p4gl_sky_far_fog(float fogStart);
 /* The camera's fog while RwRenderState FOGENABLE is on: linear from the fog plane to the far-fog distance, in FOGCOLOR (the atomic draws' fog). Returns whether fog is on. */
 int p4gl_fog_state(float *start, float *end, float rgb[3]);

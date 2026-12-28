@@ -149,6 +149,7 @@ void p4rw_im2d_record(uint32_t mode, const P4Sky2Vertex *vertices, int32_t numVe
     p4pkt_state_now(&state);
     state.texture = raster;
     if (raster != 0u) set_sampler(&state, sampler);
+    if (!p4gl_im2d_blends(raster)) state.alpha1 = 0u; /* Cs */
     if (ateOff) state.test1 &= ~1u;
     state.zWrite = (uint8_t)zWrite;
     state.cull = 1u;

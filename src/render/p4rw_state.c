@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "p4gl.h"
+#include "p4gl_quadblend.h"
 #include "p4rw_raster.h"
 #include "p4pc/gmem.h"
 #include "p4pc/platform.h"
@@ -23,6 +24,7 @@
  * sets them (sky2hook measured that against PCSX2); atomics default both on. */
 static uint32_t sRenderState[P4GL_RENDERSTATE_COUNT];
 static uint32_t sRenderStateHit;   /* bit per id the game has set */
+static int sBlendLeft = 1;         /* p4gl_quadblend.h */
 static uint32_t sSkyAlpha1 = 0x44u; /* the ALPHA_1 word RpSkyRenderStateSet(2, ...) and the blend-factor states below write (defined with the RpSky state) */
 
 /* RwRenderState ids of the blend factors and the factor values the game sets (rwBLEND*): the pair (source alpha, inverse source alpha) is the ordinary
@@ -45,6 +47,7 @@ static int32_t render_state_set(int32_t state, uint32_t value)
     }
     sRenderState[state] = value;
     sRenderStateHit |= 1u << (unsigned)state;
+    if (state == P4GL_RS_VERTEXALPHAENABLE) sBlendLeft = value != 0u;
     if ((state == P4GL_RS_SRCBLEND || state == P4GL_RS_DESTBLEND) &&
         sRenderState[P4GL_RS_SRCBLEND] == P4GL_BLEND_SRCALPHA && sRenderState[P4GL_RS_DESTBLEND] == P4GL_BLEND_INVSRCALPHA &&
         (sRenderStateHit & (1u << P4GL_RS_SRCBLEND)) != 0u && (sRenderStateHit & (1u << P4GL_RS_DESTBLEND)) != 0u) {
@@ -81,6 +84,9 @@ uint32_t p4gl_render_state(uint32_t state)
     }
     return sRenderState[state];
 }
+
+void p4gl_blend_left(int on) { sBlendLeft = on; }
+int p4gl_im2d_blends(uint32_t raster) { return p4gl_quad_blends(raster != 0u, sBlendLeft); }
 
 uint32_t p4gl_render_state_written(void) { return sRenderStateHit; }
 void p4gl_render_state_restore(uint32_t state, uint32_t value, uint32_t written_mask)

@@ -285,6 +285,7 @@ int p4gl_atomic_draw(void *atomic)
             state.addressV = (sampler >> 12) & 15u;
         }
         if (mat != NULL) memcpy(&state.materialColour, (const uint8_t *)mat + P4_MATERIAL_COLOR, 4);
+        p4rw_mesh_drawn(mat, effectPasses);
         p4rw_packet_material(mat, effectPasses, atomic);
         p4pkt_draw_mesh(&state, &source, (uint32_t)(uintptr_t)mat, b, counts[b], world,
                         hier ? ptr_at(hier, P4_HANIM_MATRICES) : NULL, hier ? (uint32_t)i32_at(hier, P4_HANIM_NUMNODES) : 0u);

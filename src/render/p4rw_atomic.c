@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "p4gl_quadblend.h"
 #include "p4rw_atomic.h"
 #include "p4gl.h"
 #include "p4rw_raster.h"
@@ -427,6 +428,18 @@ void p4rw_env_rows(const void *atomic, const void *camera, float rows[2][3])
         for (int i = 0; i < 3; i++) model[i] = unit[4 * i] * view[4 * r] + unit[4 * i + 1] * view[4 * r + 1] + unit[4 * i + 2] * view[4 * r + 2];
         for (int k = 0; k < 3; k++) rows[r][k] = (cofactor[0][k] * model[0] + cofactor[1][k] * model[1] + cofactor[2][k] * model[2]) / determinant;
     }
+}
+
+/* The blend state a mesh leaves for the Im2D draws after it. mat NULL is drawn opaque white. */
+void p4rw_mesh_drawn(const void *mat, int effectPasses)
+{
+    const void *texture;
+    uint32_t src, dst;
+    float uv[3][2], coefficient;
+    const int secondPass = mat != NULL && effectPasses &&
+                           (p4rw_matfx_dual(mat, &texture, &src, &dst, uv) || p4rw_matfx_env(mat, &texture, &coefficient) != P4_ENV_NONE);
+
+    p4gl_blend_left(p4gl_mesh_leaves_blend(mat != NULL ? ((const uint8_t *)mat)[P4_MATERIAL_COLOR + 3] : 255u, secondPass));
 }
 
 void p4rw_packet_material(const void *mat, int effectPasses, const void *atomic)

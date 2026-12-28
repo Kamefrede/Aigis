@@ -2577,6 +2577,7 @@ int p4gl_atomic_draw(void *atomic)
             memcpy(canvasShift, shift, sizeof canvasShift);
         }
         bind_material(mat);
+        p4rw_mesh_drawn(mat, effectPasses);
         {
             int skipped = !p4gl_drawlog("atomic", 4, (int)count, NULL, NULL, sLogMat);
 

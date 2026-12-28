@@ -190,6 +190,7 @@ const uint8_t *p4rw_matfx_record(const void *mat);
 void p4rw_matfx_uv(const void *mat, float uv[3][2]);
 int p4rw_matfx_dual(const void *mat, const void **texture, uint32_t *src, uint32_t *dst, float uv[3][2]);
 int p4rw_matfx_env(const void *mat, const void **texture, float *coefficient);
+void p4rw_mesh_drawn(const void *mat, int effectPasses);
 /* Whether the pipeline of an atomic or world sector draws the passes of its materials' effects (p4rw_matfx_dual, p4rw_matfx_env). */
 int p4rw_draws_effect_passes(const void *atomic);
 /* The rows along which the environment pass looks a world normal up (P4GL_ENV_UV): the camera frame's right and up rows, with the scale of the atomic's

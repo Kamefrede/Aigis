@@ -2526,7 +2526,7 @@ static void im2d_gs_blend(int line, int32_t numVertices)
 
     sGsZf = 0;
     sGsFix = fix;
-    if (!im2d_zf_on() || sZfBroken || line || numVertices < 3 || (p4gl_frame_mask_get() & 0xffffffu) == 0xffffffu) {
+    if (!p4gl_im2d_blends(p4gl_render_state(P4GL_RS_TEXTURERASTER)) || !im2d_zf_on() || sZfBroken || line || numVertices < 3 || (p4gl_frame_mask_get() & 0xffffffu) == 0xffffffu) {
         return;
     }
     if (reg == 0x48u) {
@@ -2697,6 +2697,7 @@ static int32_t im2d_draw(GLenum mode, const P4Sky2Vertex *vertices, int32_t numV
         p4gl_dest_alpha_snapshot(pw, ph);
     }
     p4gl_sky_apply_blend();
+    if (!p4gl_im2d_blends(p4gl_render_state(P4GL_RS_TEXTURERASTER))) p4gl_glDisable(GL_BLEND);
     if (sGsZf) {
         p4gl_glEnable(GL_BLEND);
         p4gl_glBlendEquation((sGsZf == 2 || sGsZf == 4) ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
