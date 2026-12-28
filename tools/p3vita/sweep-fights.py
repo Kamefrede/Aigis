@@ -72,6 +72,12 @@ def title_id(vpk):
         return re.search(rb"[A-Z][A-Z0-9]{3}\d{5}", archive.read("sce_sys/param.sfo")).group().decode()
 
 
+def whole(png):
+    """Whether the emulator had written the picture to its end when it was closed."""
+    with open(png, "rb") as f:
+        return b"IEND" in f.read()[-12:]
+
+
 class Runner:
     """Starts programs in their own process groups, notes them in OUT/running, and ends only those."""
 
@@ -249,7 +255,7 @@ class Sweep:
         os.makedirs(self.unit_dir(unit), exist_ok=True)
         started = time.time()
         code = getattr(self, side)(unit, env, shots, log)
-        pictures = sorted(f for f in os.listdir(shots) if f.startswith("shot_") and f.endswith(".png"))
+        pictures = sorted(f for f in os.listdir(shots) if f.startswith("shot_") and f.endswith(".png") and whole(os.path.join(shots, f)))
         folder = self.unit_dir(unit, side)
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder)
