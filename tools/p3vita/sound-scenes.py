@@ -154,7 +154,8 @@ def unit_steps(row):
     fixed, each = LONGEST_SCENE
     play = ["talk idle=30 until event_over timeout=%d" % ((fixed + each * float(row["seconds"])) * FLIPS) + stuck]
     if row["kind"] == "room":
-        play = ["wait control timeout=600" + stuck, "sleep 150", *("hold %s 40" % way for way in ("up", "down", "left", "right")), "sleep 60"]
+        heard = "%s_heard" % row["id"]     # a room may open with a page of text; the Velvet Room gives no control at all, its menu is up by then
+        play = ["talk idle=30 until control timeout=300 else=" + heard, "label " + heard, "sleep 150", *("hold %s 40" % way for way in ("up", "down", "left", "right")), "sleep 60"]
     return [sweep.RANDOM, "log unit %s begins" % row["id"], "%s timeout=%d" % (row["start"], START_FLIPS) + stuck, *play, "log unit %s done" % row["id"], "goto %s_over" % row["id"],
             "label %s_stuck" % row["id"], "log unit %s failed" % row["id"], "sleep 9", "exit 5", "label %s_over" % row["id"]]
 

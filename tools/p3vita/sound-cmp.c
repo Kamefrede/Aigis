@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define COARSE 8    /* the first search runs at 6 kHz */
+#define NEAR 1000   /* frames: within this reach the first search is left out, as it misses a sound that is all treble */
 #define WINDOW 4096 /* 85 ms */
 #define BANDS 7
 
@@ -67,16 +68,20 @@ static double search(const float *a, const float *b, long length, long reach, lo
 /* Finds where `length` frames of `a` from `at_a` are heard in `b`, within `reach` frames of `at_b`. Returns the correlation, *at gets the frame of `b`. */
 double sound_find(const int16_t *a, long frames_a, long at_a, const int16_t *b, long frames_b, long at_b, long length, long reach, long *at)
 {
-    const long n = length / COARSE, r = reach / COARSE, fine = 2 * COARSE;
+    const long n = length / COARSE, r = reach / COARSE, fine = reach > NEAR ? 2 * COARSE : reach;
     long coarse = 0, rest = 0;
-    float *x = cut_mono(a, frames_a, at_a, n, COARSE), *y = cut_mono(b, frames_b, at_b - r * COARSE, n + 2 * r, COARSE);
+    float *x, *y;
     double found;
 
-    differentiate(x, n);
-    differentiate(y, n + 2 * r);
-    search(x, y, n, r, &coarse);
-    free(x);
-    free(y);
+    if (reach > NEAR) {
+        x = cut_mono(a, frames_a, at_a, n, COARSE);
+        y = cut_mono(b, frames_b, at_b - r * COARSE, n + 2 * r, COARSE);
+        differentiate(x, n);
+        differentiate(y, n + 2 * r);
+        search(x, y, n, r, &coarse);
+        free(x);
+        free(y);
+    }
     x = cut_mono(a, frames_a, at_a, length, 1);
     y = cut_mono(b, frames_b, at_b + coarse * COARSE - fine, length + 2 * fine, 1);
     differentiate(x, length);

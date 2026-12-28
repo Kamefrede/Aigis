@@ -297,6 +297,14 @@ class Tracks:
         volume.fh.seek(at)
         return volume.fh.read(size)
 
+    def has_voices(self, scene):
+        """Whether the disc has the voices of an event: E110_001 speaks from V110001.AFS. The game calls for them all the same, and the driver refuses."""
+        event = re.fullmatch(r"E(\d{3})_(\d{3})", scene)
+        try:
+            return not event or bool(disc.cvm(self.disc, "DATA").find("SOUND/V%s%s.AFS" % event.groups()))
+        except disc.DiscError:
+            return False
+
     def track(self, name, frames):
         if name not in self.made or self.made[name].frames < frames and self.made[name].loops:
             self.made[name] = Track(self.calc, self.data(name), frames)
@@ -491,10 +499,11 @@ def listen(calc, kind, original, port, rooms, skip, frames):
 
 
 def pair_streams(ours, theirs):
-    """As pair(), but the music and the voices each by themselves: which of the two comes first when a page brings both hangs on the disc"""
+    """As pair(), but the music and the voices each by themselves: which of the two comes first when a page brings both hangs on the disc.
+    What starts in one frame, each on its own channel, is in no order either."""
     found = [], [], []
     for kind in ("music", "voice"):
-        for some, more in zip(found, pair(*[[s for s in starts if s.kind == kind] for starts in (ours, theirs)])):
+        for some, more in zip(found, pair(*[sorted((s for s in starts if s.kind == kind), key=lambda s: (s.flip, s.name)) for starts in (ours, theirs)])):
             some += more
     found[0].sort(key=lambda both: both[0].at)
     return found
@@ -571,6 +580,10 @@ def compare_scene(calc, scene_o, scene_p, report):
 
     streams = [[s for s in starts if s.kind != "tone"] for starts in inside]
     streams[0] = name_archives(streams[0], streams[1])
+    unnamed = [s for s in streams[0] if s.name.startswith("? ")]
+    if unnamed and not calc.tracks.has_voices(scene_o.name):
+        streams[0] = [s for s in streams[0] if s not in unnamed]
+        report.line("%d calls for a voice of this scene, which has no archive on the disc: nothing to hear" % len(unnamed))
     pairs, only_o, only_p = pair_streams(*streams)
     if not whole and pairs:
         only_o = [s for s in only_o if s.at < pairs[-1][0].at]
@@ -786,19 +799,28 @@ ASKED = 120, 90, 30, 20, 10     # server passes
 NEARLY_OVER = 12                # passes before the end of such a fade: from here on one pass is more than half a dB
 TURNS = 4                       # how often a voice may begin or end while it lasts
 CLEAR_TURN, UNSEEN = 5, 40      # passes
+# The next music asked for while such a fade lasts begins it anew: from where it is to nothing in NEXT_MUSIC passes (H_Snd_StartChannel, func_00534488).
+# The one call comes from the event's timeline, the other from a page of its text, so the way between them differs from play to play.
+NEXT_MUSIC = 30
+CLOSE = 3                       # tenths of a dB: with two lengths and a free start, SMALL_FADE lets a fade a third too long through
 
 
-def keeps_to_rule(steps, level):
+def soon_lowered(start, level):
+    """The time to lower a music again hangs on each tenth of a dB while it is nearly back, which is finer than a turn is known under an asked fade"""
+    return [Course("lowered for a voice", level - LOWERED, passes) for passes in range(0, LOWER, 3)] if 0 <= level - start <= SMALL_FADE else []
+
+
+def keeps_to_rule(steps, level, close=SMALL_FADE):
     """Whether the volume that is left without an asked fade, one step each pass, stands still or goes along the courses. A turn shows only once it has gone
     SMALL_FADE, so it is looked for up to UNSEEN passes before."""
     known = {(0, level), (0, level - LOWERED), (0, round(steps[0][1]))}      # (the step of a turn, the volume there)
     for _ in range(TURNS + 1):
         turns = set()
         for first, start in known:
-            for course in (Course("as it is", start, 0), *courses(start, level, True)):
+            for course in (Course("as it is", start, 0), *courses(start, level, True), *soon_lowered(start, level)):
                 high, low = amplitude(start), amplitude(course.target)
                 due = [10 * decibels(high + (low - high) * min((i + 1) / course.passes, 1)) if course.passes else course.target for i in range(len(steps) - first)]
-                kept = next((i for i, volume in enumerate(due) if abs(volume - steps[first + i][1]) > SMALL_FADE), len(due))
+                kept = next((i for i, volume in enumerate(due) if abs(volume - steps[first + i][1]) > close), len(due))
                 if kept == len(due):
                     return True
                 turns.update((first + i, 3 * round(due[i - 1] / 3)) for i in range(kept, max(kept - UNSEEN, CLEAR_TURN) - 1, -2) if i)
@@ -808,13 +830,13 @@ def keeps_to_rule(steps, level):
 
 def asked_fades(history, first, last, level):
     """{passes: (its start, [Fade] before it that no rule explains)} of the asked fades that may end a stream: without one of these the rest of the volume keeps to
-    the rule. The longest that ends in silence; a stream that is cut off before that may fit more than one."""
+    the rule. The first pass of a long one is less than a tenth of a dB, so it may not show. The longest that ends in silence; a stream that is cut off before that may fit more than one."""
     moves = [at for at, _ in history if first < at < last]
     silent = next((at for at in moves if volume_at(history, at) <= MUTE), None)
     found = {}
     for passes in ASKED:
         length = passes * PASS
-        near = [at - PASS for at in moves if (abs(at + length - silent) <= (PASSES + 1) * PASS if silent else at + length + PASSES * PASS > last)]
+        near = [at - before * PASS for at in moves for before in (1, 2) if (abs(at + length - silent) <= (PASSES + 1) * PASS if silent else at + length + PASSES * PASS > last)]
         for start in near:
             until = min(start + length - NEARLY_OVER * PASS, last)
             steps = [(at, volume_at(history, at) - 10 * decibels(1 - (at - start) / length)) for at in
@@ -827,6 +849,25 @@ def asked_fades(history, first, last, level):
         if silent and found:
             break
     return found
+
+
+def cut_fade(history, first, last, level):
+    """(start, [Fade] before it that no rule explains) of the event's fade that the next music makes shorter, or None"""
+    moves = [at for at, _ in history if first < at < last]
+    silent = next((at for at in moves if volume_at(history, at) <= MUTE), None)
+    if silent is None:
+        return None
+    length, rest = ASKED[0] * PASS, NEXT_MUSIC * PASS
+    for cut in (silent - rest, silent - rest - PASS, silent - rest + PASS):
+        for start in sorted({at - before * PASS for at in moves for before in (1, 2) if silent - length < at - before * PASS < cut - CLEAR_TURN * PASS}):
+            def left(at):
+                there = 1 - (min(at, cut) - start) / length
+                return there * (1 - max(at - cut, 0) / rest)
+            steps = [(at, volume_at(history, at) - 10 * decibels(left(at))) for at in
+                     (start + PASS * i for i in range(1, int((silent - NEARLY_OVER * PASS - start) / PASS) + 1))]
+            if all(level - LOWERED - SMALL_FADE <= volume <= level + SMALL_FADE for _, volume in steps) and keeps_to_rule(steps, level, CLOSE):
+                return start, [fade for fade in fades(history, first, start) if explain(fade, level) is None]
+    return None
 
 
 def own_level(fades_of_both):
@@ -919,6 +960,9 @@ def compare_course(calc, stream, ends, voices, hasty, report):
     if passes := next((passes for passes in ASKED if passes in asked[0] and passes in asked[1]), None):
         over, own = zip(*(side[passes] for side in asked))
         report.line("%s: fades out over %.1f s on both sides, and but for that keeps to the rule for a voice" % (label, passes * PASS / RATE))
+    elif any(own) and all(cut := [cut_fade(history, place.at, last, level) for history, place, last in zip(histories, places, lasts)]):
+        over, own = zip(*cut)
+        report.line("%s: fades out over %.1f s on both sides, faster once the next music is asked for, and but for that keeps to the rule for a voice" % (label, ASKED[0] * PASS / RATE))
     if any(both):
         report.line("%s: %s" % (label, "; port ".join(", ".join(map(str, some)) or "no fade" for some in both)))
     for who, mine, other in (("original", 0, 1), ("port", 1, 0)):
