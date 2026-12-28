@@ -224,7 +224,8 @@ class Sweep:
         if os.path.exists(f"{data}/orpheus.log"):
             os.unlink(f"{data}/orpheus.log")
         shutil.rmtree(f"{env['P3VITA_VITA3K']}/session", ignore_errors=True)
-        shutil.copytree(self.saves[book], f"{data}/save")
+        if self.saves[book] is not None:     # a route without a memory card has none
+            shutil.copytree(self.saves[book], f"{data}/save")
         os.makedirs(f"{data}/shots")
         subprocess.run([sys.executable, os.path.join(ROUTES, "flatten.py"), os.path.join(ROUTES, route), f"{data}/route.flat"],
                        env=dict(env, ROUTE_PARAMS=params), check=True)
