@@ -59,7 +59,7 @@ These steps change the game. Use them to reach a scene, not to prove that a play
 | `teleport ap` | Moves the party onto the Access Point of the floor |
 | `event E338_003 [sub=N] [link=L]` | Starts an event scene, and ends when it plays. `link` is its Social Link |
 | `area f007_002 [at=N] [silent]` | Enters an area at the marker N, and ends when it is on screen. `silent` leaves out the scene that the area's own script plays on arrival |
-| `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. The original has played it, the port has no finished run of it yet |
+| `floor N [at=N]` | Enters floor N of Tartarus or the Abyss, and ends when it is on screen. The game makes its Shadows. |
 | `movie N` | Plays movie N (0 to 43, `HSfdId` in `decomp/include/h_sfdply.h`) as the game's script command does, and ends when its first picture is out |
 | `sound KIND ...` | Calls the game's own sound functions: `bgm N`, `ambience FILE`, `file FILE`, `archive MAJOR MINOR` then `voice N`, `bank FILE` then `cue 2 SET SEQUENCE`, `pack FILE` then `line N`, `stop CHANNEL` |
 | `flag N V` | Sets flag N of the game to V (0 or 1) |

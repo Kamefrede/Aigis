@@ -1,10 +1,28 @@
 # Pictures of the cut-ins of a fight, for the comparison with the original (tools/p3vita/pcsx2): two fusion spells' plates, the persona cut-in, and the All-Out
 # Attack's prompt and plates.
-# The card's first save is the Tartarus Entrance of 1/31 with Yukari, Aigis and Mitsuru in the party. The hero's persona has Vicious Strike (0x88), Jack Brothers (0x110) and Ardhanari (0x111).
+# The card's first save is the Tartarus Entrance of 1/31 with Yukari, Aigis and Mitsuru in the party. The route gives the
+# hero's persona, at place 5 of his stock, Vicious Strike (0x88), Jack Brothers (0x110) and Ardhanari (0x111), clears the flags of the first casts, and lets the Shadows chase a strong party (flag 3173).
 # Every Shadow must be encounter 0x22e, three foes weak to every weapon: P4PC_TEST_ENCOUNTER=0x22e for the port, --encounter 0x22e for play.py.
 # A persona cut-in comes with one in five casts that knock a foe down, or with a member's first cast in a save (flags 4951 to 4958), so the hero casts until it was there. An All-Out Attack is
 # declined until then. The first word of a cut-in's work is its state: 5 plays it.
 include lib/encounter_to_thebel.route
+poke 836cbc 136
+poke 836cbe 272
+poke 836cc0 273
+poke 836cc2 44
+poke 836cc4 0
+poke 836cc6 0
+poke 836cc8 0
+poke 836cca 0
+flag 3173 1
+flag 4951 0
+flag 4952 0
+flag 4953 0
+flag 4954 0
+flag 4955 0
+flag 4956 0
+flag 4957 0
+flag 4958 0
 hold up 6
 zero 0                                                   # fusion spells cast
 zero 1                                                   # the persona cut-in was there

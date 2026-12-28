@@ -99,7 +99,7 @@ persona	p08d	-	-	265	Satan, among the biggest
 persona	p0a7	-	-	265	Nidhoggr, a snake through the whole picture
 persona	p0a9	-	-	265	Orpheus Telos, the last
 menu	pictures-ailments	entrance-1-31	0x22e	265	each ailment on the enemies and on the party at once
-menu	pictures-battle-cutins	entrance-1-31	0x22e	265	All-Out Attack, persona cut-in, fusion spell plates
+menu	pictures-battle-cutins	gf-15756-Save0-1-31	0x22e	265	All-Out Attack, persona cut-in, fusion spell plates
 menu	pictures-shuffle	tartarus-entrance-4-30	1	265	a fight won with Shuffle Time, two draws
 menu	pictures-levelup	tartarus-entrance-4-30	0x2b	265	a fight won with the hero's level-up and the larger stock
 menu	pictures-tactics	tartarus-entrance-4-30	1	265	the battle wheel's Tactics
@@ -109,18 +109,18 @@ menu	pictures-stock	gf-18119-Save2-12-30	1	265	a Persona card with a full stock
 menu	pictures-gameover	tartarus-entrance-4-30	1	265	game over and the way to the title
 menu	pictures-persona-gift	gf-15492-Save1-1-31	0x1a9	265	a Persona's level-up with its gift
 menu	pictures-skill-change	gf-15492-Save1-1-31	0x1a9	265	a skill that changes at a level-up
-menu	pictures-camp-items	entrance-1-31	-	265	items and equipment
-menu	pictures-links-camp	entrance-1-31	-	265	reversed and broken links on the S.Link page
-menu	pictures-links-events	entrance-1-31	-	265	the scenes of a reversed and a broken link
-menu	pictures-fusion-accident	entrance-1-31	-	265	fusion accident
-menu	pictures-compendium-summon	entrance-1-31	-	265	the compendium and a summon
-menu	pictures-velvet-requests	entrance-1-31	-	265	Elizabeth's requests and a record
-menu	pictures-request-cancel	entrance-1-31	-	265	a request taken and cancelled
+menu	pictures-camp-items	gf-15756-Save0-1-31	-	265	items and equipment
+menu	pictures-links-camp	gf-15756-Save0-1-31	-	265	reversed and broken links on the S.Link page
+menu	pictures-links-events	gf-15756-Save0-1-31	-	265	the scenes of a reversed and a broken link
+menu	pictures-fusion-accident	gf-15756-Save0-1-31	-	265	fusion accident
+menu	pictures-compendium-summon	gf-15756-Save0-1-31	-	265	the compendium and a summon
+menu	pictures-velvet-requests	gf-15756-Save0-1-31	-	265	Elizabeth's requests and a record
+menu	pictures-request-cancel	gf-15756-Save0-1-31	-	265	a request taken and cancelled
 menu	pictures-tv-shopping	gf-15534-Save3-8-4	-	265	the TV shopping show and an order
 menu	pictures-weapon-fusion	gf-21868-Save0-1-31	-	265	weapon fusion
 menu	pictures-invitation	gf-15536-Save5-9-11	-	265	evening calls and mails
 menu	pictures-import-nothing	emptycard	-	265	load and import with an empty card
-menu	pictures-fusion	entrance-1-31	-	400	normal fusion and its show
+menu	pictures-fusion	gf-15756-Save0-1-31	-	400	normal fusion and its show
 menu	pictures-fusion-triangle	entrance-1-31	-	400	special fusion of three
 menu	pictures-fusion-cross	entrance-1-31	-	400	special fusion of four
 menu	pictures-fusion-pentagon	entrance-1-31	-	400	special fusion of five
