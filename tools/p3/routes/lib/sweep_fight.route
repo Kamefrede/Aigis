@@ -4,6 +4,7 @@
 # has 1 HP). Exit codes: 0 all pictures, 10 no Shadow in reach, 11 no command wheel, 12 the hero could not strike, 13 no one else acted, 14 the fight ended too early,
 # 15 the enemy fled, 16 the enemy beat the party.
 rngkeep $SEED
+include $FOES
 zero 0
 label enter
 goto nofight if ctr0>=5
@@ -19,7 +20,7 @@ include sweep_touch.route OFF=-100,0
 include sweep_touch.route OFF=0,-100
 goto enter
 label fight
-foehp 30000 keep                                         # the allies would end it
+foehp $HP keep                                         # the allies would end it
 wait btlcam=2 stable=1 timeout=600 else=nowheel
 sleep 20                                                 # the fade from the floor
 include sweep_series.route NAME=open EVERY=6

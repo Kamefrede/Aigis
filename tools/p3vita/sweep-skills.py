@@ -47,7 +47,7 @@ class Casts(fights.Sweep):
     def write_route(self, batch, side, path, start):
         """The route of a batch, and its list of casts."""
         lib, casts = os.path.join(fights.ROUTES, "lib"), []
-        lines = [f"include {lib}/sweep_start_{start}.route", f"include {lib}/sweep_casts_enter.route {PLACE}"]
+        lines = [f"include {lib}/sweep_start_{start}.route", f"include {lib}/sweep_casts_enter.route {PLACE} FOES={self.foes} HP={fights.FOES_HP}"]
         for unit in batch:
             name, persona = unit["id"], unit["id"][0] == "p"
             number = hex(int(name[1:], 16))
@@ -94,7 +94,7 @@ class Casts(fights.Sweep):
             shutil.rmtree(folder, ignore_errors=True)
             os.makedirs(folder)
             if pictures:
-                subprocess.run(["magick", "mogrify", "-path", folder, "-format", "jpg", "-resize", fights.PICTURE, "-quality", "88",
+                subprocess.run(["magick", "mogrify", "-path", folder, "-format", "jpg", "-resize", fights.PICTURE, *fights.FORM,
                                 *(os.path.join(shots, p) for p in pictures)], check=True)
                 for p in os.listdir(folder):
                     os.rename(os.path.join(folder, p), os.path.join(folder, p.replace(unit["id"], "cast")))

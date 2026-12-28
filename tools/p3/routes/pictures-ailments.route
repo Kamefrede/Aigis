@@ -1,0 +1,38 @@
+# Pictures of each ailment on the enemies and on the party at once, for the comparison with the original (tools/p3vita/pcsx2).
+# The card's first save is the Tartarus Entrance of 1/31. Yukari, Aigis and Mitsuru join. Every Shadow must be encounter 0x22e, three foes:
+# P4PC_TEST_ENCOUNTER=0x22e for the port, --encounter 0x22e for play.py. The hero stands at his wheel and stays free, as an ailment could end his turn.
+include lib/load_slot1.route
+rngkeep 1
+partymember 0 2                                          # `floor` passes the desk where they join
+partymember 1 3
+partymember 2 4
+hold up 6
+floor 3
+talk idle=60 until control stable=4 timeout=3000
+hold up 6
+zero 1
+label look
+goto fight if enemy
+label next
+goto fail if ctr1>=6
+inc 1
+floor 3
+talk idle=60 until control stable=4 timeout=3000
+hold up 6
+goto look
+label fight
+teleport enemy off=0,120 nudge=up post=3 press=cross
+talk idle=60 until battle timeout=300 else=next
+talk idle=60 nomenu until battle=command timeout=3000
+wait wheel_ready stable=3 timeout=1500
+include lib/pictures_ailment.route MASK=1 NAME=charm
+include lib/pictures_ailment.route MASK=2 NAME=distress
+include lib/pictures_ailment.route MASK=4 NAME=panic
+include lib/pictures_ailment.route MASK=8 NAME=fear
+include lib/pictures_ailment.route MASK=10 NAME=rage
+include lib/pictures_ailment.route MASK=20 NAME=freeze
+include lib/pictures_ailment.route MASK=40 NAME=shock
+include lib/pictures_ailment.route MASK=80 NAME=poison
+exit 0
+label fail
+exit 10

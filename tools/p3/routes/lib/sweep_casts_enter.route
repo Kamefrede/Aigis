@@ -1,5 +1,6 @@
 # lib/sweep_casts_enter.route (sweep-skills.py): from control anywhere to the first command wheel of the fight of the run, as sweep_fight.route enters it.
 rngkeep $SEED
+include $FOES
 zero 0
 label enter
 goto ^nofight if ctr0>=5
@@ -15,4 +16,4 @@ include sweep_touch.route OFF=-100,0
 include sweep_touch.route OFF=0,-100
 goto enter
 label fight
-foehp 30000 keep
+foehp $HP keep

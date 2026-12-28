@@ -22,6 +22,9 @@ REPO = os.path.normpath(os.path.join(HERE, "../.."))
 ROUTES = os.path.join(REPO, "tools/p3/routes")
 VITA_DATA = "ux0:data/Orpheus/Persona3FES"
 PICTURE = "480x272!"
+FORM = ("-quality", "96", "-sampling-factor", "1x1")   # that of sweep-scenes.py: colour for each pixel
+FOE_TABLE, FOES, FOE_SIZE, FOE_HP = 0x7ce410, 336, 62, 4  # gBtlEnemyDataTable: the pointer, its rows and the place of the maximum HP in a row
+FOES_HP = 20000              # the most an enemy of the game has, and twice the most that one blow takes
 REASONS = {0: "all pictures", 3: "place not reached", 4: "a step failed or the game hung", 10: "no Shadow in reach", 11: "no command wheel",
            12: "the hero could not strike", 13: "no one else acted", 14: "the fight ended early",
            15: "the enemy fled", 16: "the enemy beat the party", -1: "time limit",
@@ -56,6 +59,12 @@ def choose_place(unit):
     places = PLACES[unit["id"][0]]
     arena = next((a for a in unit["cover"] + unit["arenas"] if a in places), DEFAULT_ARENA[unit["id"][0]])
     return places[arena]
+
+
+def write_foes(path):
+    """The part of a route that gives every enemy FOES_HP as its maximum. An enemy with more HP than its maximum gets a health bar across the whole screen."""
+    with open(path, "w") as f:
+        f.writelines(f"poke {FOE_TABLE:x}>{foe * FOE_SIZE + FOE_HP:x} {FOES_HP}\n" for foe in range(FOES))
 
 
 def title_id(vpk):
@@ -119,6 +128,8 @@ class Runner:
 
 
 class Sweep:
+    picture = PICTURE
+
     def __init__(self, a, units):
         self.a, self.units, self.runner = a, units, Runner(a.out)
         self.saves = {"j": a.journey, "a": a.answer}
@@ -126,6 +137,11 @@ class Sweep:
         self.roots = os.path.join(a.out, "roots")
         shutil.rmtree(self.roots, ignore_errors=True)
         os.makedirs(self.roots)
+        self.foes = os.path.join(a.out, "foes.route")
+        write_foes(self.foes)
+
+    def place(self, unit):
+        return choose_place(unit)
 
     def unit_dir(self, unit, *more):
         return os.path.join(self.a.out, "units", unit["id"], *more)
@@ -175,7 +191,7 @@ class Sweep:
         if state is None:
             return 3
         step, at = choose_place(unit).split()
-        return self.play_original(env, "sweep-fight.route", f"FROM=state STEP={step} AT={at}", shots, log, book, self.a.limit, "--no-states", "--state", state,
+        return self.play_original(env, "sweep-fight.route", f"FROM=state STEP={step} AT={at} FOES={self.foes} HP={FOES_HP}", shots, log, book, self.a.limit, "--no-states", "--state", state,
                                   "--encounter", unit["id"][1:])
 
     # The port
@@ -222,7 +238,7 @@ class Sweep:
     def port(self, unit, env, shots, log):
         book = unit["id"][0]
         step, at = choose_place(unit).split()
-        return self.play_port(env, "sweep-fight.route", f"FROM={book} STEP={step} AT={at}", book, shots, log, f"P4PC_TEST_ENCOUNTER={unit['id'][1:]}")
+        return self.play_port(env, "sweep-fight.route", f"FROM={book} STEP={step} AT={at} FOES={self.foes} HP={FOES_HP}", book, shots, log, f"P4PC_TEST_ENCOUNTER={unit['id'][1:]}")
 
     # Both
 
@@ -238,13 +254,13 @@ class Sweep:
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder)
         if pictures:
-            subprocess.run(["magick", "mogrify", "-path", folder, "-format", "jpg", "-resize", PICTURE, "-quality", "88", *(os.path.join(shots, p) for p in pictures)], check=True)
+            subprocess.run(["magick", "mogrify", "-path", folder, "-format", "jpg", "-resize", self.picture, *FORM, *(os.path.join(shots, p) for p in pictures)], check=True)
         text = open(log, errors="replace").read() if os.path.exists(log) else ""
         with open(log, "w") as f:  # the state lines say where the fight was: the first is enough
             f.writelines(line + "\n" for line in text.splitlines() if not line.startswith("[state") and " rng " not in line)
         arena = re.search(r"field=f(2\d\d_\d+) [^\n]* btl=1", text)
         r = {"code": code, "reason": REASONS.get(code, f"code {code}"), "tries": self.result(unit, side)["tries"] + 1, "pictures": len(pictures),
-             "seconds": round(time.time() - started), "arena": arena.group(1) if arena else None, "place": choose_place(unit),
+             "seconds": round(time.time() - started), "arena": arena.group(1) if arena else None, "place": self.place(unit),
              "traps": len(re.findall(r"^TRAP|\bTRAP:", text, re.M))}
         with open(self.unit_dir(unit, side + ".json.new"), "w") as f:
             json.dump(r, f)

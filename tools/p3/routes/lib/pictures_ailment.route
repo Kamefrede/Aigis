@@ -1,0 +1,8 @@
+# lib/pictures_ailment.route MASK=20 NAME=freeze (pictures-ailments.route): the ailment on all enemies and on the hero's companions, its pictures, and the cure.
+foebad $MASK
+partybad $MASK allies
+sleep 40
+include shot3.route NAME=ailment-$NAME
+foebad 0
+partybad 0 allies
+sleep 20

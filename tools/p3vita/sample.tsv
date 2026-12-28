@@ -1,0 +1,133 @@
+kind	unit	save	encounter	limit	reason
+fight	j1	-	-	265	the smallest enemy, a dark pool; the block's own arena
+fight	j53	-	-	265	block 2: seekers and tiaras, hair and robes
+fight	j98	-	-	265	arena of the monorail's block; a giant beside three cupids
+fight	j147	-	-	265	block 3: two blob enemies and a glass relic
+fight	j205	-	-	265	block 4's magic hands with a phantom king
+fight	j265	-	-	265	block 4: a sand glass, transparent
+fight	j358	-	-	265	one of the biggest enemies, a jotun
+fight	j491	-	-	265	the arena 252, seen in three fights only
+fight	j507	-	-	265	the golden hand, metal
+fight	j517	-	-	265	block 7: a magus with two idols
+fight	j544	-	-	265	block 6: balance, sword and sand glass in one picture
+fight	j456	-	-	265	the first awakening's roof
+fight	j416	-	-	265	full moon: Priestess in her carriage
+fight	j417	-	-	265	full moon: Emperor and Empress
+fight	j418	-	-	265	full moon: Hierophant
+fight	j419	-	-	265	full moon: Lovers
+fight	j420	-	-	265	full moon: Chariot and Justice, metal
+fight	j421	-	-	265	full moon: Hermit with its cables
+fight	j422	-	-	265	full moon: Fortune and Strength, the wheel
+fight	j424	-	-	265	full moon: Hanged Man with three statues
+fight	j423	-	-	265	Takaya and Jin: people as enemies
+fight	j425	-	-	265	Chidori: a person as enemy, fire
+fight	j426	-	-	265	Jin in Adamah
+fight	j427	-	-	265	Takaya in Adamah
+fight	j428	-	-	265	Nyx Avatar, winged and big
+fight	j429	-	-	265	Nyx, the last boss
+fight	j430	-	-	265	Elizabeth
+fight	j506	-	-	265	the Reaper, on every block
+fight	a4	-	-	265	The Answer, arena 241: a single tower-like enemy
+fight	a138	-	-	265	The Answer, arena 244: a raven and a hand, smoke
+fight	a244	-	-	265	The Answer, arena 242: metal beetles and a castle
+fight	a254	-	-	265	The Answer, arena 245: a single turret-size enemy
+fight	a277	-	-	265	The Answer, arena 243: a cyclops, among the biggest
+fight	a296	-	-	265	burning beetles: fire and smoke all the time
+fight	a301	-	-	265	phantom heroes
+fight	a431	-	-	265	The Answer: Metis
+fight	a435	-	-	265	The Answer: Yukari and Mitsuru as enemies
+fight	a436	-	-	265	The Answer: Erebus, the last boss
+fight	a491	-	-	265	boss arena 271 with a gigas
+fight	a492	-	-	265	boss arena 272: a cyclops alone
+fight	a493	-	-	265	boss arena 273: golden beasts, metal; the highest difference of the last sweep
+fight	a495	-	-	265	boss arena 274
+fight	a498	-	-	265	boss arena 275: a minotaur
+skill	s001	-	-	265	fire, first tier
+skill	s003	-	-	265	fire, third tier
+skill	s007	-	-	265	fire on all, highest tier
+skill	s009	-	-	265	Ragnarok, the heaviest fire
+skill	s00a	-	-	265	wind, first tier
+skill	s00f	-	-	265	wind on all, third tier
+skill	s012	-	-	265	Panta Rhei, the heaviest wind
+skill	s013	-	-	265	ice, first tier
+skill	s018	-	-	265	ice on all, third tier: glass-like ice
+skill	s01b	-	-	265	Niflheim, the heaviest ice
+skill	s01c	-	-	265	lightning, first tier
+skill	s021	-	-	265	lightning on all, third tier
+skill	s024	-	-	265	Thunder Reign, the heaviest lightning
+skill	s025	-	-	265	almighty, first tier
+skill	s027	-	-	265	almighty, third tier: covers the whole picture
+skill	s02c	-	-	265	Morning Star
+skill	s02d	-	-	265	light, first tier
+skill	s030	-	-	265	light on all, second tier
+skill	s032	-	-	265	Samsara
+skill	s033	-	-	265	darkness, first tier
+skill	s036	-	-	265	darkness on all, second tier
+skill	s039	-	-	265	ailment: charm
+skill	s03e	-	-	265	ailment: panic on all
+skill	s041	-	-	265	ailment: Ghastly Wail
+skill	s045	-	-	265	ailment: poison mist, smoke
+skill	s070	-	-	265	strike, first tier
+skill	s078	-	-	265	God's Hand, the heaviest strike
+skill	s083	-	-	265	Pralaya, the heaviest slash
+skill	s08f	-	-	265	Primal Force, the heaviest pierce
+skill	s0c0	-	-	265	heal one
+skill	s0c5	-	-	265	heal all
+skill	s0ce	-	-	265	attack down
+skill	s0d6	-	-	265	attack up
+skill	s0dc	-	-	265	Power Charge
+skill	s0e0	-	-	265	Tetrakarn: a glass wall
+skill	s0e3	-	-	265	Revolution
+skill	s110	-	-	265	fusion spell: Jack Brothers
+skill	s111	-	-	265	fusion spell: Ardhanari
+skill	s112	-	-	265	fusion spell: Trickster
+skill	s114	-	-	265	fusion spell: Valhalla
+skill	s116	-	-	265	fusion spell: Armageddon, the heaviest of all
+skill	s117	-	-	265	fusion spell: Cadenza
+skill	s11e	-	-	265	fusion spell: Thunder Call
+skill	s127	-	-	265	Primal Darkness, an effect of the last boss
+persona	p001	-	-	265	Orpheus, the first; the lyre's metal
+persona	p01d	-	-	265	King Frost, wide and white
+persona	p03f	-	-	265	Arahabaki, metal-like clay
+persona	p04d	-	-	265	Thor, metal armour
+persona	p05a	-	-	265	Thanatos, the ring of coffins
+persona	p069	-	-	265	Mother Harlot, a rider on a beast
+persona	p075	-	-	265	Helel, winged and bright
+persona	p08a	-	-	265	Messiah, the last of its arcana
+persona	p08c	-	-	265	Metatron, metal and winged
+persona	p08d	-	-	265	Satan, among the biggest
+persona	p0a7	-	-	265	Nidhoggr, a snake through the whole picture
+persona	p0a9	-	-	265	Orpheus Telos, the last
+menu	pictures-ailments	entrance-1-31	0x22e	265	each ailment on the enemies and on the party at once
+menu	pictures-battle-cutins	entrance-1-31	0x22e	265	All-Out Attack, persona cut-in, fusion spell plates
+menu	pictures-shuffle	tartarus-entrance-4-30	1	265	a fight won with Shuffle Time, two draws
+menu	pictures-levelup	tartarus-entrance-4-30	0x2b	265	a fight won with the hero's level-up and the larger stock
+menu	pictures-tactics	tartarus-entrance-4-30	1	265	the battle wheel's Tactics
+menu	pictures-cursed	tartarus-entrance-4-30	1	265	cursed cards and Last Chance
+menu	pictures-double-up	gf-18119-Save2-12-30	1	265	Double Up
+menu	pictures-stock	gf-18119-Save2-12-30	1	265	a Persona card with a full stock
+menu	pictures-gameover	tartarus-entrance-4-30	1	265	game over and the way to the title
+menu	pictures-persona-gift	gf-15492-Save1-1-31	0x1a9	265	a Persona's level-up with its gift
+menu	pictures-skill-change	gf-15492-Save1-1-31	0x1a9	265	a skill that changes at a level-up
+menu	pictures-camp-items	entrance-1-31	-	265	items and equipment
+menu	pictures-links-camp	entrance-1-31	-	265	reversed and broken links on the S.Link page
+menu	pictures-links-events	entrance-1-31	-	265	the scenes of a reversed and a broken link
+menu	pictures-fusion-accident	entrance-1-31	-	265	fusion accident
+menu	pictures-compendium-summon	entrance-1-31	-	265	the compendium and a summon
+menu	pictures-velvet-requests	entrance-1-31	-	265	Elizabeth's requests and a record
+menu	pictures-request-cancel	entrance-1-31	-	265	a request taken and cancelled
+menu	pictures-tv-shopping	gf-15534-Save3-8-4	-	265	the TV shopping show and an order
+menu	pictures-weapon-fusion	gf-21868-Save0-1-31	-	265	weapon fusion
+menu	pictures-invitation	gf-15536-Save5-9-11	-	265	evening calls and mails
+menu	pictures-import-nothing	emptycard	-	265	load and import with an empty card
+menu	pictures-fusion	entrance-1-31	-	400	normal fusion and its show
+menu	pictures-fusion-triangle	entrance-1-31	-	400	special fusion of three
+menu	pictures-fusion-cross	entrance-1-31	-	400	special fusion of four
+menu	pictures-fusion-pentagon	entrance-1-31	-	400	special fusion of five
+menu	pictures-fusion-hexagon	entrance-1-31	-	400	special fusion of six
+menu	pictures-newgame	tartarus-entrance-4-30	-	450	New Game, difficulty, name entry
+menu	pictures-nocard	-	-	450	start and load without a card
+menu	pictures-battle-tutorials	tartarus-entrance-4-20	-	700	the four battle tutorials
+menu	pictures-shuffle-tutorial	tartarus-entrance-4-20	-	700	the Shuffle Time tutorial
+menu	pictures-monorail-time	dorm-5-8-evening	-	800	the monorail's time limit runs out
+menu	pictures-credits	gf-23530-Save2-3-3	-	1000	credits and the clear save
