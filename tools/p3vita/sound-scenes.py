@@ -10,7 +10,8 @@ line for each unit, OUT/reports/UNIT.txt what sound-cmp.py says about it. OUT ho
 a verdict and none is a fault, 1 not so. The same command goes on where it stopped.
 
 How: a batch is a route over a few units of one save. Both sides record it, a unit's verdict comes from sound-cmp.py. A unit that one side does not get
-through is played again in a later batch, TRIES times in all, then its verdict is `stuck`, at once when both sides stick. The batch ends there, for
+through is played again in a later batch, TRIES times in all, then its verdict is `stuck`, at once when both sides stick. A unit with a fault is played once more by
+itself, and only a fault that comes again counts; until then its verdict is `again`. The batch ends there, for
 no scene starts after one that is stuck: the units after it move to another batch. A mark, the same effect played alone, tells at the start of a batch where the log and the recording of the original lie. The recordings of a batch are deleted once it is
 judged. Those of a unit with a fault are kept as OUT/faults/UNIT, up to KEPT bytes in all.
 
@@ -50,7 +51,8 @@ cmp, disc = cues.cmp, cues.disc
 RATE, FLIPS = cmp.RATE, cues.FLIPS
 
 FIELDS = ("id", "kind", "book", "seconds", "start", "skip")
-COLUMNS = ("verdict", "id", "kind", "streams", "judged", "faults")
+COLUMNS = ("verdict", "id", "kind", "streams", "judged", "faults", "kinds")
+AGAIN = "again"             # the verdict of a unit with a fault until it is played once more
 
 # Room, date and time for each branch of K_FldFrame_StartFieldAmbience and of the field music before it (decomp/src/Kosaka/Field/k_fldFrame.c) that an area
 # can reach without a story flag.
@@ -167,16 +169,17 @@ def route(rows):
     return "\n".join(steps + ["include %s" % (LIBRARY / "sound_end.route"), ""])
 
 
-def batches(rows):
-    groups = []
-    for row in rows:
+def batches(rows, alone=()):
+    """[rows] of each batch; the units in `alone` first, each by itself"""
+    single, groups = [[row] for row in rows if row["id"] in alone], []
+    for row in (row for row in rows if row["id"] not in alone):
         cost = float(row["seconds"]) * (READING if row["kind"] == "event" else 1) + LOADING
         kind = row["book"], row["kind"] == "stream"
         if not groups or groups[-1][0] != kind or groups[-1][1] + cost > BATCH:
             groups.append([kind, 0, []])
         groups[-1][1] += cost
         groups[-1][2].append(row)
-    return [group for _, _, group in groups]
+    return single + [group for _, _, group in groups]
 
 
 # ---- judging
@@ -203,9 +206,14 @@ def judge(folder, spoil=None):
     return reports, stuck, calc
 
 
-def verdict(row, report):
-    return {"verdict": "FAULT" if report.faults else "ok", "id": row["id"], "kind": row["kind"], "streams": report.streams, "judged": report.judged,
-            "faults": " | ".join(report.faults)}
+def verdict(row, report, before):
+    """`before`: the kinds of the faults of the first play, None in the first play. Only a fault that comes twice counts: tones, the disc and the pages of a
+    talk fall differently each time."""
+    twice = [fault for fault, kind in zip(report.faults, report.kinds) if before is None or kind in before]
+    what = "ok" if not twice else AGAIN if before is None else "FAULT"
+    text = " | ".join(twice) if twice or not before else "only once: " + ", ".join(dict.fromkeys(before + report.kinds))
+    return {"verdict": what, "id": row["id"], "kind": row["kind"], "streams": report.streams, "judged": report.judged, "faults": text,
+            "kinds": "|".join(dict.fromkeys(report.kinds)) if what == AGAIN else ""}
 
 
 def file_name(unit):
@@ -242,7 +250,9 @@ class Run:
         self.cards = {"journey": a.card, "answer": a.answer_card}
         self.table = self.out / "verdicts.tsv"
         self.rows = [row for row in cues.read_rows(a.list) if not row["skip"] and (not a.only or re.search(a.only, row["id"]))]
-        self.done = {row["id"]: row for row in cues.read_rows(self.table)} if self.table.exists() else {}
+        table = cues.read_rows(self.table) if self.table.exists() else []
+        self.done = {row["id"]: row for row in table if row["verdict"] != AGAIN}
+        self.again = {row["id"]: row for row in table if row["verdict"] == AGAIN}
         self.tries = collections.Counter()
         self.places = queue.Queue()
         for i in range(a.sessions):
@@ -268,7 +278,7 @@ class Run:
             elif folder not in flying and not self.keep_all:
                 shutil.rmtree(folder)
         self.unfinished = []
-        for group in batches(list(rows.values()))[:free - len(found)]:
+        for group in batches(list(rows.values()), self.again)[:free - len(found)]:
             folder = self.out / "batches" / hashlib.sha1(route(group).encode()).hexdigest()[:10]
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
@@ -291,6 +301,7 @@ class Run:
     def missed(self, row, why):
         self.tries[row["id"]] += 1
         if self.tries[row["id"]] >= TRIES or why.endswith(BOTH):      # the scene itself does not play: no freeze
+            self.again.pop(row["id"], None)
             self.done[row["id"]] = dict.fromkeys(COLUMNS, "-") | {"verdict": "stuck", "id": row["id"], "kind": row["kind"], "faults": why}
 
     def settle(self, folder, group, results):
@@ -303,15 +314,17 @@ class Run:
         for row in group:
             unit = row["id"]
             if unit in reports:
-                self.done[unit] = verdict(row, reports[unit])
+                first = self.again.pop(unit, None)
+                judged = verdict(row, reports[unit], first and first["kinds"].split("|"))
+                (self.again if judged["verdict"] == AGAIN else self.done)[unit] = judged
                 (self.out / "reports" / (file_name(unit) + ".txt")).write_text("\n".join(reports[unit].lines) + "\n")
-                if reports[unit].faults:
+                if judged["verdict"] == "FAULT":
                     keep(self.out, unit, calc)
             elif unit in stuck:
                 self.missed(row, "does not end on the " + stuck[unit])
         if not reports and not stuck:
             self.missed(group[0], "no usable recording")
-        cues.write_rows(self.table, COLUMNS, list(self.done.values()))
+        cues.write_rows(self.table, COLUMNS, [*self.done.values(), *self.again.values()])
         if not self.keep_all:
             shutil.rmtree(folder, ignore_errors=True)
         print("%s: %d units, %d judged, %d with a fault, stuck: %s; original %.0f s (code %d), port %.0f s (code %d); %d of %d done" % (

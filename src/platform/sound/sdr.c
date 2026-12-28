@@ -1253,10 +1253,12 @@ static int32_t sesq_command(uint32_t sub, const int32_t *a, int n)
 int32_t p4sdr_command(uint32_t hdr, uint32_t sub, const int32_t *args, int nargs)
 {
     const uint32_t id = (hdr >> 24) & 0x7f;
+    /* the game sends the volume of every channel in every frame */
+    const int logged = log_on() && !(id == P4SDR_ID_SKSOUND && sub == 2 && nargs > 0 && args[0] == 3);
     int32_t r;
 
     ensure_init();
-    if (log_on()) {
+    if (logged) {
         fprintf(stderr, "[sound] id=%u sub=%u args=", (unsigned)id, (unsigned)sub);
         for (r = 0; r < nargs; r++) {
             fprintf(stderr, "%s%d", r ? "," : "", (int)args[r]);
@@ -1280,7 +1282,7 @@ int32_t p4sdr_command(uint32_t hdr, uint32_t sub, const int32_t *args, int nargs
         break;
     }
     SDL_UnlockMutex(S.lock);
-    if (log_on()) {
+    if (logged) {
         fprintf(stderr, "[sound]   -> %d\n", (int)r);
     }
     return r;
