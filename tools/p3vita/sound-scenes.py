@@ -151,13 +151,17 @@ def unit_steps(row):
         return [*loads, "log unit %s begins" % row["id"], start, "sleep %d" % (float(row["seconds"]) * FLIPS), "sound stop " + channel,
                 "sleep %d" % (AFTER_STOP * FLIPS), "log unit %s done" % row["id"]]
     stuck = " else=%s_stuck" % row["id"]
+    # A question that leads back to itself gets its next answer (pick): the first one alone would go round for ever.
     fixed, each = LONGEST_SCENE
-    play = ["talk idle=30 until event_over timeout=%d" % ((fixed + each * float(row["seconds"])) * FLIPS) + stuck]
+    play = ["talk pick=0 idle=30 until event_over timeout=%d" % ((fixed + each * float(row["seconds"])) * FLIPS) + stuck]
+    quiet_end = []
     if row["kind"] == "room":
-        heard = "%s_heard" % row["id"]     # a room may open with a page of text; the Velvet Room gives no control at all, its menu is up by then
-        play = ["talk idle=30 until control timeout=300 else=" + heard, "label " + heard, "sleep 150", *("hold %s 40" % way for way in ("up", "down", "left", "right")), "sleep 60"]
+        listen = ["sleep 150", *("hold %s 40" % way for way in ("up", "down", "left", "right")), "sleep 60"]
+        play = ["talk idle=30 until control timeout=300 else=%s_heard" % row["id"], *listen]      # a room may open with a page of text
+        # The Velvet Room, or a room whose own scene runs, gives no control: it is heard all the same, but nothing can start after it.
+        quiet_end = ["label %s_heard" % row["id"], *listen, "log unit %s done" % row["id"], "sleep 9", "exit 5"]
     return [sweep.RANDOM, "log unit %s begins" % row["id"], "%s timeout=%d" % (row["start"], START_FLIPS) + stuck, *play, "log unit %s done" % row["id"], "goto %s_over" % row["id"],
-            "label %s_stuck" % row["id"], "log unit %s failed" % row["id"], "sleep 9", "exit 5", "label %s_over" % row["id"]]
+            "label %s_stuck" % row["id"], "log unit %s failed" % row["id"], "sleep 9", "exit 5", *quiet_end, "label %s_over" % row["id"]]
 
 
 def route(rows):
