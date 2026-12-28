@@ -32,6 +32,7 @@
 #define P4_GEOM_TRIANGLES 44       /* RpGeometry.triangles (RpTriangle *) */
 #define P4_GEOM_PRELIT 48          /* RpGeometry.preLitLum (RwRGBA *) */
 #define P4_GEOM_TEXCOORDS 52       /* RpGeometry.texCoords[0] (RwTexCoords *) */
+#define P4_GEOM_MESH 84            /* RpGeometry.mesh (RpMeshHeader *) */
 #define P4_GEOM_MORPHTARGET 92     /* RpGeometry.morphTarget[0] (RpMorphTarget *) */
 #define P4_MORPH_VERTS 20          /* RpMorphTarget.verts (RwV3d *) */
 #define P4_MORPH_NORMALS 24        /* RpMorphTarget.normals (RwV3d *) */
@@ -90,6 +91,7 @@ typedef struct {
     int32_t numMaterials;  /* RpGeometry.matList.numMaterials, or the number of meshes of a sector */
     const void *triangles; /* RpGeometry.triangles; for a sector the mesh header, the cache key */
     const void *mesh;      /* the sector's RpMeshHeader, NULL for a geometry */
+    const void *meshOrder; /* the geometry's RpMeshHeader, for p4rw_draw_order alone; NULL for a sector, whose buckets are its meshes */
     const void *prelit;
     const void *uv;
     const void *uv2;
@@ -157,6 +159,10 @@ void p4rw_atomic_sphere(const void *atomic, float sphere[4]);
 /* Returns 0 when the sector has no vertices or no mesh header to draw from. */
 int p4rw_view_sector(P4GeomView *v, const void *sector);
 const void *p4rw_view_material(const P4GeomView *v, uint32_t b);
+/* The order in which the PS2 draws the numMaterials + 1 buckets: that of the meshes in the geometry's mesh header, which is not always the material
+ * list's. RenderWare's mesh sort puts the transparent materials last: the school doors' reflection is the first material and the last mesh, blended
+ * over the glass behind it. A bucket without a mesh comes after the others. */
+void p4rw_draw_order(const P4GeomView *v, uint16_t *order);
 const void *p4rw_skin_of(const void *geometry);
 const void *p4rw_hierarchy_of(const void *atomic);
 /* Fills p4rw_lights: the summed ambient light and up to two directional lights linked into the world, of the lights

@@ -34,6 +34,7 @@ void p4rw_view_geometry(P4GeomView *v, const void *geometry, const void *morph)
     v->locked = u16_at(geometry, P4_GEOM_LOCKED);
     v->lockedAddr = (uint16_t *)(uintptr_t)((const uint8_t *)geometry + P4_GEOM_LOCKED);
     v->matBase = ptr_at(geometry, P4_GEOM_MATERIALS);
+    v->meshOrder = ptr_at(geometry, P4_GEOM_MESH);
     v->matStride = sizeof(uint32_t);
 }
 
@@ -87,6 +88,38 @@ const void *p4rw_view_material(const P4GeomView *v, uint32_t b)
         return NULL;
     }
     return ptr_at(v->matBase, v->matStride * b + v->matOff);
+}
+
+void p4rw_draw_order(const P4GeomView *v, uint16_t *order)
+{
+    static uint8_t placed[P4_ATOMIC_MAX_MATERIALS + 1];
+    const uint32_t materials = (uint32_t)v->numMaterials;
+    uint32_t count = 0;
+
+    memset(placed, 0, materials + 1u);
+    if (v->meshOrder != NULL && v->matBase != NULL) {
+        const uint8_t *header = v->meshOrder;
+        const uint8_t *meshes = header + P4_MESHHEADER_SIZE + i32_at(header, P4_MESHHEADER_FIRSTMESH);
+        const uint32_t numMeshes = u16_at(header, P4_MESHHEADER_NUMMESHES);
+        uint32_t next = 0; /* the lists mostly agree: the search starts after the last material found */
+
+        for (uint32_t k = 0; k < numMeshes; k++) {
+            const void *material = ptr_at(meshes + (size_t)k * P4_MESH_SIZE, P4_MESH_MATERIAL);
+
+            for (uint32_t i = 0; i < materials; i++) {
+                const uint32_t b = next + i < materials ? next + i : next + i - materials;
+
+                if (placed[b] || p4rw_view_material(v, b) != material) continue;
+                placed[b] = 1;
+                order[count++] = (uint16_t)b;
+                next = b + 1u < materials ? b + 1u : 0u;
+                break;
+            }
+        }
+    }
+    for (uint32_t b = 0; b <= materials; b++) {
+        if (!placed[b]) order[count++] = (uint16_t)b;
+    }
 }
 
 const void *p4rw_skin_of(const void *geometry)

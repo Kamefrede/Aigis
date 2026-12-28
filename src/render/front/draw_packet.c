@@ -210,6 +210,7 @@ int p4gl_atomic_draw(void *atomic)
     const void *hier = NULL;
     const void *world = NULL;
     static uint32_t counts[P4_ATOMIC_MAX_MATERIALS + 1];
+    static uint16_t order[P4_ATOMIC_MAX_MATERIALS + 1];
 
     if (atomic == NULL) return 0;
     const int sector = *(const uint8_t *)atomic == P4_SECTOR_TYPE_ATOMIC;
@@ -264,7 +265,9 @@ int p4gl_atomic_draw(void *atomic)
                                     skin ? ptr_at(skin, P4_SKIN_WEIGHTS) : NULL, gv.numVertices, gv.numTriangles, gv.numMaterials, gv.flags,
                                     skin ? i32_at(skin, P4_SKIN_NUMBONES) : 0, sector};
     const int effectPasses = p4rw_draws_effect_passes(atomic);
-    for (uint32_t b = 0; b <= (uint32_t)gv.numMaterials; b++) {
+    p4rw_draw_order(&gv, order);
+    for (uint32_t k = 0; k <= (uint32_t)gv.numMaterials; k++) {
+        const uint32_t b = order[k];
         if (counts[b] == 0) continue;
         const void *mat = b < (uint32_t)gv.numMaterials ? p4rw_view_material(&gv, b) : NULL;
         const void *texture = mat != NULL ? ptr_at(mat, P4_MATERIAL_TEXTURE) : NULL;

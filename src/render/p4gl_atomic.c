@@ -2521,7 +2521,10 @@ int p4gl_atomic_draw(void *atomic)
     numMaterials = gv.numMaterials;
     const int modelCanvas = p4gl_layout_model_scale() != 1.0f;
     const int effectPasses = p4rw_draws_effect_passes(atomic);
-    for (b = 0; b <= (uint32_t)numMaterials; b++) {
+    static uint16_t order[P4_ATOMIC_MAX_MATERIALS + 1];
+    p4rw_draw_order(&gv, order);
+    for (uint32_t k = 0; k <= (uint32_t)numMaterials; k++) {
+        b = order[k];
         uint32_t count = e->ranges[2u * b + 1u];
         const void *mat = NULL;
 
