@@ -85,6 +85,7 @@ static unsigned char *adxf_tmpbuf(void)
 #include "adxf_host.h"
 #include "io_worker.h"
 #include "p4pc/profile_trace.h"
+#include "../sound/p4snd.h"
 typedef P4AdxfHandle PartHandle;
 
 /* Reads `bytes` bytes at `file_pos` of the file into `buffer` on this thread. 0, or -1 on a read error. */
@@ -302,8 +303,9 @@ void *p4pc_rofs_open_window(const char *fname, void *dir, int start, int length)
     int fd;
 
     func_0053b5d0(1, 0, ADXF_W(fname), ADXF_W(dir), -1);
-    if (fname != NULL && getenv("P4PC_SOUND_LOG") != NULL && (strncmp(fname, "BGM:", 4) == 0 || strncmp(fname, "ENV:", 4) == 0 || strstr(fname, "sound") != NULL || strstr(fname, "AFS") != NULL)) {
-        fprintf(stderr, "[open flip=%u] %s\n", (unsigned)p4pc_flip_count(), fname);   /* which music stream, ambience or voice archive the game asked for, and when */
+    if (fname != NULL && getenv("P4PC_SOUND_LOG") != NULL && (strstr(fname, ".ADX") != NULL || strstr(fname, "sound") != NULL || strstr(fname, "AFS") != NULL)) {
+        /* which stream or voice archive the game asked for, and when: the frame, and the sample as in the lines of the mixer */
+        fprintf(stderr, "[open flip=%u t=%llu] %s\n", (unsigned)p4pc_flip_count(), (unsigned long long)p4snd_frames_rendered(), fname);
     }
     if (fname != NULL && p4pc_adxf_resolve_name(fname, dir, path, sizeof path) == 0 && vfs_stat(path, &isDir, &fsize) == 0
         && !isDir && (fd = vfs_open(path, 0)) >= 0) {
@@ -396,7 +398,7 @@ int func_0053dd98(int ptid, int member, char *name, int *dir, int *start, int *l
     *dir = *(int *)(pt + 272);
     *start = *(int *)(pt + 276) + sector;
     if (getenv("P4PC_SOUND_LOG") != NULL) {
-        fprintf(stderr, "[member flip=%u] %s %d sector=%d sectors=%d\n", (unsigned)p4pc_flip_count(), name, member, *start, *length);
+        fprintf(stderr, "[member flip=%u t=%llu] %s %d sector=%d sectors=%d\n", (unsigned)p4pc_flip_count(), (unsigned long long)p4snd_frames_rendered(), name, member, *start, *length);
     }
     return result;
 }

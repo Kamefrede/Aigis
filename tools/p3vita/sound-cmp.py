@@ -50,6 +50,8 @@ DELAY_FAULT = 0.10              # s
 LOCATED, FOUND, SURE = 0.3, 0.5, 0.9     # the correlation of a waveform: far above chance in a long stretch, found in a piece, clear enough to measure alone
 MUTE = -482                     # tenths of a dB: from here down the original's volume is 0
 MIXER_JITTER = RATE // 50
+ALONE = RATE // 4               # after a call: only its own play is on by then
+EARLY = RATE // 10              # how far the original's times may be off
 STREAM_DELAY = 2944       # samples from a stream's voice on to its first sound, half a block more or less
 SURE_TONES = 3                  # plays that have to agree
 JUDGED_TONES = 6                # plays that give a level: other sounds lie over some
@@ -57,7 +59,7 @@ SILENT, AUDIBLE = -75, -50      # dB: no sound at all, while the other side is a
 SILENT_WINDOWS = 4              # of 100 ms
 WINDOW = RATE // 10
 
-PORT_LOGS = ("BGM:", "ENV:")    # the streams whose start the port logs (P4PC_SOUND_LOG in src/platform/files/adxf_partition.c)
+MUSIC = "BGM:", "ENV:"
 
 Start = collections.namedtuple("Start", "kind name flip at player", defaults=(None,))
 Scene = collections.namedtuple("Scene", "name flip at end")
@@ -114,6 +116,11 @@ def scenes_from(marks):
 UNIT = re.compile(r"\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed)")
 
 
+def kind_of(start):
+    """Which channel of the game a stream belongs to: the music, an event's effects, or the voices"""
+    return start.name[:5] if start.name.startswith("VOL:") else "BGM"
+
+
 def stream_name(text):
     return text.upper().split(";")[0]
 
@@ -146,9 +153,9 @@ class Original(Side):
         marks = [(int(m[1]), frames[min(int(m[1]), len(frames)) - 1], m[2], m[3]) for m in UNIT.finditer(self.log())]
         return starts, scenes_from(marks)
 
-    @staticmethod
-    def places(first, last):
-        """[(middle, reach)] where a stream may start"""
+    def places(self, start, after):
+        """[(middle, reach)] where a stream may start: a call that stops the player before it sounds leaves it unheard, and what sounds then is the next play"""
+        first, last = start.at - EARLY, min(start.at + after, self.end(start, None))
         return [((first + last) // 2, (last - first) // 2)]
 
     def end(self, start, _heard):
@@ -156,6 +163,9 @@ class Original(Side):
 
     def player(self, start, _heard):
         return start.player
+
+    def stopped(self, start, _heard):
+        return [at for at, _ in self.stops.get(start.player, [])]
 
     def calls_to_stop(self, start):
         return self.stops.get(start.player, [])
@@ -168,17 +178,17 @@ class Original(Side):
 
 
 class Port(Side):
-    """The port's log has the sample in the lines of the mixer and the frame in the others. A tone gets the sample of the mixer's answer to it, a stream
-    the sample of its call."""
+    """The port's log has the sample in the lines of the mixer, the frame in those of the script, and both where a stream's file is opened. A tone gets the
+    sample of the mixer's answer to it. The event's own line `play adx se N` is no start: number 0 stops the channel."""
 
-    LINE = re.compile(r"\[(snd|sdr) t=(\d+)\] (?:stream_play v=(\d+) on=(\d).*|(note_on))?|\[(open|member) flip=(\d+)\] (\S+)(?: (\d+))?|"
-                      r"\[sound\] id=4 sub=2 args=\d+,0,10,(\d+),(\d+)|\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed)|play adx se (\d+)")
+    LINE = re.compile(r"\[(snd|sdr) t=(\d+)\] (?:stream_play v=(\d+) on=(\d).*|(note_on))?|\[(open|member) flip=(\d+) t=(\d+)\] (\S+)(?: (\d+))?|"
+                      r"\[sound\] id=4 sub=2 args=\d+,0,10,(\d+),(\d+)|\[input_script\] log: flip=(\d+) unit (\S+) (begins|done|failed)")
 
     VOLUME = re.compile(r"\[snd t=(\d+)\] stream_volume v=(\d+) volume=(-?\d+)")
 
     def read_logs(self):
         starts, marks, at, flip, self.plays, tone = [], [], 0, 0, [], None      # tone: the last one that has no answer yet
-        self.mutes = []
+        self.mutes, self.players = [], {}
         for line in open(self.folder / "orpheus.log", errors="replace"):
             if m := self.VOLUME.match(line):
                 at = int(m[1])
@@ -194,44 +204,61 @@ class Port(Side):
                 elif m[5] and tone is not None:
                     starts[tone], tone = starts[tone]._replace(at=at), None
                 continue
-            flip = int(m[7] or m[12] or flip)
+            flip = int(m[7] or m[13] or flip)
             if m[6] == "member":
-                starts.append(Start("voice", "%s %s" % (stream_name(m[8]), m[9]), flip, at))
-            elif m[6] == "open" and m[8].startswith(PORT_LOGS):
-                starts.append(Start("music", stream_name(m[8]), flip, at))
-            elif m[10]:
+                starts.append(Start("voice", "%s %s" % (stream_name(m[9]), m[10]), flip, int(m[8])))
+            elif m[6] == "open" and stream_name(m[9]).endswith(".ADX"):
+                starts.append(Start("music", stream_name(m[9]), flip, int(m[8])))
+            elif m[11]:
                 tone = len(starts)
-                starts.append(Start("tone", "%s/%s" % (m[10], m[11]), flip, at))
-            elif m[15]:
-                starts.append(Start("music", "VOL:EVE_%03d.ADX" % int(m[15]), flip, at))
+                starts.append(Start("tone", "%s/%s" % (m[11], m[12]), flip, at))
             elif m[13]:
-                marks.append((flip, at, m[13], m[14]))
+                marks.append((flip, at, m[14], m[15]))
         return starts, scenes_from(marks)
 
     def log(self):
         return (self.folder / "orpheus.log").read_text(errors="replace")
 
-    def places(self, first, last):
-        """The mixer plays a stream as soon as its voice is on, and the log tells when: ambient sounds are alike at many other places."""
-        return [(at + STREAM_DELAY, MIXER_JITTER) for at, _, on in self.plays if on and first <= at <= last]
+    def places(self, start, after):
+        """The mixer plays a stream as soon as its voice is on, and the log tells when: ambient sounds are alike at many other places. What is on after the
+        same file is opened again is that play."""
+        last = min([start.at + after] + [s.at for s in self.starts if s.name == start.name and s.at > start.at])
+        return [(at + STREAM_DELAY, MIXER_JITTER) for at, _, on in self.plays if on and start.at <= at < last]
+
+    def stopped(self, start, heard):
+        player = self.player(start, heard)
+        return [at for at, voice, on in self.plays if voice == player and not on]
 
     @staticmethod
     def calls_to_stop(_start):
         """The mixer's log does not tell a call that finds the stream over"""
         return []
 
-    def play_of(self, heard):
-        """The place in `plays` of the stream that is heard from there, or None. It sounds up to 67 ms after its voice is on (src/platform/sound/axrna.c)."""
-        near = [(abs(at + STREAM_DELAY - heard), i) for i, (at, _, on) in enumerate(self.plays) if on]
-        apart, i = min(near, default=(RATE, None))
-        return i if apart <= MIXER_JITTER else None
+    def play_of(self, start, heard):
+        """The place in `plays` of the stream that is heard from there, or None. It sounds up to 67 ms after its voice is on (src/platform/sound/axrna.c).
+        A page may start a voice and an effect at once: then the one on the player that the game has for the nearest other start of the kind."""
+        near = [(abs(at + STREAM_DELAY - heard), i) for i, (at, _, on) in enumerate(self.plays) if on and abs(at + STREAM_DELAY - heard) <= MIXER_JITTER]
+        if len({self.plays[i][1] for _, i in near}) > 1:
+            usual = min(((abs(at - start.at), player) for at, player in self.known_players(kind_of(start)) if at != start.at), default=(0, None))[1]
+            near = [one for one in near if self.plays[one[1]][1] == usual] or near
+        return min(near, default=(0, None))[1]
 
-    def player(self, _start, heard):
-        i = self.play_of(heard)
+    def known_players(self, kind):
+        """[(sample of the call, player)] of the starts of a kind that have one play alone after them"""
+        if kind not in self.players:
+            self.players[kind] = []
+            for start in self.starts:
+                if start.kind != "tone" and kind_of(start) == kind:
+                    plays = {voice for at, voice, on in self.plays if on and start.at <= at < start.at + ALONE}
+                    self.players[kind] += [(start.at, voice) for voice in plays if len(plays) == 1]
+        return self.players[kind]
+
+    def player(self, start, heard):
+        i = self.play_of(start, heard)
         return None if i is None else self.plays[i][1]
 
-    def end(self, _start, heard):
-        if (i := self.play_of(heard)) is None:
+    def end(self, start, heard):
+        if (i := self.play_of(start, heard)) is None:
             return self.frames
         begin, voice, _ = self.plays[i]
         ends = [at for at, other, on in self.plays[i + 1:] if other == voice and not on][:1] + [at for at, other in self.mutes if other == voice and at > begin][:1]
@@ -372,7 +399,7 @@ STEP = {"music": 2 * RATE, "voice": RATE // 4}
 SHORTEST = RATE * 3 // 20
 GAME_FRAME = RATE * 2 / 59.94    # samples
 USUAL_WAIT = RATE // 5          # from the call to the sound
-REACHES = ((RATE // 10, 3 * RATE // 2), (6 * RATE, 12 * RATE))      # before and after the call: where a stream mostly is, then as far as a slow disc or a call that the port does not log can put it
+REACHES = 3 * RATE // 2, 12 * RATE      # after the call: where a stream mostly is, then as far as a slow disc can put it
 DRIFT = RATE // 500
 LONGEST = 300 * RATE
 ROOM_ENOUGH = RATE              # a voice that lasts that long has the music at its lower level
@@ -383,6 +410,7 @@ FADE_STEP = RATE // 5           # samples: a longer stand of the volume parts tw
 SMALL_FADE = 10                 # tenths of a dB
 JUMP = 0.4                      # s: of a fade that the end of a stream cuts, too little to tell
 FADE_FAULT, FADE_PART = 0.1, 0.1        # s, and of the length: the longer of the two
+LONG_WAY, END_DELAY = 20, 10    # passes: the 25 of H_Snd_StartChannel less the 5 of a start at once, and the end delay of H_Snd_Init
 PASS, PASSES = RATE * 1001 // 30000, 2  # samples between two changes of a fade, and how many of them two fades may lie apart
 HASTY = RATE * 6 // 10
 STANDS_OUT = 6                  # dB
@@ -412,9 +440,9 @@ def loudest(calc, track, offsets, length):
 def locate(calc, track, kind, side, start, room):
     """A Heard, or None. `room`: samples from the call to the next stream of the kind."""
     played = min(track.frames, room - USUAL_WAIT)
-    for before, after in REACHES:
+    for after in REACHES:
         length = min(SEARCHED[kind], played)
-        places = side.places(start.at - before, start.at + after)
+        places = side.places(start, after)
         if not places:
             continue
         while length >= SHORTEST:
@@ -547,12 +575,6 @@ def compare_scene(calc, scene_o, scene_p, report):
     if not whole and pairs:
         only_o = [s for s in only_o if s.at < pairs[-1][0].at]
         only_p = [s for s in only_p if s.at < pairs[-1][1].at]
-    unlogged = [s for s in only_o if s.kind == "music" and not s.name.startswith(PORT_LOGS)]
-    for s in unlogged:    # looked for at the time that the last start before it gives
-        o, p = next((pair for pair in reversed(pairs) if pair[0].at < s.at), (scene_o, scene_p))
-        pairs.append((s, s._replace(flip=-1, at=p.at + s.at - o.at)))
-        only_o.remove(s)
-    pairs.sort(key=lambda pair: pair[0].at)
     for s in only_o:
         report.fault("%s %s: missing, the original starts it at frame %d" % (s.kind, s.name, s.flip), "%s %s one side" % (s.kind, s.name))
     for s in only_p:
@@ -565,7 +587,7 @@ def compare_scene(calc, scene_o, scene_p, report):
         jobs.insert(0, (*running, max(scene_o.at - running[0].at, scene_p.at - running[1].at, 0)))
     streams_heard = []
     for o, p, skip in sorted(jobs, key=lambda job: job[0].kind):
-        rooms = [next((s.at for s in starts if s.kind == o.kind and s.at > mine.at and s.name.startswith(PORT_LOGS + ("VOL:V",))), end) - mine.at
+        rooms = [next((s.at for s in starts if s.kind == o.kind and s.at > mine.at and s.name.startswith(MUSIC + ("VOL:V",))), end) - mine.at
                  for starts, mine, end in ((streams[0], o, ends[0]), (streams[1], p, ends[1]))]
         streams_heard.append(listen(calc, o.kind, o, p, rooms, skip, min(max(rooms), LONGEST)))
     voices = [stream for stream in streams_heard if stream.original.kind == "voice" and None not in stream.places]
@@ -602,6 +624,19 @@ def sounds_alike(calc, stream, wait):
     return abs(peaks[0][0] - peaks[1][0]) < LEVEL_FAULT and all(due > before + STANDS_OUT for due, before in peaks)
 
 
+def as_loud_under_cover(calc, stream):
+    """Whether a file that only one side lets find lies in the other as well, where it is due and as loud, under sounds that hide its waveform"""
+    levels = []
+    length = min(stream.track.frames, PIECE[stream.original.kind])
+    for side, start, place in zip((calc.o, calc.p), (stream.original, stream.port), stream.places):
+        due = [(place.at, DRIFT)] if place else side.places(start, REACHES[0])
+        likeness, there = max((calc.find(stream.track, 0, side, at, length, reach) for at, reach in due), default=(0, 0))
+        if likeness < LOCATED:
+            return False
+        levels.append(max(g for g in gains([calc.products(stream.track, 0, side, there, length)])[:2] if g is not None))
+    return abs(levels[0] - levels[1]) < 2 * LEVEL_FAULT
+
+
 def same_volume(calc, stream, piece):
     """Whether the game had the stream at the same volume on both sides, all through a piece: the voices over the music come at other times"""
     volumes = []
@@ -615,11 +650,14 @@ def same_volume(calc, stream, piece):
 def compare_stream(calc, stream, report):
     o, p, places, pieces = stream.original, stream.port, stream.places, stream.pieces
     report.streams += 1
-    name = "%s %s (frame %d, port %s)" % (o.kind, o.name, o.flip, p.flip if p.flip >= 0 else "not logged")
+    name = "%s %s (frame %d, port %s)" % (o.kind, o.name, o.flip, p.flip)
     if None in places:
         there = next((place for place in places if place), None)
         if there and stream.track.frames < RATE and sounds_alike(calc, stream, there.at - (o, p)[places.index(there)].at):
             report.line("%s: a short sound, found by its waveform only in the %s, but as loud in both at its time" % (name, "original" if places[0] else "port"))
+            return
+        if there and as_loud_under_cover(calc, stream):
+            report.line("%s: clear only in the %s, but as loud in the other under other sounds" % (name, "original" if places[0] else "port"))
             return
         if there and there.likeness >= FOUND and min(stream.rooms) >= DISC_ROOM:
             report.fault("%s: heard only in the %s (likeness %.2f)" % (name, "original" if places[0] else "port", there.likeness), "%s %s unheard" % (o.kind, o.name))
@@ -638,9 +676,12 @@ def compare_stream(calc, stream, report):
         check_level(report, name, *middle, swapped[0] != swapped[1], ", %d pieces, the original at %+.1f dB of the file, %s" % (len(clear), file, when))
     else:
         report.line("%s: covered or fading, level not judged, %s" % (name, when))
-    if waits[1] - waits[0] >= DELAY_FAULT and p.flip >= 0:
+    longer = [waits_for_old_music(side, start, place.at) for side, start, place in zip((calc.o, calc.p), (o, p), places)]
+    if longer[0] != longer[1]:
+        waits[longer.index(True)] -= LONG_WAY * PASS / RATE
+        report.line("%s: the music before it still plays at the call in the %s only, so there it waits %d passes more" % (name, "original" if longer[0] else "port", LONG_WAY))
+    if waits[1] - waits[0] >= DELAY_FAULT:
         report.fault("%s: %.0f ms late" % (name, 1000 * (waits[1] - waits[0])), "%s %s late" % (o.kind, o.name))
-
 
 
 class Fade:
@@ -739,6 +780,55 @@ def explain(fade, level):
     return None if steps or fade.rests and abs(fade.to - found[-1].target) > SMALL_FADE else found
 
 
+# A fade that the game asks for lies over that: the driver adds both in dB (func_00534888 in src/cri/acssnd.c). It goes from the level to nothing, evenly in
+# amplitude too, in one of the lengths that the game's code gives H_Snd_StopBgmFade; an event always gives the first (evtMainPlayInstantChild).
+ASKED = 120, 90, 30, 20, 10     # server passes
+NEARLY_OVER = 12                # passes before the end of such a fade: from here on one pass is more than half a dB
+TURNS = 4                       # how often a voice may begin or end while it lasts
+CLEAR_TURN, UNSEEN = 5, 40      # passes
+
+
+def keeps_to_rule(steps, level):
+    """Whether the volume that is left without an asked fade, one step each pass, stands still or goes along the courses. A turn shows only once it has gone
+    SMALL_FADE, so it is looked for up to UNSEEN passes before."""
+    known = {(0, level), (0, level - LOWERED), (0, round(steps[0][1]))}      # (the step of a turn, the volume there)
+    for _ in range(TURNS + 1):
+        turns = set()
+        for first, start in known:
+            for course in (Course("as it is", start, 0), *courses(start, level, True)):
+                high, low = amplitude(start), amplitude(course.target)
+                due = [10 * decibels(high + (low - high) * min((i + 1) / course.passes, 1)) if course.passes else course.target for i in range(len(steps) - first)]
+                kept = next((i for i, volume in enumerate(due) if abs(volume - steps[first + i][1]) > SMALL_FADE), len(due))
+                if kept == len(due):
+                    return True
+                turns.update((first + i, 3 * round(due[i - 1] / 3)) for i in range(kept, max(kept - UNSEEN, CLEAR_TURN) - 1, -2) if i)
+        known = turns
+    return False
+
+
+def asked_fades(history, first, last, level):
+    """{passes: (its start, [Fade] before it that no rule explains)} of the asked fades that may end a stream: without one of these the rest of the volume keeps to
+    the rule. The longest that ends in silence; a stream that is cut off before that may fit more than one."""
+    moves = [at for at, _ in history if first < at < last]
+    silent = next((at for at in moves if volume_at(history, at) <= MUTE), None)
+    found = {}
+    for passes in ASKED:
+        length = passes * PASS
+        near = [at - PASS for at in moves if (abs(at + length - silent) <= (PASSES + 1) * PASS if silent else at + length + PASSES * PASS > last)]
+        for start in near:
+            until = min(start + length - NEARLY_OVER * PASS, last)
+            steps = [(at, volume_at(history, at) - 10 * decibels(1 - (at - start) / length)) for at in
+                     (start + PASS * i for i in range(1, int((until - start) / PASS) + 1))]
+            if len(steps) < CLEAR_TURN or not all(level - LOWERED - SMALL_FADE <= volume <= level + SMALL_FADE for _, volume in steps) or not keeps_to_rule(steps, level):
+                continue
+            left = [fade for fade in fades(history, first, start) if explain(fade, level) is None]
+            if passes not in found or len(left) < len(found[passes][1]):
+                found[passes] = start, left
+        if silent and found:
+            break
+    return found
+
+
 def own_level(fades_of_both):
     """The level that the game gave a stream: the one that explains most"""
     return max(LEVELS, key=lambda level: sum(explain(fade, level) is not None for fade in fades_of_both))
@@ -766,6 +856,15 @@ def hasty_voices(pairs):
     voices = [pair for pair in pairs if pair[0].kind == "voice"]
     cut = [(one, following) for one, following in zip(voices, voices[1:]) if min(b.at - a.at for a, b in zip(one, following)) < HASTY]
     return [[(one[side].at, following[side].at + HASTY) for one, following in cut] for side in (0, 1)]
+
+
+def waits_for_old_music(side, start, heard):
+    """Whether the player still had the music before it when the game asked for this one. The driver stops a player END_DELAY after its music is silent. A call
+    before that waits for the stop, opens the new file with it, and lets it wait LONG_WAY more than a call that finds the player stopped (ACSSND_Start in
+    src/cri/acssnd.c). A scene that loads faster meets the fade of the scene before, so the sides may differ in it."""
+    silent = next((at for at, volume in reversed(side.volumes.get(side.player(start, heard), [])) if volume <= MUTE and at < start.at), None)
+    return kind_of(start) == "BGM" and silent is not None and start.at - silent < (2 * END_DELAY + 1) * PASS and not any(
+        silent < at < start.at - 3 * PASS / 2 for at in side.stopped(start, heard))
 
 
 def stopped_by(side, start, heard, end):
@@ -814,6 +913,11 @@ def compare_course(calc, stream, ends, voices, hasty, report):
     both = [fades(history, place.at, last) for history, place, last in zip(histories, places, lasts)]
     level = own_level(both[0] + both[1])
     own = [[fade for fade in some if explain(fade, level) is None] for some in both]
+    asked = [asked_fades(history, place.at, last, level) for history, place, last in zip(histories, places, lasts)] if any(own) else [{}, {}]
+    over = [last + 1 for last in lasts]         # where an asked fade begins
+    if passes := next((passes for passes in ASKED if passes in asked[0] and passes in asked[1]), None):
+        over, own = zip(*(side[passes] for side in asked))
+        report.line("%s: fades out over %.1f s on both sides, and but for that keeps to the rule for a voice" % (label, passes * PASS / RATE))
     if any(both):
         report.line("%s: %s" % (label, "; port ".join(", ".join(map(str, some)) or "no fade" for some in both)))
     for who, mine, other in (("original", 0, 1), ("port", 1, 0)):
@@ -831,7 +935,7 @@ def compare_course(calc, stream, ends, voices, hasty, report):
         moments = [("during", [first + heard - WINDOW for first, _, _ in spoken])] if heard >= ROOM_ENOUGH else []
         moments += [("after", [last + after - WINDOW for _, last, _ in spoken])] if heard >= ROOM_ENOUGH and after >= PAUSE else []
         for when, at in moments:
-            if any(not place.at < a < last for a, place, last in zip(at, places, lasts)):
+            if any(not place.at < a < min(last, begin) for a, place, last, begin in zip(at, places, lasts, over)):
                 continue
             compared += 1
             volumes = [volume_at(history, a) for history, a in zip(histories, at)]
